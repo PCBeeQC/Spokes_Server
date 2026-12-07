@@ -246,7 +246,7 @@ public class JavaScriptSyntaxIntegrityTests
 
                 const mediaLoaderSource = fs.readFileSync({{System.Text.Json.JsonSerializer.Serialize(mediaLoaderPath)}}, 'utf8');
 
-                function runScenario(userAgent, expectedConcurrency) {
+                function runScenario(userAgent, expectedConcurrency, connection = null) {
                     const startedUrls = [];
                     const removedSrcUrls = [];
 
@@ -327,7 +327,7 @@ public class JavaScriptSyntaxIntegrityTests
                         innerWidth: 1280,
                         innerHeight: 800,
                         matchMedia: () => ({ matches: false }),
-                        navigator: { userAgent },
+                        navigator: connection ? { userAgent, connection } : { userAgent },
                         document: {
                             readyState: 'complete',
                             documentElement: { clientWidth: 1280, clientHeight: 800 },
@@ -344,6 +344,7 @@ public class JavaScriptSyntaxIntegrityTests
 
                     const visibleRect = { top: 100, bottom: 300, left: 50, right: 250, width: 200, height: 200 };
                     const albumOld = new FakeHTMLImageElement({ 'data-media-src': '/img/album-0', 'data-media-priority': 'album-preview', 'data-media-order': '0' }, visibleRect);
+                    const chatOldest = new FakeHTMLImageElement({ 'data-media-src': '/img/chat-4', 'data-media-priority': 'chat', 'data-media-order': '4' }, visibleRect);
                     const chatOld = new FakeHTMLImageElement({ 'data-media-src': '/img/chat-3', 'data-media-priority': 'chat', 'data-media-order': '3' }, visibleRect);
                     const chatNewest = new FakeHTMLImageElement({ 'data-media-src': '/img/chat-0', 'data-media-priority': 'chat', 'data-media-order': '0' }, visibleRect);
                     const chatSecond = new FakeHTMLImageElement({ 'data-media-src': '/img/chat-1', 'data-media-priority': 'chat', 'data-media-order': '1' }, visibleRect);
@@ -351,6 +352,7 @@ public class JavaScriptSyntaxIntegrityTests
 
                     // Register intentionally out-of-order (album & oldest chat first)
                     loader.observe(albumOld);
+                    loader.observe(chatOldest);
                     loader.observe(chatOld);
                     loader.observe(chatNewest);
                     loader.observe(chatSecond);
@@ -362,8 +364,9 @@ public class JavaScriptSyntaxIntegrityTests
                             assert.equal(startedUrls.length, expectedConcurrency, `Expected ${expectedConcurrency} concurrent loads, got ${startedUrls.join(',')}`);
                             assert.equal(startedUrls[0], '/img/chat-0');
                             assert.equal(startedUrls[1], '/img/chat-1');
-                            if (expectedConcurrency === 3) {
+                            if (expectedConcurrency >= 4) {
                                 assert.equal(startedUrls[2], '/img/chat-2');
+                                assert.equal(startedUrls[3], '/img/chat-3');
                             }
 
                             // Complete newest chat image -> container marked loaded & next priority starts
@@ -378,11 +381,12 @@ public class JavaScriptSyntaxIntegrityTests
 
                             setTimeout(() => {
                                 // Remaining chat images load before album-preview
-                                const chat3Idx = startedUrls.indexOf('/img/chat-3');
+                                const nextQueuedChat = expectedConcurrency >= 4 ? '/img/chat-4' : '/img/chat-3';
+                                const queuedChatIdx = startedUrls.indexOf(nextQueuedChat);
                                 const albumIdx = startedUrls.indexOf('/img/album-0');
-                                assert.ok(chat3Idx >= 0, 'chat-3 should have started');
+                                assert.ok(queuedChatIdx >= 0, `${nextQueuedChat} should have started`);
                                 if (albumIdx >= 0) {
-                                    assert.ok(chat3Idx < albumIdx, 'chat images must start ahead of album-preview');
+                                    assert.ok(queuedChatIdx < albumIdx, 'chat images must start ahead of album-preview');
                                 }
                                 resolve();
                             }, 10);
@@ -390,8 +394,10 @@ public class JavaScriptSyntaxIntegrityTests
                     });
                 }
 
-                await runScenario('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 3);
-                await runScenario('Mozilla/5.0 (Linux; Android 14)', 2);
+                await runScenario('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 4);
+                await runScenario('Mozilla/5.0 (Linux; Android 14)', 4);
+                await runScenario('Mozilla/5.0 (Linux; Android 14)', 2, { effectiveType: '3g' });
+                await runScenario('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 2, { saveData: true });
                 console.log('MEDIA_LOADER_PASS');
                 """;
 
@@ -450,6 +456,7 @@ public class JavaScriptSyntaxIntegrityTests
                 const sharedDbs = new Map(); // dbName -> Map(storeName -> Map(key -> record))
                 const sharedDbVersions = new Map(); // dbName -> version number
                 const sharedStorePutCounts = new Map(); // storeName -> count
+                let sharedReadonlyTxCount = 0;
                 const sharedLocalStorage = new Map();
 
                 function createMockIndexedDb(idbOpts = {}) {
@@ -499,7 +506,8 @@ public class JavaScriptSyntaxIntegrityTests
                                         stores.delete(s);
                                     },
                                     close: () => {},
-                                    transaction: (storeNames) => {
+                                    transaction: (storeNames, mode) => {
+                                        if (mode === 'readonly' && Array.isArray(storeNames) && storeNames.includes('blobs')) sharedReadonlyTxCount++;
                                         const tx = { oncomplete: null, onerror: null, onabort: null };
                                         let pendingOps = 0;
                                         let completeScheduled = false;
@@ -611,10 +619,15 @@ public class JavaScriptSyntaxIntegrityTests
                     const fetchLog = [];
                     const tokenRecoveryCalls = [];
                     const perfEvents = [];
+                    const domOps = [];
+                    let mutationCb = null;
 
                     class FakeClassList {
                         constructor() { this._set = new Set(); }
-                        add(...cs) { cs.forEach(c => this._set.add(c)); }
+                        add(...cs) {
+                            if (cs.includes('is-loaded') || cs.includes('is-instant')) domOps.push('write');
+                            cs.forEach(c => this._set.add(c));
+                        }
                         remove(...cs) { cs.forEach(c => this._set.delete(c)); }
                         contains(c) { return this._set.has(c); }
                     }
@@ -635,6 +648,7 @@ public class JavaScriptSyntaxIntegrityTests
                             this.isConnected = true;
                             this.container = new FakeContainer();
                             this.tagName = 'IMG';
+                            this.nodeType = 1;
                         }
                         getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
                         hasAttribute(k) { return this._attrs.has(k); }
@@ -644,6 +658,7 @@ public class JavaScriptSyntaxIntegrityTests
                             this._attrs.delete(k);
                         }
                         set src(val) {
+                            domOps.push('write');
                             this._src = val;
                             this._attrs.set('src', val);
                             if (val && val.startsWith('blob:')) {
@@ -664,7 +679,10 @@ public class JavaScriptSyntaxIntegrityTests
                                 fn(ev);
                             }
                         }
-                        getBoundingClientRect() { return this._rect; }
+                        getBoundingClientRect() {
+                            domOps.push('read');
+                            return this._rect;
+                        }
                         closest() { return this.container; }
                     }
 
@@ -700,6 +718,7 @@ public class JavaScriptSyntaxIntegrityTests
                             disconnect() {}
                         },
                         MutationObserver: class {
+                            constructor(cb) { mutationCb = cb; }
                             observe() {}
                             disconnect() {}
                         },
@@ -734,7 +753,9 @@ public class JavaScriptSyntaxIntegrityTests
                         fetchLog,
                         revokedUrls,
                         tokenRecoveryCalls,
-                        perfEvents
+                        perfEvents,
+                        domOps,
+                        emitMutations: (records) => mutationCb && mutationCb(records)
                     };
                 }
 
@@ -995,6 +1016,57 @@ public class JavaScriptSyntaxIntegrityTests
                 envNativeKeep.loader.reconcileSession({ purgeIfUnauthenticated: true });
                 await wait(25);
                 assert.equal(sharedDbs.has(nativeDbName), false, 'reconcileSession({ purgeIfUnauthenticated: true }) must purge IndexedDB');
+
+                // 15. Batched MutationObserver registration prevents Read/Write layout thrashing AND
+                //     coalesces all same-microtask IndexedDB lookups into a single readonly transaction.
+                const batchUser = 'userbatchidb1111';
+                const envBatchSeed = createEnv(
+                    { authenticated: true, expiresAt: Date.now() + 60000, userScope: batchUser, hasVaultKey: false },
+                    async () => makeOkResponse(1024, 'standard')
+                );
+                for (let i = 0; i < 5; i++) {
+                    envBatchSeed.loader.observe(new envBatchSeed.FakeHTMLImageElement({
+                        'data-media-src': `/spokesapi/files/thumb/albums/alb-batch/img-${i}.jpg?s=sm&t=seed`,
+                        'data-media-priority': 'album-grid',
+                        'data-media-order': String(i)
+                    }));
+                }
+                await wait(50);
+
+                const envBatch = createEnv(
+                    { authenticated: true, expiresAt: Date.now() + 60000, userScope: batchUser, hasVaultKey: false },
+                    async () => { throw new Error('Batched warm RAM/IDB grid must not hit network'); }
+                );
+                // Pre-seed images 0 and 2 in RAM while images 1, 3, 4 remain only in IndexedDB
+                envBatch.loader.seedMedia('/spokesapi/files/thumb/albums/alb-batch/img-0.jpg?s=sm&t=ram', new Blob([new Uint8Array(512)], { type: 'image/jpeg' }));
+                envBatch.loader.seedMedia('/spokesapi/files/thumb/albums/alb-batch/img-2.jpg?s=sm&t=ram', new Blob([new Uint8Array(512)], { type: 'image/jpeg' }));
+                await wait(25);
+
+                envBatch.domOps.length = 0;
+                const readonlyTxBefore = sharedReadonlyTxCount;
+                const batchImgs = [];
+                for (let i = 0; i < 5; i++) {
+                    batchImgs.push(new envBatch.FakeHTMLImageElement({
+                        'data-media-src': `/spokesapi/files/thumb/albums/alb-batch/img-${i}.jpg?s=sm&t=v2`,
+                        'data-media-priority': 'album-grid',
+                        'data-media-order': String(i)
+                    }));
+                }
+                envBatch.emitMutations([{ type: 'childList', addedNodes: batchImgs, removedNodes: [] }]);
+
+                // Verify zero layout thrashing: every layout read (getBoundingClientRect) runs before the first DOM write
+                const firstWriteIdx = envBatch.domOps.indexOf('write');
+                const lastReadIdx = envBatch.domOps.lastIndexOf('read');
+                assert.ok(lastReadIdx >= 0 && firstWriteIdx > lastReadIdx,
+                    `All getBoundingClientRect reads must precede DOM writes (ops=${envBatch.domOps.join(',')})`);
+
+                await wait(50);
+                const readonlyTxDelta = sharedReadonlyTxCount - readonlyTxBefore;
+                assert.equal(readonlyTxDelta, 1, `Expected 1 batched readonly IndexedDB transaction for 3 disk lookups, got ${readonlyTxDelta}`);
+                for (let i = 0; i < 5; i++) {
+                    assert.equal(batchImgs[i].container.classList.contains('is-loaded'), true, `Batch image ${i} must be loaded`);
+                    assert.equal(batchImgs[i].container.classList.contains('is-instant'), true, `Batch image ${i} must paint instant`);
+                }
 
                 console.log('MEDIA_CACHE_PASS');
                 """;
@@ -2383,6 +2455,8 @@ public class JavaScriptSyntaxIntegrityTests
                     },
                     MutationObserver: class { observe() {} disconnect() {} },
                     requestAnimationFrame: () => {},
+                    setTimeout: () => 1,
+                    clearTimeout: () => {},
                     setInterval: () => 1,
                     clearInterval: () => {},
                     addEventListener: () => {},
@@ -2930,20 +3004,30 @@ public class JavaScriptSyntaxIntegrityTests
                 assert.equal(nativeSm.activeListeners.length, 0, 'Native mobile SoundManager must attach 0 global gesture listeners');
 
                 const webSm = runSoundManagerScenario(false);
-                assert.deepEqual(webSm.activeListeners.map(l => l.type).sort(), ['keydown', 'pointerdown'], 'Web SoundManager must only attach pointerdown & keydown');
-                // Fire first pointerdown -> unlocks audio and detaches all unlock listeners immediately
-                webSm.activeListeners.find(l => l.type === 'pointerdown').fn();
+                assert.deepEqual(webSm.activeListeners.map(l => l.type).sort(), ['click', 'keydown'], 'Web SoundManager must only attach click & keydown');
+                assert.equal(webSm.activeListeners.every(l => l.capture === false), true, 'Web SoundManager unlock listeners must use bubble phase (capture: false) to avoid pointerdown LoAF');
+                // Fire first click -> unlocks audio and detaches all unlock listeners immediately
+                webSm.activeListeners.find(l => l.type === 'click').fn();
                 await Promise.resolve();
                 assert.equal(webSm.activeListeners.length, 0, 'Web SoundManager must remove unlock listeners once AudioContext is running');
                 assert.equal(webSm.getResumeCalls(), 1);
 
-                // ── 3) Test ChatComposer.razor.js iOS-only visualViewport gating ──
+                // ── 3) Test spokesIosViewport + ChatComposer.razor.js iOS-only visualViewport gating ──
+                const iosVpStart = spokesAppSrc.indexOf('window.spokesIosViewport = (() => {');
+                assert.ok(iosVpStart >= 0, 'window.spokesIosViewport block not found in spokes-app.js');
+                const iosVpEnd = spokesAppSrc.indexOf('\nwindow.openBase64InNewTab', iosVpStart);
+                assert.ok(iosVpEnd > iosVpStart, 'End of window.spokesIosViewport block not found in spokes-app.js');
+                const iosVpSrc = spokesAppSrc.slice(iosVpStart, iosVpEnd);
+
                 async function runComposerViewportTest(userAgent, platform = '', maxTouchPoints = 5, cacheBust = '') {
                     const vvListeners = [];
+                    const docListeners = [];
+                    const winListeners = [];
                     const textareaListeners = [];
                     let intervalCount = 0;
                     const fakeTextarea = {
                         value: '',
+                        style: {},
                         addEventListener: (type, fn) => textareaListeners.push({ type, fn }),
                         focus: () => {},
                         dispatchEvent: () => {}
@@ -2957,15 +3041,21 @@ public class JavaScriptSyntaxIntegrityTests
                     });
                     globalThis.innerWidth = 412;
                     globalThis.innerHeight = 915;
+                    globalThis.scrollY = 0;
                     globalThis.scrollTo = () => {};
+                    globalThis.addEventListener = (type, fn) => winListeners.push({ type, fn });
+                    globalThis.removeEventListener = () => {};
                     globalThis.visualViewport = {
                         height: 915,
                         addEventListener: (type, fn) => vvListeners.push({ type, fn }),
                         removeEventListener: () => {}
                     };
                     globalThis.document = {
+                        readyState: 'complete',
+                        visibilityState: 'visible',
+                        addEventListener: (type, fn) => docListeners.push({ type, fn }),
                         documentElement: {
-                            classList: { add: () => {}, remove: () => {} },
+                            classList: { add: () => {}, remove: () => {}, toggle: () => {} },
                             style: { setProperty: () => {} },
                             scrollTop: 0
                         },
@@ -2979,11 +3069,13 @@ public class JavaScriptSyntaxIntegrityTests
                     globalThis.clearInterval = () => {};
 
                     try {
+                        delete globalThis.spokesIosViewport;
+                        vm.runInThisContext(iosVpSrc);
                         const mod = await import('{{chatComposerUri}}' + cacheBust);
                         mod.initComposer('composer-1', false, false, null);
                         const focusListener = textareaListeners.find(l => l.type === 'focus');
                         if (focusListener) focusListener.fn();
-                        return { vvListeners, hasFocusListener: Boolean(focusListener), intervalCount };
+                        return { vvListeners, docListeners, winListeners, hasFocusListener: Boolean(focusListener), intervalCount };
                     } finally {
                         globalThis.setInterval = origSetInterval;
                         globalThis.clearInterval = origClearInterval;
@@ -2991,13 +3083,18 @@ public class JavaScriptSyntaxIntegrityTests
                 }
 
                 const androidComposer = await runComposerViewportTest('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36', 'Linux armv8l', 5, '?ua=android');
-                assert.equal(androidComposer.vvListeners.length, 0, 'Android must NOT attach visualViewport resize/scroll listeners in ChatComposer');
+                assert.equal(androidComposer.vvListeners.length, 0, 'Android must NOT attach visualViewport resize/scroll listeners');
+                assert.equal(androidComposer.docListeners.length, 0, 'Android must NOT attach iOS document focusout/visibilitychange listeners');
+                assert.equal(androidComposer.winListeners.length, 0, 'Android must NOT attach iOS window pageshow/orientationchange listeners');
                 assert.equal(androidComposer.hasFocusListener, false, 'Android must NOT attach iOS 20ms focus polling loop');
                 assert.equal(androidComposer.intervalCount, 0);
 
                 const iosComposer = await runComposerViewportTest('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1', 'iPhone', 5, '?ua=ios');
                 assert.deepEqual(iosComposer.vvListeners.map(l => l.type).sort(), ['resize', 'scroll'], 'iOS must keep visualViewport resize/scroll listeners');
+                assert.deepEqual(iosComposer.docListeners.map(l => l.type).sort(), ['focusout', 'visibilitychange'], 'iOS must attach focusout and visibilitychange reconciliation listeners');
+                assert.deepEqual(iosComposer.winListeners.map(l => l.type).sort(), ['orientationchange', 'pageshow', 'spokes:host-view-active-changed'], 'iOS must attach pageshow, orientationchange, and host-view-active listeners');
                 assert.equal(iosComposer.hasFocusListener, true, 'iOS must keep focus viewport polling fallback');
+                assert.equal(iosComposer.intervalCount, 1, 'iOS focus must start viewport settle sync timer');
 
                 console.log('TOUCH_RELIABILITY_PASS');
                 """;
@@ -3141,6 +3238,9 @@ public class JavaScriptSyntaxIntegrityTests
                             if (part === '.message-row[data-message-id]') {
                                 return this.classSet.has('message-row') && 'data-message-id' in this.attrs;
                             }
+                            if (part === '.message-reaction-pill[data-reaction-emoji]') {
+                                return this.classSet.has('message-reaction-pill') && 'data-reaction-emoji' in this.attrs;
+                            }
                             if (part === 'input' || part === 'textarea' || part === 'select') {
                                 return this.tagName === part.toUpperCase();
                             }
@@ -3194,6 +3294,11 @@ public class JavaScriptSyntaxIntegrityTests
                 row1.appendChild(msgText);
                 const editTextarea = new FakeEl('textarea');
                 row1.appendChild(editTextarea);
+                const reactionPill = new FakeEl('button', { 'data-reaction-emoji': '😂' }, ['message-reaction-pill']);
+                const reactionCountSpan = new FakeEl('span');
+                reactionPill.appendChild(reactionCountSpan);
+                row1.appendChild(reactionPill);
+                const dialogTab = new FakeEl('button', { 'data-reaction-tab': '👍' });
                 container.appendChild(row1);
 
                 const invoked = [];
@@ -3326,6 +3431,72 @@ public class JavaScriptSyntaxIntegrityTests
                 chatMod.initLongPress(container, dotNetHelper);
                 assert.equal(container.listenerCount('touchstart'), 1, 'Re-init on same container must not stack duplicate listeners');
                 assert.equal(row1.getAttribute('data-long-pressing'), null, 'Re-init must clear any active press state');
+
+                // 9) Reaction pill long-press opens Reactions dialog directly (highlighting only pill, scoping click suppression)
+                const beforeReactionCount = invoked.length;
+                // Quick tap on reaction pill (<90ms): never highlights, never invokes long-press
+                container.dispatch('touchstart', { target: reactionCountSpan, touches: [{ clientX: 40, clientY: 40 }] });
+                advanceMs(60);
+                assert.equal(reactionPill.getAttribute('data-long-pressing'), null);
+                assert.equal(row1.getAttribute('data-long-pressing'), null);
+                container.dispatch('touchend', {});
+                advanceMs(400);
+                assert.equal(invoked.length, beforeReactionCount, 'Quick tap on reaction pill must not invoke long-press');
+
+                // Dragging >10px on reaction pill cancels press cleanly
+                container.dispatch('touchstart', { target: reactionPill, touches: [{ clientX: 40, clientY: 40 }] });
+                advanceMs(95);
+                assert.equal(reactionPill.getAttribute('data-long-pressing'), 'true', 'Holding reaction pill past 90ms highlights only the pill');
+                assert.equal(row1.getAttribute('data-long-pressing'), null, 'Holding reaction pill must not highlight the entire message row');
+                container.dispatch('touchmove', { touches: [{ clientX: 40, clientY: 56 }] });
+                assert.equal(reactionPill.getAttribute('data-long-pressing'), null, 'Dragging >10px must clear pill highlight');
+                advanceMs(400);
+                assert.equal(invoked.length, beforeReactionCount);
+
+                // Full 400ms hold on reaction pill count child invokes OnMobileReactionLongPress(msg-1, 😂)
+                container.dispatch('touchstart', { target: reactionCountSpan, touches: [{ clientX: 40, clientY: 40 }] });
+                advanceMs(405);
+                assert.equal(invoked.length, beforeReactionCount + 1);
+                assert.equal(invoked[invoked.length - 1].method, 'OnMobileReactionLongPress');
+                assert.deepEqual(invoked[invoked.length - 1].args, ['msg-1', '😂']);
+                assert.equal(reactionPill.getAttribute('data-long-pressing'), 'true');
+                assert.equal(row1.getAttribute('data-long-pressing'), null);
+
+                // Settling Blazor promise clears reaction pill highlight immediately (no row action-target class needed)
+                pendingResolve();
+                await Promise.resolve();
+                await Promise.resolve();
+                assert.equal(reactionPill.getAttribute('data-long-pressing'), null, 'Reaction pill highlight must clear when OnMobileReactionLongPress settles');
+
+                // Holding >1s after trigger before lifting finger must still suppress trailing click on the reaction pill
+                advanceMs(1200);
+                container.dispatch('touchend', {});
+                let pillClickStopped = false;
+                let pillClickPrevented = false;
+                globalThis.document.dispatch('click', {
+                    target: reactionCountSpan,
+                    stopPropagation: () => { pillClickStopped = true; },
+                    preventDefault: () => { pillClickPrevented = true; }
+                });
+                assert.equal(pillClickStopped, true, 'Trailing click on long-pressed reaction pill must be suppressed even after >1s hold');
+                assert.equal(pillClickPrevented, true);
+
+                // Click outside the pressed pill (e.g. tapping a tab in the opened Reactions dialog) must NOT be swallowed
+                container.dispatch('touchstart', { target: reactionPill, touches: [{ clientX: 40, clientY: 40 }] });
+                advanceMs(405);
+                pendingResolve();
+                await Promise.resolve();
+                await Promise.resolve();
+                container.dispatch('touchend', {});
+                let dialogClickStopped = false;
+                let dialogClickPrevented = false;
+                globalThis.document.dispatch('click', {
+                    target: dialogTab,
+                    stopPropagation: () => { dialogClickStopped = true; },
+                    preventDefault: () => { dialogClickPrevented = true; }
+                });
+                assert.equal(dialogClickStopped, false, 'Click on opened dialog tab must never be swallowed by long-press suppression');
+                assert.equal(dialogClickPrevented, false);
 
                 // dispose() clears active press AND detaches all listeners
                 container.dispatch('touchstart', { target: msgText, touches: [{ clientX: 20, clientY: 20 }] });
@@ -3830,10 +4001,14 @@ public class JavaScriptSyntaxIntegrityTests
         Assert.Contains("CustomEvent('spokes:host-view-active')", iosSrc);
         Assert.Contains("CustomEvent('spokes:host-view-active-changed'", iosSrc);
 
-        // 3. Mobile bootstrap splash interceptor renders spinner and bounds Preferences / NotificationCrypto calls
+        // 3. Mobile bootstrap splash interceptor renders spinner and externalizes bounded Preferences / NotificationCrypto bootstrap script
+        var mobileBootstrapJsPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-mobile-bootstrap.js");
+        Assert.True(File.Exists(mobileBootstrapJsPath), $"Missing {mobileBootstrapJsPath}");
+        var mobileBootstrapJsSrc = File.ReadAllText(mobileBootstrapJsPath);
         Assert.Contains("spokes-boot-spinner", middlewareSrc);
-        Assert.Contains("withTimeout(prefs.get(", middlewareSrc);
-        Assert.Contains("withTimeout(window.Capacitor.Plugins.NotificationCrypto.getStableDeviceId()", middlewareSrc);
+        Assert.Contains("/js/spokes-mobile-bootstrap.js", middlewareSrc);
+        Assert.Contains("withTimeout(prefs.get(", mobileBootstrapJsSrc);
+        Assert.Contains("getStableDeviceId()", mobileBootstrapJsSrc);
 
         // 4. App.razor retry button routes through spokesRetryConnection()
         Assert.Contains("window.spokesRetryConnection()", appRazorSrc);
@@ -4081,7 +4256,13 @@ function createBaseWindow(href) {
                     computeInterpolatedHeight,
                     computeSettleDurationMs,
                     hasScrollableHorizontalAncestor,
-                    createSwipePager
+                    createSwipePager,
+                    attachSwipePager,
+                    updateSwipePagerOptions,
+                    notifySwipePagerCommit,
+                    animateSwipePagerNavigate,
+                    snapSwipePagerToCenter,
+                    detachSwipePager
                 } from '{{pagerModuleUrl}}';
 
                 // ── 1) Pure gesture policy contracts ──
@@ -4351,6 +4532,40 @@ function createBaseWindow(href) {
                     pager.destroy();
                 }
 
+                // H) Single-hop WeakMap element registry (attach/update/notify/animate/snap/re-attach/detach)
+                {
+                    const { dotNetRef } = buildPagerHarness();
+                    assert.equal(typeof attachSwipePager, 'function');
+                    assert.equal(typeof detachSwipePager, 'function');
+
+                    const regViewport = createMockEl({ clientWidth: 400, dataset: { pageKey: '2026-06-01' } });
+                    const regTrack = createMockEl({
+                        children: [
+                            createMockEl({ offsetHeight: 480 }),
+                            createMockEl({ offsetHeight: 500 }),
+                            createMockEl({ offsetHeight: 520 })
+                        ]
+                    });
+                    attachSwipePager(regViewport, regTrack, dotNetRef, { edgeGuardPx: 32, animateHeight: true });
+                    updateSwipePagerOptions(regViewport, { edgeGuardPx: 20, animateHeight: false });
+
+                    const animOk = await animateSwipePagerNavigate(regViewport, 1);
+                    assert.equal(animOk, true);
+                    assert.equal(regTrack.style.transform, 'translate3d(-400px, 0, 0)');
+
+                    notifySwipePagerCommit(regViewport, '2026-07-01');
+                    assert.equal(regTrack.style.transform, '');
+
+                    // Re-attaching destroys the prior controller before binding the new one
+                    attachSwipePager(regViewport, regTrack, dotNetRef, { edgeGuardPx: 32, animateHeight: true });
+                    snapSwipePagerToCenter(regViewport);
+                    detachSwipePager(regViewport);
+
+                    // After detach, animate returns false and operations are safe no-ops
+                    const afterDetach = await animateSwipePagerNavigate(regViewport, 1);
+                    assert.equal(afterDetach, false);
+                }
+
                 console.log('SWIPE_PAGER_TEST_PASS');
                 """;
 
@@ -4520,6 +4735,8 @@ function createBaseWindow(href) {
                         }
                     },
                     location: { pathname: '/planning/calendar' },
+                    setTimeout: () => 1,
+                    clearTimeout: () => {},
                     spokesDotNetRef: dotNetRef,
                     __spokesBlazorSocket: ws1
                 };
@@ -4714,6 +4931,1720 @@ function createBaseWindow(href) {
             string stderr = await stderrTask;
             Assert.True(proc.ExitCode == 0, $"WireProfiler Node test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
             Assert.Contains("WIRE_PROFILER_AND_RENDERER1_TEST_PASS", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SpokesBoot_LazyUploadWrappersAndEscapeDismissal_WorkWithoutThrowing()
+    {
+        if (!IsNodeAvailable())
+        {
+            return;
+        }
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"spokes_boot_qc_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string bootPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-boot.js").Replace("\\", "\\\\");
+            string scriptPath = Path.Combine(tempDir, "test_boot_wrappers_and_escape.mjs");
+            string testScript = $$"""
+                import assert from 'node:assert/strict';
+                import fs from 'node:fs';
+                import vm from 'node:vm';
+
+                const bootSrc = fs.readFileSync('{{bootPath}}', 'utf8');
+                const docListeners = {};
+                const winListeners = {};
+                let querySelectorAllResult = { popups: [], dialogs: [] };
+
+                const makeEl = (zIndex, onClick) => ({
+                    hidden: false,
+                    _zIndex: String(zIndex),
+                    parentElement: null,
+                    click: onClick
+                });
+
+                const ctx = {
+                    console: { log: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+                    setTimeout, clearTimeout, setInterval, clearInterval,
+                    Promise, Date, Math, JSON, Array, Object, Number, String, Boolean, Error, RegExp, Map, Set,
+                    navigator: { userAgent: 'Mozilla/5.0' },
+                    sessionStorage: { getItem: () => null, setItem: () => {} },
+                    localStorage: { getItem: () => null, setItem: () => {} },
+                    location: { pathname: '/admin/settings', search: '', href: 'https://example.test/admin/settings', origin: 'https://example.test' },
+                    history: { replaceState: () => {} },
+                    document: {
+                        visibilityState: 'visible',
+                        readyState: 'complete',
+                        head: { appendChild: (el) => { if (el.onload) setTimeout(() => el.onload(), 5); } },
+                        body: { children: [] },
+                        documentElement: {},
+                        createElement: () => ({ rel: '', href: '', src: '', async: false }),
+                        getElementById: () => null,
+                        querySelector: () => null,
+                        querySelectorAll: (sel) => {
+                            if (sel === '[data-spokes-back-dismiss]') return querySelectorAllResult.popups;
+                            if (sel === '.mud-dialog-container') return querySelectorAllResult.dialogs;
+                            return [];
+                        },
+                        addEventListener: (ev, fn) => { (docListeners[ev] ||= []).push(fn); }
+                    },
+                    getComputedStyle: (el) => ({ display: 'block', visibility: 'visible', zIndex: el._zIndex || 'auto' }),
+                    addEventListener: (ev, fn) => { (winListeners[ev] ||= []).push(fn); },
+                    removeEventListener: () => {}
+                };
+                ctx.window = ctx;
+                ctx.globalThis = ctx;
+
+                // Stop runStartup before Blazor.start by mocking a static login route so only boot wrappers & listeners register
+                ctx.__spokesBootConfig = { isStaticLoginRoute: true };
+                vm.runInNewContext(bootSrc, ctx);
+
+                // 1. Lazy chunked upload wrapper must await ensureUploadScriptsLoaded before calling window.spokesUpload
+                assert.equal(ctx.spokesUpload, undefined, 'spokesUpload must start undefined to simulate cold load');
+                let initPickerCalledWith = null;
+                ctx.ensureUploadScriptsLoaded = async () => {
+                    ctx.spokesUpload = {
+                        chunked: {
+                            initPicker: (...args) => { initPickerCalledWith = args; }
+                        }
+                    };
+                };
+                await ctx.spokesChunkedUploadInitPicker('backup-input-1', { ref: true }, { onSelectedMethod: 'OnBackupFileSelected' });
+                assert.deepEqual(initPickerCalledWith, ['backup-input-1', { ref: true }, { onSelectedMethod: 'OnBackupFileSelected' }]);
+
+                // 2. Escape keydown listener must dismiss the topmost [data-spokes-back-dismiss] overlay
+                let lowerClicks = 0, upperClicks = 0;
+                querySelectorAllResult.popups = [
+                    makeEl(1400, () => { lowerClicks++; }),
+                    makeEl(1500, () => { upperClicks++; })
+                ];
+                querySelectorAllResult.dialogs = [makeEl(1300, () => {})];
+                let prevented = false, stopped = false;
+                for (const fn of (docListeners.keydown || [])) {
+                    fn({ key: 'Escape', defaultPrevented: false, preventDefault: () => { prevented = true; }, stopPropagation: () => { stopped = true; } });
+                }
+                assert.equal(upperClicks, 1, 'Topmost menu overlay must be clicked on Escape');
+                assert.equal(lowerClicks, 0, 'Lower menu overlay must not be clicked');
+                assert.equal(prevented, true);
+                assert.equal(stopped, true);
+
+                // 3. Escape must NOT dismiss a popup sitting behind a higher-z-index MudDialog
+                upperClicks = 0;
+                querySelectorAllResult.dialogs = [makeEl(1600, () => {})];
+                for (const fn of (docListeners.keydown || [])) {
+                    fn({ key: 'Escape', defaultPrevented: false, preventDefault: () => {}, stopPropagation: () => {} });
+                }
+                assert.equal(upperClicks, 0, 'Popup behind a higher-z-index MudDialog must not be dismissed');
+
+                console.log('SPOKES_BOOT_WRAPPERS_AND_ESCAPE_PASS');
+                """;
+
+            await File.WriteAllTextAsync(scriptPath, testScript);
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "node",
+                    Arguments = $"\"{scriptPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(15000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail("SpokesBoot Node test timed out after 15s.");
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"SpokesBoot Node test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            Assert.Contains("SPOKES_BOOT_WRAPPERS_AND_ESCAPE_PASS", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task WireProfiler_SerializesHighRttProbes_AndNetworkDiagnosisClassifiesOriginVsProxy()
+    {
+        if (!IsNodeAvailable())
+        {
+            return;
+        }
+
+        var profilerPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-chat-profiler.js");
+        var bootPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-boot.js");
+        Assert.True(File.Exists(profilerPath), $"Missing {profilerPath}");
+        Assert.True(File.Exists(bootPath), $"Missing {bootPath}");
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_high_rtt_diag_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var scriptPath = Path.Combine(tempDir, "test_serialized_probes_and_diag.mjs");
+            var profilerEsc = profilerPath.Replace("\\", "\\\\");
+            var bootEsc = bootPath.Replace("\\", "\\\\");
+
+            var testScript = $$"""
+                import assert from 'node:assert/strict';
+                import fs from 'node:fs';
+                import vm from 'node:vm';
+
+                // 1) Verify spokes-chat-profiler.js never overlaps DiagClockPing probes on >250ms RTT links
+                const profilerSrc = fs.readFileSync('{{profilerEsc}}', 'utf8');
+                let simNow = 1000;
+                const docListeners = new Map();
+                const scheduledTimeouts = [];
+                let nextTimerId = 1;
+                const clearScheduledTimeout = (id) => {
+                    const idx = scheduledTimeouts.findIndex(t => t.id === id);
+                    if (idx >= 0) scheduledTimeouts.splice(idx, 1);
+                };
+
+                let inFlightPings = 0;
+                let maxInFlightPings = 0;
+                let totalPings = 0;
+                const pendingPingResolvers = [];
+
+                const serverRef = {
+                    invokeMethodAsync: (method) => {
+                        if (method === 'SetChatProfilerEnabled') return Promise.resolve();
+                        if (method === 'DiagBeginTransition') return Promise.resolve(1);
+                        if (method === 'DiagClockPing') {
+                            inFlightPings++;
+                            totalPings++;
+                            if (inFlightPings > maxInFlightPings) maxInFlightPings = inFlightPings;
+                            return new Promise((resolve) => {
+                                pendingPingResolvers.push(() => {
+                                    inFlightPings--;
+                                    resolve(simNow);
+                                });
+                            });
+                        }
+                        if (method === 'DiagDrain') {
+                            return Promise.resolve({ entries: [], nextCursor: 0, openSpans: 0, lastEntryAgeMs: 1000 });
+                        }
+                        return Promise.resolve();
+                    }
+                };
+
+                const profCtx = {
+                    console: { log: () => {}, warn: () => {}, error: () => {} },
+                    setTimeout: (fn, delay) => {
+                        const id = nextTimerId++;
+                        scheduledTimeouts.push({ id, fn, fireAt: simNow + (delay || 0) });
+                        return id;
+                    },
+                    clearTimeout: clearScheduledTimeout,
+                    setInterval: () => nextTimerId++,
+                    clearInterval: () => {},
+                    requestAnimationFrame: (cb) => cb(),
+                    performance: { timeOrigin: 0, now: () => simNow },
+                    Promise, Date, Math, JSON, Array, Object, Number, String, Boolean, Error, RegExp, Map, Set,
+                    location: { pathname: '/chat', href: 'https://example.test/chat' },
+                    innerWidth: 1033,
+                    innerHeight: 1270,
+                    document: {
+                        body: {},
+                        getElementById: () => null,
+                        querySelector: () => null,
+                        querySelectorAll: () => [],
+                        addEventListener: (ev, fn) => { (docListeners.get(ev) || docListeners.set(ev, []).get(ev)).push(fn); },
+                        removeEventListener: () => {}
+                    },
+                    addEventListener: () => {},
+                    removeEventListener: () => {},
+                    SpokesBridge: { platform: 'web' },
+                    spokesDotNetRef: serverRef
+                };
+                profCtx.window = profCtx;
+                profCtx.globalThis = profCtx;
+
+                vm.runInNewContext(profilerSrc, profCtx);
+                const profiler = profCtx.__spokesChatProfilerFactory({
+                    getSession: () => ({ longTasks: [], channelOpens: [], backNavigations: [] }),
+                    now: () => simNow,
+                    pushCapped: (arr, item) => arr.push(item),
+                    getNetworkSummary: () => ({ effectiveType: '4g', downlinkMbps: 10, rttMs: 0 }),
+                    formatNetworkSummary: () => '4g',
+                    flushMediaBatch: () => {},
+                    setPendingMediaTapAnchorMs: () => {},
+                    setMediaHook: () => {},
+                    setProfilerActive: () => {}
+                });
+
+                await profiler.enable(serverRef);
+
+                // Trigger a channel click transition
+                const fakeRow = {
+                    closest: (sel) => sel.includes('mud-list-item-clickable') ? fakeRow : null
+                };
+                for (const fn of (docListeners.get('click') || [])) {
+                    fn({ target: fakeRow });
+                }
+                await Promise.resolve();
+
+                // Advance virtual clock across 3 seconds while the first ping stays unresolved (simulating 600ms+ RTT)
+                for (let step = 0; step < 12; step++) {
+                    simNow += 250;
+                    const due = scheduledTimeouts.filter(t => t.fireAt <= simNow);
+                    for (const t of due) {
+                        clearScheduledTimeout(t.id);
+                        t.fn();
+                    }
+                    await Promise.resolve();
+                }
+
+                assert.equal(totalPings, 1, 'Must NOT fire a second DiagClockPing while the first is still in flight');
+                assert.equal(maxInFlightPings, 1, 'Max concurrent DiagClockPing invocations must never exceed 1');
+
+                // Resolve the in-flight ping and verify the next probe schedules only after PROBE_MS cooldown
+                pendingPingResolvers.shift()();
+                for (let tick = 0; tick < 6; tick++) await Promise.resolve();
+                assert.equal(scheduledTimeouts.length, 1, 'Next probe timer must be scheduled only after prior ping settles');
+
+                // Advance by PROBE_MS to fire the 2nd probe
+                simNow += 250;
+                const nextDue = scheduledTimeouts.splice(0);
+                for (const t of nextDue) t.fn();
+                await Promise.resolve();
+                assert.equal(totalPings, 2);
+                assert.equal(maxInFlightPings, 1);
+
+                await profiler.disable();
+
+                // 2) Verify spokes-boot.js __spokesDiagnoseNetwork classifies origin vs proxy/WAN accurately
+                const bootSrc = fs.readFileSync('{{bootEsc}}', 'utf8');
+                const bootCtx = {
+                    console: { log: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+                    setTimeout, clearTimeout, setInterval, clearInterval,
+                    Promise, Date, Math, JSON, Array, Object, Number, String, Boolean, Error, RegExp, Map, Set,
+                    navigator: { userAgent: 'Mozilla/5.0' },
+                    sessionStorage: { getItem: () => null, setItem: () => {} },
+                    localStorage: { getItem: () => null, setItem: () => {} },
+                    location: { pathname: '/login', search: '', href: 'https://example.test/login', origin: 'https://example.test' },
+                    history: { replaceState: () => {} },
+                    document: {
+                        visibilityState: 'visible',
+                        readyState: 'complete',
+                        head: { appendChild: () => {} },
+                        body: { children: [] },
+                        documentElement: {},
+                        createElement: () => ({}),
+                        getElementById: () => null,
+                        querySelector: () => null,
+                        querySelectorAll: () => [],
+                        addEventListener: () => {},
+                        permissionsPolicy: { allowsFeature: (f) => f !== 'unload' }
+                    },
+                    addEventListener: () => {},
+                    removeEventListener: () => {},
+                    __spokesBootConfig: { isStaticLoginRoute: true }
+                };
+                bootCtx.window = bootCtx;
+                bootCtx.globalThis = bootCtx;
+                vm.runInNewContext(bootSrc, bootCtx);
+
+                assert.equal(bootCtx.__spokesDetectUnloadPolicyBlocked(), true);
+
+                const proxyDiag = bootCtx.__spokesDiagnoseNetwork({
+                    htmlTtfbMs: 776,
+                    wsConnectMs: 1006,
+                    originServerInitMs: 3,
+                    mediaTtfbP50Ms: 602,
+                    mediaOriginP50Ms: 4,
+                    idleRttP50Ms: 349,
+                    protocol: 'h3',
+                    proxyHints: ['cloudflare:cfExtPri']
+                });
+                assert.equal(proxyDiag.verdict, 'proxy-or-wan-bound');
+                assert.ok(proxyDiag.summary.includes('cloudflare:cfExtPri'));
+                assert.ok(proxyDiag.summary.includes('origin init 3ms'));
+
+                const originDiag = bootCtx.__spokesDiagnoseNetwork({
+                    htmlTtfbMs: 280,
+                    wsConnectMs: 40,
+                    originServerInitMs: 240,
+                    mediaTtfbP50Ms: 210,
+                    mediaOriginP50Ms: 195,
+                    idleRttP50Ms: 25
+                });
+                assert.equal(originDiag.verdict, 'origin-bound');
+
+                const healthyDiag = bootCtx.__spokesDiagnoseNetwork({
+                    htmlTtfbMs: 45,
+                    wsConnectMs: 38,
+                    originServerInitMs: 4,
+                    mediaTtfbP50Ms: 35,
+                    mediaOriginP50Ms: 3,
+                    idleRttP50Ms: 28
+                });
+                assert.equal(healthyDiag.verdict, 'healthy');
+
+                console.log('SERIALIZED_PROBES_AND_NET_DIAG_PASS');
+                """;
+
+            await File.WriteAllTextAsync(scriptPath, testScript);
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "node",
+                    Arguments = $"\"{scriptPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(15000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail("High-RTT probe & diagnosis Node test timed out after 15s.");
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"High-RTT probe & diagnosis Node test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            Assert.Contains("SERIALIZED_PROBES_AND_NET_DIAG_PASS", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ChatComposerJs_And_ChatJs_JsGatedTypingUnifiedSendAndOwnMessageScrollContracts()
+    {
+        var composerPath = Path.Combine(ServerDirectory, "Components", "Pages", "Chat", "ChatComposer.razor.js");
+        var chatJsPath = Path.Combine(ServerDirectory, "Components", "Pages", "Chat", "Chat.razor.js");
+        Assert.True(File.Exists(composerPath), $"Missing {composerPath}");
+        Assert.True(File.Exists(chatJsPath), $"Missing {chatJsPath}");
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_composer_chat_js_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var scriptPath = Path.Combine(tempDir, "test_composer_and_chat.mjs");
+            var composerUri = new Uri(composerPath).AbsoluteUri;
+            var chatUri = new Uri(chatJsPath).AbsoluteUri;
+
+            var testScript = $$"""
+                import assert from 'node:assert/strict';
+
+                // ── 1) ChatComposer.razor.js: JS-gated input, autocomplete trigger, unified Send, auto-grow ──
+                const elements = new Map();
+                const createEl = (id, tag = 'DIV', dataset = {}) => {
+                    const listeners = new Map();
+                    const el = {
+                        id,
+                        tagName: tag,
+                        value: '',
+                        disabled: false,
+                        scrollHeight: 64,
+                        style: { opacity: '0.5', pointerEvents: 'none', height: '' },
+                        dataset: { ...dataset },
+                        classList: {
+                            _set: new Set(),
+                            toggle(cls, force) {
+                                if (force) this._set.add(cls);
+                                else this._set.delete(cls);
+                            },
+                            contains(cls) { return this._set.has(cls); }
+                        },
+                        addEventListener(ev, cb) {
+                            if (!listeners.has(ev)) listeners.set(ev, []);
+                            listeners.get(ev).push(cb);
+                        },
+                        dispatch(ev, evtObj = {}) {
+                            const list = listeners.get(ev) || [];
+                            for (const fn of list) fn({ preventDefault() {}, ...evtObj });
+                        },
+                        focus() {},
+                        querySelector: () => null,
+                        closest: () => null
+                    };
+                    elements.set(id, el);
+                    return el;
+                };
+
+                const desktopContainer = createEl('chat-message-input-desktop-test', 'DIV');
+                const desktopTextarea = createEl('ta-desktop', 'TEXTAREA');
+                desktopContainer.querySelector = (sel) => sel.includes('textarea') ? desktopTextarea : null;
+
+                const desktopSendWrapper = createEl('desktop-send-btn-test', 'DIV', {
+                    hasChannel: 'true',
+                    isUploading: 'false',
+                    hasAttachments: 'false'
+                });
+                const desktopNativeBtn = createEl('desktop-send-native', 'BUTTON');
+                desktopNativeBtn.disabled = true;
+                desktopSendWrapper.querySelector = (sel) => sel.includes('button') ? desktopNativeBtn : null;
+
+                const mobileContainer = createEl('chat-message-input-test', 'DIV');
+                const mobileTextarea = createEl('ta-mobile', 'TEXTAREA');
+                mobileTextarea.rows = 2;
+                mobileTextarea.closest = (sel) => sel === '.mobile-composer' ? {} : null;
+                mobileContainer.querySelector = (sel) => sel.includes('textarea') ? mobileTextarea : null;
+                const mobileSendBtn = createEl('mobile-send-btn-test', 'DIV', {
+                    hasChannel: 'true',
+                    isUploading: 'false',
+                    hasAttachments: 'false'
+                });
+
+                const scheduledTimers = [];
+                let timerSeq = 0;
+                globalThis.window = {
+                    innerWidth: 1280,
+                    innerHeight: 800,
+                    addEventListener() {},
+                    removeEventListener() {},
+                    isSpokesWindowFocused: () => true,
+                    spokesChatDiagnostics: { mark() {} }
+                };
+                globalThis.document = {
+                    getElementById: (id) => elements.get(id) || null,
+                    addEventListener() {},
+                    removeEventListener() {},
+                    visibilityState: 'visible',
+                    hasFocus: () => true
+                };
+                globalThis.CSS = { supports: () => false };
+                globalThis.Element = class {};
+                let observerCallbacksFired = 0;
+                globalThis.MutationObserver = class {
+                    constructor(cb) {
+                        this.cb = cb;
+                        this._records = [];
+                    }
+                    observe() {}
+                    disconnect() {}
+                    takeRecords() {
+                        const out = this._records;
+                        this._records = [];
+                        return out;
+                    }
+                    _simulateAttributeMutation() {
+                        this._records.push({ type: 'attributes' });
+                        // Simulate Chromium queueing a microtask for attribute writes
+                        const pending = this._records;
+                        if (pending.length > 0) {
+                            observerCallbacksFired++;
+                            if (observerCallbacksFired > 50) {
+                                throw new Error('MutationObserver infinite loop detected!');
+                            }
+                            this.cb(pending);
+                        }
+                    }
+                };
+                globalThis.requestAnimationFrame = (cb) => cb();
+                const origSetTimeout = globalThis.setTimeout;
+                const origClearTimeout = globalThis.clearTimeout;
+                globalThis.setTimeout = (cb, ms) => {
+                    const id = ++timerSeq;
+                    scheduledTimers.push({ id, cb, ms, cleared: false });
+                    return id;
+                };
+                globalThis.clearTimeout = (id) => {
+                    const entry = scheduledTimers.find(t => t.id === id);
+                    if (entry) entry.cleared = true;
+                };
+
+                const composerMod = await import('{{composerUri}}');
+                const calls = [];
+                const dotNetHelper = {
+                    invokeMethodAsync: async (method, ...args) => {
+                        calls.push({ method, args });
+                        return null;
+                    }
+                };
+
+                composerMod.initComposerAll('test', false, dotNetHelper);
+
+                // Regression check: simulating a server render mutating desktop send button disabled/class attributes
+                // while textarea is empty or non-empty must NEVER re-trigger MutationObserver in an infinite loop.
+                desktopSendWrapper._spokesSendObserver._simulateAttributeMutation();
+                mobileSendBtn._spokesSendObserver._simulateAttributeMutation();
+                assert.ok(observerCallbacksFired <= 4, `Unexpected MutationObserver churn: ${observerCallbacksFired}`);
+
+                // Typing 5 plain prose keystrokes must NOT call SyncComposerText synchronously or per keystroke
+                for (const txt of ['h', 'he', 'hel', 'hell', 'hello']) {
+                    desktopTextarea.value = txt;
+                    desktopTextarea.dispatch('keydown', { key: txt[txt.length - 1], shiftKey: false });
+                    desktopTextarea.dispatch('input');
+                }
+                assert.equal(desktopNativeBtn.disabled, false, 'Desktop send button should enable at 0ms in JS');
+                assert.equal(desktopTextarea.style.height, '64px', 'Fallback auto-grow should adjust textarea height locally');
+                assert.equal(mobileTextarea.rows, 1, 'Mobile composer init should normalize rows to 1');
+                assert.equal(calls.filter(c => c.method === 'SyncComposerText').length, 0, 'Plain typing must not invoke SyncComposerText immediately');
+                assert.equal(calls.filter(c => c.method === 'HandleComposerSpecialKey').length, 0, 'Plain keys must not invoke HandleComposerSpecialKey');
+                assert.equal(calls.filter(c => c.method === 'NotifyComposerTyping').length, 1, 'Typing indicator should be throttled to 1 ping');
+
+                // Pressing Enter without Shift sends full live textarea value at 0ms and clears pending debounce
+                desktopTextarea.dispatch('keydown', { key: 'Enter', shiftKey: false });
+                assert.equal(desktopTextarea.value, '', 'Enter send must clear textarea immediately at 0ms');
+                assert.equal(desktopNativeBtn.disabled, true, 'Desktop send button should disable at 0ms after clear');
+                const sendCalls = calls.filter(c => c.method === 'TriggerSend');
+                assert.equal(sendCalls.length, 1);
+                assert.deepEqual(sendCalls[0].args, ['hello']);
+
+                // Typing @mention trigger schedules fast 80ms SyncComposerText(val, true)
+                desktopTextarea.value = '@al';
+                desktopTextarea.dispatch('input');
+                const activeTimers = scheduledTimers.filter(t => !t.cleared);
+                assert.equal(activeTimers.length, 1);
+                assert.equal(activeTimers[0].ms, 80, 'Autocomplete trigger should use fast 80ms debounce');
+                activeTimers[0].cb();
+                const syncCalls = calls.filter(c => c.method === 'SyncComposerText');
+                assert.equal(syncCalls.length, 1);
+                assert.deepEqual(syncCalls[0].args, ['@al', true]);
+
+                // Large paste fallback height capping: portrait mobile caps at 160px, compact/landscape caps at round(28% innerHeight), desktop caps at 220px
+                const origScrollHeight = desktopTextarea.scrollHeight;
+                desktopTextarea.scrollHeight = 400;
+                desktopTextarea.dispatch('input');
+                assert.equal(desktopTextarea.style.height, '220px', 'Desktop fallback auto-grow should clamp to 220px');
+                desktopTextarea.scrollHeight = origScrollHeight;
+
+                mobileTextarea.scrollHeight = 400;
+                mobileTextarea.value = 'line\n'.repeat(40);
+                globalThis.window.innerHeight = 800;
+                mobileTextarea.dispatch('input');
+                assert.equal(mobileTextarea.style.height, '160px', 'Portrait mobile fallback auto-grow should clamp to 160px');
+
+                globalThis.window.innerHeight = 360;
+                mobileTextarea.dispatch('input');
+                assert.equal(mobileTextarea.style.height, '101px', 'Landscape/compact mobile fallback auto-grow should clamp to 28% viewport height');
+
+                globalThis.window.innerHeight = 800;
+                mobileTextarea.value = '';
+                mobileTextarea.dispatch('input');
+                assert.equal(mobileTextarea.style.height, 'auto', 'Clearing mobile textarea should reset fallback height to auto');
+
+                // ── 2) Chat.razor.js: skip own messages in readReceiptObserver + auto-scroll newest own message only ──
+                let mutCallback = null;
+                const observedNodes = [];
+                globalThis.IntersectionObserver = class {
+                    constructor(cb) { this.cb = cb; }
+                    observe(el) { observedNodes.push(el); }
+                    unobserve() {}
+                    disconnect() {}
+                };
+                globalThis.MutationObserver = class {
+                    constructor(cb) { mutCallback = cb; }
+                    observe() {}
+                    disconnect() {}
+                };
+
+                const chatMod = await import('{{chatUri}}');
+                const ownNewest = {
+                    nodeType: 1,
+                    classList: { contains: (c) => c === 'message-row' },
+                    dataset: { messageId: 'msg-own-new', isOwn: 'true' },
+                    getAttribute: (a) => a === 'data-message-id' ? 'msg-own-new' : null
+                };
+                const otherMsg = {
+                    nodeType: 1,
+                    classList: { contains: (c) => c === 'message-row' },
+                    dataset: { messageId: 'msg-other-1' },
+                    getAttribute: (a) => a === 'data-message-id' ? 'msg-other-1' : null
+                };
+                const ownOlder = {
+                    nodeType: 1,
+                    classList: { contains: (c) => c === 'message-row' },
+                    dataset: { messageId: 'msg-own-old', isOwn: 'true' },
+                    getAttribute: (a) => a === 'data-message-id' ? 'msg-own-old' : null
+                };
+
+                let rows = [otherMsg];
+                const chatContainer = Object.assign(new Element(), {
+                    scrollTop: 420,
+                    dataset: { channelId: 'chan-1' },
+                    querySelectorAll: () => rows,
+                    querySelector: () => rows[0] || null
+                });
+
+                chatMod.initReadReceiptObserver(chatContainer, dotNetHelper);
+                // Fire the 150ms setup timeout
+                const setupTimer = scheduledTimers.find(t => !t.cleared && t.ms === 150);
+                assert.ok(setupTimer, 'initReadReceiptObserver should schedule 150ms setup timer');
+                setupTimer.cb();
+
+                assert.equal(observedNodes.length, 1, 'Initial observe should only watch non-own messages');
+                assert.equal(observedNodes[0].dataset.messageId, 'msg-other-1');
+
+                // Appending an OLDER own message at DOM bottom must NOT jump scrollTop to 0
+                rows = [otherMsg, ownOlder];
+                mutCallback([{ addedNodes: [ownOlder] }]);
+                assert.equal(chatContainer.scrollTop, 420, 'Older own message load must NOT scroll to bottom');
+                assert.equal(observedNodes.length, 1, 'Own message must NOT be observed for HandleMessagesSeen');
+
+                // Inserting a NEWEST own message at DOM top (visual bottom) MUST scroll to 0 immediately
+                rows = [ownNewest, otherMsg, ownOlder];
+                mutCallback([{ addedNodes: [ownNewest] }]);
+                assert.equal(chatContainer.scrollTop, 0, 'Newly sent own message must scroll to bottom immediately');
+                assert.equal(observedNodes.length, 1, 'Own message must still NOT be observed for HandleMessagesSeen');
+
+                globalThis.setTimeout = origSetTimeout;
+                globalThis.clearTimeout = origClearTimeout;
+                console.log('COMPOSER_AND_CHAT_JS_CONTRACTS_PASS');
+                """;
+
+            await File.WriteAllTextAsync(scriptPath, testScript);
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "node",
+                    Arguments = $"\"{scriptPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(15000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail("Composer & Chat JS contract Node test timed out after 15s.");
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"Composer & Chat JS contract Node test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            Assert.Contains("COMPOSER_AND_CHAT_JS_CONTRACTS_PASS", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SlideshowVideoJs_EmulatesLoopWithoutNativeLoopAttribute_AndKeepsReportingProgressViaFallbackTicker()
+    {
+        if (!IsNodeAvailable())
+        {
+            return;
+        }
+
+        var spokesAppPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-app.js");
+        Assert.True(File.Exists(spokesAppPath), $"Missing {spokesAppPath}");
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_slideshow_video_js_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var scriptPath = Path.Combine(tempDir, "test_slideshow_video.mjs");
+            var spokesAppEsc = spokesAppPath.Replace("\\", "\\\\");
+
+            var testScript = $$"""
+                import assert from 'node:assert/strict';
+                import fs from 'node:fs';
+                import vm from 'node:vm';
+
+                const src = fs.readFileSync('{{spokesAppEsc}}', 'utf8');
+                const startIdx = src.indexOf('window.spokesSlideshowVideo = {');
+                assert.ok(startIdx >= 0, 'window.spokesSlideshowVideo block not found');
+                const endIdx = src.indexOf('\n// --- Canonical Touch-Tap Reconciliation', startIdx);
+                assert.ok(endIdx > startIdx, 'End of window.spokesSlideshowVideo block not found');
+                const blockSrc = src.slice(startIdx, endIdx);
+
+                let simNow = 1000;
+                const intervals = new Map();
+                let nextIntervalId = 1;
+                const listeners = new Map();
+                let playCalls = 0;
+
+                const videoEl = {
+                    id: 'stage-video',
+                    duration: 10.0,
+                    currentTime: 0,
+                    paused: true,
+                    ended: false,
+                    muted: true,
+                    defaultMuted: true,
+                    playsInline: false,
+                    loop: true, // Start true to verify initTvVideo forces native loop off
+                    readyState: 4,
+                    play() {
+                        playCalls++;
+                        this.paused = false;
+                        this.ended = false;
+                        for (const fn of (listeners.get('play') || [])) fn();
+                        return Promise.resolve();
+                    },
+                    pause() {
+                        this.paused = true;
+                        for (const fn of (listeners.get('pause') || [])) fn();
+                    },
+                    addEventListener(ev, fn) {
+                        if (!listeners.has(ev)) listeners.set(ev, []);
+                        listeners.get(ev).push(fn);
+                    },
+                    removeEventListener(ev, fn) {
+                        const list = listeners.get(ev);
+                        if (!list) return;
+                        const i = list.indexOf(fn);
+                        if (i >= 0) list.splice(i, 1);
+                    },
+                    dispatch(ev) {
+                        for (const fn of [...(listeners.get(ev) || [])]) fn();
+                    }
+                };
+
+                const ctx = {
+                    console: { log: () => {}, warn: () => {}, error: () => {} },
+                    performance: { now: () => simNow },
+                    setInterval: (fn, ms) => {
+                        const id = nextIntervalId++;
+                        intervals.set(id, { fn, ms });
+                        return id;
+                    },
+                    clearInterval: (id) => { intervals.delete(id); },
+                    document: { getElementById: (id) => id === 'stage-video' ? videoEl : null },
+                    Promise, Number, Boolean, Math
+                };
+                ctx.window = ctx;
+                ctx.globalThis = ctx;
+                vm.runInNewContext(blockSrc, ctx);
+
+                const calls = [];
+                const dotNetRef = {
+                    invokeMethodAsync: (method, ...args) => {
+                        calls.push({ method, args });
+                        return Promise.resolve();
+                    }
+                };
+
+                ctx.spokesSlideshowVideo.initTvVideo('stage-video', dotNetRef, true, true);
+                await Promise.resolve();
+
+                // Native HTML loop must stay false so WebKit never suppresses post-loop timeupdate events
+                assert.equal(videoEl.loop, false, 'Native video.loop must be disabled');
+                assert.equal(calls.some(c => c.method === 'OnTvDurationKnown' && c.args[0] === 10.0), true);
+                assert.equal(intervals.size, 1, 'Fallback progress ticker must run while playing');
+
+                // First playthrough advances via timeupdate
+                simNow += 500;
+                videoEl.currentTime = 4.5;
+                videoEl.dispatch('timeupdate');
+                assert.equal(calls.filter(c => c.method === 'OnTvTimeUpdate' && c.args[0] === 4.5).length, 1);
+
+                // Video reaches end of first playthrough with loop enabled -> JS restarts at 0 and keeps reporting
+                videoEl.currentTime = 10.0;
+                videoEl.paused = true;
+                videoEl.ended = true;
+                const playCallsBeforeEnd = playCalls;
+                videoEl.dispatch('ended');
+                await Promise.resolve();
+
+                assert.equal(videoEl.loop, false, 'Native video.loop must remain false after loop');
+                assert.equal(videoEl.currentTime, 0, 'Loop replay must reset currentTime to 0');
+                assert.equal(playCalls, playCallsBeforeEnd + 1, 'Loop replay must invoke play()');
+                assert.equal(calls.filter(c => c.method === 'OnTvVideoEnded').length, 0, 'Looping video must not emit OnTvVideoEnded');
+                assert.equal(intervals.size, 1, 'Fallback progress ticker must re-arm on loop replay');
+
+                // Simulate WebKit dropping DOM timeupdate on 2nd loop: fallback interval ticker must still report progress
+                simNow += 600;
+                videoEl.currentTime = 2.4;
+                for (const entry of intervals.values()) entry.fn();
+                assert.equal(calls.filter(c => c.method === 'OnTvTimeUpdate' && c.args[0] === 2.4).length, 1, 'Fallback ticker must report progress even when timeupdate stops firing');
+
+                // Disabling loop via syncTvVideo must emit OnTvVideoEnded on end and stop the ticker
+                ctx.spokesSlideshowVideo.syncTvVideo(true, -1, false, false);
+                assert.equal(videoEl.loop, false);
+                assert.equal(videoEl.currentTime, 2.4, 'Sentinel -1 seek must preserve currentTime');
+                videoEl.paused = true;
+                videoEl.ended = true;
+                videoEl.dispatch('ended');
+                assert.equal(calls.filter(c => c.method === 'OnTvVideoEnded').length, 1);
+                assert.equal(intervals.size, 0, 'Ticker must stop when playback ends');
+
+                ctx.spokesSlideshowVideo.cleanupTvVideo('stage-video');
+                console.log('SLIDESHOW_VIDEO_JS_PASS');
+                """;
+
+            await File.WriteAllTextAsync(scriptPath, testScript);
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "node",
+                    Arguments = $"\"{scriptPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(15000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail("SlideshowVideo JS Node test timed out after 15s.");
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"SlideshowVideo JS Node test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            Assert.Contains("SLIDESHOW_VIDEO_JS_PASS", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task IosViewportManagerJs_NeverOrphansMainContentHeight_AndRecoversOnDismissAndLifecycle()
+    {
+        if (!IsNodeAvailable())
+        {
+            return;
+        }
+
+        var spokesAppPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-app.js");
+        var chatComposerPath = Path.Combine(ServerDirectory, "Components", "Pages", "Chat", "ChatComposer.razor.js");
+        Assert.True(File.Exists(spokesAppPath), $"Missing {spokesAppPath}");
+        Assert.True(File.Exists(chatComposerPath), $"Missing {chatComposerPath}");
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_ios_viewport_js_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var scriptPath = Path.Combine(tempDir, "test_ios_viewport.mjs");
+            var spokesAppEsc = spokesAppPath.Replace("\\", "\\\\");
+            var chatComposerUri = new Uri(chatComposerPath).AbsoluteUri;
+
+            var testScript = $$"""
+                import assert from 'node:assert/strict';
+                import fs from 'node:fs';
+                import vm from 'node:vm';
+
+                const src = fs.readFileSync('{{spokesAppEsc}}', 'utf8');
+                const startIdx = src.indexOf('window.spokesIosViewport = (() => {');
+                assert.ok(startIdx >= 0, 'window.spokesIosViewport block not found');
+                const endIdx = src.indexOf('\nwindow.openBase64InNewTab', startIdx);
+                assert.ok(endIdx > startIdx, 'End of window.spokesIosViewport block not found');
+                const blockSrc = src.slice(startIdx, endIdx);
+
+                function createIosEnv({ hasMainContent = true, initialChannelOpen = true } = {}) {
+                    const vvListeners = new Map();
+                    const docListeners = new Map();
+                    const winListeners = new Map();
+                    const intervals = new Map();
+                    const observers = [];
+                    let nextIntervalId = 1;
+                    let scrollToCalls = [];
+                    let reflowReads = 0;
+
+                    const rootClasses = new Set();
+                    const rootVars = {};
+                    const mainClasses = new Set(['mud-main-content']);
+                    if (initialChannelOpen) mainClasses.add('chat-channel-open');
+
+                    let mainInlineHeight = '';
+                    const mainContentEl = hasMainContent ? {
+                        classList: {
+                            contains: (c) => mainClasses.has(c),
+                            add: (c) => mainClasses.add(c),
+                            remove: (c) => mainClasses.delete(c)
+                        },
+                        style: {
+                            get height() { return mainInlineHeight; },
+                            set height(v) { mainInlineHeight = v; },
+                            removeProperty(prop) { if (prop === 'height') mainInlineHeight = ''; }
+                        },
+                        get offsetHeight() { reflowReads++; return 852; }
+                    } : null;
+
+                    class FakeMutationObserver {
+                        constructor(cb) { this.cb = cb; this.target = null; this.disconnected = false; }
+                        observe(target, opts) { this.target = target; this.opts = opts; observers.push(this); }
+                        disconnect() { this.disconnected = true; }
+                        trigger() { if (!this.disconnected) this.cb([{ type: 'attributes', attributeName: 'class', target: this.target }]); }
+                    }
+
+                    const addMap = (map, type, fn) => {
+                        if (!map.has(type)) map.set(type, []);
+                        map.get(type).push(fn);
+                    };
+                    const dispatchMap = (map, type, ev) => {
+                        for (const fn of [...(map.get(type) || [])]) fn(ev);
+                    };
+
+                    const ctx = {
+                        console: { log: () => {}, warn: () => {}, error: () => {} },
+                        navigator: {
+                            userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+                            platform: 'iPhone',
+                            maxTouchPoints: 5
+                        },
+                        innerWidth: 393,
+                        innerHeight: 852,
+                        scrollY: 0,
+                        scrollTo: (x, y) => {
+                            scrollToCalls.push({ x, y });
+                            ctx.scrollY = y;
+                        },
+                        MutationObserver: FakeMutationObserver,
+                        setInterval: (fn, ms) => {
+                            const id = nextIntervalId++;
+                            intervals.set(id, { fn, ms });
+                            return id;
+                        },
+                        clearInterval: (id) => { intervals.delete(id); },
+                        visualViewport: {
+                            height: 852,
+                            addEventListener: (t, fn) => addMap(vvListeners, t, fn),
+                            removeEventListener: () => {}
+                        },
+                        addEventListener: (t, fn) => addMap(winListeners, t, fn),
+                        removeEventListener: () => {},
+                        document: {
+                            readyState: 'complete',
+                            visibilityState: 'visible',
+                            activeElement: null,
+                            addEventListener: (t, fn) => addMap(docListeners, t, fn),
+                            documentElement: {
+                                classList: {
+                                    contains: (c) => rootClasses.has(c),
+                                    toggle: (c, force) => {
+                                        if (force) rootClasses.add(c); else rootClasses.delete(c);
+                                    }
+                                },
+                                style: {
+                                    setProperty: (k, v) => { rootVars[k] = v; }
+                                },
+                                scrollTop: 0
+                            },
+                            body: { scrollTop: 0 },
+                            querySelector: (sel) => {
+                                if (sel === '.mud-main-content') return mainContentEl;
+                                if (sel === '.mud-main-content.chat-channel-open') {
+                                    return mainContentEl && mainClasses.has('chat-channel-open') ? mainContentEl : null;
+                                }
+                                return null;
+                            }
+                        }
+                    };
+                    ctx.window = ctx;
+                    ctx.globalThis = ctx;
+
+                    vm.runInNewContext(blockSrc, ctx);
+
+                    return {
+                        ctx,
+                        rootClasses,
+                        rootVars,
+                        mainClasses,
+                        mainContentEl,
+                        intervals,
+                        observers,
+                        getScrollToCalls: () => scrollToCalls,
+                        clearScrollToCalls: () => { scrollToCalls = []; },
+                        getReflowReads: () => reflowReads,
+                        getMainInlineHeight: () => mainInlineHeight,
+                        dispatchVv: (t) => dispatchMap(vvListeners, t),
+                        dispatchDoc: (t, ev) => dispatchMap(docListeners, t, ev),
+                        dispatchWin: (t, ev) => dispatchMap(winListeners, t, ev),
+                        runPendingPollsOnce: () => {
+                            for (const entry of [...intervals.values()]) entry.fn();
+                        }
+                    };
+                }
+
+                // ── 1) Primary bug: leaving a chat channel while keyboard is open must NEVER orphan inline height ──
+                {
+                    const env = createIosEnv({ hasMainContent: true, initialChannelOpen: true });
+                    let composerBlurred = false;
+                    let composerHidden = false;
+                    const fakeComposer = {
+                        tagName: 'TEXTAREA',
+                        get offsetParent() { return composerHidden ? null : {}; },
+                        closest: (sel) => (sel === '.d-none' && composerHidden) ? {} : null,
+                        blur: () => { composerBlurred = true; env.ctx.document.activeElement = null; }
+                    };
+                    env.ctx.document.activeElement = fakeComposer;
+
+                    // Keyboard opens inside chat channel
+                    env.ctx.visualViewport.height = 480;
+                    env.dispatchVv('resize');
+                    assert.equal(env.rootClasses.has('keyboard-open-ios'), true);
+                    assert.equal(env.rootVars['--viewport-height'], '480px');
+                    assert.equal(env.getMainInlineHeight(), '', 'mainContent.style.height must NEVER be mutated inline');
+                    assert.ok(env.getReflowReads() >= 2, 'Active chat channel must flush layout via offsetHeight');
+
+                    // User taps Back while keyboard is still open: Blazor removes .chat-channel-open and hides composer via d-none
+                    env.ctx.scrollY = 140;
+                    env.clearScrollToCalls();
+                    composerHidden = true;
+                    env.mainClasses.delete('chat-channel-open');
+                    assert.equal(env.observers.length, 1, 'Single-element MutationObserver must watch .mud-main-content');
+                    env.observers[0].trigger();
+
+                    assert.equal(composerBlurred, true, 'Hidden focused composer must be blurred on channel exit');
+                    assert.equal(env.intervals.size, 1, 'Exiting channel must start settle sync timer');
+
+                    // Keyboard finishes dismissing WITHOUT firing visualViewport.resize (worst-case WebKit drop)
+                    env.ctx.visualViewport.height = 852;
+                    env.runPendingPollsOnce();
+
+                    assert.equal(env.rootClasses.has('keyboard-open-ios'), false, 'keyboard-open-ios must clear once viewport recovers');
+                    assert.equal(env.rootVars['--viewport-height'], '852px');
+                    assert.equal(env.getMainInlineHeight(), '', 'mainContent.style.height must remain clean after channel exit');
+                    assert.equal(env.ctx.scrollY, 0, 'Stray window.scrollY on MainLayout must snap back to 0 when keyboard closes');
+                    assert.ok(env.getScrollToCalls().some(c => c.x === 0 && c.y === 0));
+                }
+
+                // ── 2) Missed visualViewport.resize on focusout recovers via settle sync ──
+                {
+                    const env = createIosEnv({ hasMainContent: true, initialChannelOpen: false });
+                    env.ctx.visualViewport.height = 470;
+                    env.dispatchVv('resize');
+                    assert.equal(env.rootClasses.has('keyboard-open-ios'), true);
+
+                    env.dispatchDoc('focusout', { target: { tagName: 'INPUT' } });
+                    assert.equal(env.intervals.size, 1, 'focusout on editable element must arm settle sync');
+
+                    // Height recovers silently without resize event
+                    env.ctx.visualViewport.height = 852;
+                    env.runPendingPollsOnce();
+                    assert.equal(env.rootClasses.has('keyboard-open-ios'), false);
+                    assert.equal(env.rootVars['--viewport-height'], '852px');
+                }
+
+                // ── 3) Resume, warm server switch, orientationchange, and native syncAfterDismiss all recover stale state ──
+                for (const trigger of ['visibilitychange', 'pageshow', 'host-active', 'orientationchange', 'native-dismiss']) {
+                    const env = createIosEnv({ hasMainContent: true, initialChannelOpen: true });
+                    env.ctx.visualViewport.height = 460;
+                    env.dispatchVv('resize');
+                    assert.equal(env.rootClasses.has('keyboard-open-ios'), true, `Precondition failed for ${trigger}`);
+
+                    // Inactive host-view-active-changed must NOT arm a settle timer
+                    env.dispatchWin('spokes:host-view-active-changed', { detail: { active: false } });
+                    assert.equal(env.intervals.size, 0, 'Inactive host switch must not start settle timer');
+
+                    // Keyboard dismissed while backgrounded/inactive without firing visualViewport.resize
+                    env.ctx.visualViewport.height = 852;
+                    if (trigger === 'visibilitychange') {
+                        env.ctx.document.visibilityState = 'visible';
+                        env.dispatchDoc('visibilitychange');
+                    } else if (trigger === 'pageshow') {
+                        env.dispatchWin('pageshow', { persisted: true });
+                    } else if (trigger === 'host-active') {
+                        env.dispatchWin('spokes:host-view-active-changed', { detail: { active: true } });
+                    } else if (trigger === 'orientationchange') {
+                        env.dispatchWin('orientationchange');
+                    } else if (trigger === 'native-dismiss') {
+                        env.ctx.spokesIosViewport.syncAfterDismiss();
+                    }
+
+                    assert.equal(env.rootClasses.has('keyboard-open-ios'), false, `${trigger} must clear stuck keyboard-open-ios`);
+                    assert.equal(env.rootVars['--viewport-height'], '852px', `${trigger} must restore --viewport-height`);
+                }
+
+                // ── 4) LoginLayout safety: pages without .mud-main-content must NOT have window scroll forced to 0 ──
+                {
+                    const env = createIosEnv({ hasMainContent: false, initialChannelOpen: false });
+                    env.ctx.scrollY = 220;
+                    env.clearScrollToCalls();
+                    env.dispatchVv('resize');
+                    assert.equal(env.ctx.scrollY, 220, 'LoginLayout scroll position must not be clobbered');
+                    assert.equal(env.getScrollToCalls().length, 0);
+                }
+
+                // ── 5) Android vs iOS gating with real ChatComposer.razor.js delegation ──
+                async function runComposerGating(userAgent, platform, cacheBust) {
+                    const vvListeners = [];
+                    const docListeners = [];
+                    const winListeners = [];
+                    const textareaListeners = [];
+                    let intervalCount = 0;
+                    const fakeTextarea = {
+                        value: '',
+                        style: {},
+                        addEventListener: (type, fn) => textareaListeners.push({ type, fn }),
+                        focus: () => {},
+                        dispatchEvent: () => {}
+                    };
+                    const fakeContainer = { querySelector: () => fakeTextarea };
+
+                    globalThis.window = globalThis;
+                    Object.defineProperty(globalThis, 'navigator', {
+                        configurable: true,
+                        value: { userAgent, platform, maxTouchPoints: 5 }
+                    });
+                    globalThis.innerWidth = 412;
+                    globalThis.innerHeight = 915;
+                    globalThis.scrollY = 0;
+                    globalThis.scrollTo = () => {};
+                    globalThis.addEventListener = (type, fn) => winListeners.push({ type, fn });
+                    globalThis.removeEventListener = () => {};
+                    globalThis.visualViewport = {
+                        height: 915,
+                        addEventListener: (type, fn) => vvListeners.push({ type, fn }),
+                        removeEventListener: () => {}
+                    };
+                    globalThis.document = {
+                        readyState: 'complete',
+                        visibilityState: 'visible',
+                        addEventListener: (type, fn) => docListeners.push({ type, fn }),
+                        documentElement: {
+                            classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+                            style: { setProperty: () => {} },
+                            scrollTop: 0
+                        },
+                        body: { scrollTop: 0 },
+                        querySelector: () => null,
+                        getElementById: (id) => id === 'composer-gate-1' ? fakeContainer : null
+                    };
+                    const origSetInterval = globalThis.setInterval;
+                    const origClearInterval = globalThis.clearInterval;
+                    globalThis.setInterval = () => { intervalCount++; return intervalCount; };
+                    globalThis.clearInterval = () => {};
+
+                    try {
+                        delete globalThis.spokesIosViewport;
+                        vm.runInThisContext(blockSrc);
+                        const mod = await import('{{chatComposerUri}}' + cacheBust);
+                        mod.initComposer('composer-gate-1', false, false, null);
+                        const focusListener = textareaListeners.find(l => l.type === 'focus');
+                        if (focusListener) focusListener.fn();
+                        return { vvListeners, docListeners, winListeners, hasFocusListener: Boolean(focusListener), intervalCount };
+                    } finally {
+                        globalThis.setInterval = origSetInterval;
+                        globalThis.clearInterval = origClearInterval;
+                    }
+                }
+
+                const androidGate = await runComposerGating('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36', 'Linux armv8l', '?gate=android');
+                assert.equal(androidGate.vvListeners.length, 0, 'Android must attach 0 visualViewport listeners');
+                assert.equal(androidGate.docListeners.length, 0, 'Android must attach 0 iOS document listeners');
+                assert.equal(androidGate.winListeners.length, 0, 'Android must attach 0 iOS window listeners');
+                assert.equal(androidGate.hasFocusListener, false, 'Android must attach 0 focus viewport listeners');
+                assert.equal(androidGate.intervalCount, 0);
+
+                const iosGate = await runComposerGating('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1', 'iPhone', '?gate=ios');
+                assert.deepEqual(iosGate.vvListeners.map(l => l.type).sort(), ['resize', 'scroll']);
+                assert.deepEqual(iosGate.docListeners.map(l => l.type).sort(), ['focusout', 'visibilitychange']);
+                assert.deepEqual(iosGate.winListeners.map(l => l.type).sort(), ['orientationchange', 'pageshow', 'spokes:host-view-active-changed']);
+                assert.equal(iosGate.hasFocusListener, true);
+                assert.equal(iosGate.intervalCount, 1);
+
+                console.log('IOS_VIEWPORT_MANAGER_PASS');
+                """;
+
+            await File.WriteAllTextAsync(scriptPath, testScript);
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "node",
+                    Arguments = $"\"{scriptPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(15000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail("iOS viewport manager JS Node test timed out after 15s.");
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"iOS viewport manager JS Node test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            Assert.Contains("IOS_VIEWPORT_MANAGER_PASS", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MainScrollAndCastWarmDiscoveryJs_ResetRestoreStickyTitle_AndForwardNativeDiscoveryLifecycle()
+    {
+        if (!IsNodeAvailable())
+        {
+            return;
+        }
+
+        var spokesAppPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-app.js");
+        var castSenderPath = Path.Combine(ServerDirectory, "wwwroot", "js", "google-cast-sender.js");
+        Assert.True(File.Exists(spokesAppPath), $"Missing {spokesAppPath}");
+        Assert.True(File.Exists(castSenderPath), $"Missing {castSenderPath}");
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_scroll_cast_js_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var scriptPath = Path.Combine(tempDir, "test_main_scroll_and_cast_warm.mjs");
+            var spokesAppEsc = spokesAppPath.Replace("\\", "\\\\");
+            var castSenderEsc = castSenderPath.Replace("\\", "\\\\");
+
+            var testScript = $$"""
+                import assert from 'node:assert/strict';
+                import fs from 'node:fs';
+                import vm from 'node:vm';
+
+                // 1) Verify window.spokesMainScroll (0-RTT capture save, enterStickyView, exitStickyView, clearScrollPosition)
+                const appSrc = fs.readFileSync('{{spokesAppEsc}}', 'utf8');
+                const startIdx = appSrc.indexOf('window.spokesMainScroll = (() => {');
+                assert.ok(startIdx >= 0, 'window.spokesMainScroll block not found');
+                const endIdx = appSrc.indexOf('\nwindow.spokesScrollElementIntoViewSmooth', startIdx);
+                assert.ok(endIdx > startIdx, 'End of window.spokesMainScroll block not found');
+                const scrollBlock = appSrc.slice(startIdx, endIdx);
+
+                const mainScrollEl = {
+                    id: 'spokes-main-scroll',
+                    scrollTop: 940,
+                    scrollToCalls: [],
+                    scrollTo(opts) {
+                        this.scrollToCalls.push(opts);
+                        if (opts && typeof opts.top === 'number') this.scrollTop = opts.top;
+                    }
+                };
+                const stickyHeaderClasses = new Set();
+                const stickyHeaderEl = {
+                    id: 'album-sticky-header',
+                    classList: {
+                        add(c) { stickyHeaderClasses.add(c); },
+                        remove(c) { stickyHeaderClasses.delete(c); },
+                        toggle(c, force) { if (force) stickyHeaderClasses.add(c); else stickyHeaderClasses.delete(c); },
+                        contains(c) { return stickyHeaderClasses.has(c); }
+                    }
+                };
+                const heroSentinelEl = { id: 'album-hero-sentinel' };
+                const elements = new Map([
+                    ['spokes-main-scroll', mainScrollEl],
+                    ['album-sticky-header', stickyHeaderEl],
+                    ['album-hero-sentinel', heroSentinelEl]
+                ]);
+
+                let observerCb = null;
+                let observedTarget = null;
+                let observerDisconnected = false;
+                let observedRoot = null;
+                const rafQueue = [];
+                const docClickCaptureListeners = [];
+
+                const scrollCtx = {
+                    document: {
+                        getElementById: (id) => elements.get(id) || null,
+                        addEventListener: (evt, fn, capture) => {
+                            if (evt === 'click' && capture === true) docClickCaptureListeners.push(fn);
+                        }
+                    },
+                    requestAnimationFrame: (cb) => rafQueue.push(cb),
+                    IntersectionObserver: class {
+                        constructor(cb, opts) {
+                            observerCb = cb;
+                            observedRoot = opts?.root || null;
+                        }
+                        observe(target) { observedTarget = target; }
+                        disconnect() { observerDisconnected = true; }
+                    },
+                    Map, Number, Math, Object
+                };
+                scrollCtx.window = scrollCtx;
+                scrollCtx.globalThis = scrollCtx;
+                vm.runInNewContext(scrollBlock, scrollCtx);
+
+                // Capture-phase click on an element inside [data-spokes-save-scroll="albums"] captures scrollTop at 0 RTT
+                assert.equal(docClickCaptureListeners.length, 1, 'Expected capture-phase click listener for [data-spokes-save-scroll]');
+                const fakeCardTrigger = { getAttribute: (name) => name === 'data-spokes-save-scroll' ? 'albums' : null };
+                docClickCaptureListeners[0]({ target: { closest: (sel) => sel === '[data-spokes-save-scroll]' ? fakeCardTrigger : null } });
+
+                // enterStickyView resets scrollTop and attaches IntersectionObserver in a single call
+                const attached = scrollCtx.spokesMainScroll.enterStickyView('album-sticky-header', 'album-hero-sentinel', true);
+                assert.equal(attached, true);
+                assert.equal(mainScrollEl.scrollTop, 0, 'enterStickyView must immediately reset #spokes-main-scroll');
+                assert.equal(observedRoot, mainScrollEl, 'IntersectionObserver must use #spokes-main-scroll as root');
+                assert.equal(observedTarget, heroSentinelEl);
+                assert.equal(stickyHeaderClasses.has('is-scrolled'), false);
+
+                // Scrolling past hero sentinel reveals sticky title
+                mainScrollEl.scrollTop = 180;
+                observerCb([{ isIntersecting: false }]);
+                assert.equal(stickyHeaderClasses.has('is-scrolled'), true, 'Header must reveal sticky title when hero scrolls out');
+
+                // Scrolling back to top hides sticky title
+                mainScrollEl.scrollTop = 0;
+                observerCb([{ isIntersecting: true }]);
+                assert.equal(stickyHeaderClasses.has('is-scrolled'), false, 'Header must hide sticky title when hero returns');
+
+                // exitStickyView disconnects observer and restores saved album list offset via rAF, consuming the entry
+                const restored = scrollCtx.spokesMainScroll.exitStickyView('albums');
+                assert.equal(observerDisconnected, true);
+                assert.equal(restored, true);
+                assert.equal(rafQueue.length, 1);
+                rafQueue.shift()();
+                assert.equal(mainScrollEl.scrollTop, 940, 'exitStickyView must restore saved album list offset');
+
+                // Consumed entry must not re-restore on a subsequent exit
+                mainScrollEl.scrollTop = 0;
+                assert.equal(scrollCtx.spokesMainScroll.exitStickyView('albums'), false);
+                assert.equal(rafQueue.length, 0);
+
+                // clearScrollPosition drops saved position (e.g. after switching tabs or filtering)
+                mainScrollEl.scrollTop = 620;
+                scrollCtx.spokesMainScroll.saveScrollPosition('albums');
+                scrollCtx.spokesMainScroll.clearScrollPosition('albums');
+                assert.equal(scrollCtx.spokesMainScroll.restoreScrollPosition('albums'), false);
+
+                // 2) Verify window.spokesCast.warmDiscovery, coolDiscovery, OnCastTvReady dedupe, and owner-scoped detachCallbacks
+                const castSrc = fs.readFileSync('{{castSenderEsc}}', 'utf8');
+                const nativeCalls = [];
+                const nativeListeners = new Map();
+                const consoleErrors = [];
+                const castCtx = {
+                    console: { log: () => {}, warn: () => {}, error: (...args) => consoleErrors.push(args.join(' ')) },
+                    document: { querySelector: () => null, createElement: () => ({}), head: { appendChild: () => {} } },
+                    setTimeout: () => 1,
+                    location: { origin: 'https://demo.example.test' },
+                    Capacitor: {
+                        isPluginAvailable: (name) => name === 'SpokesCastPlugin',
+                        Plugins: {
+                            SpokesCastPlugin: {
+                                warmDiscovery: async (args) => { nativeCalls.push(['warm', args]); },
+                                coolDiscovery: async () => { nativeCalls.push(['cool']); },
+                                addListener: (name, cb) => { nativeListeners.set(name, cb); },
+                                requestCastSession: async () => ({ sessionId: 'sess-123', pairingPin: '773857' })
+                            }
+                        }
+                    },
+                    Promise, Boolean, Date, JSON, Object
+                };
+                castCtx.window = castCtx;
+                castCtx.globalThis = castCtx;
+                vm.runInNewContext(castSrc, castCtx);
+
+                assert.equal(await castCtx.spokesCast.warmDiscovery('5AF5A068'), true);
+                assert.equal(await castCtx.spokesCast.coolDiscovery(), true);
+                assert.equal(JSON.stringify(nativeCalls), JSON.stringify([
+                    ['warm', { appId: '5AF5A068' }],
+                    ['cool']
+                ]));
+
+                // Duplicate native castTvReady after requestCastSession resolves must NOT invoke a disposed dotNetRef
+                let dialog1Disposed = false;
+                const dialog1Calls = [];
+                const dialog1Ref = {
+                    invokeMethodAsync: async (method, ...args) => {
+                        if (dialog1Disposed) throw new Error('DotNetObjectReference already disposed');
+                        dialog1Calls.push([method, ...args]);
+                        if (method === 'OnCastTvReady') dialog1Disposed = true;
+                    }
+                };
+                assert.equal(await castCtx.spokesCast.requestCastSession({ appId: '5AF5A068' }, dialog1Ref, 'owner-1'), true);
+                await nativeListeners.get('castTvReady')({ sessionId: 'sess-123', pairingPin: '773857' });
+                assert.equal(dialog1Calls.length, 1, 'OnCastTvReady must be invoked exactly once across promise + native event');
+                assert.equal(JSON.stringify(dialog1Calls[0]), JSON.stringify(['OnCastTvReady', 'sess-123', '773857']));
+                assert.equal(consoleErrors.length, 0, 'Duplicate castTvReady must produce zero console errors');
+
+                // Owner-scoped detachCallbacks: stale owner must not clobber a newer dialog; matching owner detaches cleanly
+                const dialog2Calls = [];
+                const dialog2Ref = {
+                    invokeMethodAsync: async (method, ...args) => { dialog2Calls.push([method, ...args]); }
+                };
+                castCtx.Capacitor.Plugins.SpokesCastPlugin.requestCastSession = async () => ({ cancelled: true });
+                await castCtx.spokesCast.requestCastSession({ appId: '5AF5A068' }, dialog2Ref, 'owner-2');
+                castCtx.spokesCast.detachCallbacks('owner-1'); // stale owner
+                await nativeListeners.get('castAuthFailed')({ error: 'LICENSE_REQUIRED', detail: 'Pass needed' });
+                assert.equal(dialog2Calls.length, 1, 'Stale owner detach must not clear active dialog callbacks');
+
+                castCtx.spokesCast.detachCallbacks('owner-2'); // matching owner
+                await nativeListeners.get('castTvReady')({ sessionId: 'sess-999', pairingPin: '112233' });
+                await nativeListeners.get('castAuthFailed')({ error: 'LICENSE_REQUIRED', detail: 'Late error' });
+                assert.equal(dialog2Calls.length, 1, 'Detached dialog must ignore late castTvReady and castAuthFailed events');
+                assert.equal(consoleErrors.length, 0, 'Detached callbacks must produce zero console errors');
+
+                console.log('MAIN_SCROLL_AND_CAST_WARM_PASS');
+                """;
+
+            await File.WriteAllTextAsync(scriptPath, testScript);
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "node",
+                    Arguments = $"\"{scriptPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(15000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail("MainScroll & CastWarm Node test timed out after 15s.");
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"MainScroll & CastWarm Node test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            Assert.Contains("MAIN_SCROLL_AND_CAST_WARM_PASS", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SpokesBridge_CastTeardownAndExternalDisplayListener_AreSafeAndOwnerScoped()
+    {
+        if (!IsNodeAvailable())
+        {
+            return;
+        }
+
+        var spokesBridgePath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokesbridge.js");
+        Assert.True(File.Exists(spokesBridgePath), $"spokesbridge.js not found at {spokesBridgePath}");
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_bridge_tv_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var scriptPath = Path.Combine(tempDir, "test_spokesbridge_tv.mjs");
+            var bridgePathJson = System.Text.Json.JsonSerializer.Serialize(spokesBridgePath);
+            var script = $$"""
+                import assert from 'node:assert/strict';
+                import fs from 'node:fs';
+                import vm from 'node:vm';
+
+                const bridgeSrc = fs.readFileSync({{bridgePathJson}}, 'utf8');
+
+                let addListenerCalls = 0;
+                let registeredExternalDisplayCb = null;
+                let nativeCastEndCalls = 0;
+                const consoleErrors = [];
+
+                function createBridgeContext(includeNativeCastPlugin) {
+                    const listeners = new Map();
+                    const ctx = {
+                        console: {
+                            log: () => {},
+                            warn: () => {},
+                            error: (...args) => consoleErrors.push(args.join(' '))
+                        },
+                        setTimeout,
+                        clearTimeout,
+                        setInterval,
+                        clearInterval,
+                        queueMicrotask,
+                        performance: { timeOrigin: Date.now() - 1000, now: () => 1000 },
+                        navigator: { userAgent: 'Mozilla/5.0 (iPhone)', clipboard: {} },
+                        location: { origin: 'https://demo.example.test', pathname: '/albums', href: 'https://demo.example.test/albums' },
+                        document: {
+                            readyState: 'complete',
+                            visibilityState: 'visible',
+                            documentElement: { style: {}, classList: { add() {}, remove() {}, contains() { return false; } } },
+                            body: { classList: { add() {}, remove() {}, contains() { return false; } } },
+                            addEventListener: () => {},
+                            removeEventListener: () => {},
+                            querySelector: () => null,
+                            querySelectorAll: () => [],
+                            getElementById: () => null
+                        },
+                        addEventListener: () => {},
+                        removeEventListener: () => {},
+                        dispatchEvent: () => true,
+                        Capacitor: {
+                            isNativePlatform: () => true,
+                            getPlatform: () => 'ios',
+                            isPluginAvailable: (name) => includeNativeCastPlugin && name === 'SpokesCastPlugin',
+                            Plugins: {
+                                BridgeManager: {
+                                    addListener: (eventName, cb) => {
+                                        if (eventName === 'onExternalDisplayChange') {
+                                            addListenerCalls++;
+                                            registeredExternalDisplayCb = cb;
+                                        }
+                                        return Promise.resolve({ remove: async () => {} });
+                                    },
+                                    stopExternalDisplayPresentation: async () => ({ success: true })
+                                },
+                                ...(includeNativeCastPlugin ? {
+                                    SpokesCastPlugin: {
+                                        endCastSession: () => {
+                                            nativeCastEndCalls++;
+                                            return Promise.resolve();
+                                        }
+                                    }
+                                } : {})
+                            }
+                        },
+                        Promise, Boolean, Date, JSON, Object, Array, Map, Set, Number, String, Math, Error
+                    };
+                    ctx.window = ctx;
+                    ctx.globalThis = ctx;
+                    vm.runInNewContext(bridgeSrc, ctx);
+                    return ctx;
+                }
+
+                // 1) When window.spokesCast is NOT loaded and no native Cast plugin exists, endSession and cleanupDialog are safe no-ops
+                const webCtx = createBridgeContext(false);
+                assert.equal(webCtx.spokesCast, undefined);
+                assert.equal(webCtx.SpokesBridge.cast.endSession(), false);
+                assert.equal(webCtx.SpokesBridge.cast.cleanupDialog('dlg-1', true), false);
+
+                // 2) When window.spokesCast is NOT loaded on Capacitor native (e.g. reload mid-Cast), endSession falls back to SpokesCastPlugin
+                const nativeCtx = createBridgeContext(true);
+                assert.equal(nativeCtx.spokesCast, undefined);
+                assert.equal(nativeCtx.SpokesBridge.cast.endSession(), true);
+                assert.equal(nativeCastEndCalls, 1);
+
+                // 3) When window.spokesCast IS loaded, endSession and cleanupDialog delegate to it
+                let webEndCalls = 0;
+                const dialogCleanupCalls = [];
+                nativeCtx.spokesCast = {
+                    endCastSession: () => { webEndCalls++; },
+                    detachCallbacks: (ownerId) => { dialogCleanupCalls.push(['detach', ownerId]); },
+                    coolDiscovery: () => { dialogCleanupCalls.push(['cool']); return Promise.resolve(true); }
+                };
+                assert.equal(nativeCtx.SpokesBridge.cast.endSession(), true);
+                assert.equal(webEndCalls, 1);
+                assert.equal(nativeCastEndCalls, 1, 'Should delegate to loaded spokesCast instead of double-calling native plugin');
+                assert.equal(nativeCtx.SpokesBridge.cast.cleanupDialog('dlg-2', true), true);
+                assert.equal(nativeCtx.SpokesBridge.cast.cleanupDialog('dlg-3', false), true);
+                assert.equal(JSON.stringify(dialogCleanupCalls), JSON.stringify([
+                    ['detach', 'dlg-2'],
+                    ['cool'],
+                    ['detach', 'dlg-3']
+                ]));
+
+                // 4) spokesExternalDisplay.initListener attaches native listener once, supports owner-scoped removal, and swallows disposed ref errors
+                addListenerCalls = 0;
+                registeredExternalDisplayCb = null;
+                const ownerACalls = [];
+                const ownerBCalls = [];
+                const ownerARef = {
+                    invokeMethodAsync: async (m, v) => { ownerACalls.push([m, v]); }
+                };
+                const ownerBRef = {
+                    invokeMethodAsync: async (m, v) => { ownerBCalls.push([m, v]); }
+                };
+
+                assert.equal(nativeCtx.spokesExternalDisplay.initListener(ownerARef, 'albums-owner'), true);
+                assert.equal(nativeCtx.spokesExternalDisplay.initListener(ownerBRef, 'remote-owner'), true);
+                assert.equal(addListenerCalls, 1, 'Native onExternalDisplayChange listener must be registered only once');
+
+                // Stale owner removal must NOT clobber newer owner
+                nativeCtx.spokesExternalDisplay.removeListener('albums-owner');
+                registeredExternalDisplayCb({ isConnected: false });
+                await new Promise(r => setTimeout(r, 10));
+                assert.equal(ownerACalls.length, 0);
+                assert.equal(JSON.stringify(ownerBCalls), JSON.stringify([['OnExternalDisplayChanged', false]]));
+
+                // Matching owner removal detaches callback cleanly
+                nativeCtx.spokesExternalDisplay.removeListener('remote-owner');
+                registeredExternalDisplayCb({ isConnected: true });
+                await new Promise(r => setTimeout(r, 10));
+                assert.equal(ownerBCalls.length, 1, 'Removed owner must not receive subsequent events');
+
+                // Disposed DotNetObjectReference rejection must be swallowed cleanly without unhandled rejections
+                const disposedRef = {
+                    invokeMethodAsync: () => Promise.reject(new Error('There is no tracked object with id 99'))
+                };
+                nativeCtx.spokesExternalDisplay.initListener(disposedRef, 'disposed-owner');
+                registeredExternalDisplayCb({ isConnected: false });
+                await new Promise(r => setTimeout(r, 10));
+                assert.equal(consoleErrors.length, 0, 'Bridge teardown & listener tests must produce zero console errors');
+
+                console.log('BRIDGE_CAST_AND_EXT_DISPLAY_PASS');
+                """;
+
+            await File.WriteAllTextAsync(scriptPath, script);
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "node",
+                    Arguments = $"\"{scriptPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(15000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail("SpokesBridge TV teardown Node test timed out after 15s.");
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"SpokesBridge TV teardown Node test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            Assert.Contains("BRIDGE_CAST_AND_EXT_DISPLAY_PASS", stdout);
         }
         finally
         {

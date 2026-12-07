@@ -1,5 +1,6 @@
 @using Spokes_Server.Core.Models.Communication
 @using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Security
 @using Spokes_Server.Components.Dialogs.Communication.Chat
 @inject PollService PollService
 @inject ChatStateService ChatState
@@ -8,7 +9,8 @@
 @inject TimeProvider TimeProvider
 @inject Database Db
 @inject IUserPrivacyService PrivacyService
-@implements IDisposable
+@inject ScopedKeystoreService ScopedKeystore
+@inherits SpokesComponentBase
 
 @if (_poll == null)
 {
@@ -26,6 +28,7 @@ else
     var totalVotes = _poll.TotalVotes;
     var maxVotes = _poll.Options.Any() ? _poll.Options.Max(o => o.VoteCount) : 0;
     var canModify = CanCurrentUserModifyPoll();
+    var canEdit = CanCurrentUserEditPoll();
 
     <MudCard Class="pa-3 poll-card chat-poll-card">
         @* Header: Icon + Question + Subtitle + Creator/Mod Menu *@
@@ -53,13 +56,16 @@ else
 
             @if (canModify)
             {
-                <LazyMudMenu Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small" Dense="true" Color="Color.Secondary" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" ContentVersion="@(isExpired ? 1 : 0)" Context="closeMenu">
-                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenEditPollDialog(); })">
-                        <div class="d-flex align-center gap-2">
-                            <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" />
-                            <span>@Loc["Edit Poll"]</span>
-                        </div>
-                    </MudListItem>
+                <LazyMudMenu Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small" Dense="true" Color="Color.Secondary" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" ContentVersion="@((isExpired ? 1 : 0) | (canEdit ? 2 : 0))" Context="closeMenu">
+                    @if (canEdit)
+                    {
+                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenEditPollDialog(); })">
+                            <div class="d-flex align-center gap-2">
+                                <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" />
+                                <span>@Loc["Edit Poll"]</span>
+                            </div>
+                        </MudListItem>
+                    }
                     @if (!isExpired)
                     {
                         <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); SetPollClosed(true); })">
@@ -179,32 +185,20 @@ else
                 else
                 {
                     <div class="d-flex align-center gap-1">
-                        <div style="position: relative;">
-                            <MudButton Variant="Variant.Outlined"
-                                       Color="Color.Default"
-                                       Size="Size.Small"
-                                       Style="min-width: 36px; width: 36px; height: 36px; padding: 0; font-size: 1rem;"
-                                       OnClick="@(() => _showNewOptionEmojiPicker = !_showNewOptionEmojiPicker)">
-                                @if (!string.IsNullOrWhiteSpace(_newOptionEmoji))
-                                {
-                                    <span>@_newOptionEmoji</span>
-                                }
-                                else
-                                {
-                                    <MudIcon Icon="@Icons.Material.Outlined.EmojiEmotions" Size="Size.Small" Color="Color.Secondary" />
-                                }
-                            </MudButton>
-                            @if (_showNewOptionEmojiPicker)
+                        <EmojiPickerButton Class="spokes-emoji-choice-btn spokes-emoji-choice-btn-small"
+                                           Title="@Loc["Choose Emoji"]"
+                                           Value="@_newOptionEmoji"
+                                           AllowClear="true"
+                                           OnEmojiSelected="@(emoji => _newOptionEmoji = string.IsNullOrWhiteSpace(emoji) ? null : emoji)">
+                            @if (!string.IsNullOrWhiteSpace(_newOptionEmoji))
                             {
-                                <MudPopover Open="true" AnchorOrigin="Origin.TopLeft" TransformOrigin="Origin.BottomLeft" OverflowBehavior="OverflowBehavior.FlipAlways">
-                                    <EmojiPicker IsOpen="true"
-                                                 DisableGifs="true"
-                                                 OnEmojiSelected="@(emoji => { _newOptionEmoji = emoji; _showNewOptionEmojiPicker = false; })"
-                                                 OnClose="@(() => _showNewOptionEmojiPicker = false)"
-                                                 ContainerStyle="position: relative; margin: 0; box-shadow: none;" />
-                                </MudPopover>
+                                <span>@_newOptionEmoji</span>
                             }
-                        </div>
+                            else
+                            {
+                                <MudIcon Icon="@Icons.Material.Outlined.EmojiEmotions" Size="Size.Small" Color="Color.Secondary" />
+                            }
+                        </EmojiPickerButton>
                         <MudTextField @bind-Value="_newOptionText"
                                       Placeholder="@Loc["New option..."]"
                                       Variant="Variant.Outlined"
@@ -291,7 +285,6 @@ else
     private bool _isAddingOption;
     private string _newOptionText = string.Empty;
     private string? _newOptionEmoji;
-    private bool _showNewOptionEmojiPicker;
     private int _lastRenderFingerprint;
     private bool _hasRenderedOnce;
 
@@ -305,7 +298,6 @@ else
         hash.Add(_isAddingOption);
         hash.Add(_newOptionText, StringComparer.Ordinal);
         hash.Add(_newOptionEmoji, StringComparer.Ordinal);
-        hash.Add(_showNewOptionEmojiPicker);
         hash.Add(_poll != null);
         if (_poll != null)
         {
@@ -317,6 +309,11 @@ else
             hash.Add(_poll.ExpiresAt?.Ticks ?? 0L);
             hash.Add(_poll.TotalVotes);
             hash.Add(_poll.Options.Count);
+            hash.Add(_myVotedOptionIds.Count);
+            foreach (var votedId in _myVotedOptionIds)
+            {
+                hash.Add(votedId, StringComparer.Ordinal);
+            }
             foreach (var opt in _displayPoll.Options)
             {
                 hash.Add(opt.Id, StringComparer.Ordinal);
@@ -383,7 +380,8 @@ else
             : null;
         if (_poll != null)
         {
-            _displayPoll = PollService.DecryptPollForDisplay(_poll, ChannelKey);
+            var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+            _displayPoll = PollService.DecryptPollForDisplay(_poll, ChannelId, ChannelKey, CurrentUserId, privateKey);
         }
         RefreshMyVotedOptions();
     }
@@ -391,20 +389,34 @@ else
     private void RefreshMyVotedOptions()
     {
         _myVotedOptionIds = _poll != null && !string.IsNullOrEmpty(CurrentUserId)
-            ? PollService.GetUserVotedOptionIds(PollId, CurrentUserId)
+            ? PollService.GetUserVotedOptionIds(PollId, CurrentUserId, ChannelId)
             : new HashSet<string>(StringComparer.Ordinal);
     }
 
     private void HandlePollUpdated(ChatPoll updatedPoll)
     {
         if (updatedPoll.Id == PollId &&
-            (string.IsNullOrEmpty(ChannelId) || string.Equals(updatedPoll.ChannelId, ChannelId, StringComparison.Ordinal)) &&
-            _poll != null)
+            (_poll != null || string.IsNullOrEmpty(ChannelId) || updatedPoll.IsInChannel(ChannelId)))
         {
-            _poll = updatedPoll;
-            _displayPoll = PollService.DecryptPollForDisplay(_poll, ChannelKey);
-            RefreshMyVotedOptions();
-            InvokeAsync(StateHasChanged);
+            _ = SafeInvokeAsync(() =>
+            {
+                var livePoll = !string.IsNullOrEmpty(CurrentUserId)
+                    ? PollService.GetPollById(PollId, CurrentUserId, ChannelId)
+                    : null;
+                if (livePoll == null)
+                {
+                    _poll = null;
+                    _displayPoll = null!;
+                    _myVotedOptionIds.Clear();
+                }
+                else
+                {
+                    _poll = livePoll;
+                    var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+                    _displayPoll = PollService.DecryptPollForDisplay(_poll, ChannelId, ChannelKey, CurrentUserId, privateKey);
+                    RefreshMyVotedOptions();
+                }
+            });
         }
     }
 
@@ -412,14 +424,21 @@ else
     {
         if (deletedPollId == PollId)
         {
-            _poll = null;
-            InvokeAsync(StateHasChanged);
+            _ = SafeInvokeAsync(() =>
+            {
+                _poll = null;
+            });
         }
     }
 
     private bool CanCurrentUserModifyPoll()
     {
         return PollService.CanUserModifyPoll(_poll, CurrentEmployee);
+    }
+
+    private bool CanCurrentUserEditPoll()
+    {
+        return PollService.CanUserEditPoll(_poll, CurrentEmployee, ChannelId);
     }
 
     private static string GetOptionIcon(bool hasVoted, bool allowMultiple)
@@ -469,7 +488,7 @@ else
     private void ToggleVote(string optionId)
     {
         if (string.IsNullOrEmpty(CurrentUserId)) return;
-        var result = PollService.ToggleVote(PollId, optionId, CurrentUserId);
+        var result = PollService.ToggleVote(PollId, optionId, CurrentUserId, ChannelId);
         if (result.IsSuccess)
         {
             RefreshMyVotedOptions();
@@ -496,7 +515,8 @@ else
     {
         if (string.IsNullOrEmpty(CurrentUserId) || string.IsNullOrWhiteSpace(_newOptionText)) return;
 
-        var result = PollService.AddParticipantOption(PollId, CurrentUserId, _newOptionText, _newOptionEmoji, ChannelKey);
+        var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+        var result = PollService.AddParticipantOption(PollId, CurrentUserId, _newOptionText, _newOptionEmoji, ChannelKey, ChannelId, privateKey);
         if (result.IsSuccess)
         {
             RefreshMyVotedOptions();
@@ -513,7 +533,6 @@ else
         _isAddingOption = false;
         _newOptionText = string.Empty;
         _newOptionEmoji = null;
-        _showNewOptionEmojiPicker = false;
     }
 
     private async Task OpenEditPollDialog()
@@ -524,7 +543,7 @@ else
         {
             { x => x.Poll, _poll },
             { x => x.IsEditMode, true },
-            { x => x.ChannelId, _poll.ChannelId },
+            { x => x.ChannelId, !string.IsNullOrEmpty(ChannelId) ? ChannelId : _poll.ChannelId },
             { x => x.CurrentUserId, CurrentUserId },
             { x => x.ChannelKey, ChannelKey }
         };
@@ -595,9 +614,10 @@ else
         await DialogService.ShowAsync<MessageReactionsDialog>(Loc["Poll Votes"].Value, parameters, options);
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         ChatState.PollUpdated -= HandlePollUpdated;
         ChatState.PollDeleted -= HandlePollDeleted;
+        return base.DisposeAsync();
     }
 }

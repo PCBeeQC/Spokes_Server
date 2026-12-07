@@ -1,0 +1,68 @@
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Security
+@inject AppLabelService AppLabels
+@inject IPermissionCatalogService PermissionCatalog
+@inject IServiceProvider Services
+
+<MudGrid Class="@Class">
+    @foreach (var category in PermissionCatalog.GetAllCategories(Services, activeModulesOnly: IsFriendEdition))
+    {
+        bool isFeatureEnabled = AppPermissions.IsCategoryFeatureEnabled(category.Key, CompanyProfile);
+        <MudItem xs="12" sm="6" md="4">
+            <MudPaper Elevation="0" Outlined="true" Class="pa-3 h-100" Style="@(isFeatureEnabled ? null : "opacity: 0.65;")">
+                <div class="d-flex align-center justify-space-between gap-1 mb-3 flex-wrap">
+                    <MudText Typo="Typo.subtitle2" Color="@(isFeatureEnabled ? Color.Primary : Color.Default)">@category.Key</MudText>
+                    @if (!isFeatureEnabled)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Class="ma-0">
+                            @Loc["Disabled in Features"]
+                        </MudChip>
+                    }
+                </div>
+                <div class="d-flex flex-column gap-1 align-start">
+                    @foreach (var perm in category.Value)
+                    {
+                        bool isAdminOnlyPerm = RestrictAdminOnlyToEffectiveAdmin &&
+                            (perm == AppPermissions.Admin.ManageUsers || perm == AppPermissions.Admin.ManageSettings);
+                        bool callerCanGrant = CallerIsEffectiveAdmin || CallerPermissions.Contains(perm);
+                        bool permFeatureEnabled = AppPermissions.IsPermissionFeatureEnabled(perm, CompanyProfile);
+                        bool inherited = InheritedPermissions?.Contains(perm) ?? false;
+                        bool hasIt = inherited || SelectedPermissions.Contains(perm);
+                        bool disabled = DisableAll || (isAdminOnlyPerm && !CallerIsEffectiveAdmin) || !callerCanGrant || inherited || !permFeatureEnabled;
+                        string baseDesc = PermissionLocalizationHelper.GetLocalizedDescription(perm, Loc, AppLabels, PermissionCatalog);
+                        string tooltipText = permFeatureEnabled
+                            ? baseDesc
+                            : $"{baseDesc} ({Loc["Enable this feature in Settings → Features to manage its permissions."].Value})";
+
+                        <MudTooltip Text="@tooltipText" Delay="300" Placement="Placement.Top">
+                            <MudCheckBox T="bool"
+                                         Value="@hasIt"
+                                         ValueChanged="@(v => OnPermissionToggled.InvokeAsync((perm, v)))"
+                                         Label="@GetShortPermName(category.Key, perm)"
+                                         Dense="true"
+                                         Color="Color.Primary"
+                                         Disabled="@disabled" />
+                        </MudTooltip>
+                    }
+                </div>
+            </MudPaper>
+        </MudItem>
+    }
+</MudGrid>
+
+@code {
+    [Parameter] public CompanyProfile? CompanyProfile { get; set; }
+    [Parameter] public bool IsFriendEdition { get; set; }
+    [Parameter] public IEnumerable<string> SelectedPermissions { get; set; } = [];
+    [Parameter] public IReadOnlyCollection<string>? InheritedPermissions { get; set; }
+    [Parameter] public IReadOnlyCollection<string> CallerPermissions { get; set; } = [];
+    [Parameter] public bool CallerIsEffectiveAdmin { get; set; }
+    [Parameter] public bool DisableAll { get; set; }
+    [Parameter] public bool RestrictAdminOnlyToEffectiveAdmin { get; set; }
+    [Parameter] public string Class { get; set; } = "mt-2";
+    [Parameter] public EventCallback<(string Permission, bool Granted)> OnPermissionToggled { get; set; }
+
+    private static string GetShortPermName(string category, string perm) =>
+        perm.StartsWith($"{category}.", StringComparison.Ordinal) ? perm[(category.Length + 1)..] : perm;
+}

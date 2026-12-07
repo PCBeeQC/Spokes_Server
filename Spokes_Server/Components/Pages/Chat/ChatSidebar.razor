@@ -1,8 +1,6 @@
 @using Spokes_Server.Core.Constants
-@using Spokes_Server.Core.Models.Projects
 @using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Core.Services.Communication.Chat.Formatters
-@using Spokes_Server.Core.Services.Projects
 @inject Database Db
 @inject IDialogService DialogService
 @inject ChatNotificationService ChatNotifications
@@ -17,7 +15,10 @@
 @inject StartupTimingService StartupTimings
 @inject GlobalVoiceService VoiceService
 @inject IJSRuntime JS
-@implements IDisposable
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IEnumerable<IChatProjectAccessProvider> ProjectAccessProviders
+@inject IServiceProvider Services
+@inherits SpokesComponentBase
 @implements IHandleEvent
 
 @if (StartupTimings.IsChatProfilerEnabled)
@@ -27,33 +28,35 @@
 <MudPaper Elevation="0" Style="height: 100%; display: flex; flex-direction: column;">
     <!-- Search & Actions -->
     <div class="pa-3 d-flex flex-column gap-2">
-        <div class="d-flex gap-2 align-center">
+        <div class="d-flex gap-1 align-center" style="min-width: 0;">
             <MudTextField @bind-Value="_searchText" Placeholder="@Loc["Search channels..."]" Variant="Variant.Outlined"
                 Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
                 DebounceInterval="500"
-                Margin="Margin.Dense" Class="flex-grow-1" UserAttributes="@_inputAttributes" />
-            <LazyMudMenu Icon="@Icons.Material.Filled.Sort" Size="Size.Small" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" Color="@(_reorderMode != ReorderMode.None ? Color.Primary : Color.Default)" ContentVersion="@HashCode.Combine(_reorderMode, _currentUserObj?.UsesCustomSidebarOrder ?? false, CanReorder)" Context="closeMenu">
-                <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); SetReorderMode(ReorderMode.Personal); })">@Loc["Reorder Channels"]</MudListItem>
-                
-                @if (_currentUserObj?.UsesCustomSidebarOrder == true)
-                {
-                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); ReattachToDefault(); })">@Loc["Reattach to Default"]</MudListItem>
-                }
+                Margin="Margin.Dense" Class="flex-grow-1 chat-sidebar-search" UserAttributes="@_inputAttributes" />
+            <div class="d-flex align-center flex-shrink-0">
+                <LazyMudMenu Icon="@Icons.Material.Filled.Sort" Size="Size.Small" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" Color="@(_reorderMode != ReorderMode.None ? Color.Primary : Color.Default)" ContentVersion="@HashCode.Combine(_reorderMode, _currentUserObj?.UsesCustomSidebarOrder ?? false, CanReorder)" Context="closeMenu">
+                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); SetReorderMode(ReorderMode.Personal); })">@Loc["Reorder Channels"]</MudListItem>
+                    
+                    @if (_currentUserObj?.UsesCustomSidebarOrder == true)
+                    {
+                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); ReattachToDefault(); })">@Loc["Reattach to Default"]</MudListItem>
+                    }
 
-                @if (CanReorder)
+                    @if (CanReorder)
+                    {
+                        <div class="d-flex align-center px-3 mt-1 mb-1 pointer-events-none">
+                            <MudDivider Style="flex: 1; min-width: 0; width: auto;" />
+                            <MudText Typo="Typo.caption" Class="px-2 flex-shrink-0" Style="color: var(--mud-palette-text-secondary); font-size: 0.65rem; font-weight: bold; letter-spacing: 0.5px; text-transform: uppercase;">@Loc["Admin"]</MudText>
+                            <MudDivider Style="flex: 1; min-width: 0; width: auto;" />
+                        </div>
+                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); SetReorderMode(ReorderMode.Global); })">@Loc["Modify Default Order"]</MudListItem>
+                    }
+                </LazyMudMenu>
+                @if (CanCreateChannel)
                 {
-                    <div class="d-flex align-center px-3 mt-1 mb-1 pointer-events-none">
-                        <MudDivider Style="flex: 1; min-width: 0; width: auto;" />
-                        <MudText Typo="Typo.caption" Class="px-2 flex-shrink-0" Style="color: var(--mud-palette-text-secondary); font-size: 0.65rem; font-weight: bold; letter-spacing: 0.5px; text-transform: uppercase;">@Loc["Admin"]</MudText>
-                        <MudDivider Style="flex: 1; min-width: 0; width: auto;" />
-                    </div>
-                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); SetReorderMode(ReorderMode.Global); })">@Loc["Modify Default Order"]</MudListItem>
+                    <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" OnClick="@(() => OpenCreateChannelDialog())" />
                 }
-            </LazyMudMenu>
-            @if (CanCreateChannel)
-            {
-                <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" OnClick="@(() => OpenCreateChannelDialog())" />
-            }
+            </div>
         </div>
         @if (_reorderMode != ReorderMode.None)
         {
@@ -259,7 +262,7 @@
         _cachedVisibleCategories = null;
         PersistCategoryOrder(allCats);
         _forceRender = true;
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private void PersistCategoryOrder(List<ChatCategory> allCats)
@@ -292,7 +295,7 @@
     private string GetCategoryHeaderTitle(ChatCategory cat) => cat.Id switch
     {
         ChatSidebarCategoryResolver.PublicCategoryId => Loc["PUBLIC"].Value,
-        ChatSidebarCategoryResolver.ProjectsCategoryId => BizLoc["Projects"].Value.ToUpper(),
+        ChatSidebarCategoryResolver.ProjectsCategoryId => (ActiveProjectAccess?.GetProjectsCategoryLabel() ?? "PROJECTS").ToUpper(),
         ChatSidebarCategoryResolver.TeamsCategoryId => AppLabels.Team,
         ChatSidebarCategoryResolver.GroupsCategoryId => Loc["GROUP CHATS"].Value,
         ChatSidebarCategoryResolver.DirectCategoryId => Loc["DIRECT MESSAGES"].Value,
@@ -487,6 +490,10 @@
                 foreach (var uid in VoiceState.GetVoiceParticipants(c.Id))
                 {
                     hash.Add(uid, StringComparer.Ordinal);
+                    if (LiveKitService.IsGuestParticipantIdentity(uid))
+                    {
+                        hash.Add(VoiceState.GetGuestParticipantDisplayName(c.Id, uid), StringComparer.Ordinal);
+                    }
                     count++;
                 }
                 hash.Add(count);
@@ -604,7 +611,7 @@
 
     private string GetChannelDisplayName(ChatChannel channel)
     {
-        return ChatChannelFormatter.GetDisplayName(channel, CurrentUserId, Employees);
+        return ChatChannelFormatter.GetDisplayName(channel, CurrentUserId, Employees, loc: Loc);
     }
 
     private bool MatchesSearch(ChatChannel c)
@@ -630,7 +637,10 @@
 
     private IEnumerable<ChatChannel> ArchivedChannels => Channels.Where(c => c.IsArchived && MatchesSearch(c));
 
-    private bool IsFriendEdition => Db.CompanyProfile.Get()?.Edition == "Family";
+    private IChatProjectAccessProvider? ActiveProjectAccess =>
+        ProjectAccessProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
+
+    private bool IsFriendEdition => ActiveProjectAccess == null;
 
     protected override void OnInitialized()
     {
@@ -653,7 +663,7 @@
         if (IsHiddenOnMobile) return;
         // Let ShouldRender()'s ComputeSidebarFingerprint() gate whether any sidebar-visible state
         // (unread badges, voice presence/speakers/mute, vault lock) actually changed.
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private void OnVoicePresenceChanged(string channelId, string userId) => RequestRefreshIfVisible();
@@ -681,21 +691,23 @@
 
     private async Task SyncSidebarChannelSpeakersAsync(string channelId, string[] speakerIds)
     {
+        if (IsDisposed) return;
         try
         {
             await InvokeAsync(async () =>
             {
-                await JS.InvokeVoidAsync("spokesVoiceSpeaking.syncChannel", channelId, (object)speakerIds);
+                if (IsDisposed) return;
+                await JS.InvokeVoidSafeAsync("spokesVoiceSpeaking.syncChannel", channelId, (object)speakerIds);
             });
         }
-        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or JSException) { }
+        catch (Exception ex) when (SpokesJsInteropExtensions.IsExpectedCircuitLifecycleException(ex) || ex is JSException) { }
     }
 
     private void OnVoiceMutedChanged(string channelId, string userId, bool isMuted) => RequestRefreshIfVisible();
 
     private readonly string _diagTag = Guid.NewGuid().ToString("N")[..4]; // DIAG-TEMP
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         StartupTimings.AddChatTransition($"Server: ChatSidebar[{_diagTag}] Dispose"); // DIAG-TEMP
         ChatNotifications.OnUnreadCountChanged -= RequestRefreshIfVisible;
@@ -706,6 +718,7 @@
         VoiceService.OnChange -= RequestRefreshIfVisible;
         ScopedKeystore.OnUnlocked -= RequestRefreshIfVisible;
         ScopedKeystore.OnLocked -= RequestRefreshIfVisible;
+        return base.DisposeAsync();
     }
 
     private string FormatPreviewContent(string? rawContent, System.Collections.Generic.List<ChatAttachment>? attachments = null)
@@ -735,9 +748,9 @@
             {
                 try
                 {
-                    await JS.InvokeVoidAsync("spokesVoiceSpeaking.syncChannels", initialSpeakers);
+                    await JS.InvokeVoidSafeAsync("spokesVoiceSpeaking.syncChannels", initialSpeakers);
                 }
-                catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or JSException) { }
+                catch (JSException) { }
             }
         }
     }
@@ -831,13 +844,9 @@
 
         var teams = Db.Teams.GetAll().OrderBy(t => t.Name).ToList();
         var employees = Db.Employees.GetAll().Where(e => e.IsActive).OrderBy(e => e.FullName).ToList();
-        var userTeamIds = _currentUserObj != null ? ChatAuth.GetUserTeamIds(_currentUserObj) : [];
-        var projects = _currentUserObj == null
-            ? new List<Project>()
-            : Db.Projects.GetAll()
-                .Where(p => p.IsActive && ProjectAccessHelper.CanAccess(_currentUserObj, p, userTeamIds))
-                .OrderBy(p => p.Name)
-                .ToList();
+        var projects = _currentUserObj != null && ActiveProjectAccess != null
+            ? ActiveProjectAccess.GetAccessibleProjects(_currentUserObj).ToList()
+            : new List<ProjectLinkOption>();
 
         var parameters = new DialogParameters
             {
@@ -1033,16 +1042,15 @@
         if (_reorderMode == ReorderMode.Global)
         {
             if (!CanReorder) return;
-            for (int i = 0; i < list.Count; i++) list[i].DisplayOrder = i;
-
-            list[index].DisplayOrder = swapIndex;
-            list[swapIndex].DisplayOrder = index;
-
-            var updates = new Dictionary<string, int>
+            var updates = new Dictionary<string, int>();
+            for (int i = 0; i < list.Count; i++)
             {
-                { list[index].Id, list[index].DisplayOrder },
-                { list[swapIndex].Id, list[swapIndex].DisplayOrder }
-            };
+                int targetOrder = i == index ? swapIndex : (i == swapIndex ? index : i);
+                if (list[i].DisplayOrder != targetOrder || i == index || i == swapIndex)
+                {
+                    updates[list[i].Id] = targetOrder;
+                }
+            }
 
             await OnChannelOrdersChanged.InvokeAsync(updates);
         }
@@ -1058,7 +1066,7 @@
             _currentUserObj.CustomChannelOrder[list[swapIndex].Id] = temp;
             Db.Employees.Save(_currentUserObj);
             _forceRender = true;
-            await InvokeAsync(StateHasChanged);
+            await SafeInvokeAsync(() => { });
         }
     }
 
@@ -1194,14 +1202,14 @@
 
         if (spec.IsArchive)
         {
-            <div class="d-flex align-center px-3 pt-3" style="cursor: pointer; user-select: none;" @onclick="() => ToggleCategoryCollapsed(cat.Id)">
-                <MudIcon Icon="@(isCollapsed ? Icons.Material.Filled.KeyboardArrowRight : Icons.Material.Filled.KeyboardArrowDown)" Size="Size.Small" Style="color: var(--mud-palette-text-secondary); width: 18px; height: 18px; margin-right: 4px;" />
-                <MudText Typo="Typo.overline" Style="color: var(--mud-palette-text-secondary);">
+            <div class="d-flex align-center px-3 pt-3" style="cursor: pointer; user-select: none; min-width: 0;" @onclick="() => ToggleCategoryCollapsed(cat.Id)">
+                <MudIcon Icon="@(isCollapsed ? Icons.Material.Filled.KeyboardArrowRight : Icons.Material.Filled.KeyboardArrowDown)" Size="Size.Small" Class="flex-shrink-0" Style="color: var(--mud-palette-text-secondary); width: 18px; height: 18px; margin-right: 4px;" />
+                <MudText Typo="Typo.overline" Class="text-truncate" Style="color: var(--mud-palette-text-secondary);">
                     @GetCategoryHeaderTitle(cat)
                 </MudText>
                 @if (isCollapsed && unreadTotal > 0)
                 {
-                    <NotificationBadge Count="@unreadTotal" Small="true" Class="ml-2" />
+                    <NotificationBadge Count="@unreadTotal" Small="true" Class="ml-2 flex-shrink-0" />
                 }
             </div>
         }
@@ -1212,20 +1220,20 @@
                 : "color: var(--mud-palette-text-secondary);";
             var reorderBtnClass = spec.AddAction != ChatSidebarAddAction.None ? "pa-0 ml-1" : "pa-0";
 
-            <div class="d-flex align-center justify-space-between px-3 @spec.HeaderPaddingClass">
-                <div class="d-flex align-center" style="cursor: pointer; flex-grow: 1; user-select: none;" @onclick="() => ToggleCategoryCollapsed(cat.Id)">
-                    <MudIcon Icon="@(isCollapsed ? Icons.Material.Filled.KeyboardArrowRight : Icons.Material.Filled.KeyboardArrowDown)" Size="Size.Small" Style="color: var(--mud-palette-text-secondary); width: 18px; height: 18px; margin-right: 4px;" />
-                    <MudText Typo="Typo.overline" Style="@headerStyle">
+            <div class="d-flex align-center justify-space-between px-3 gap-1 @spec.HeaderPaddingClass">
+                <div class="d-flex align-center" style="cursor: pointer; flex-grow: 1; min-width: 0; user-select: none;" @onclick="() => ToggleCategoryCollapsed(cat.Id)">
+                    <MudIcon Icon="@(isCollapsed ? Icons.Material.Filled.KeyboardArrowRight : Icons.Material.Filled.KeyboardArrowDown)" Size="Size.Small" Class="flex-shrink-0" Style="color: var(--mud-palette-text-secondary); width: 18px; height: 18px; margin-right: 4px;" />
+                    <MudText Typo="Typo.overline" Class="text-truncate" Style="@headerStyle">
                         @GetCategoryHeaderTitle(cat)
                     </MudText>
                     @if (isCollapsed && unreadTotal > 0)
                     {
-                        <NotificationBadge Count="@unreadTotal" Small="true" Class="ml-2" />
+                        <NotificationBadge Count="@unreadTotal" Small="true" Class="ml-2 flex-shrink-0" />
                     }
                 </div>
                 @if (spec.AddAction != ChatSidebarAddAction.None || (_reorderMode != ReorderMode.None && spec.CanReorderCategory))
                 {
-                    <div class="d-flex align-center">
+                    <div class="d-flex align-center flex-shrink-0">
                         @if (spec.AddAction == ChatSidebarAddAction.NewTeamChannel && CanCreateTeamChannel)
                         {
                             <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" OnClick="@(() => OpenNewTeamChannelDialog())" />
@@ -1408,7 +1416,10 @@
             <div class="voice-user-list" style="margin-top: 4px;">
                 @foreach (var uid in activeUsers)
                 {
-                    var u = (_employeeLookup.TryGetValue(uid, out var cachedEmp) ? cachedEmp : null) ?? Db.Employees.GetById(uid);
+                    bool isGuest = LiveKitService.IsGuestParticipantIdentity(uid);
+                    var u = isGuest
+                        ? VoiceState.CreateGuestEmployeePlaceholder(channelId, uid, Loc["Guest"].Value)
+                        : ((_employeeLookup.TryGetValue(uid, out var cachedEmp) ? cachedEmp : null) ?? Db.Employees.GetById(uid));
                     if (u is { IsActive: true, IsBanned: false, IsSystem: false })
                     {
                         var isMuted = (uid == VoiceService.CurrentUserId && VoiceService.IsInVoiceCall && VoiceService.CurrentChannelId == channelId)
@@ -1430,6 +1441,10 @@
                             <MudText Typo="Typo.caption" Class="text-truncate flex-grow-1 voice-sidebar-name">
                                 @u.FullName
                             </MudText>
+                            @if (isGuest)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Class="ma-0 flex-shrink-0" Style="height: 18px; font-size: 0.65rem; padding: 0 6px;">@Loc["Guest"]</MudChip>
+                            }
                         </div>
                     }
                 }

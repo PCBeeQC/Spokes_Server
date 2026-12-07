@@ -8,6 +8,7 @@
 @inject IUserPrivacyService PrivacyService
 @inject AlbumService AlbumService
 @inject ISnackbar Snackbar
+@inject EmployeeDisplayService EmployeeDisplay
 
 <MudDialog>
     <TitleContent>
@@ -94,9 +95,10 @@
                                 <EmployeeAvatar Employee="@emp" Size="Size.Medium" />
                                 <div class="d-flex flex-column" style="min-width: 0;">
                                     <MudText Typo="Typo.body1" Style="font-weight: 600; overflow-wrap: anywhere;">@emp.FullName</MudText>
-                                    @if (!string.IsNullOrWhiteSpace(emp.Position))
+                                    @{ var empSubtitle = EmployeeDisplay.GetSubtitle(emp); }
+                                    @if (!string.IsNullOrWhiteSpace(empSubtitle))
                                     {
-                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="overflow-wrap: anywhere;">@emp.Position</MudText>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="overflow-wrap: anywhere;">@empSubtitle</MudText>
                                     }
                                 </div>
                             </div>
@@ -110,15 +112,6 @@
         <MudButton OnClick="CloseDialog" Color="Color.Default">@Loc["Close"]</MudButton>
     </DialogActions>
 </MudDialog>
-
-<style>
-    .hover-bg {
-        transition: background-color 0.2s;
-    }
-    .hover-bg:hover {
-        background-color: var(--mud-palette-action-default-hover);
-    }
-</style>
 
 @code {
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;

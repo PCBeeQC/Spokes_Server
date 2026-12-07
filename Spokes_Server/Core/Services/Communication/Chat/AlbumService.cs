@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO;
 using Microsoft.Extensions.Logging;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.HR;
@@ -12,9 +13,20 @@ using Spokes_Server.Core.Services.Storage;
 
 namespace Spokes_Server.Core.Services.Communication.Chat;
 
+/// <summary>
+/// Result of resolving an album's decryption key for a specific user.
+/// Distinguishes keys obtained via the user's personal Secure Vault (<see cref="RequiresPersonalVault"/> = true)
+/// from keys decrypted via server escrow / ServerMaster (or unencrypted albums) where no personal vault cookie is needed.
+/// </summary>
+public readonly record struct AlbumKeyResolution(string? PlainAlbumKey, bool RequiresPersonalVault);
+
 public class AlbumService
 {
-    public const int AlbumSuggestionPhotoThreshold = 4;
+    public const int AlbumSuggestionMediaThreshold = 4;
+    public const int SameDayAlbumSuggestionMediaThreshold = 2;
+
+    public static int GetAlbumSuggestionThreshold(bool hasSameDayAlbum) =>
+        hasSameDayAlbum ? SameDayAlbumSuggestionMediaThreshold : AlbumSuggestionMediaThreshold;
 
     private readonly AlbumRepository _albums;
     private readonly ChatChannelRepository _channels;
@@ -33,34 +45,31 @@ public class AlbumService
     public event Action<string>? OnAlbumUpdated;
 
     public AlbumService(
-        AlbumRepository albums,
-        ChatChannelRepository channels,
+        CommunicationContext communicationContext,
+        HrContext hrContext,
         ICryptoService crypto,
         ServerEscrowService escrowService,
-        EmployeeRepository employees,
         IChatAuthorizationService chatAuth,
         ILogger<AlbumService>? logger = null,
         FileTokenService? fileTokenService = null,
-        IFileService? fileService = null,
-        ChatMessageRepository? chatMessages = null)
+        IFileService? fileService = null)
     {
-        ArgumentNullException.ThrowIfNull(albums);
-        ArgumentNullException.ThrowIfNull(channels);
+        ArgumentNullException.ThrowIfNull(communicationContext);
+        ArgumentNullException.ThrowIfNull(hrContext);
         ArgumentNullException.ThrowIfNull(crypto);
         ArgumentNullException.ThrowIfNull(escrowService);
-        ArgumentNullException.ThrowIfNull(employees);
         ArgumentNullException.ThrowIfNull(chatAuth);
 
-        _albums = albums;
-        _channels = channels;
+        _albums = communicationContext.Albums ?? throw new ArgumentNullException(nameof(communicationContext));
+        _channels = communicationContext.ChatChannels ?? throw new ArgumentNullException(nameof(communicationContext));
+        _employees = hrContext.Employees ?? throw new ArgumentNullException(nameof(hrContext));
         _crypto = crypto;
         _escrowService = escrowService;
-        _employees = employees;
         _chatAuth = chatAuth;
         _logger = logger;
         _fileTokenService = fileTokenService;
         _fileService = fileService;
-        _chatMessages = chatMessages;
+        _chatMessages = communicationContext.ChatMessages;
     }
 
     private static bool IsWritableAlbumUser(Employee? employee) =>
@@ -77,11 +86,24 @@ public class AlbumService
     private static bool IsAlbumContributor(Album album, string userId) =>
         album.ContributorUserIds != null && album.ContributorUserIds.Contains(userId);
 
+    public virtual bool CanContributorCaptionAllMedia(Album? album, string? contributorId) =>
+        album != null
+        && !string.IsNullOrEmpty(contributorId)
+        && IsAlbumContributor(album, contributorId)
+        && (album.CaptionRestrictedContributorIds == null || !album.CaptionRestrictedContributorIds.Contains(contributorId));
+
     private static bool CanDeleteMediaCore(Album album, AlbumMedia media, Employee caller) =>
         IsAlbumOwner(album, caller.Id)
         || (IsAlbumContributor(album, caller.Id)
             && !string.IsNullOrEmpty(media.AddedByUserId)
             && string.Equals(media.AddedByUserId, caller.Id, StringComparison.Ordinal));
+
+    private static bool CanEditMediaCaptionCore(Album album, AlbumMedia media, Employee caller) =>
+        IsAlbumOwner(album, caller.Id)
+        || (IsAlbumContributor(album, caller.Id)
+            && ((album.CaptionRestrictedContributorIds == null || !album.CaptionRestrictedContributorIds.Contains(caller.Id))
+                || (!string.IsNullOrEmpty(media.AddedByUserId)
+                    && string.Equals(media.AddedByUserId, caller.Id, StringComparison.Ordinal))));
 
     private bool IsCallerWriteBlocked(string? userId)
     {
@@ -103,6 +125,12 @@ public class AlbumService
         album?.Media is { Count: > 0 }
         && IsWritableAlbumUser(user)
         && album.Media.Any(m => CanDeleteMediaCore(album, m, user!));
+
+    public virtual bool CanUserEditMediaCaption(Album? album, AlbumMedia? media, Employee? user) =>
+        album != null
+        && media != null
+        && IsWritableAlbumUser(user)
+        && CanEditMediaCaptionCore(album, media, user!);
 
     private bool CanUserReadSharedChannel(ChatChannel channel, string userId, Employee? user)
     {
@@ -130,7 +158,7 @@ public class AlbumService
 
     public virtual bool CanUserDecryptAlbum(Album? album, Employee? user)
     {
-        if (album == null || user == null || !user.IsActive || user.IsBanned)
+        if (album == null || user == null || !user.IsActiveUnsuspended)
         {
             return false;
         }
@@ -255,6 +283,13 @@ public class AlbumService
 
         var plainAlbumKey = _crypto.GenerateAesKeyBase64();
         SyncAlbumEncryptionKeys(album, plainAlbumKey);
+
+        if (album.EncryptedAlbumKeys.Count == 0)
+        {
+            return SpokesResult<Album>.Failure(
+                "Unable to encrypt album. Configure a Secure Vault or server master password before creating albums.",
+                "ENCRYPTION_UNAVAILABLE");
+        }
 
         _albums.Save(album);
         OnAlbumUpdated?.Invoke(album.Id);
@@ -478,25 +513,45 @@ public class AlbumService
         => IsAlbumLocked(album, currentUserId, currentPrivateKey, out _);
 
     public virtual string? GetPlainAlbumKey(Album album, string currentUserId, string? currentPrivateKey)
+        => ResolveAlbumKey(album, currentUserId, currentPrivateKey).PlainAlbumKey;
+
+    /// <summary>
+    /// Single canonical resolver for an album's plaintext AES key and whether decrypting it
+    /// requires the caller's personal Secure Vault to remain unlocked (as opposed to server Escrow / ServerMaster).
+    /// </summary>
+    public virtual AlbumKeyResolution ResolveAlbumKey(Album? album, string? currentUserId, string? currentPrivateKey)
     {
-        if (album == null || !CanUserViewAlbum(album, currentUserId))
+        if (album == null || string.IsNullOrEmpty(currentUserId) || !CanUserViewAlbum(album, currentUserId))
         {
-            return null;
+            return new AlbumKeyResolution(null, false);
         }
+
+        if (!album.IsEncrypted)
+        {
+            return new AlbumKeyResolution(null, false);
+        }
+
+        var currentUser = _employees.GetById(currentUserId);
+        var owner = !string.IsNullOrEmpty(album.OwnerId) ? _employees.GetById(album.OwnerId) : null;
+        bool ownerHasVault = owner != null && (!string.IsNullOrEmpty(owner.PublicKey) || owner.HasVaultPassword);
+        bool allowEscrowFallback = !ownerHasVault || HasUnencryptedSharedChannel(album);
+        bool hasServerEscrowFallback = allowEscrowFallback &&
+            _escrowService.IsEscrowAvailable &&
+            !string.IsNullOrEmpty(_escrowService.DecryptedEscrowPrivateKey) &&
+            album.EncryptedAlbumKeys.ContainsKey("Escrow");
 
         if (!string.IsNullOrEmpty(currentPrivateKey) && album.EncryptedAlbumKeys.TryGetValue(currentUserId, out var cipherUserKey))
         {
             try
             {
-                return _crypto.DecryptRsa(cipherUserKey, currentPrivateKey);
+                var key = _crypto.DecryptRsa(cipherUserKey, currentPrivateKey);
+                return new AlbumKeyResolution(key, RequiresPersonalVault: !hasServerEscrowFallback);
             }
             catch (Exception ex)
             {
                 _logger?.LogDebug(ex, "Failed to decrypt album key directly for user {UserId} on album {AlbumId}", currentUserId, album.Id);
             }
         }
-
-        var currentUser = !string.IsNullOrEmpty(currentUserId) ? _employees.GetById(currentUserId) : null;
 
         if (!string.IsNullOrEmpty(currentPrivateKey))
         {
@@ -512,7 +567,8 @@ public class AlbumService
                             try
                             {
                                 var channelKey = _crypto.DecryptRsa(cipherChannelKey, currentPrivateKey);
-                                return _crypto.DecryptAes(cipherAlbumKey, channelKey);
+                                var key = _crypto.DecryptAes(cipherAlbumKey, channelKey);
+                                return new AlbumKeyResolution(key, RequiresPersonalVault: !hasServerEscrowFallback);
                             }
                             catch (Exception ex)
                             {
@@ -540,7 +596,8 @@ public class AlbumService
                                 try
                                 {
                                     var channelKey = _crypto.DecryptRsa(serverMasterKey, _escrowService.DecryptedEscrowPrivateKey!);
-                                    return _crypto.DecryptAes(cipherAlbumKey, channelKey);
+                                    var key = _crypto.DecryptAes(cipherAlbumKey, channelKey);
+                                    return new AlbumKeyResolution(key, RequiresPersonalVault: false);
                                 }
                                 catch (Exception ex)
                                 {
@@ -553,15 +610,12 @@ public class AlbumService
             }
         }
 
-        var owner = !string.IsNullOrEmpty(album.OwnerId) ? _employees.GetById(album.OwnerId) : null;
-        bool ownerHasVault = owner != null && (!string.IsNullOrEmpty(owner.PublicKey) || owner.HasVaultPassword);
-        bool allowEscrowFallback = !ownerHasVault || HasUnencryptedSharedChannel(album);
-
-        if (allowEscrowFallback && _escrowService.IsEscrowAvailable && album.EncryptedAlbumKeys.TryGetValue("Escrow", out var escrowCipherKey))
+        if (hasServerEscrowFallback && album.EncryptedAlbumKeys.TryGetValue("Escrow", out var escrowCipherKey))
         {
             try
             {
-                return _crypto.DecryptRsa(escrowCipherKey, _escrowService.DecryptedEscrowPrivateKey!);
+                var key = _crypto.DecryptRsa(escrowCipherKey, _escrowService.DecryptedEscrowPrivateKey!);
+                return new AlbumKeyResolution(key, RequiresPersonalVault: false);
             }
             catch (Exception ex)
             {
@@ -569,7 +623,7 @@ public class AlbumService
             }
         }
 
-        return null;
+        return new AlbumKeyResolution(null, false);
     }
 
     public SpokesResult ShareAlbumWithChannel(string albumId, string currentUserId, string channelId, string? currentPrivateKey)
@@ -679,6 +733,8 @@ public class AlbumService
                 }
 
                 album.SharedWithChannelIds = updatedSharedChannels.ToList();
+                album.ChannelSharedAtUtc ??= [];
+                album.ChannelSharedAtUtc[channelId] = DateTime.UtcNow;
                 SyncAlbumEncryptionKeys(album, plainAlbumKey);
                 _albums.Save(album);
                 OnAlbumUpdated?.Invoke(albumId);
@@ -743,6 +799,7 @@ public class AlbumService
                 removed = true;
                 album.EncryptedAlbumKeys.Remove($"Channel_{channelId}");
                 album.SharedWithChannelIds = updatedSharedChannels.ToList();
+                album.ChannelSharedAtUtc?.Remove(channelId);
 
                 var owner = _employees.GetById(album.OwnerId);
                 bool ownerHasPublicKey = owner != null && !string.IsNullOrEmpty(owner.PublicKey);
@@ -841,7 +898,12 @@ public class AlbumService
         }
     }
 
-    public SpokesResult<List<AlbumMedia>> UpdateContributors(string albumId, string currentUserId, IEnumerable<string> newContributorIds, string? currentPrivateKey)
+    public SpokesResult<List<AlbumMedia>> UpdateContributors(
+        string albumId,
+        string currentUserId,
+        IEnumerable<string> newContributorIds,
+        string? currentPrivateKey,
+        IEnumerable<string>? captionRestrictedContributorIds = null)
     {
         if (IsCallerWriteBlocked(currentUserId))
         {
@@ -906,6 +968,21 @@ public class AlbumService
 
             album.ContributorUserIds = newContributors.ToList();
 
+            if (captionRestrictedContributorIds != null)
+            {
+                album.CaptionRestrictedContributorIds = captionRestrictedContributorIds
+                    .Where(id => !string.IsNullOrWhiteSpace(id) && newContributors.Contains(id))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+            }
+            else if (album.CaptionRestrictedContributorIds != null && album.CaptionRestrictedContributorIds.Count > 0)
+            {
+                album.CaptionRestrictedContributorIds = album.CaptionRestrictedContributorIds
+                    .Where(id => newContributors.Contains(id))
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+            }
+
             if (removedContributors.Any())
             {
                 var updatedMedia = album.Media.ToList();
@@ -931,7 +1008,7 @@ public class AlbumService
         return SpokesResult<List<AlbumMedia>>.Success(removedMedia);
     }
 
-    public SpokesResult AddMedia(string albumId, string currentUserId, IEnumerable<AlbumMedia> mediaItems)
+    public SpokesResult AddMedia(string albumId, string currentUserId, IEnumerable<AlbumMedia> mediaItems, string? plainAlbumKey = null)
     {
         if (IsCallerWriteBlocked(currentUserId))
         {
@@ -962,6 +1039,12 @@ public class AlbumService
             var existingPaths = new HashSet<string>(
                 album.Media.Select(m => (m.FilePath ?? string.Empty).Split('?', '#')[0].Trim()),
                 StringComparer.OrdinalIgnoreCase);
+
+            string? resolvedAlbumKey = plainAlbumKey;
+            if (album.IsEncrypted && string.IsNullOrEmpty(resolvedAlbumKey) && incoming.Any(i => i.Metadata != null))
+            {
+                resolvedAlbumKey = GetPlainAlbumKey(album, currentUserId, currentPrivateKey: null);
+            }
 
             var expectedPrefix = $"/spokesapi/files/albums/{album.Id}/";
             foreach (var item in incoming)
@@ -1007,6 +1090,28 @@ public class AlbumService
 
                 item.FilePath = canonicalPath;
                 item.AddedByUserId = currentUserId;
+
+                // Sanitize and enforce E2EE parity for any extracted metadata on upload.
+                if (item.Metadata != null)
+                {
+                    var sanitized = AlbumMetadataHelper.SanitizeMetadata(item.Metadata, filterExifBoilerplate: true);
+                    if (album.IsEncrypted)
+                    {
+                        item.EncryptedMetadata = sanitized != null && !string.IsNullOrEmpty(resolvedAlbumKey)
+                            ? AlbumMetadataHelper.EncryptMetadata(sanitized, _crypto, resolvedAlbumKey)
+                            : null;
+                        item.Metadata = null;
+                    }
+                    else
+                    {
+                        item.Metadata = sanitized;
+                        item.EncryptedMetadata = null;
+                    }
+                }
+                else if (album.IsEncrypted)
+                {
+                    item.Metadata = null;
+                }
             }
 
             var updatedMedia = album.Media.ToList();
@@ -1293,6 +1398,188 @@ public class AlbumService
         return SpokesResult.Success();
     }
 
+    public virtual string GetAlbumDescription(Album? album, string? plainAlbumKey) =>
+        AlbumMetadataHelper.ResolveAlbumDescription(album, _crypto, plainAlbumKey);
+
+    public virtual AlbumMediaMetadata? GetMediaMetadata(Album? album, AlbumMedia? media, string? plainAlbumKey) =>
+        AlbumMetadataHelper.ResolveMediaMetadata(album, media, _crypto, plainAlbumKey);
+
+    public virtual Dictionary<string, AlbumMediaMetadata> DecryptAllMediaMetadata(Album? album, string? plainAlbumKey)
+    {
+        var result = new Dictionary<string, AlbumMediaMetadata>(StringComparer.Ordinal);
+        if (album?.Media == null || album.Media.Count == 0)
+        {
+            return result;
+        }
+
+        foreach (var media in album.Media)
+        {
+            var meta = AlbumMetadataHelper.ResolveMediaMetadata(album, media, _crypto, plainAlbumKey);
+            if (meta != null && meta.HasAnyContent)
+            {
+                result[media.Id] = meta;
+            }
+        }
+
+        return result;
+    }
+
+    public virtual SpokesResult<string> UpdateAlbumDescription(
+        string albumId,
+        string currentUserId,
+        string? description,
+        string? currentPrivateKey = null,
+        string? plainAlbumKeyOverride = null)
+    {
+        if (IsCallerWriteBlocked(currentUserId))
+        {
+            return SpokesResult<string>.Failure("User account is suspended or inactive.", "FORBIDDEN");
+        }
+
+        var album = _albums.GetById(albumId);
+        if (album == null)
+        {
+            _logger?.LogWarning("UpdateAlbumDescription failed: album {AlbumId} not found", albumId);
+            return SpokesResult<string>.Failure($"Album '{albumId}' not found.", "NOT_FOUND");
+        }
+        if (!IsAlbumOwner(album, currentUserId))
+        {
+            _logger?.LogWarning("UpdateAlbumDescription failed: user {UserId} is not owner of album {AlbumId}", currentUserId, albumId);
+            return SpokesResult<string>.Failure($"User '{currentUserId}' is not authorized to update description for album '{albumId}'.", "FORBIDDEN");
+        }
+
+        var cleanDescription = AlbumMetadataHelper.SanitizeText(description, AlbumMetadataHelper.MaxAlbumDescriptionLength, allowNewlines: true) ?? string.Empty;
+
+        lock (GetAlbumLock(albumId))
+        {
+            album = _albums.GetById(albumId) ?? album;
+            if (!IsAlbumOwner(album, currentUserId))
+            {
+                return SpokesResult<string>.Failure($"User '{currentUserId}' is not authorized to update description for album '{albumId}'.", "FORBIDDEN");
+            }
+
+            if (album.IsEncrypted)
+            {
+                var plainAlbumKey = !string.IsNullOrEmpty(plainAlbumKeyOverride)
+                    ? plainAlbumKeyOverride
+                    : GetPlainAlbumKey(album, currentUserId, currentPrivateKey);
+                if (string.IsNullOrEmpty(plainAlbumKey))
+                {
+                    return SpokesResult<string>.Failure("Unlock your vault before editing an encrypted album description.", "ENCRYPTION_ERROR");
+                }
+
+                album.EncryptedDescription = string.IsNullOrEmpty(cleanDescription)
+                    ? null
+                    : _crypto.EncryptAes(cleanDescription, plainAlbumKey);
+                album.Description = string.Empty;
+            }
+            else
+            {
+                album.Description = cleanDescription;
+                album.EncryptedDescription = null;
+            }
+
+            _albums.Save(album);
+            OnAlbumUpdated?.Invoke(albumId);
+        }
+
+        return SpokesResult<string>.Success(cleanDescription);
+    }
+
+    public virtual SpokesResult<AlbumMediaMetadata?> UpdateMediaCaption(
+        string albumId,
+        string currentUserId,
+        string mediaId,
+        string? title,
+        string? caption,
+        string? currentPrivateKey = null,
+        string? plainAlbumKeyOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(albumId) || string.IsNullOrWhiteSpace(mediaId))
+        {
+            return SpokesResult<AlbumMediaMetadata?>.Failure("Album ID and Media ID are required.", "INVALID_ARGUMENT");
+        }
+
+        var caller = !string.IsNullOrEmpty(currentUserId) ? _employees.GetById(currentUserId) : null;
+        if (!IsWritableAlbumUser(caller))
+        {
+            return SpokesResult<AlbumMediaMetadata?>.Failure("User account is suspended or inactive.", "FORBIDDEN");
+        }
+
+        var cleanTitle = AlbumMetadataHelper.SanitizeText(title, AlbumMetadataHelper.MaxTitleLength, allowNewlines: false);
+        var cleanCaption = AlbumMetadataHelper.SanitizeText(caption, AlbumMetadataHelper.MaxCaptionLength, allowNewlines: true);
+        AlbumMediaMetadata? persistedMetadata;
+
+        lock (GetAlbumLock(albumId))
+        {
+            var album = _albums.GetById(albumId);
+            if (album == null)
+            {
+                return SpokesResult<AlbumMediaMetadata?>.Failure($"Album '{albumId}' not found.", "NOT_FOUND");
+            }
+
+            var media = album.Media.FirstOrDefault(m => string.Equals(m.Id, mediaId, StringComparison.Ordinal));
+            if (media == null)
+            {
+                return SpokesResult<AlbumMediaMetadata?>.Failure($"Media '{mediaId}' not found in album '{albumId}'.", "NOT_FOUND");
+            }
+
+            if (!CanEditMediaCaptionCore(album, media, caller!))
+            {
+                _logger?.LogWarning("UpdateMediaCaption failed: user {UserId} not authorized on media {MediaId} in album {AlbumId}", currentUserId, mediaId, albumId);
+                return SpokesResult<AlbumMediaMetadata?>.Failure($"User '{currentUserId}' is not authorized to edit captions for this item.", "FORBIDDEN");
+            }
+
+            string? plainAlbumKey = null;
+            if (album.IsEncrypted)
+            {
+                plainAlbumKey = !string.IsNullOrEmpty(plainAlbumKeyOverride)
+                    ? plainAlbumKeyOverride
+                    : GetPlainAlbumKey(album, currentUserId, currentPrivateKey);
+                if (string.IsNullOrEmpty(plainAlbumKey))
+                {
+                    return SpokesResult<AlbumMediaMetadata?>.Failure("Unlock your vault before editing captions on an encrypted album.", "ENCRYPTION_ERROR");
+                }
+            }
+
+            var existing = AlbumMetadataHelper.ResolveMediaMetadata(album, media, _crypto, plainAlbumKey)?.Clone()
+                ?? new AlbumMediaMetadata();
+
+            existing.Title = cleanTitle;
+            existing.Caption = cleanCaption;
+            if (existing.HasTitleOrCaption)
+            {
+                existing.CaptionUpdatedAtUtc = DateTime.UtcNow;
+                existing.CaptionUpdatedByUserId = currentUserId;
+            }
+            else
+            {
+                existing.CaptionUpdatedAtUtc = null;
+                existing.CaptionUpdatedByUserId = null;
+            }
+
+            persistedMetadata = existing.HasAnyContent ? existing : null;
+
+            if (album.IsEncrypted)
+            {
+                media.EncryptedMetadata = persistedMetadata != null
+                    ? AlbumMetadataHelper.EncryptMetadata(persistedMetadata, _crypto, plainAlbumKey!)
+                    : null;
+                media.Metadata = null;
+            }
+            else
+            {
+                media.Metadata = persistedMetadata;
+                media.EncryptedMetadata = null;
+            }
+
+            _albums.Save(album);
+            OnAlbumUpdated?.Invoke(albumId);
+        }
+
+        return SpokesResult<AlbumMediaMetadata?>.Success(persistedMetadata);
+    }
+
     public SpokesResult TrySelfHealContributorKeys(string albumId, string currentUserId, string? currentPrivateKey)
     {
         if (IsCallerWriteBlocked(currentUserId))
@@ -1376,10 +1663,43 @@ public class AlbumService
             .ToList();
     }
 
+    public virtual Album? GetSameDayAlbumForChannel(
+        string? userId,
+        string? channelId,
+        DateTime? localDate = null,
+        string? currentPrivateKey = null)
+    {
+        if (string.IsNullOrEmpty(userId) || string.IsNullOrEmpty(channelId))
+        {
+            return null;
+        }
+
+        var targetDate = (localDate ?? DateTime.Now).Date;
+
+        return GetWritableAlbumsForChannel(userId, channelId, currentPrivateKey)
+            .Where(a => a.SharedWithChannelIds.Contains(channelId))
+            .Select(a =>
+            {
+                DateTime? sharedAtUtc = (a.ChannelSharedAtUtc != null && a.ChannelSharedAtUtc.TryGetValue(channelId, out var ts))
+                    ? ts
+                    : null;
+                bool createdToday = a.CreatedAt.ToLocalTime().Date == targetDate;
+                bool sharedToday = sharedAtUtc.HasValue && sharedAtUtc.Value.ToLocalTime().Date == targetDate;
+                DateTime activityUtc = sharedAtUtc.HasValue && sharedAtUtc.Value > a.CreatedAt
+                    ? sharedAtUtc.Value
+                    : a.CreatedAt;
+                return (Album: a, MatchesToday: createdToday || sharedToday, ActivityUtc: activityUtc);
+            })
+            .Where(x => x.MatchesToday)
+            .OrderByDescending(x => x.ActivityUtc)
+            .Select(x => x.Album)
+            .FirstOrDefault();
+    }
+
     public virtual async Task<SpokesResult<Album>> ImportChatAttachmentsToAlbumAsync(
         string currentUserId,
         string channelId,
-        IReadOnlyList<ChatAttachment> imageAttachments,
+        IReadOnlyList<ChatAttachment> mediaAttachments,
         string? targetAlbumId,
         string? newAlbumTitle,
         string? currentPrivateKey = null,
@@ -1402,9 +1722,18 @@ public class AlbumService
             return SpokesResult<Album>.Failure("ChannelId is required.", "INVALID_ARGUMENT");
         }
 
-        if (imageAttachments == null || imageAttachments.Count == 0)
+        if (mediaAttachments == null || mediaAttachments.Count == 0)
         {
-            return SpokesResult<Album>.Failure("At least one image attachment is required.", "INVALID_ARGUMENT");
+            return SpokesResult<Album>.Failure("At least one media attachment is required.", "INVALID_ARGUMENT");
+        }
+
+        var eligibleAttachments = mediaAttachments
+            .Where(a => a != null && FileHelper.IsMediaFile(a.FileName, a.ContentType))
+            .ToList();
+
+        if (eligibleAttachments.Count == 0)
+        {
+            return SpokesResult<Album>.Failure("At least one valid photo or video attachment is required.", "INVALID_ARGUMENT");
         }
 
         var channel = _channels.GetById(channelId);
@@ -1428,7 +1757,7 @@ public class AlbumService
                     return SpokesResult<Album>.Failure("Vault is locked. Cannot decrypt channel attachments.", "VAULT_LOCKED");
                 }
 
-                var fallbackEpoch = imageAttachments.FirstOrDefault()?.KeyEpoch ?? channel.CurrentKeyEpoch;
+                var fallbackEpoch = eligibleAttachments.FirstOrDefault()?.KeyEpoch ?? channel.CurrentKeyEpoch;
                 if (!channel.TryGetEncryptedKeyForEpoch(fallbackEpoch, currentUserId, out var cipherChannelKey) &&
                     !channel.TryGetEncryptedKeyForEpoch(channel.CurrentKeyEpoch, currentUserId, out cipherChannelKey))
                 {
@@ -1512,7 +1841,7 @@ public class AlbumService
         var migratedSourcePaths = new List<string>();
         var resolvedEpochKeys = new Dictionary<int, string?>();
 
-        foreach (var att in imageAttachments)
+        foreach (var att in eligibleAttachments)
         {
             if (string.IsNullOrWhiteSpace(att.FilePath))
             {
@@ -1592,17 +1921,19 @@ public class AlbumService
                     }
                 }
 
+                var resolvedContentType = FileHelper.GetContentType(att.FileName, att.ContentType);
                 importedMedia.Add(new AlbumMedia
                 {
                     FilePath = targetFilePath,
                     FileName = att.FileName,
-                    ContentType = att.ContentType,
+                    ContentType = resolvedContentType,
                     FileSizeBytes = att.FileSizeBytes,
                     AddedByUserId = currentUserId,
                     AddedAt = DateTime.UtcNow,
                     HasServerThumbnail = hasThumb,
                     ImageWidth = att.ImageWidth,
-                    ImageHeight = att.ImageHeight
+                    ImageHeight = att.ImageHeight,
+                    DurationSeconds = att.DurationSeconds
                 });
                 migratedSourcePaths.Add(normalizedPath);
             }
@@ -1620,7 +1951,7 @@ public class AlbumService
                 _albumLocks.TryRemove(album.Id, out _);
             }
 
-            return SpokesResult<Album>.Failure("No valid image attachments could be imported into the album.", "FILE_NOT_FOUND");
+            return SpokesResult<Album>.Failure("No valid media attachments could be imported into the album.", "FILE_NOT_FOUND");
         }
 
         var addResult = AddMedia(album.Id, currentUserId, importedMedia);

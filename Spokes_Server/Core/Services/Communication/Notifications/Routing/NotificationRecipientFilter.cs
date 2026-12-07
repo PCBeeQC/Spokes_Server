@@ -56,7 +56,10 @@ public class NotificationRecipientFilter
 
     public virtual bool ShouldNotifyReaction([NotNullWhen(true)] Employee? originalSender, Employee reactionSender)
     {
-        if (originalSender == null || !originalSender.ReactionNotificationsEnabled)
+        if (originalSender == null ||
+            !originalSender.IsActive ||
+            originalSender.IsBanned ||
+            !originalSender.ReactionNotificationsEnabled)
         {
             return false;
         }

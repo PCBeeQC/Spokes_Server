@@ -154,11 +154,12 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
         }
     }
 
+    protected override void PrepareForSave(ChatMessage item) => _indexService.UpdateIndex(item, item);
+
     public override void Save(ChatMessage item)
     {
         if (string.IsNullOrEmpty(item.Id)) item.Id = Guid.NewGuid().ToString();
         EnsureDirectoryExists(Path.GetDirectoryName(GetFilePath(item)));
-        _indexService.UpdateIndex(item, item);
         base.Save(item);
         _cacheService.TrackAccess(item);
         TriggerBackgroundCachePruning();
@@ -166,6 +167,7 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
 
     public override void SaveBatch(IEnumerable<ChatMessage> items)
     {
+        ArgumentNullException.ThrowIfNull(items);
         var itemList = items as IList<ChatMessage> ?? items.ToList();
         if (itemList.Count == 0) return;
 
@@ -182,9 +184,12 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
                 EnsureDirectoryExists(dir);
             }
 
-            _indexService.UpdateIndex(item, item);
-            _cache[item.Id] = item;
-            _writer.QueueWrite(path, item);
+            lock (GetEntityLock(item.Id))
+            {
+                _indexService.UpdateIndex(item, item);
+                _cache[item.Id] = item;
+                _writer.QueueWrite(path, item);
+            }
             RaiseOnSaved(item);
             _cacheService.TrackAccess(item);
         }
@@ -253,42 +258,45 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
 
     public override void Delete(string id)
     {
-        string? filePath = null;
         ChatMessage? itemToDelete = null;
 
-        if (_cache.TryRemove(id, out var item))
+        lock (GetEntityLock(id))
         {
-            _indexService.RemoveFromIndex(item);
-            filePath = GetFilePath(item);
-            itemToDelete = item;
-        }
-        else
-        {
-            var (channelId, _) = _indexService.FindIndexEntry(id);
-            if (!string.IsNullOrEmpty(channelId))
+            string? filePath = null;
+            if (_cache.TryRemove(id, out var item))
             {
-                itemToDelete = GetMessageFromDisk(channelId, id) ?? new ChatMessage { Id = id, ChannelId = channelId };
-                _indexService.RemoveFromIndex(itemToDelete);
-                filePath = Path.Combine(_basePath, channelId, "messages", $"{id}.json");
+                _indexService.RemoveFromIndex(item);
+                filePath = GetFilePath(item);
+                itemToDelete = item;
             }
             else
             {
-                var orphanedPath = GetFilePath(new ChatMessage { Id = id, ChannelId = string.Empty });
-                if (File.Exists(orphanedPath))
+                var (channelId, _) = _indexService.FindIndexEntry(id);
+                if (!string.IsNullOrEmpty(channelId))
                 {
-                    itemToDelete = ChatMessageIndexService.TryReadMessageFile(orphanedPath, _logger, "[ChatMessageRepo]")
-                        ?? new ChatMessage { Id = id, ChannelId = string.Empty };
-                    filePath = orphanedPath;
+                    itemToDelete = GetMessageFromDisk(channelId, id) ?? new ChatMessage { Id = id, ChannelId = channelId };
+                    _indexService.RemoveFromIndex(itemToDelete);
+                    filePath = Path.Combine(_basePath, channelId, "messages", $"{id}.json");
+                }
+                else
+                {
+                    var orphanedPath = GetFilePath(new ChatMessage { Id = id, ChannelId = string.Empty });
+                    if (File.Exists(orphanedPath))
+                    {
+                        itemToDelete = ChatMessageIndexService.TryReadMessageFile(orphanedPath, _logger, "[ChatMessageRepo]")
+                            ?? new ChatMessage { Id = id, ChannelId = string.Empty };
+                        filePath = orphanedPath;
+                    }
                 }
             }
-        }
 
-        if (filePath != null)
-        {
-            _writer.QueueDelete(filePath);
-        }
+            if (filePath != null)
+            {
+                _writer.QueueDelete(filePath);
+            }
 
-        _cacheService.Remove(id);
+            _cacheService.Remove(id);
+        }
 
         if (itemToDelete != null)
         {

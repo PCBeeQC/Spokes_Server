@@ -95,7 +95,7 @@ public class LocalMountBackupProvider : IBackupDestinationProvider
         {
             var dir = new DirectoryInfo(config.MountPath);
             var items = dir.GetFiles("Spokes_Backup_*.*")
-                .Where(f => f.Extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) || f.Extension.Equals(".spkbackup", StringComparison.OrdinalIgnoreCase))
+                .Where(f => BackupFileScanner.IsCompletedBackupArchiveFileName(f.Name, requireSpokesPrefix: true))
                 .OrderByDescending(f => f.CreationTimeUtc)
                 .Select(f => new RemoteBackupItem(f.FullName, f.Name, f.Length, f.CreationTimeUtc, "LocalMount"))
                 .ToList();
@@ -135,12 +135,12 @@ public class LocalMountBackupProvider : IBackupDestinationProvider
         return Task.CompletedTask;
     }
 
-    public Task PruneBackupsAsync(int retentionCount, CancellationToken cancellationToken = default)
+    public async Task PruneBackupsAsync(int retentionCount, CancellationToken cancellationToken = default)
     {
         var config = _profiles.Get()?.Backup.SecondaryMount;
         if (config == null || !config.IsEnabled || string.IsNullOrWhiteSpace(config.MountPath) || !Directory.Exists(config.MountPath))
         {
-            return Task.CompletedTask;
+            return;
         }
 
         try
@@ -161,36 +161,14 @@ public class LocalMountBackupProvider : IBackupDestinationProvider
                     _logger?.LogWarning(ex, "[MountBackup] Could not delete temporary file {Name}", tmp.Name);
                 }
             }
-
-            // 2. Prune old backups exceeding retention count
-            var backups = dir.GetFiles("Spokes_Backup_*.*")
-                .Where(f => !f.Name.Contains("_Manual_", StringComparison.OrdinalIgnoreCase))
-                .Where(f => f.Extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) || f.Extension.Equals(".spkbackup", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(f => f.CreationTimeUtc)
-                .ToList();
-
-            if (backups.Count > retentionCount)
-            {
-                foreach (var old in backups.Skip(retentionCount))
-                {
-                    try
-                    {
-                        old.Delete();
-                        _logger?.LogInformation("[MountBackup] Pruned old backup from mount: {Name}", old.Name);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger?.LogWarning(ex, "[MountBackup] Failed to prune {Name}", old.Name);
-                    }
-                }
-            }
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "[MountBackup] Pruning failed in {Path}", config.MountPath);
+            _logger?.LogWarning(ex, "[MountBackup] Temp file cleanup failed in {Path}", config.MountPath);
         }
 
-        return Task.CompletedTask;
+        // 2. Prune old scheduled backups exceeding retention count
+        await BackupDestinationPruneHelper.PruneScheduledBackupsAsync(this, retentionCount, _logger, "MountBackup", cancellationToken);
     }
 
     public Task<TestConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default)

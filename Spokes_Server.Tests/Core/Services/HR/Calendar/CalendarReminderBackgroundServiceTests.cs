@@ -54,7 +54,7 @@ public class CalendarReminderBackgroundServiceTests : IDisposable
         services.AddSingleton(_companyProfileRepo);
         services.AddSingleton(_employeesRepo);
         services.AddSingleton(_calendarEventsRepo);
-        services.AddSingleton(new HrContext(_employeesRepo, null!, null!, null!, null!, _calendarEventsRepo, _companyProfileRepo));
+        services.AddSingleton(new HrContext(_employeesRepo, null!, _calendarEventsRepo));
         services.AddSingleton(_mockDb.Object);
         services.AddSingleton<IWebPushService>(new Mock<IWebPushService>().Object);
 

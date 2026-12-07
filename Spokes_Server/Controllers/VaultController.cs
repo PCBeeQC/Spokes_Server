@@ -7,6 +7,7 @@ using Spokes_Server.Aggregate;
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Security;
+using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Security;
 
 namespace Spokes_Server.Controllers;
@@ -75,8 +76,7 @@ public class VaultController : SpokesControllerBase
             return UnauthorizedError("Invalid vault password.", "INVALID_VAULT_PASSWORD");
         }
 
-        session.VaultNonce = Guid.NewGuid().ToString("N");
-        session.HasVaultCookie = true;
+        session.RotateVaultNonce(hasVaultCookie: true);
         _coreContext.DeviceSessions.Save(session);
 
         var encryptedPassword = VaultCookieProtector.Protect(
@@ -129,8 +129,9 @@ public class VaultController : SpokesControllerBase
             return UnauthorizedError("Vault key is required to renew.", "VAULT_RENEWAL_FAILED");
         }
 
-        string? password;
+        string? password = null;
         string? vaultNonce = null;
+        string? promotedPendingNonce = null;
 
         try
         {
@@ -152,10 +153,35 @@ public class VaultController : SpokesControllerBase
             }
             else
             {
-                password = VaultCookieProtector.TryUnprotectLegacy(_dataProtection, encryptedPwd);
+                if (!string.IsNullOrEmpty(session.PendingVaultNonce))
+                {
+                    try
+                    {
+                        var pendingResult = VaultCookieProtector.TryUnprotectAndValidate(
+                            _dataProtection,
+                            encryptedPwd,
+                            employee.Id,
+                            session.Id,
+                            session.PendingVaultNonce);
+                        if (pendingResult != null)
+                        {
+                            password = pendingResult.Payload.Password;
+                            promotedPendingNonce = session.PendingVaultNonce;
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // Expected when client still holds a legacy v1 token; fall through to legacy decode.
+                    }
+                }
+
                 if (string.IsNullOrEmpty(password))
                 {
-                    return UnauthorizedError("Invalid legacy vault key.", "VAULT_RENEWAL_FAILED");
+                    password = VaultCookieProtector.TryUnprotectLegacy(_dataProtection, encryptedPwd);
+                    if (string.IsNullOrEmpty(password))
+                    {
+                        return UnauthorizedError("Invalid legacy vault key.", "VAULT_RENEWAL_FAILED");
+                    }
                 }
             }
         }
@@ -169,9 +195,32 @@ public class VaultController : SpokesControllerBase
             return UnauthorizedError("Invalid vault password.", "INVALID_VAULT_PASSWORD");
         }
 
-        if (string.IsNullOrEmpty(vaultNonce))
+        if (!string.IsNullOrEmpty(promotedPendingNonce))
         {
-            vaultNonce = _sessionService.TryAssignLegacyVaultNonce(session);
+            if (_sessionService.TryPromotePendingVaultNonce(session, promotedPendingNonce))
+            {
+                vaultNonce = promotedPendingNonce;
+            }
+            else
+            {
+                var refreshedSession = _coreContext.DeviceSessions.GetById(session.Id);
+                if (refreshedSession != null &&
+                    refreshedSession.RevokedAt == null &&
+                    refreshedSession.ExpiresAt > DateTime.UtcNow &&
+                    refreshedSession.HasVaultCookie &&
+                    string.Equals(refreshedSession.VaultNonce, promotedPendingNonce, StringComparison.Ordinal))
+                {
+                    vaultNonce = refreshedSession.VaultNonce;
+                }
+                else
+                {
+                    return UnauthorizedError("Vault session state changed during renewal.", "VAULT_RENEWAL_FAILED");
+                }
+            }
+        }
+        else if (string.IsNullOrEmpty(vaultNonce))
+        {
+            vaultNonce = _sessionService.TryGetOrCreatePendingLegacyVaultNonce(session);
             if (string.IsNullOrEmpty(vaultNonce))
             {
                 // Another concurrent request already upgraded or invalidated this session;
@@ -203,8 +252,7 @@ public class VaultController : SpokesControllerBase
         var session = _sessionService.GetActiveSession(HttpContext);
         if (session != null)
         {
-            session.HasVaultCookie = false;
-            session.VaultNonce = Guid.NewGuid().ToString("N");
+            session.RotateVaultNonce(hasVaultCookie: false);
             _coreContext.DeviceSessions.Save(session);
         }
 
@@ -214,7 +262,7 @@ public class VaultController : SpokesControllerBase
         if (!string.IsNullOrWhiteSpace(userId))
         {
             _fileTokenService?.InvalidateUserEncryptedTokens(userId);
-            _sessionService.EvictGlobalKeystoreIfNoUnlockedSessions(userId);
+            _sessionService.EvictGlobalKeystoreIfNoUnlockedSessions(userId, lockedDeviceSessionId: session?.Id);
         }
 
         return Ok(new VaultLogoutResponse(true));

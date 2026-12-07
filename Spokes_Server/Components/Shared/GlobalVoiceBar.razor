@@ -1,5 +1,7 @@
 @using Microsoft.Extensions.Configuration
+@using Microsoft.Extensions.DependencyInjection
 @using Spokes_Server.Core.Services.Communication.Voice
+@using Spokes_Server.Core.Services.UI
 @inject GlobalVoiceService VoiceService
 @inject IVoiceDeviceService VoiceDeviceService
 @inject IDemoVoiceAdapter DemoVoiceAdapter
@@ -10,15 +12,15 @@
 @inject IJSRuntime JS
 @inject IConfiguration Config
 @inject IDialogService DialogService
-@inject ISnackbar Snackbar
 @inject UserService UserService
 @inject StartupTimingService StartupTimings
+@inject IServiceProvider Services
 @inject ILogger<GlobalVoiceBar> Logger
-@implements IAsyncDisposable
+@inherits SpokesComponentBase
 
 @if (StartupTimings.IsChatProfilerEnabled)
 {
-    StartupTimings.AddChatTransition($"Server: RenderTree GlobalVoiceBar[{_diagTag}] Markup Start (inCall={VoiceService.IsInVoiceCall}, connecting={VoiceService.IsConnecting}, drawer={_isDrawerExpanded})");
+    StartupTimings.AddChatTransition($"Server: RenderTree GlobalVoiceBar[{_diagTag}] Markup Start (docked={IsStageDocked}, visible={ShouldRenderBar}, inCall={VoiceService.IsInVoiceCall}, connecting={VoiceService.IsConnecting}, drawer={_isDrawerExpanded})");
 }
 
 @{
@@ -26,35 +28,72 @@
     _renderedDrawerExpanded = false;
     _renderedChannelId = null;
 }
-@if (VoiceService.IsInVoiceCall)
+@if (ShouldRenderBar && VoiceService.IsInVoiceCall)
 {
-    var channel = Db.ChatChannels.GetById(VoiceService.CurrentChannelId ?? "");
-    var channelName = channel?.Name ?? Loc["Voice Channel"].Value;
+    var channelName = IsStageDocked ? string.Empty : ResolveVoiceRoomTitle(VoiceService.CurrentChannelId);
     var isDemo = Config.GetValue<bool>("Spokes_DemoMode");
     
-    <div class="global-voice-bar-root">
+    <div class="global-voice-bar-root @(IsStageDocked ? "is-stage-docked" : "")">
         <div class="voice-call-panel px-4 py-1 d-flex align-center justify-space-between">
             @if (isDemo)
             {
-                <div class="d-flex align-center gap-2 voice-bar-title-trigger" @onclick="ReturnToChat">
-                    <MudIcon Icon="@Icons.Material.Filled.RecordVoiceOver" Color="Color.Success" Size="Size.Small" />
-                    <MudText Typo="Typo.body2" Class="voice-bar-title-text"><b>@channelName</b></MudText>
-                </div>
-                <div class="d-flex align-center gap-1">
-                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-warning);" Class="mr-2">@Loc["This is just a UI demo, voice chat is inactive in the Demo Server."]</MudText>
-                    <MudIconButton Icon="@Icons.Material.Filled.Tune" Color="Color.Inherit" Size="Size.Small" title="@Loc["Voice Settings"]" OnClick="OpenVoiceSettings" />
-                    <MudIconButton Icon="@Icons.Material.Filled.PhoneDisabled"
-                                   Color="Color.Error" Variant="Variant.Filled" Class="ml-2 voice-bar-disconnect-btn"
-                                   OnClick="Disconnect" Size="Size.Small" title="@Loc["Disconnect"]" />
-                </div>
+                @if (IsStageDocked)
+                {
+                    <div class="d-flex align-center gap-2 voice-bar-status-compact">
+                        <MudIcon Icon="@Icons.Material.Filled.RecordVoiceOver" Color="Color.Success" Size="Size.Small" />
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-warning);">@Loc["This is just a UI demo, voice chat is inactive in the Demo Server."]</MudText>
+                    </div>
+                    <div class="d-flex align-center gap-1 flex-shrink-0">
+                        <MudIconButton Icon="@Icons.Material.Filled.Tune" Color="Color.Inherit" Size="Size.Small" title="@Loc["Voice Settings"]" OnClick="OpenVoiceSettings" />
+                        <MudIconButton Icon="@Icons.Material.Filled.PhoneDisabled"
+                                       Color="Color.Error" Variant="Variant.Filled" Class="ml-2 voice-bar-disconnect-btn"
+                                       OnClick="Disconnect" Size="Size.Small" title="@Loc["Disconnect"]" />
+                    </div>
+                }
+                else
+                {
+                    <div class="d-flex align-center gap-2 voice-bar-title-trigger" @onclick="ReturnToChat">
+                        <MudIcon Icon="@Icons.Material.Filled.RecordVoiceOver" Color="Color.Success" Size="Size.Small" />
+                        <MudText Typo="Typo.body2" Class="voice-bar-title-text"><b>@channelName</b></MudText>
+                    </div>
+                    <div class="d-flex align-center gap-1">
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-warning);" Class="mr-2">@Loc["This is just a UI demo, voice chat is inactive in the Demo Server."]</MudText>
+                        <MudIconButton Icon="@Icons.Material.Filled.Tune" Color="Color.Inherit" Size="Size.Small" title="@Loc["Voice Settings"]" OnClick="OpenVoiceSettings" />
+                        <MudIconButton Icon="@Icons.Material.Filled.PhoneDisabled"
+                                       Color="Color.Error" Variant="Variant.Filled" Class="ml-2 voice-bar-disconnect-btn"
+                                       OnClick="Disconnect" Size="Size.Small" title="@Loc["Disconnect"]" />
+                    </div>
+                }
             }
             else
             {
-                <div class="d-flex align-center gap-2 voice-bar-title-trigger" @onclick="ReturnToChat">
-                    <MudIcon Icon="@Icons.Material.Filled.RecordVoiceOver" Color="Color.Success" Size="Size.Small" />
-                    <MudText Typo="Typo.body2" Class="voice-bar-title-text"><b>@channelName</b></MudText>
-                    <MudText Typo="Typo.body2" Class="d-none d-sm-block">- <span data-voice-speaker-count="@VoiceService.CurrentChannelId">@VoiceService.ActiveSpeakers.Count</span> @Loc["speaking"]</MudText>
-                </div>
+                @if (IsStageDocked)
+                {
+                    <div class="d-flex align-center gap-2 voice-bar-status-compact">
+                        <MudIcon Icon="@Icons.Material.Filled.RecordVoiceOver" Color="Color.Success" Size="Size.Small" />
+                        <MudText Typo="Typo.body2"><span data-voice-speaker-count="@VoiceService.CurrentChannelId">@VoiceService.ActiveSpeakers.Count</span> @Loc["speaking"]</MudText>
+                        @if (_pendingLobbyCount > 0)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled" Icon="@Icons.Material.Filled.MeetingRoom" Class="ma-0 ml-1" Style="height: 22px; font-size: 0.72rem;">
+                                @string.Format(Loc["{0} waiting"].Value, _pendingLobbyCount)
+                            </MudChip>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <div class="d-flex align-center gap-2 voice-bar-title-trigger" @onclick="ReturnToChat">
+                        <MudIcon Icon="@Icons.Material.Filled.RecordVoiceOver" Color="Color.Success" Size="Size.Small" />
+                        <MudText Typo="Typo.body2" Class="voice-bar-title-text"><b>@channelName</b></MudText>
+                        <MudText Typo="Typo.body2" Class="d-none d-sm-block">- <span data-voice-speaker-count="@VoiceService.CurrentChannelId">@VoiceService.ActiveSpeakers.Count</span> @Loc["speaking"]</MudText>
+                        @if (_pendingLobbyCount > 0)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled" Icon="@Icons.Material.Filled.MeetingRoom" Class="ma-0 ml-1" Style="height: 22px; font-size: 0.72rem; cursor: pointer;">
+                                @string.Format(Loc["{0} waiting"].Value, _pendingLobbyCount)
+                            </MudChip>
+                        }
+                    </div>
+                }
                 <div class="d-flex gap-2 align-center">
                     <MudIconButton Icon="@(VoiceService.IsMuted ? Icons.Material.Filled.MicOff : Icons.Material.Filled.Mic)" 
                                    Color="@(VoiceService.IsMuted ? Color.Error : Color.Success)" 
@@ -108,20 +147,20 @@
             _renderedHasPullDrawer = true;
             _renderedDrawerExpanded = _isDrawerExpanded;
             _renderedChannelId = VoiceService.CurrentChannelId;
-            <div id="voice-bar-pull-tab"
+            <div id="@PullTabElementId"
                  class="voice-bar-pull-tab"
                  role="button"
                  tabindex="0"
                  aria-expanded="@(_isDrawerExpanded ? "true" : "false")"
                  aria-label="@Loc["Voice Controls Drawer"]">
-                <span id="voice-bar-pull-icon" class="voice-bar-pull-icon">
+                <span id="@PullIconElementId" class="voice-bar-pull-icon">
                     <MudIcon Icon="@Icons.Material.Filled.KeyboardArrowDown" Size="Size.Small" Class="voice-bar-pull-icon-svg" />
                 </span>
             </div>
 
-            <div id="voice-bar-drawer-wrapper"
+            <div id="@DrawerWrapperElementId"
                  class="voice-bar-drawer-wrapper @(_isDrawerExpanded ? "is-expanded" : "")">
-                <div id="voice-bar-drawer-content" class="voice-drawer-content py-3 px-4 d-flex flex-column align-center justify-center gap-4 flex-wrap">
+                <div id="@DrawerContentElementId" class="voice-drawer-content py-3 px-4 d-flex flex-column align-center justify-center gap-4 flex-wrap">
                     @if (_isDrawerExpanded)
                     {
                     @if (HasAudioDrawerControls)
@@ -290,30 +329,40 @@
         }
     </div>
 }
-else if (VoiceService.IsConnecting)
+else if (ShouldRenderBar && VoiceService.IsConnecting)
 {
     var connectingChannelId = VoiceService.ConnectingChannelId ?? VoiceService.CurrentChannelId ?? "";
-    var connectingChannel = Db.ChatChannels.GetById(connectingChannelId);
-    var connectingChannelName = connectingChannel?.Name ?? Loc["Voice Channel"].Value;
+    var connectingChannelName = IsStageDocked ? string.Empty : ResolveVoiceRoomTitle(connectingChannelId);
 
-    <div class="global-voice-bar-root">
+    <div class="global-voice-bar-root @(IsStageDocked ? "is-stage-docked" : "")">
         <div class="voice-call-panel px-4 py-1 d-flex align-center justify-space-between">
-            <div class="d-flex align-center gap-2 voice-bar-title-trigger" @onclick="ReturnToChat">
-                <MudProgressCircular Size="Size.Small" Color="Color.Inherit" Indeterminate="true" Class="voice-bar-connecting-spinner" />
-                <MudText Typo="Typo.body2" Class="voice-bar-title-text"><b>@connectingChannelName</b></MudText>
-                <MudText Typo="Typo.caption" Class="voice-bar-connecting-stage">- @VoiceService.ConnectingStage.GetLocalizedStageText(Loc)</MudText>
-            </div>
+            @if (IsStageDocked)
+            {
+                <div class="d-flex align-center gap-2 voice-bar-status-compact">
+                    <MudProgressCircular Size="Size.Small" Color="Color.Inherit" Indeterminate="true" Class="voice-bar-connecting-spinner" />
+                    <MudText Typo="Typo.caption" Class="voice-bar-connecting-stage">@VoiceService.ConnectingStage.GetLocalizedStageText(Loc)</MudText>
+                </div>
+            }
+            else
+            {
+                <div class="d-flex align-center gap-2 voice-bar-title-trigger" @onclick="ReturnToChat">
+                    <MudProgressCircular Size="Size.Small" Color="Color.Inherit" Indeterminate="true" Class="voice-bar-connecting-spinner" />
+                    <MudText Typo="Typo.body2" Class="voice-bar-title-text"><b>@connectingChannelName</b></MudText>
+                    <MudText Typo="Typo.caption" Class="voice-bar-connecting-stage">- @VoiceService.ConnectingStage.GetLocalizedStageText(Loc)</MudText>
+                </div>
+            }
         </div>
     </div>
 }
 
-<div id="voice-audio-container" class="voice-audio-container"></div>
 @if (StartupTimings.IsChatProfilerEnabled)
 {
     StartupTimings.AddChatTransition($"Server: RenderTree GlobalVoiceBar[{_diagTag}] Markup End");
 }
 
 @code {
+    [Parameter] public bool IsStageDocked { get; set; }
+
     private readonly string _diagTag = Guid.NewGuid().ToString("N")[..4];
     private bool _isDrawerExpanded = false;
     private bool _isChangingScreen = false;
@@ -327,7 +376,13 @@ else if (VoiceService.IsConnecting)
     private bool _hasSyncedPullDrawerOnce;
     private bool _hasAttemptedPullDrawerBind;
     private int _pullDrawerSyncVersion;
-    private bool _isDisposed;
+
+    private bool ShouldRenderBar => IsStageDocked ? VoiceUiState.IsCallStageVisible : !VoiceUiState.IsCallStageVisible;
+    private string ElementIdPrefix => IsStageDocked ? "stage-voice-bar" : "voice-bar";
+    private string PullTabElementId => $"{ElementIdPrefix}-pull-tab";
+    private string PullIconElementId => $"{ElementIdPrefix}-pull-icon";
+    private string DrawerWrapperElementId => $"{ElementIdPrefix}-drawer-wrapper";
+    private string DrawerContentElementId => $"{ElementIdPrefix}-drawer-content";
 
     private bool IsDemoMode => Config.GetValue<bool>("Spokes_DemoMode");
     private bool IsMobileClient => CircuitContext.IsCapacitorApp || VoiceService.IsNativePlatform || CircuitContext.IsMobile;
@@ -346,22 +401,31 @@ else if (VoiceService.IsConnecting)
     // chevron when at least one real drawer control row is available for the active non-demo call.
     private bool HasPullDrawer => !IsDemoMode && (HasAudioDrawerControls || VoiceService.IsVideoOn || VoiceService.IsScreenSharing || _isChangingScreen);
 
-    private bool _hasCheckedIosViPrompt = false;
     private bool _isSwitchingCamera = false;
     private IJSObjectReference? _drawerModule;
     private Task<IJSObjectReference?>? _drawerModuleLoadTask;
     private DotNetObjectReference<GlobalVoiceBar>? _dotNetRef;
     private int _lastRenderFingerprint;
     private bool _hasRenderedOnce;
+    private MeetingService? _meetingService;
+    private int _pendingLobbyCount;
 
     private int ComputeVoiceBarRenderFingerprint()
     {
         var hash = new HashCode();
+        bool visible = ShouldRenderBar;
+        hash.Add(IsStageDocked);
+        hash.Add(visible);
+        if (!visible)
+        {
+            return hash.ToHashCode();
+        }
         hash.Add(VoiceService.IsInVoiceCall);
         hash.Add(VoiceService.IsConnecting);
         hash.Add(VoiceService.ConnectingStage);
         hash.Add(VoiceService.ConnectingChannelId, StringComparer.Ordinal);
         hash.Add(VoiceService.CurrentChannelId, StringComparer.Ordinal);
+        hash.Add(_pendingLobbyCount);
         hash.Add(VoiceService.IsMuted);
         hash.Add(VoiceService.IsHardwareMuted);
         hash.Add(VoiceService.IsSoftwareMuted);
@@ -439,49 +503,90 @@ else if (VoiceService.IsConnecting)
     protected override void OnInitialized()
     {
         _lastChannelId = VoiceService.CurrentChannelId;
+        _meetingService = Services.GetService<MeetingService>();
         VoiceService.OnChange += OnVoiceServiceChanged;
         VoiceService.OnDiagnosticsOrSettingsChanged += OnDiagnosticsOrSettingsChanged;
         VoiceDeviceService.OnAudioDevicesChanged += OnAudioDevicesChanged;
         VoiceService.OnVideoDimensionsChanged += OnVideoDimensionsChanged;
-        VoiceService.OnOutgoingCallDeclined += OnOutgoingCallDeclined;
+        VoiceUiState.OnPipStateChanged += OnVoiceServiceChanged;
         CircuitContext.OnDeviceTypeChanged += OnVoiceServiceChanged;
+        if (_meetingService != null)
+        {
+            _meetingService.OnLobbyUpdated += OnLobbyUpdated;
+            if (VoiceService.IsInVoiceCall)
+            {
+                _ = SafeInvokeAsync(RefreshPendingLobbyCountAsync);
+            }
+        }
     }
 
-    public async ValueTask DisposeAsync()
+    private void OnLobbyUpdated(string roomKey)
     {
-        _isDisposed = true;
+        if (IsDisposed || !VoiceService.IsInVoiceCall || !string.Equals(roomKey, VoiceService.CurrentChannelId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _ = SafeInvokeAsync(RefreshPendingLobbyCountAsync);
+    }
+
+    private async Task RefreshPendingLobbyCountAsync()
+    {
+        if (IsDisposed || _meetingService == null) return;
+
+        var roomKey = VoiceService.IsInVoiceCall ? VoiceService.CurrentChannelId : null;
+        if (string.IsNullOrWhiteSpace(roomKey))
+        {
+            _pendingLobbyCount = 0;
+            StateHasChanged();
+            return;
+        }
+
+        var emp = !string.IsNullOrWhiteSpace(VoiceService.CurrentUserId)
+            ? Db.Employees.GetById(VoiceService.CurrentUserId)
+            : await UserService.GetEmployeeAsync();
+
+        _pendingLobbyCount = (emp != null && _meetingService.CanModerateRoom(emp, roomKey))
+            ? _meetingService.GetPendingLobbyEntries(roomKey).Count
+            : 0;
+        StateHasChanged();
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
         VoiceService.OnChange -= OnVoiceServiceChanged;
         VoiceService.OnDiagnosticsOrSettingsChanged -= OnDiagnosticsOrSettingsChanged;
         VoiceDeviceService.OnAudioDevicesChanged -= OnAudioDevicesChanged;
         VoiceService.OnVideoDimensionsChanged -= OnVideoDimensionsChanged;
-        VoiceService.OnOutgoingCallDeclined -= OnOutgoingCallDeclined;
+        VoiceUiState.OnPipStateChanged -= OnVoiceServiceChanged;
         CircuitContext.OnDeviceTypeChanged -= OnVoiceServiceChanged;
+        if (_meetingService != null)
+        {
+            _meetingService.OnLobbyUpdated -= OnLobbyUpdated;
+        }
         if (_drawerModule != null)
         {
-            try
-            {
-                await _drawerModule.InvokeVoidAsync("disposeVoiceBarPullDrawer");
-                await _drawerModule.DisposeAsync();
-            }
-            catch { }
+            await _drawerModule.InvokeVoidSafeAsync("disposeVoiceBarPullDrawer", PullTabElementId);
+            await _drawerModule.DisposeSafeAsync();
             _drawerModule = null;
         }
         _dotNetRef?.Dispose();
         _dotNetRef = null;
+        await base.DisposeAsync();
     }
 
     private void OnDiagnosticsOrSettingsChanged()
     {
-        if (!_isDrawerExpanded)
+        if (!_isDrawerExpanded || !ShouldRenderBar)
         {
             return;
         }
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private void OnAudioDevicesChanged(List<AudioDevice> mics, string activeMicId, List<AudioDevice> speakers, string activeSpeakerId)
     {
-        if (!VoiceService.IsInVoiceCall)
+        if (!VoiceService.IsInVoiceCall || !ShouldRenderBar)
         {
             return;
         }
@@ -493,13 +598,13 @@ else if (VoiceService.IsConnecting)
         {
             return;
         }
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     [JSInvokable]
     public void OnDrawerExpandedChanged(bool expanded)
     {
-        if (expanded && !HasPullDrawer)
+        if (expanded && (!HasPullDrawer || !ShouldRenderBar))
         {
             expanded = false;
         }
@@ -510,44 +615,34 @@ else if (VoiceService.IsConnecting)
         }
     }
 
-    private void OnOutgoingCallDeclined(string channelId)
-    {
-        _ = InvokeAsync(async () =>
-        {
-            if (VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, channelId, StringComparison.Ordinal))
-            {
-                await Disconnect();
-                Snackbar.Add(Loc["Call was declined."].Value, Severity.Info);
-            }
-        });
-    }
-
     private void OnVideoDimensionsChanged()
     {
-        if (!_isDrawerExpanded)
+        if (!_isDrawerExpanded || !ShouldRenderBar)
         {
             return;
         }
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private void OnVoiceServiceChanged()
     {
+        if (!ShouldRenderBar && _isDrawerExpanded)
+        {
+            _isDrawerExpanded = false;
+        }
+
         if (_lastChannelId != VoiceService.CurrentChannelId)
         {
             _lastChannelId = VoiceService.CurrentChannelId;
             _isDrawerExpanded = false;
-            if (string.IsNullOrEmpty(_lastChannelId))
-            {
-                _hasCheckedIosViPrompt = false;
-            }
+            _ = SafeInvokeAsync(RefreshPendingLobbyCountAsync);
         }
         else if (_isDrawerExpanded && !HasPullDrawer)
         {
             _isDrawerExpanded = false;
         }
         
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private string GetMuteTooltipText() =>
@@ -559,17 +654,7 @@ else if (VoiceService.IsConnecting)
     {
         if (firstRender)
         {
-            _ = PrewarmVoiceContextAsync();
-        }
-
-        if (VoiceService.RequiresIntegrityCheck)
-        {
-            await VoiceService.VerifyServerStateIntegrityAsync();
-        }
-
-        if (VoiceService.IsInVoiceCall && VoiceService.IsIOS && !_hasCheckedIosViPrompt)
-        {
-            await CheckIosVoiceIsolationPromptAsync();
+            _ = EnsureDrawerModuleLoadedAsync();
         }
 
         await SyncPullDrawerJsAsync();
@@ -577,7 +662,7 @@ else if (VoiceService.IsConnecting)
 
     private Task<IJSObjectReference?> EnsureDrawerModuleLoadedAsync()
     {
-        if (_isDisposed) return Task.FromResult<IJSObjectReference?>(null);
+        if (IsDisposed) return Task.FromResult<IJSObjectReference?>(null);
         if (_drawerModule != null) return Task.FromResult<IJSObjectReference?>(_drawerModule);
         return _drawerModuleLoadTask ??= LoadDrawerModuleCoreAsync();
     }
@@ -587,12 +672,9 @@ else if (VoiceService.IsConnecting)
         try
         {
             var module = await JS.InvokeAsync<IJSObjectReference>("import", $"./{Assets.Bypassed("Components/Shared/GlobalVoiceBar.razor.js")}");
-            if (_isDisposed)
+            if (IsDisposed)
             {
-                if (module != null)
-                {
-                    try { await module.DisposeAsync(); } catch { }
-                }
+                await module.DisposeSafeAsync();
                 _drawerModuleLoadTask = null;
                 return null;
             }
@@ -621,7 +703,7 @@ else if (VoiceService.IsConnecting)
 
     private async Task SyncPullDrawerJsAsync()
     {
-        if (_isDisposed)
+        if (IsDisposed)
         {
             return;
         }
@@ -656,7 +738,7 @@ else if (VoiceService.IsConnecting)
         try
         {
             var module = _drawerModule ?? await EnsureDrawerModuleLoadedAsync();
-            if (module == null || _isDisposed || syncVersion != _pullDrawerSyncVersion)
+            if (module == null || IsDisposed || syncVersion != _pullDrawerSyncVersion)
             {
                 return;
             }
@@ -664,14 +746,14 @@ else if (VoiceService.IsConnecting)
             _dotNetRef ??= DotNetObjectReference.Create(this);
             bool isBound = await module.InvokeAsync<bool>(
                 "syncVoiceBarPullDrawer",
-                "voice-bar-drawer-wrapper",
-                "voice-bar-drawer-content",
-                "voice-bar-pull-tab",
-                "voice-bar-pull-icon",
+                DrawerWrapperElementId,
+                DrawerContentElementId,
+                PullTabElementId,
+                PullIconElementId,
                 _dotNetRef,
                 drawerExpanded);
 
-            if (_isDisposed || syncVersion != _pullDrawerSyncVersion)
+            if (IsDisposed || syncVersion != _pullDrawerSyncVersion)
             {
                 return;
             }
@@ -694,71 +776,6 @@ else if (VoiceService.IsConnecting)
         catch (Exception ex)
         {
             Logger.LogDebug(ex, "SyncPullDrawerJsAsync skipped.");
-        }
-    }
-
-    private async Task PrewarmVoiceContextAsync()
-    {
-        try
-        {
-            var identityTask = string.IsNullOrWhiteSpace(VoiceService.CurrentDeviceId)
-                ? VoiceService.GetOrCreatePhysicalDeviceIdentityAsync()
-                : Task.CompletedTask;
-            var settingsTask = !VoiceUiState.HasLoadedVoiceSettings
-                ? VoiceUiState.LoadDeviceVoiceSettingsAsync()
-                : Task.CompletedTask;
-            var drawerModuleTask = EnsureDrawerModuleLoadedAsync();
-            Task prepareConnectionTask = Task.CompletedTask;
-            if (!Config.GetValue<bool>("Spokes_DemoMode"))
-            {
-                var livekitUrl = LiveKitService.ResolveClientWebSocketUrl(Config, Db.SystemConfigs.Get(), Nav.BaseUri);
-                prepareConnectionTask = VoiceService.PrepareConnectionAsync(livekitUrl);
-            }
-            await Task.WhenAll(identityTask, settingsTask, drawerModuleTask, prepareConnectionTask);
-        }
-        catch (JSDisconnectedException) { }
-        catch (TaskCanceledException) { }
-        catch (Exception ex)
-        {
-            Logger.LogDebug(ex, "PrewarmVoiceContextAsync skipped.");
-        }
-    }
-
-    private async Task CheckIosVoiceIsolationPromptAsync()
-    {
-        if (!VoiceService.IsInVoiceCall || !VoiceService.IsIOS || _hasCheckedIosViPrompt)
-        {
-            return;
-        }
-
-        _hasCheckedIosViPrompt = true;
-
-        try
-        {
-            var mode = await VoiceDeviceService.GetIosMicrophoneModeAsync(VoiceService.IsIOS);
-            if (mode == "voiceIsolation" || mode == "unsupported")
-            {
-                return;
-            }
-
-            var alreadyPrompted = await JS.InvokeAsync<string?>("localStorage.getItem", "spokes_ios_vi_prompted");
-            if (!string.IsNullOrEmpty(alreadyPrompted))
-            {
-                return;
-            }
-
-            var options = new DialogOptions
-            {
-                MaxWidth = MaxWidth.ExtraSmall,
-                FullWidth = true,
-                CloseButton = false,
-                CloseOnEscapeKey = false
-            };
-            await DialogService.ShowAsync<IosVoiceIsolationDialog>(Loc["Apple Voice Isolation"].Value, options);
-        }
-        catch (Exception ex)
-        {
-            Logger.LogWarning(ex, "CheckIosVoiceIsolationPromptAsync error.");
         }
     }
 
@@ -860,7 +877,7 @@ else if (VoiceService.IsConnecting)
         finally
         {
             _isSwitchingCamera = false;
-            if (!_isDisposed)
+            if (!IsDisposed)
             {
                 StateHasChanged();
             }
@@ -876,7 +893,7 @@ else if (VoiceService.IsConnecting)
     private async Task OnNoiseSuppressionChanged(string type)
     {
         await VoiceService.SetNoiseSuppressionAsync(type);
-        await JS.InvokeVoidAsync("localStorage.setItem", "spokes_noise_filter", type);
+        await JS.InvokeVoidSafeAsync("localStorage.setItem", "spokes_noise_filter", type);
     }
 
     private async Task OnSpeakerSelected(string deviceId)
@@ -898,6 +915,16 @@ else if (VoiceService.IsConnecting)
         }
     }
 
+    private string ResolveVoiceRoomTitle(string? roomKey)
+    {
+        if (string.IsNullOrWhiteSpace(roomKey)) return Loc["Voice Channel"].Value;
+        if (LiveKitService.TryExtractMeetingIdFromRoomName(roomKey, out var meetingId))
+        {
+            return Db.MeetingRooms.GetById(meetingId)?.Title ?? Loc["Meeting"].Value;
+        }
+        return Db.ChatChannels.GetById(roomKey)?.Name ?? Loc["Voice Channel"].Value;
+    }
+
     private void ReturnToChat()
     {
         var targetChannelId = !string.IsNullOrEmpty(VoiceService.CurrentChannelId)
@@ -905,7 +932,14 @@ else if (VoiceService.IsConnecting)
             : VoiceService.ConnectingChannelId;
         if (!string.IsNullOrEmpty(targetChannelId))
         {
-            Nav.NavigateTo($"/chat/{targetChannelId}");
+            if (LiveKitService.TryExtractMeetingIdFromRoomName(targetChannelId, out var meetingId))
+            {
+                Nav.NavigateTo($"/meetings/{meetingId}");
+            }
+            else
+            {
+                Nav.NavigateTo($"/chat/{targetChannelId}");
+            }
         }
     }
 

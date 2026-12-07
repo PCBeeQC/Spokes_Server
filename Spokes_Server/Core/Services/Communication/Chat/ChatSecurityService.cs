@@ -17,6 +17,11 @@ using Spokes_Server.Core.Services.Storage;
 
 namespace Spokes_Server.Core.Services.Communication.Chat;
 
+public sealed record ChannelEncryptionReadiness(
+    bool IsReady,
+    bool CurrentUserMissingVault,
+    IReadOnlyList<string> MissingParticipantNames);
+
 /// <summary>
 /// Domain service managing E2EE key distribution, Server Escrow synchronization, and channel encryption toggling.
 /// Extracted from ChatService to maintain single responsibility.
@@ -29,11 +34,13 @@ public class ChatSecurityService
     private readonly ServerEscrowService _escrowService;
     private readonly ICryptoService _crypto;
     private readonly AlbumService _albumService;
+    private readonly PollService? _pollService;
     private readonly ChatStateService _chatState;
     private readonly IChatAuthorizationService _chatAuth;
     private readonly IFileService _fileService;
     private readonly ILogger<ChatSecurityService> _logger;
     private readonly IUserPrivacyService? _privacyService;
+    private readonly Spokes_Server.Core.Services.UI.EmployeeDisplayService? _employeeDisplay;
 
     public ChatSecurityService(
         EmployeeRepository employees,
@@ -46,7 +53,9 @@ public class ChatSecurityService
         IChatAuthorizationService chatAuth,
         IFileService fileService,
         ILogger<ChatSecurityService> logger,
-        IUserPrivacyService? privacyService = null)
+        IUserPrivacyService? privacyService = null,
+        Spokes_Server.Core.Services.UI.EmployeeDisplayService? employeeDisplay = null,
+        PollService? pollService = null)
     {
         _employees = employees;
         _channels = channels;
@@ -54,11 +63,13 @@ public class ChatSecurityService
         _escrowService = escrowService;
         _crypto = crypto;
         _albumService = albumService;
+        _pollService = pollService;
         _chatState = chatState;
         _chatAuth = chatAuth;
         _fileService = fileService;
         _logger = logger;
         _privacyService = privacyService;
+        _employeeDisplay = employeeDisplay;
     }
 
     public virtual async Task ToggleChannelEncryptionAsync(
@@ -77,17 +88,7 @@ public class ChatSecurityService
         }
 
         var actor = _employees.GetById(requestingUserId);
-        if (actor == null || !actor.IsActive || actor.IsSuspended || actor.IsBanned ||
-            !actor.HasPermission(AppPermissions.Chat.Use))
-        {
-            throw new UnauthorizedAccessException("User is not authorized to modify channel encryption.");
-        }
-
-        bool isDirectCreator = channel.ChannelType == ChatChannelType.Direct &&
-                               string.Equals(channel.CreatedById, actor.Id, StringComparison.Ordinal) &&
-                               channel.ParticipantIds.Contains(actor.Id);
-
-        if (!_chatAuth.CanUserManageChannel(channel, actor, isSessionUnlocked: true) && !isDirectCreator)
+        if (!_chatAuth.CanUserManageChannelEncryption(channel, actor, isSessionUnlocked: true))
         {
             throw new UnauthorizedAccessException("User is not authorized to change encryption on this channel.");
         }
@@ -107,8 +108,7 @@ public class ChatSecurityService
             }
         }
 
-        var isDMRestricted = channel.ChannelType == ChatChannelType.Direct ||
-                             channel.ChannelType == ChatChannelType.Group;
+        var isDMRestricted = IsDmOrGroupRestricted(channel);
 
         string? existingCipherKeyForDisable = null;
         Dictionary<int, Dictionary<string, string>>? epochSnapshot = null;
@@ -124,19 +124,13 @@ public class ChatSecurityService
             epochSnapshot = BuildEpochSnapshot(channel);
         }
 
-        channel.IsEncrypted = enableEncryption;
-        if (!enableEncryption)
-        {
-            channel.EncryptedChannelKeys.Clear();
-            channel.EncryptedEpochKeys.Clear();
-            channel.CurrentKeyEpoch = 0;
-        }
-        _channels.Save(channel);
+        var preToggleSnapshot = channel.Clone();
 
         await Task.Run(async () =>
         {
             await ProcessChannelEncryptionToggleAsync(
                 channel,
+                preToggleSnapshot,
                 enableEncryption,
                 isDMRestricted,
                 requestingUserId,
@@ -148,13 +142,42 @@ public class ChatSecurityService
         }, cancellationToken);
     }
 
+    private static bool IsDmOrGroupRestricted(ChatChannel channel) =>
+        channel.ChannelType == ChatChannelType.Direct ||
+        channel.ChannelType == ChatChannelType.Group;
+
+    public virtual ChannelEncryptionReadiness GetEncryptionReadiness(ChatChannel channel, Employee? actor)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+
+        bool currentUserMissingVault = actor?.HasVaultPassword != true;
+        var missingParticipants = new List<string>();
+
+        if (IsDmOrGroupRestricted(channel))
+        {
+            foreach (var uid in channel.ParticipantIds ?? [])
+            {
+                if (actor != null && string.Equals(uid, actor.Id, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var participant = _employees.GetById(uid);
+                if (participant == null || !participant.HasVaultPassword)
+                {
+                    missingParticipants.Add(participant?.FullName ?? "Unknown User");
+                }
+            }
+        }
+
+        bool isReady = !currentUserMissingVault && missingParticipants.Count == 0;
+        return new ChannelEncryptionReadiness(isReady, currentUserMissingVault, missingParticipants);
+    }
+
     public virtual void ValidateChannelEncryptionPrerequisites(ChatChannel channel, string? privateKeyContext)
     {
         ArgumentNullException.ThrowIfNull(channel);
-        var isDMRestricted = channel.ChannelType == ChatChannelType.Direct ||
-                             channel.ChannelType == ChatChannelType.Group ||
-                             channel.ParticipantIds.Any();
-        ValidateEncryptionPrerequisites(channel, isDMRestricted, privateKeyContext);
+        ValidateEncryptionPrerequisites(channel, IsDmOrGroupRestricted(channel), privateKeyContext);
     }
 
     private void ValidateEncryptionPrerequisites(ChatChannel channel, bool isDMRestricted, string? privateKeyContext)
@@ -210,6 +233,7 @@ public class ChatSecurityService
 
     private async Task ProcessChannelEncryptionToggleAsync(
         ChatChannel channel,
+        ChatChannel preToggleSnapshot,
         bool enableEncryption,
         bool isDMRestricted,
         string requestingUserId,
@@ -226,6 +250,7 @@ public class ChatSecurityService
             if (enableEncryption)
             {
                 await EncryptChannelAsync(channel, allMessages, isDMRestricted, requestingUserId, privateKeyContext, cancellationToken);
+                channel.IsEncrypted = true;
             }
             else
             {
@@ -238,6 +263,10 @@ public class ChatSecurityService
                     epochSnapshot,
                     previousCurrentEpoch,
                     cancellationToken);
+                channel.IsEncrypted = false;
+                channel.EncryptedChannelKeys.Clear();
+                channel.EncryptedEpochKeys.Clear();
+                channel.CurrentKeyEpoch = 0;
             }
 
             _channels.Save(channel);
@@ -245,8 +274,23 @@ public class ChatSecurityService
         }
         catch (Exception ex)
         {
+            RestoreChannelEncryptionState(channel, preToggleSnapshot);
+            _channels.RestoreFromSnapshot(preToggleSnapshot);
             _logger.LogError(ex, "Error toggling channel encryption for {ChannelId}", channel.Id);
+            throw;
         }
+    }
+
+    private static void RestoreChannelEncryptionState(ChatChannel target, ChatChannel snapshot)
+    {
+        target.IsEncrypted = snapshot.IsEncrypted;
+        target.CurrentKeyEpoch = snapshot.CurrentKeyEpoch;
+        target.EncryptedChannelKeys = snapshot.EncryptedChannelKeys != null
+            ? new Dictionary<string, string>(snapshot.EncryptedChannelKeys)
+            : [];
+        target.EncryptedEpochKeys = snapshot.EncryptedEpochKeys != null
+            ? snapshot.EncryptedEpochKeys.ToDictionary(k => k.Key, v => new Dictionary<string, string>(v.Value))
+            : [];
     }
 
     private async Task ProcessChannelMediaSyncAsync(
@@ -272,6 +316,7 @@ public class ChatSecurityService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error syncing channel media encryption for {ChannelId}", channel.Id);
+            throw;
         }
     }
 
@@ -351,6 +396,7 @@ public class ChatSecurityService
         await EncryptChannelAttachmentsAsync(channel, allMessages, newChannelKey, cancellationToken);
 
         _albumService.ReEvaluateAlbumEncryptionForChannel(channel.Id, newChannelKey, requestingUserId, privateKeyContext);
+        _pollService?.ReEvaluatePollEncryptionForChannel(channel.Id, newChannelKey, requestingUserId, privateKeyContext);
     }
 
     /// <summary>
@@ -547,10 +593,12 @@ public class ChatSecurityService
 
             await DecryptChannelAttachmentsAsync(channel, allMessages, plainCurrentKey, resolvedEpochKeys, cancellationToken);
             _albumService.ReEvaluateAlbumDecryptionForChannel(channel.Id, plainCurrentKey);
+            _pollService?.ReEvaluatePollDecryptionForChannel(channel.Id, plainCurrentKey);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to decrypt channel key during encryption toggle for {ChannelId}", channel.Id);
+            throw;
         }
     }
 
@@ -943,6 +991,21 @@ public class ChatSecurityService
         return _chatAuth.CanUserAccessChannel(channel, user);
     }
 
+    private bool CanUseEscrowSearchFallback(ChatChannel channel, string requestingUserId)
+    {
+        if (string.Equals(channel.ChannelType, ChatChannelType.Direct, StringComparison.Ordinal) ||
+            string.Equals(channel.ChannelType, ChatChannelType.Group, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var user = _employees.GetById(requestingUserId);
+        return user is { IsActiveUnsuspended: true } &&
+               user.HasPermission(AppPermissions.Chat.Use) &&
+               _escrowService.IsEscrowAvailable &&
+               channel.HasAnyEpochKey("ServerMaster");
+    }
+
     private bool HasAnyDecryptCandidateKey(ChatChannel channel, string requestingUserId, string? requestingUserPrivateKey)
     {
         if (string.IsNullOrEmpty(requestingUserPrivateKey))
@@ -955,13 +1018,7 @@ public class ChatSecurityService
             return true;
         }
 
-        if (string.Equals(channel.ChannelType, ChatChannelType.Direct, StringComparison.Ordinal) ||
-            string.Equals(channel.ChannelType, ChatChannelType.Group, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        return _escrowService.IsEscrowAvailable && channel.HasAnyEpochKey("ServerMaster");
+        return CanUseEscrowSearchFallback(channel, requestingUserId);
     }
 
     private HashSet<string>? ResolveSenderIds(List<string> senderIdentifiers, string requestingUserId) =>
@@ -1018,12 +1075,13 @@ public class ChatSecurityService
                        string.Equals(e.Id, requestingUserId, StringComparison.Ordinal) ||
                        requester?.IsEffectiveAdmin == true);
 
+                var subtitle = _employeeDisplay?.GetSubtitle(e);
                 return matchesAdminQuery ||
                        e.FullName.Contains(id, StringComparison.OrdinalIgnoreCase) ||
                        (!string.IsNullOrEmpty(e.FirstName) && e.FirstName.Contains(id, StringComparison.OrdinalIgnoreCase)) ||
                        (!string.IsNullOrEmpty(e.LastName) && e.LastName.Contains(id, StringComparison.OrdinalIgnoreCase)) ||
                        (canSeeEmail && !string.IsNullOrEmpty(e.Email) && e.Email.Contains(id, StringComparison.OrdinalIgnoreCase)) ||
-                       (!string.IsNullOrEmpty(e.Position) && e.Position.Contains(id, StringComparison.OrdinalIgnoreCase));
+                       (!string.IsNullOrEmpty(subtitle) && subtitle.Contains(id, StringComparison.OrdinalIgnoreCase));
             });
 
             foreach (var m in matched)
@@ -1056,9 +1114,7 @@ public class ChatSecurityService
             }
         }
 
-        if (!string.Equals(channel.ChannelType, ChatChannelType.Direct, StringComparison.Ordinal) &&
-            !string.Equals(channel.ChannelType, ChatChannelType.Group, StringComparison.Ordinal) &&
-            _escrowService.IsEscrowAvailable &&
+        if (CanUseEscrowSearchFallback(channel, requestingUserId) &&
             channel.TryGetEncryptedKeyForEpoch(targetEpoch, "ServerMaster", out var escrowCipherKey))
         {
             try
@@ -1282,8 +1338,30 @@ public class ChatSecurityService
         if (string.IsNullOrWhiteSpace(content)) return false;
         var trimmed = content.Trim();
         if (trimmed.Length < 44 || trimmed.Length % 4 != 0) return false;
-        Span<byte> buffer = stackalloc byte[trimmed.Length];
-        if (!Convert.TryFromBase64String(trimmed, buffer, out int bytesWritten)) return false;
-        return bytesWritten >= 32 && bytesWritten % 16 == 0;
+
+        byte[]? rented = null;
+        try
+        {
+            Span<byte> buffer = trimmed.Length <= 1024
+                ? stackalloc byte[trimmed.Length]
+                : (rented = System.Buffers.ArrayPool<byte>.Shared.Rent(trimmed.Length));
+
+            if (!Convert.TryFromBase64String(trimmed, buffer, out int bytesWritten)) return false;
+
+            if (bytesWritten >= CryptoService.MessageV2Magic.Length + CryptoService.StreamV2NonceLength + CryptoService.StreamV2TagLength &&
+                buffer[..CryptoService.MessageV2Magic.Length].SequenceEqual(CryptoService.MessageV2Magic))
+            {
+                return true;
+            }
+
+            return bytesWritten >= 32 && bytesWritten % 16 == 0;
+        }
+        finally
+        {
+            if (rented != null)
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
     }
 }

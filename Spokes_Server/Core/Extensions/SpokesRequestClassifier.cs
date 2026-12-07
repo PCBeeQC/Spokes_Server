@@ -266,6 +266,41 @@ public static class SpokesRequestClassifier
         return path.HasValue && MatchesAnySegmentPrefix(path, StaticLoginPathPrefixes);
     }
 
+    /// <summary>
+    /// Returns <c>true</c> for external share routes (<c>/s/*</c>).
+    /// </summary>
+    public static bool IsExternalShareRoute(PathString path)
+    {
+        return path.HasValue && path.StartsWithSegments("/s", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> for authenticated interactive external guest Blazor routes (<c>/s/app/*</c>).
+    /// </summary>
+    public static bool IsExternalShareAppRoute(PathString path)
+    {
+        return path.HasValue && path.StartsWithSegments("/s/app", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> for Static SSR external share landing/redemption routes (<c>/s/{token}</c>, <c>/s/expired</c>)
+    /// that must never allocate an interactive Blazor Server circuit.
+    /// </summary>
+    public static bool IsExternalShareLandingRoute(PathString path)
+    {
+        return IsExternalShareRoute(path) && !IsExternalShareAppRoute(path);
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> for any route rendered via Static SSR without starting a Blazor circuit.
+    /// </summary>
+    public static bool IsStaticSsrRoute(PathString path)
+    {
+        return IsStaticLoginRoute(path)
+            || IsExternalShareLandingRoute(path)
+            || (path.HasValue && path.StartsWithSegments("/access-denied", StringComparison.OrdinalIgnoreCase));
+    }
+
     private static bool MatchesAnySegmentPrefix(PathString path, ReadOnlySpan<PathString> prefixes)
     {
         foreach (var prefix in prefixes)

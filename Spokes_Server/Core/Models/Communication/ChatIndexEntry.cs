@@ -31,6 +31,11 @@ public class ChatIndexEntry
     public List<string> MentionedAlbumIds { get; set; } = [];
 
     /// <summary>
+    /// IDs of any polls mentioned in this message. Stored in index metadata to avoid disk reads during cross-channel poll synchronization.
+    /// </summary>
+    public List<string> MentionedPollIds { get; set; } = [];
+
+    /// <summary>
     /// True if the message contains image attachments or inline GIF media.
     /// </summary>
     public bool HasImages { get; set; }

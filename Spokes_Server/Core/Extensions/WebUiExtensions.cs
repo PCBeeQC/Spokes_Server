@@ -2,6 +2,7 @@ using System;
 using System.IO.Compression;
 using System.Linq;
 using Microsoft.AspNetCore.Components.Server;
+using Microsoft.JSInterop;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.ResponseCompression;
@@ -13,6 +14,7 @@ using Microsoft.Extensions.Options;
 using MudBlazor.Services;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Middleware;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication.Presence;
 using Spokes_Server.Core.Services.Communication.Voice;
 using Spokes_Server.Core.Services.UI;
@@ -22,25 +24,24 @@ namespace Spokes_Server.Core.Extensions;
 public static class WebUiExtensions
 {
     public const long DefaultMaxFileUploadSizeBytes = 268435456; // 256MB
-    public const long DefaultHubMessageSizeLimitBytes = 64 * 1024 * 1024; // 64MB
+    public const long DefaultInteractiveHubMessageSizeLimitBytes = 5 * 1024 * 1024; // 5MB for Blazor circuits
+    public const long DefaultSignalRHubMessageSizeLimitBytes = 256 * 1024; // 256KB default for SignalR hubs
+    public const long SlideshowHubMessageSizeLimitBytes = 64 * 1024; // 64KB cap on anonymous-callable SlideshowHub
 
-    public static IServiceCollection AddSpokesWebUi(this IServiceCollection services)
+    public static IServiceCollection AddSpokesWebUi(this IServiceCollection services, ISpokesModuleRegistry? moduleRegistry = null)
     {
-        var hubMessageSizeLimit = DefaultHubMessageSizeLimitBytes;
-
         services.ConfigureOptions<KestrelServerOptionsSetup>();
         services.ConfigureOptions<FormOptionsSetup>();
         services.ConfigureOptions<HubOptionsSetup>();
         services.ConfigureOptions<CircuitOptionsSetup>();
 
         services.AddLocalization();
-        services.AddTransient<Microsoft.Extensions.Localization.IStringLocalizer<Spokes_Server.Resources.BusinessResources>, Spokes_Server.Core.Services.UI.CompositeBusinessLocalizer>();
 
         services.AddRazorComponents()
             .AddInteractiveServerComponents()
             .AddHubOptions(options =>
             {
-                options.MaximumReceiveMessageSize = hubMessageSizeLimit;
+                options.MaximumReceiveMessageSize = DefaultInteractiveHubMessageSizeLimitBytes;
                 options.MaximumParallelInvocationsPerClient = 8;
                 options.ClientTimeoutInterval = TimeSpan.FromSeconds(120);
                 options.KeepAliveInterval = TimeSpan.FromSeconds(15);
@@ -78,10 +79,14 @@ public static class WebUiExtensions
 
         services.AddSignalR(options =>
         {
-            options.MaximumReceiveMessageSize = hubMessageSizeLimit;
+            options.MaximumReceiveMessageSize = DefaultSignalRHubMessageSizeLimitBytes;
             options.ClientTimeoutInterval = TimeSpan.FromSeconds(120);
             options.KeepAliveInterval = TimeSpan.FromSeconds(15);
             options.HandshakeTimeout = TimeSpan.FromSeconds(60);
+        })
+        .AddHubOptions<Spokes_Server.Hubs.SlideshowHub>(options =>
+        {
+            options.MaximumReceiveMessageSize = SlideshowHubMessageSizeLimitBytes;
         });
 
         services.AddMudServices();
@@ -97,10 +102,17 @@ public static class WebUiExtensions
             HideTransitionDuration = 200
         });
 
-        services.AddControllers(options =>
+        var mvcBuilder = services.AddControllers(options =>
         {
             options.Filters.Add<GlobalExceptionFilter>();
         });
+        if (moduleRegistry != null)
+        {
+            foreach (var asm in moduleRegistry.AdditionalComponentAssemblies)
+            {
+                mvcBuilder.AddApplicationPart(asm);
+            }
+        }
         services.AddTransient<Spokes_Server.Controllers.FileController>();
 
         // Presentation Circuit Handlers & User Circuit Context
@@ -108,6 +120,7 @@ public static class WebUiExtensions
         services.AddScoped<CircuitHandler, PresenceCircuitHandler>();
         services.AddScoped<CircuitHandler, VoiceCircuitHandler>();
         services.AddScoped<CircuitHandler, CultureCircuitHandler>();
+        services.AddScoped<CircuitHandler, Spokes_Server.Core.Security.ExternalCircuitLimiter>();
 
         return services;
     }
@@ -163,8 +176,6 @@ public class HubOptionsSetup : IConfigureNamedOptions<HubOptions>
 
     public void Configure(HubOptions options)
     {
-        options.MaximumReceiveMessageSize = WebUiExtensions.DefaultHubMessageSizeLimitBytes;
-
         var systemConfigs = _serviceProvider.GetService<SystemConfigRepository>();
         options.EnableDetailedErrors = systemConfigs?.Get()?.EnableDetailedCircuitErrors ?? false;
     }
@@ -198,6 +209,116 @@ public class CircuitOptionsSetup : IConfigureOptions<CircuitOptions>
 /// </summary>
 public static class SpokesJsInteropExtensions
 {
+    public static bool IsExpectedCircuitLifecycleException(Exception ex) =>
+        ex is Microsoft.JSInterop.JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException;
+
+    public static System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
+        this Microsoft.JSInterop.IJSRuntime js,
+        string identifier,
+        params object?[]? args) =>
+        js.InvokeVoidSafeAsync(identifier, CancellationToken.None, args);
+
+    public static async System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
+        this Microsoft.JSInterop.IJSRuntime js,
+        string identifier,
+        CancellationToken cancellationToken,
+        params object?[]? args)
+    {
+        try
+        {
+            await Microsoft.JSInterop.JSRuntimeExtensions.InvokeVoidAsync(js, identifier, cancellationToken, args);
+        }
+        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
+        {
+        }
+    }
+
+    public static System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
+        this Microsoft.JSInterop.IJSRuntime js,
+        string identifier,
+        T fallback = default!,
+        params object?[]? args) =>
+        js.InvokeSafeAsync(identifier, fallback, CancellationToken.None, args);
+
+    public static async System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
+        this Microsoft.JSInterop.IJSRuntime js,
+        string identifier,
+        T fallback,
+        CancellationToken cancellationToken,
+        params object?[]? args)
+    {
+        try
+        {
+            return await js.InvokeAsync<T>(identifier, cancellationToken, args);
+        }
+        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
+        {
+            return fallback;
+        }
+    }
+
+    public static System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
+        this Microsoft.JSInterop.IJSObjectReference module,
+        string identifier,
+        params object?[]? args) =>
+        module.InvokeVoidSafeAsync(identifier, CancellationToken.None, args);
+
+    public static async System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
+        this Microsoft.JSInterop.IJSObjectReference module,
+        string identifier,
+        CancellationToken cancellationToken,
+        params object?[]? args)
+    {
+        try
+        {
+            await Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeVoidAsync(module, identifier, cancellationToken, args);
+        }
+        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
+        {
+        }
+    }
+
+    public static System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
+        this Microsoft.JSInterop.IJSObjectReference module,
+        string identifier,
+        T fallback = default!,
+        params object?[]? args) =>
+        module.InvokeSafeAsync(identifier, fallback, CancellationToken.None, args);
+
+    public static async System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
+        this Microsoft.JSInterop.IJSObjectReference module,
+        string identifier,
+        T fallback,
+        CancellationToken cancellationToken,
+        params object?[]? args)
+    {
+        try
+        {
+            return await Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeAsync<T>(module, identifier, cancellationToken, args);
+        }
+        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
+        {
+            return fallback;
+        }
+    }
+
+    public static async System.Threading.Tasks.ValueTask DisposeSafeAsync(
+        this Microsoft.JSInterop.IJSObjectReference? module)
+    {
+        if (module == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await module.DisposeAsync();
+        }
+        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
+        {
+        }
+    }
+
     public static async System.Threading.Tasks.Task OpenPdfFileInNewTabAsync(
         this Microsoft.JSInterop.IJSRuntime js,
         string pdfPath,
@@ -213,6 +334,6 @@ public static class SpokesJsInteropExtensions
         string fileName)
     {
         var dataUrl = $"data:application/pdf;base64,{Convert.ToBase64String(pdfBytes)}";
-        await Microsoft.JSInterop.JSRuntimeExtensions.InvokeVoidAsync(js, "window.openBase64InNewTab", dataUrl, fileName);
+        await js.InvokeVoidSafeAsync("window.openBase64InNewTab", dataUrl, fileName);
     }
 }

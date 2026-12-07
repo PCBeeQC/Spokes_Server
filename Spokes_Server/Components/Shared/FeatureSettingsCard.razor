@@ -1,0 +1,93 @@
+@namespace Spokes_Server.Components.Shared
+
+<MudPaper Elevation="0" Outlined="true" Class="@($"pa-4 rounded-lg {Class}".Trim())" Style="@Style">
+    <div class="@($"d-flex align-center justify-space-between gap-3 {(IsEnabled ? "cursor-pointer" : string.Empty)}".Trim())"
+         @onclick="ToggleExpanded">
+        <div class="d-flex align-start gap-3" style="min-width: 0;">
+            @if (!string.IsNullOrEmpty(Icon))
+            {
+                <MudIcon Icon="@Icon" Color="@(IsEnabled ? IconColor : Color.Default)" Class="mt-1 flex-shrink-0" />
+            }
+            <div style="min-width: 0;">
+                <MudText Typo="Typo.subtitle1"><b>@Title</b></MudText>
+                @if (!string.IsNullOrEmpty(Description))
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary">
+                        @Description
+                    </MudText>
+                }
+            </div>
+        </div>
+
+        <div class="d-flex align-center gap-2 flex-shrink-0" @onclick:stopPropagation="true">
+            <MudChip T="string"
+                     Size="Size.Small"
+                     Color="@(IsEnabled ? Color.Success : Color.Default)"
+                     Variant="Variant.Outlined"
+                     Class="d-none d-sm-inline-flex ma-0">
+                @(IsEnabled ? Loc["Enabled"] : Loc["Disabled"])
+            </MudChip>
+            <MudSwitch T="bool"
+                       Color="Color.Primary"
+                       Value="@IsEnabled"
+                       ValueChanged="HandleEnabledChangedAsync"
+                       Disabled="@SwitchDisabled"
+                       Class="ma-0" />
+            <MudIconButton Icon="@(IsEnabled && _isExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                           Size="Size.Small"
+                           Disabled="@(!IsEnabled)"
+                           OnClick="ToggleExpanded"
+                           aria-label="@(IsEnabled && _isExpanded ? Loc["Collapse"].Value : Loc["Expand"].Value)" />
+        </div>
+    </div>
+
+    <MudCollapse Expanded="@(IsEnabled && _isExpanded)">
+        <MudDivider Class="my-3" />
+        @ChildContent
+    </MudCollapse>
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public string? Description { get; set; }
+    [Parameter] public string? Icon { get; set; }
+    [Parameter] public Color IconColor { get; set; } = Color.Primary;
+    [Parameter] public bool IsEnabled { get; set; }
+    [Parameter] public EventCallback<bool> IsEnabledChanged { get; set; }
+    [Parameter] public bool SwitchDisabled { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public string Class { get; set; } = string.Empty;
+    [Parameter] public string Style { get; set; } = string.Empty;
+
+    private bool _hasInitialized;
+    private bool _lastIsEnabled;
+    private bool _isExpanded;
+
+    protected override void OnParametersSet()
+    {
+        if (!_hasInitialized)
+        {
+            _hasInitialized = true;
+            _lastIsEnabled = IsEnabled;
+            _isExpanded = IsEnabled;
+        }
+        else if (_lastIsEnabled != IsEnabled)
+        {
+            _lastIsEnabled = IsEnabled;
+            _isExpanded = IsEnabled;
+        }
+    }
+
+    private async Task HandleEnabledChangedAsync(bool enabled)
+    {
+        _lastIsEnabled = enabled;
+        _isExpanded = enabled;
+        await IsEnabledChanged.InvokeAsync(enabled);
+    }
+
+    private void ToggleExpanded()
+    {
+        if (!IsEnabled) return;
+        _isExpanded = !_isExpanded;
+    }
+}

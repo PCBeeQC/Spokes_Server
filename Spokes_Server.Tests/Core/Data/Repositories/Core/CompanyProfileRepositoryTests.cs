@@ -108,8 +108,6 @@ public class CompanyProfileRepositoryTests : RepositoryTestFixture<CompanyProfil
             Id = "GlobalProfile",
             CompanyName = "Accessor Company",
             AddressCity = "Toronto",
-            QuotePrefix = "ACC-Q",
-            DefaultTaxRate = 0.13m,
             MaxChatCacheSizeMb = 300,
             VapidSubject = "mailto:test@spokes.sh",
             BackupsEnabled = true,
@@ -121,17 +119,12 @@ public class CompanyProfileRepositoryTests : RepositoryTestFixture<CompanyProfil
 
         Assert.Equal("Accessor Company", _repo.GetBranding().CompanyName);
         Assert.Equal("Toronto", _repo.GetContact().AddressCity);
-        Assert.Equal("ACC-Q", _repo.GetDocumentNumbering().QuotePrefix);
-        Assert.Equal(0.13m, _repo.GetAccounting().DefaultTaxRate);
         Assert.Equal(300, _repo.GetChat().MaxChatCacheSizeMb);
         Assert.Equal("mailto:test@spokes.sh", _repo.GetPush().VapidSubject);
         Assert.True(_repo.GetBackup().BackupsEnabled);
         Assert.Equal("acc-license", _repo.GetLicensing().LicensePayload);
         Assert.Equal(12345, _repo.GetStorage().MaxFileUploadSizeBytes);
         Assert.False(_repo.GetAuth().AutoCreateEmployeeOnFirstLogin);
-        Assert.NotNull(_repo.GetEmailSettings());
-        Assert.NotNull(_repo.GetTimesheetSettings());
-        Assert.NotNull(_repo.GetHRSettings());
     }
 
     [Fact]
@@ -141,29 +134,16 @@ public class CompanyProfileRepositoryTests : RepositoryTestFixture<CompanyProfil
         {
             Id = "GlobalProfile",
             CompanyName = "Context Test Corp",
-            QuotePrefix = "CTX-Q",
-            DefaultTaxRate = 0.15m,
             MaxChatCacheSizeMb = 500,
             AutoCreateEmployeeOnFirstLogin = false
         };
         _repo.Save(profile);
 
-        var accountingCtx = new AccountingContext(null!, null!, null!, null!, null!, null!, null!, null!, _repo);
-        Assert.Equal(0.15m, accountingCtx.Config.DefaultTaxRate);
-
-        var hrCtx = new HrContext(null!, null!, null!, null!, null!, null!, _repo);
-        Assert.NotNull(hrCtx.HRConfig);
-        Assert.NotNull(hrCtx.TimesheetConfig);
-
-        var commCtx = new CommunicationContext(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, _repo);
+        var commCtx = new CommunicationContext(null!, null!, null!, null!, null!, null!, _repo);
         Assert.Equal(500, commCtx.ChatConfig.MaxChatCacheSizeMb);
         Assert.NotNull(commCtx.PushConfig);
-        Assert.NotNull(commCtx.EmailSettings);
 
-        var projCtx = new ProjectsContext(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!, _repo);
-        Assert.Equal("CTX-Q", projCtx.DocumentNumbering.QuotePrefix);
-
-        var coreCtx = new CoreContext(_repo, null!, null!, null!, null!, null!, null!, null!);
+        var coreCtx = new CoreContext(_repo, null!, null!, null!, null!, null!);
         Assert.Equal("Context Test Corp", coreCtx.Branding.CompanyName);
     }
 }

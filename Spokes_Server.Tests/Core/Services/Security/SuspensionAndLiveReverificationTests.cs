@@ -8,25 +8,25 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Spokes_Server.Aggregate;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Configuration;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
 using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Communication.Chat;
-using Spokes_Server.Core.Services.Communication.Email;
 using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Voice;
 using Spokes_Server.Core.Services.HR;
 using Spokes_Server.Core.Services.Identity;
 using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Security.ExternalShare;
 using Xunit;
 
 namespace Spokes_Server.Tests.Core.Services.Security;
@@ -100,6 +100,8 @@ public class SuspensionAndLiveReverificationTests : IDisposable
         var voiceState = new VoiceStateService();
         var chatState = new ChatStateService();
 
+        channels.Save(new ChatChannel { Id = "chan-voice-1", Name = "Voice 1", IsVoiceChannel = true });
+
         var mockLiveKit = new Mock<LiveKitService>(NullLogger<LiveKitService>.Instance, _config);
         mockLiveKit
             .Setup(l => l.RemoveParticipantAsync(
@@ -110,17 +112,29 @@ public class SuspensionAndLiveReverificationTests : IDisposable
                 It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
+        var meetings = new MeetingRoomRepository(_persistence, _config);
+        var shareLinks = new ExternalShareLinkRepository(_persistence, _config);
+        var guestSessions = new ExternalGuestSessionRepository(_persistence, _config);
+        var commCtx = new CommunicationContext(channels, null!, messages, readStates, null!, null!, _companyProfiles, meetingRooms: meetings);
+        var hrCtx = new HrContext(_employees, _teams, null!);
+        var coreCtx = new CoreContext(_companyProfiles, null!, null!, _systemConfigs, null!, null!, externalShareLinks: shareLinks, externalGuestSessions: guestSessions);
+        var db = new Database(hrCtx, commCtx, coreCtx);
+        var chatAuth = new ChatAuthorizationService(commCtx, hrCtx);
+        var shareProvider = new MeetingShareProvider(db, mockLiveKit.Object, chatAuth);
+        var shareService = new ExternalShareService(coreCtx, hrCtx, [shareProvider]);
+        var privacyService = new UserPrivacyService(_companyProfiles, _employees, _teams);
+        var meetingAuth = new MeetingAuthorizationService(
+            db, shareService, voiceState, chatAuth, privacyService);
+
         var voiceService = new VoiceChannelService(
+            db,
             voiceState,
             chatState,
-            messages,
             new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
             mockLiveKit.Object,
             NullLogger<VoiceChannelService>.Instance,
-            _employees,
-            channels,
-            readStates);
+            meetingAuth,
+            chatAuth);
 
         voiceState.NotifyVoiceMemberJoined("chan-voice-1", emp.Id, "dev-1", "Desktop");
         Assert.Contains(emp.Id, voiceState.GetVoiceParticipants("chan-voice-1"));
@@ -136,10 +150,8 @@ public class SuspensionAndLiveReverificationTests : IDisposable
 
         var userService = new UserService(
             new Mock<AuthenticationStateProvider>().Object,
-            _employees,
-            _openIdAccounts,
-            _companyProfiles,
-            _teams,
+            new HrContext(_employees, _teams, null!),
+            new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, _deviceSessions, null!),
             sessionService,
             voiceService);
 
@@ -210,10 +222,10 @@ public class SuspensionAndLiveReverificationTests : IDisposable
             Id = "mgr-susp",
             IsActive = true,
             IsSuspended = true,
-            Permissions = [AppPermissions.Admin.ManageUsers, AppPermissions.Hr.ManageEmployees]
+            Permissions = [AppPermissions.Admin.ManageUsers]
         };
         var target = new Employee { Id = "emp-target", IsActive = true };
-        var group = new PermissionGroup { Id = "grp-1", Name = "Editors", Permissions = [AppPermissions.Projects.View] };
+        var group = new PermissionGroup { Id = "grp-1", Name = "Editors", Permissions = [AppPermissions.Chat.Use] };
 
         Assert.True(UserService.CanManageEmployeeTarget(activeAdmin, target));
         Assert.True(UserService.CanAssignPermissionGroup(activeAdmin, group));
@@ -225,142 +237,6 @@ public class SuspensionAndLiveReverificationTests : IDisposable
         Assert.False(UserService.CanAssignPermissionGroup(suspendedAdmin, null));
         Assert.False(UserService.CanAssignPermissionGroup(suspendedManager, group));
         Assert.False(UserService.CanAssignPermissionGroup(suspendedManager, null));
-    }
-
-    [Fact]
-    public void TimesheetTimerService_EnforcedCtor_DeniesSuspendedMissingPermissionAndUnauthorizedProject()
-    {
-        var timesheets = new TimesheetRepository(_persistence, _config);
-        var projects = new ProjectRepository(_persistence, _config);
-
-        var assignedProject = new Project
-        {
-            Id = "proj-assigned",
-            Name = "Assigned Restricted",
-            AccessPolicy = ProjectAccessPolicy.Restricted,
-            AllowedUserIds = ["emp-permitted"]
-        };
-        var restrictedUnassigned = new Project
-        {
-            Id = "proj-secret",
-            Name = "Secret Restricted",
-            AccessPolicy = ProjectAccessPolicy.Restricted,
-            AllowedUserIds = ["someone-else"]
-        };
-        projects.Save(assignedProject);
-        projects.Save(restrictedUnassigned);
-
-        var permittedUser = new Employee
-        {
-            Id = "emp-permitted",
-            IsActive = true,
-            Permissions = [AppPermissions.Timesheets.AccessTimesheet]
-        };
-        var noPermUser = new Employee
-        {
-            Id = "emp-noperm",
-            IsActive = true,
-            Permissions = []
-        };
-        _employees.Save(permittedUser);
-        _employees.Save(noPermUser);
-
-        var timerService = new TimesheetTimerService(
-            timesheets,
-            _employees,
-            projects,
-            _teams,
-            _config,
-            NullLogger<TimesheetTimerService>.Instance);
-
-        // 1. Missing Timesheets.AccessTimesheet permission denied
-        var noPermStart = timerService.Start(noPermUser.Id, assignedProject.Id, "wt-1", null);
-        Assert.False(noPermStart.IsSuccess);
-        Assert.Equal("FORBIDDEN", noPermStart.Code);
-
-        // 2. Unauthorized Restricted project denied even with Timesheets.AccessTimesheet
-        var unauthorizedProjStart = timerService.Start(permittedUser.Id, restrictedUnassigned.Id, "wt-1", null);
-        Assert.False(unauthorizedProjStart.IsSuccess);
-        Assert.Equal("FORBIDDEN", unauthorizedProjStart.Code);
-
-        // 3. Assigned project succeeds while active & unsuspended
-        var validStart = timerService.Start(permittedUser.Id, assignedProject.Id, "wt-1", null);
-        Assert.True(validStart.IsSuccess);
-        Assert.True(timerService.GetState(permittedUser.Id).IsRunning);
-
-        // 4. Suspending the employee blocks Start, Stop (no time entry logged), and Cancel
-        timerService.GetState(permittedUser.Id).StartedAt = DateTime.UtcNow.AddMinutes(-15);
-        permittedUser.IsSuspended = true;
-        _employees.Save(permittedUser);
-
-        var stopResult = timerService.Stop(permittedUser.Id);
-        Assert.False(stopResult.IsSuccess);
-        Assert.Equal("FORBIDDEN", stopResult.Code);
-        Assert.True(timerService.GetState(permittedUser.Id).IsRunning);
-        Assert.Empty(timesheets.GetAll());
-
-        timerService.Cancel(permittedUser.Id);
-        Assert.True(timerService.GetState(permittedUser.Id).IsRunning);
-
-        var suspendedStart = timerService.Start("emp-noperm-or-susp", assignedProject.Id, "wt-1", null);
-        Assert.False(suspendedStart.IsSuccess);
-
-        noPermUser.IsSuspended = true;
-        noPermUser.Permissions = [AppPermissions.Timesheets.AccessTimesheet];
-        _employees.Save(noPermUser);
-        var suspendedPermittedStart = timerService.Start(noPermUser.Id, assignedProject.Id, "wt-1", null);
-        Assert.False(suspendedPermittedStart.IsSuccess);
-        Assert.Equal("FORBIDDEN", suspendedPermittedStart.Code);
-    }
-
-    [Fact]
-    public async Task EmailFolderService_RejectsSuspendedAdminOnServerManagedAccount()
-    {
-        var accounts = new EmailAccountRepository(_persistence, _config);
-        var folders = new EmailFolderRepository(_persistence, _config);
-        var messages = new EmailMessageRepository(_persistence, _config);
-        var encryption = new EncryptionService(_config);
-        var mockImapFactory = new Mock<IImapConnectionFactory>();
-
-        var serverMailbox = new EmailAccount
-        {
-            Id = "acc-server-1",
-            Name = "Shared Support Inbox",
-            EmailAddress = "support@example.com",
-            IsServerManaged = true,
-            AllowedUserIds = []
-        };
-        accounts.Save(serverMailbox);
-
-        var suspendedAdmin = new Employee
-        {
-            Id = "emp-admin-susp",
-            IsActive = true,
-            IsAdmin = true,
-            IsSuspended = true
-        };
-        _employees.Save(suspendedAdmin);
-
-        var folderService = new EmailFolderService(
-            _companyProfiles,
-            folders,
-            messages,
-            encryption,
-            accounts,
-            NullLogger<EmailFolderService>.Instance,
-            mockImapFactory.Object,
-            syncStateService: null,
-            employees: _employees,
-            teams: _teams);
-
-        var createResult = await folderService.CreateFolderAsync(serverMailbox.Id, "", "Subfolder", suspendedAdmin.Id);
-        var deleteResult = await folderService.DeleteFolderAsync(serverMailbox.Id, "Archive", suspendedAdmin.Id);
-
-        Assert.False(createResult.IsSuccess);
-        Assert.Equal("ACCESS_DENIED", createResult.Code);
-        Assert.False(deleteResult.IsSuccess);
-        Assert.Equal("ACCESS_DENIED", deleteResult.Code);
-        mockImapFactory.Verify(f => f.CreateAuthenticatedClientAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

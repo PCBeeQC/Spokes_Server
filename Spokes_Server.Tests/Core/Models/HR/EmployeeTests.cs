@@ -120,24 +120,25 @@ public class EmployeeTests
     }
 
     [Fact]
-    public void DisplaySubtitle_WhenPositionIsNotEmpty_ReturnsPosition()
+    public void GetDisplaySubtitle_WhenSubtitleOverrideIsNotEmpty_ReturnsOverride()
     {
-        var emp = new Employee { Position = "Lead Developer", IsEmailPublic = true, Email = "lead@example.com" };
-        Assert.Equal("Lead Developer", emp.DisplaySubtitle);
+        var emp = new Employee { IsEmailPublic = true, Email = "lead@example.test" };
+        Assert.Equal("Lead Developer", emp.GetDisplaySubtitle(canViewEmail: true, subtitleOverride: "Lead Developer"));
+        Assert.Equal("Lead Developer", emp.GetDisplaySubtitle(canViewEmail: false, subtitleOverride: "Lead Developer"));
     }
 
     [Fact]
-    public void DisplaySubtitle_WhenPositionIsEmptyAndIsEmailPublicIsTrue_ReturnsEmail()
+    public void GetDisplaySubtitle_WhenOverrideIsEmptyAndCanViewEmailIsTrue_ReturnsEmail()
     {
-        var emp = new Employee { Position = string.Empty, IsEmailPublic = true, Email = "lead@example.com" };
-        Assert.Equal("lead@example.com", emp.DisplaySubtitle);
+        var emp = new Employee { IsEmailPublic = false, Email = "lead@example.test" };
+        Assert.Equal("lead@example.test", emp.GetDisplaySubtitle(canViewEmail: true));
     }
 
     [Fact]
-    public void DisplaySubtitle_WhenPositionIsEmptyAndIsEmailPublicIsFalse_ReturnsEmptyString()
+    public void GetDisplaySubtitle_WhenOverrideIsEmptyAndCanViewEmailIsFalse_ReturnsEmptyString()
     {
-        var emp = new Employee { Position = string.Empty, IsEmailPublic = false, Email = "lead@example.com" };
-        Assert.Equal(string.Empty, emp.DisplaySubtitle);
+        var emp = new Employee { IsEmailPublic = true, Email = "lead@example.test" };
+        Assert.Equal(string.Empty, emp.GetDisplaySubtitle(canViewEmail: false));
     }
 
     [Fact]

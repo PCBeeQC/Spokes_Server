@@ -14,6 +14,16 @@ public abstract class SpokesComponentBase : ComponentBase, IAsyncDisposable
     protected readonly List<IDisposable> _disposables = new();
 
     /// <summary>
+    /// True once disposal has started or the component's circuit cancellation token has been triggered.
+    /// </summary>
+    protected bool IsDisposed => _isDisposed || _cts.IsCancellationRequested;
+
+    /// <summary>
+    /// CancellationToken canceled when the component begins disposing.
+    /// </summary>
+    protected CancellationToken DisposalToken => _cts.Token;
+
+    /// <summary>
     /// Safely invokes an action on the Blazor synchronization context. 
     /// If the component has been disposed or cancellation is requested, the action is gracefully ignored.
     /// </summary>

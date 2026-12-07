@@ -101,6 +101,18 @@ public static class SpokesMiddlewareExtensions
             {
                 context.Response.Headers.TryAdd("X-Content-Type-Options", "nosniff");
 
+                bool isExternalShareSurface =
+                    SpokesRequestClassifier.IsExternalShareRoute(context.Request.Path) ||
+                    context.Request.Path.StartsWithSegments("/spokesapi/public", StringComparison.OrdinalIgnoreCase);
+                if (isExternalShareSurface)
+                {
+                    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+                    context.Response.Headers["X-Robots-Tag"] = "noindex, nofollow, noarchive";
+                    context.Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate, no-transform";
+                    context.Response.Headers["Pragma"] = "no-cache";
+                    context.Response.Headers["Expires"] = "0";
+                }
+
                 var contentType = context.Response.ContentType;
                 bool isHtml = contentType?.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) == true;
                 bool isLikelyPage = string.IsNullOrEmpty(contentType)
@@ -115,10 +127,23 @@ public static class SpokesMiddlewareExtensions
                 }
                 else if (isRazorJs)
                 {
-                    // Prevent CDN caching for collocated Blazor JS files
-                    context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
-                    context.Response.Headers.Pragma = "no-cache";
-                    context.Response.Headers.Expires = "-1";
+                    // Collocated Blazor JS modules carry SHA-256 content hashes via AssetExtensions.Bypassed / ImportMap.
+                    // Cache immutably ONLY when ?v=<hash> (or a current fingerprinted route) matches the server's live
+                    // content hash so updates bust caches immediately while repeat cold starts hit disk cache (0ms RTT).
+                    var versionQuery = context.Request.Query["v"].ToString();
+                    if (context.Response.StatusCode == StatusCodes.Status200OK &&
+                        AssetExtensions.IsCurrentContentVersion(context.Request.Path.Value, versionQuery))
+                    {
+                        context.Response.Headers["Cache-Control"] = "public, max-age=31536000, immutable, no-transform";
+                        context.Response.Headers.Remove("Pragma");
+                        context.Response.Headers.Remove("Expires");
+                    }
+                    else
+                    {
+                        context.Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate, no-transform";
+                        context.Response.Headers["Pragma"] = "no-cache";
+                        context.Response.Headers["Expires"] = "-1";
+                    }
                 }
                 else if (contentType?.StartsWith("application/javascript", StringComparison.OrdinalIgnoreCase) == true ||
                          contentType?.StartsWith("text/javascript", StringComparison.OrdinalIgnoreCase) == true ||
@@ -298,132 +323,45 @@ public static class SpokesMiddlewareExtensions
         // 1. Mobile PWA / Native Splash Screen Interceptor
         app.Use(async (context, next) =>
         {
-            var path = context.Request.Path.Value?.ToLowerInvariant() ?? "";
-            
-            if (context.Request.Method == "GET" && 
-                !context.Request.Path.StartsWithSegments("/setup", StringComparison.OrdinalIgnoreCase) &&
-                !path.StartsWith("/api") && 
-                !path.StartsWith("/spokesapi") && 
-                !path.StartsWith("/_blazor") &&
-                !path.StartsWith("/_framework") &&
-                !path.StartsWith("/sso") &&
-                !path.StartsWith("/mobile-login") &&
-                !path.StartsWith("/session-expired") &&
-                !path.StartsWith("/banned") &&
-                !path.StartsWith("/access-pending") &&
-                !path.StartsWith("/login") &&
-                !path.StartsWith("/signup") &&
-                !path.StartsWith("/forget") &&
-                !path.StartsWith("/callback") &&
-                !path.Contains('.'))
+            var path = context.Request.Path;
+            var pathValue = path.Value ?? string.Empty;
+
+            if (HttpMethods.IsGet(context.Request.Method) &&
+                SpokesRequestClassifier.IsHtmlPageNavigation(context) &&
+                !SpokesRequestClassifier.IsStaticSsrRoute(path) &&
+                !SpokesRequestClassifier.IsExternalShareRoute(path) &&
+                !path.StartsWithSegments("/setup", StringComparison.OrdinalIgnoreCase) &&
+                !RedirectHelper.IsRestrictedAuthPath(pathValue) &&
+                !path.StartsWithSegments("/sso", StringComparison.OrdinalIgnoreCase) &&
+                !path.StartsWithSegments("/login", StringComparison.OrdinalIgnoreCase) &&
+                !path.StartsWithSegments("/signup", StringComparison.OrdinalIgnoreCase) &&
+                !path.StartsWithSegments("/forget", StringComparison.OrdinalIgnoreCase) &&
+                !path.StartsWithSegments("/callback", StringComparison.OrdinalIgnoreCase))
             {
                 bool isCapacitor = IsMobileOrCapacitorRequest(context);
                 bool isAuthenticated = context.User.Identity?.IsAuthenticated == true;
-                
+
                 if (isCapacitor && !isAuthenticated)
                 {
+                    var cssVersion = AssetExtensions.GetAssetVersion("css/mobile-shell.css");
+                    var scriptVersion = AssetExtensions.GetAssetVersion("js/spokes-mobile-bootstrap.js");
                     context.Response.ContentType = "text/html; charset=utf-8";
-                    await context.Response.WriteAsync(@"
-                        <!DOCTYPE html>
-                        <html>
-                        <head>
-                            <meta charset='utf-8' />
-                            <meta name='viewport' content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover'>
-                            <style>
-                                body { background-color: #1e1e2d; margin: 0; padding: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-                                .spokes-boot-spinner { width: 40px; height: 40px; border: 3px solid rgba(255,255,255,0.1); border-top-color: #7e6fff; border-radius: 50%; animation: spokes-spin 1s linear infinite; }
-                                @keyframes spokes-spin { to { transform: rotate(360deg); } }
-                            </style>
-                        </head>
-                        <body>
-                            <div class='spokes-boot-spinner'></div>
-                            <script>
-                                (async function() {
-                                    var withTimeout = function(promise, ms) {
-                                        var timerId = null;
-                                        return Promise.race([
-                                            Promise.resolve(promise).catch(function() { return null; }),
-                                            new Promise(function(resolve) { timerId = setTimeout(function() { resolve(null); }, ms); })
-                                        ]).finally(function() {
-                                            if (timerId) clearTimeout(timerId);
-                                        });
-                                    };
-                                    try {
-                                        var sp = new URLSearchParams(window.location.search);
-                                        var sid = sp.get('startup_id');
-                                        var ct = sp.get('c_times');
-                                        if (sid || ct) {
-                                            sessionStorage.setItem('spokes_startup_meta', JSON.stringify({ startupId: sid || '', clientTimings: ct || '' }));
-                                        }
-                                    } catch(e) {}
-                                    var waitDeadline = Date.now() + 60;
-                                    while ((!window.Capacitor || !window.Capacitor.Plugins || !window.Capacitor.Plugins.Preferences) && Date.now() < waitDeadline) {
-                                        await new Promise(res => setTimeout(res, 4));
-                                    }
-                                    var origin = window.location.origin.toLowerCase();
-                                    var hostname = window.location.hostname;
-                                    var prefs = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Preferences;
-                                    var refreshRes = null;
-                                    var devRes = null;
-                                    if (prefs) {
-                                        try {
-                                            var pair = await Promise.all([
-                                                withTimeout(prefs.get({ key: 'spokes_refresh::' + origin }), 2000),
-                                                withTimeout(prefs.get({ key: 'spokes_device_id::' + origin }), 2000)
-                                            ]);
-                                            refreshRes = pair[0];
-                                            devRes = pair[1];
-                                            if (!refreshRes || !refreshRes.value) {
-                                                refreshRes = await withTimeout(prefs.get({ key: 'spokes_refresh_' + hostname }), 2000);
-                                            }
-                                            if (!refreshRes || !refreshRes.value) {
-                                                refreshRes = await withTimeout(prefs.get({ key: 'spokes_refresh' }), 2000);
-                                            }
-                                            if (!devRes || !devRes.value) {
-                                                devRes = await withTimeout(prefs.get({ key: 'spokes_device_id' }), 2000);
-                                            }
-                                        } catch(e) {}
-                                    }
-                                    
-                                    if (refreshRes && refreshRes.value) {
-                                        var form = document.createElement('form');
-                                        form.method = 'POST';
-                                        form.action = '/sso/login/mobile-bootstrap';
-                                        var rt = document.createElement('input'); rt.type = 'hidden'; rt.name = 'refreshToken'; rt.value = refreshRes.value;
-                                        form.appendChild(rt);
-                                        var ru = document.createElement('input'); ru.type = 'hidden'; ru.name = 'returnUrl'; ru.value = window.location.pathname + window.location.search + window.location.hash;
-                                        form.appendChild(ru);
-                                        try {
-                                            var devId = (devRes && devRes.value) || localStorage.getItem('spokes_device_id') || '';
-                                            if ((!devId || devId.startsWith('dev_')) && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NotificationCrypto && window.Capacitor.Plugins.NotificationCrypto.getStableDeviceId) {
-                                                var cryptoRes = await withTimeout(window.Capacitor.Plugins.NotificationCrypto.getStableDeviceId(), 2000);
-                                                if (cryptoRes && cryptoRes.deviceId) {
-                                                    devId = cryptoRes.deviceId;
-                                                    if (prefs) { try { await withTimeout(prefs.set({ key: 'spokes_device_id::' + origin, value: devId }), 1000); } catch(e) {} }
-                                                }
-                                            }
-                                            if (devId) {
-                                                var di = document.createElement('input'); di.type = 'hidden'; di.name = 'deviceId'; di.value = devId;
-                                                form.appendChild(di);
-                                            }
-                                        } catch(e) {}
-                                        // Boot diagnostic: lets the app page report this cookie detour and its cost.
-                                        try { sessionStorage.setItem('spokes_bootstrap', JSON.stringify({ start: Math.round(performance.timeOrigin) })); } catch(e) {}
-                                        document.body.appendChild(form);
-                                        form.submit();
-                                        return;
-                                    }
-                                    
-                                    window.location.href = '/sso/login/auto?client=mobile&returnUrl=' + encodeURIComponent(window.location.pathname + window.location.search + window.location.hash);
-                                })();
-                            </script>
-                        </body>
-                        </html>
-                    ");
+                    await context.Response.WriteAsync($@"<!DOCTYPE html>
+<html>
+<head>
+    <meta charset='utf-8' />
+    <meta name='viewport' content='width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover'>
+    <link rel='stylesheet' href='/css/mobile-shell.css?v={cssVersion}' />
+</head>
+<body class='spokes-mobile-shell spokes-mobile-bootstrap-body' data-spokes-bootstrap-action='/sso/login/mobile-bootstrap'>
+    <div class='spokes-boot-spinner'></div>
+    <script src='/js/spokes-mobile-bootstrap.js?v={scriptVersion}'></script>
+</body>
+</html>");
                     return;
                 }
             }
-            
+
             await next();
         });
 
@@ -490,15 +428,7 @@ public static class SpokesMiddlewareExtensions
     /// </summary>
     public static IApplicationBuilder UseSpokesLocalization(this IApplicationBuilder app)
     {
-        var supportedUICultures = new[]
-        {
-            new CultureInfo("en-US"),
-            new CultureInfo("en"),
-            new CultureInfo("de-DE"),
-            new CultureInfo("de"),
-            new CultureInfo("fr-FR"),
-            new CultureInfo("fr")
-        };
+        var supportedUICultures = Spokes_Server.Core.Services.UI.SpokesLanguages.GetSupportedUICultures();
 
         var options = new RequestLocalizationOptions
         {
@@ -552,23 +482,52 @@ public static class SpokesMiddlewareExtensions
                 if (context.User.Identity?.IsAuthenticated == true)
                 {
                     var companyProfiles = context.RequestServices.GetService<CompanyProfileRepository>();
-                    if (companyProfiles?.Get()?.Edition != "Family")
+                    var userService = context.RequestServices.GetService<UserService>();
+                    var employee = userService?.GetEmployee(context.User);
+                    var target = RedirectHelper.ResolveEmployeeLandingPage(employee, companyProfiles?.Get()?.Edition);
+                    if (target != null)
                     {
-                        var userService = context.RequestServices.GetService<UserService>();
-                        var employee = userService?.GetEmployee(context.User);
-                        if (!string.IsNullOrWhiteSpace(employee?.LandingPage)
-                            && employee.LandingPage != ""
-                            && employee.LandingPage != "/")
-                        {
-                            var target = employee.LandingPage.StartsWith('/')
-                                ? employee.LandingPage
-                                : "/" + employee.LandingPage;
-                            context.Response.Redirect(target);
-                            return;
-                        }
+                        context.Response.Redirect(target);
+                        return;
                     }
                 }
             }
+            await next();
+        });
+    }
+
+    /// <summary>
+    /// Hydrates the isolated <c>ExternalShare</c> principal ONLY on <c>/s/app/*</c> and <c>/_blazor</c>
+    /// when a <c>Spokes_Share_Session</c> cookie is present.
+    /// On <c>/s/app/*</c> and on <c>/_blazor?extshare=1</c>, explicitly prefers <c>ExternalShare</c>
+    /// even if the same browser also holds a member <c>Spokes_Session_v3</c> cookie, while keeping
+    /// standard member tabs strictly on <c>Smart</c>.
+    /// </summary>
+    public static IApplicationBuilder UseSpokesExternalShareBlazorHydration(this IApplicationBuilder app)
+    {
+        return app.Use(async (context, next) =>
+        {
+            var path = context.Request.Path;
+            bool isExternalAppRoute = SpokesRequestClassifier.IsExternalShareAppRoute(path);
+            bool isBlazorTransport = path.StartsWithSegments("/_blazor", StringComparison.OrdinalIgnoreCase);
+
+            if ((isExternalAppRoute || isBlazorTransport) &&
+                context.Request.Cookies.ContainsKey(ExternalShareAuthConstants.CookieName))
+            {
+                bool explicitGuestCircuit =
+                    isExternalAppRoute ||
+                    string.Equals(context.Request.Query["extshare"].ToString(), "1", StringComparison.Ordinal);
+
+                if (explicitGuestCircuit || context.User?.Identity?.IsAuthenticated != true)
+                {
+                    var result = await context.AuthenticateAsync(ExternalShareAuthConstants.SchemeName);
+                    if (result.Succeeded && result.Principal != null)
+                    {
+                        context.User = result.Principal;
+                    }
+                }
+            }
+
             await next();
         });
     }

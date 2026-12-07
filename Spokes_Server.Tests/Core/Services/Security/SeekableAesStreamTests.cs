@@ -70,17 +70,15 @@ public class SeekableAesStreamTests
     [InlineData(31)]
     [InlineData(35)]
     [InlineData(47)]
-    public void Constructor_InvalidFileLength_SetsLengthToZero(int length)
+    public void Constructor_InvalidFileLength_ThrowsCryptographicException(int length)
     {
         byte[] key = new byte[32];
         using var ms = new MemoryStream(new byte[length]);
-        using var stream = new SeekableAesStream(ms, key);
-
-        Assert.Equal(0, stream.Length);
+        Assert.Throws<CryptographicException>(() => new SeekableAesStream(ms, key));
     }
 
     [Fact]
-    public void Constructor_MalformedPadding_SetsLengthWithZeroPaddingLen()
+    public void Constructor_MalformedPadding_ThrowsCryptographicException()
     {
         byte[] key = RandomNumberGenerator.GetBytes(32);
         using var aes = Aes.Create();
@@ -101,9 +99,7 @@ public class SeekableAesStreamTests
         }
         ms.Position = 0;
 
-        using var stream = new SeekableAesStream(ms, key);
-        // fileLen = 32; fileLen - 16 - paddingLen(0) = 16
-        Assert.Equal(16, stream.Length);
+        Assert.Throws<CryptographicException>(() => new SeekableAesStream(ms, key));
     }
 
     [Fact]
@@ -410,5 +406,45 @@ public class SeekableAesStreamTests
         {
             _ = await stream.ReadAsync(buffer, 0, buffer.Length, cts.Token);
         });
+    }
+
+    [Fact]
+    public async Task SpkStr02_SupportsRandomAccessSeekAcrossChunks_AndRejectsTampering()
+    {
+        var crypto = new CryptoService();
+        var keyB64 = crypto.GenerateAesKeyBase64();
+        var key = Convert.FromBase64String(keyB64);
+
+        // Span two 64 KiB chunks
+        var plainText = new byte[(64 * 1024) + 1234];
+        RandomNumberGenerator.Fill(plainText);
+
+        using var encStream = new MemoryStream();
+        await crypto.EncryptStreamAsync(new MemoryStream(plainText), encStream, keyB64);
+        var validBytes = encStream.ToArray();
+
+        using (var seekable = new SeekableAesStream(new MemoryStream(validBytes), key))
+        {
+            Assert.Equal(plainText.Length, seekable.Length);
+
+            // Read across the 64 KiB chunk boundary via Seek
+            int offset = (64 * 1024) - 100;
+            seekable.Seek(offset, SeekOrigin.Begin);
+            var slice = new byte[300];
+            int read = await seekable.ReadAsync(slice, 0, slice.Length);
+            Assert.Equal(300, read);
+            Assert.Equal(plainText.AsSpan(offset, 300).ToArray(), slice);
+        }
+
+        // Tampering the tail chunk fails closed at constructor open
+        var tamperedTail = (byte[])validBytes.Clone();
+        tamperedTail[^1] ^= 0x01;
+        Assert.ThrowsAny<CryptographicException>(() => new SeekableAesStream(new MemoryStream(tamperedTail), key));
+
+        // Tampering chunk 0 fails closed on read
+        var tamperedChunk0 = (byte[])validBytes.Clone();
+        tamperedChunk0[40] ^= 0x01;
+        using var seekChunk0 = new SeekableAesStream(new MemoryStream(tamperedChunk0), key);
+        Assert.ThrowsAny<CryptographicException>(() => seekChunk0.Read(new byte[32], 0, 32));
     }
 }

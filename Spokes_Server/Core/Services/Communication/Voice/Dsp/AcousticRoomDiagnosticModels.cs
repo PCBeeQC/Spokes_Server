@@ -76,6 +76,59 @@ public sealed record AcousticTimelineBucket(
     int ClickTransientsRejected,
     string? EventSummary);
 
+public enum AcousticDiagnosticWarningCode
+{
+    InsufficientDevices = 0,
+    LowVocalActivity = 1,
+    InputClipping = 2,
+    DirectionUncalibrated = 3,
+    TargetMicAgcBoost = 4,
+    HighAcousticBleed = 5,
+    LargeNegativeLatency = 6,
+    NotAuthorized = 7,
+    InsufficientEnrolledDevices = 8,
+    WaitingForAudioFrames = 9
+}
+
+public sealed record AcousticRoomDiagnosticWarning(
+    AcousticDiagnosticWarningCode Code,
+    string? PrimaryUserId = null,
+    string? SecondaryUserId = null,
+    double MetricValue = 0.0,
+    int IntValue = 0,
+    double SecondaryMetricValue = 0.0)
+{
+    public string FormatEnglish(Func<string?, string>? formatUser = null)
+    {
+        var primary = formatUser?.Invoke(PrimaryUserId) ?? PrimaryUserId ?? string.Empty;
+        var secondary = formatUser?.Invoke(SecondaryUserId) ?? SecondaryUserId ?? string.Empty;
+        return Code switch
+        {
+            AcousticDiagnosticWarningCode.InsufficientDevices =>
+                "Fewer than 2 devices are currently active in this physical room.",
+            AcousticDiagnosticWarningCode.LowVocalActivity =>
+                $"Low vocal activity detected ({MetricValue:F2}s of speech across room) — speak a full sentence for reliable calibration (short coughs or brief noises are ignored).",
+            AcousticDiagnosticWarningCode.InputClipping =>
+                $"Input clipping detected on {primary}'s microphone (Peak={MetricValue:F1} dBFS, ClippedSamples={IntValue}) — non-linear mic clipping distorts waveforms and degrades echo cancellation; lower hardware microphone boost.",
+            AcousticDiagnosticWarningCode.DirectionUncalibrated =>
+                $"Direction from {primary} -> roommates has not been directly calibrated yet (have {primary} speak a short phrase).",
+            AcousticDiagnosticWarningCode.TargetMicAgcBoost =>
+                $"Target mic {primary} applies hardware/AGC gain boost (+{MetricValue:F1} dB relative to {secondary}) — far-field room speech is amplified by {primary}'s device.",
+            AcousticDiagnosticWarningCode.HighAcousticBleed =>
+                $"High acoustic bleed ({MetricValue:F1} dB) from {primary} into {secondary}'s mic — consider moving microphones further apart or lowering mic gain.",
+            AcousticDiagnosticWarningCode.LargeNegativeLatency =>
+                $"Large negative latency offset ({MetricValue:F1} ms) detected from {primary} -> {secondary} (capture/filter pipeline delay on {primary}; adaptive lookahead at {IntValue} ms).",
+            AcousticDiagnosticWarningCode.NotAuthorized =>
+                "Not authorized to inspect diagnostics for this physical room.",
+            AcousticDiagnosticWarningCode.InsufficientEnrolledDevices =>
+                "Need at least 2 enrolled devices connected to the same voice channel in this Physical Room for server-side isolation DSP to activate.",
+            AcousticDiagnosticWarningCode.WaitingForAudioFrames =>
+                "Waiting for live audio frames from connected room devices.",
+            _ => Code.ToString()
+        };
+    }
+}
+
 /// <summary>
 /// Complete diagnostic snapshot for a physical voice room at a point in time or over a capture window.
 /// </summary>
@@ -87,7 +140,7 @@ public sealed record PhysicalRoomDiagnosticSnapshot(
     IReadOnlyList<PairwiseAcousticCalibration> Calibrations,
     IReadOnlyList<BidirectionalAcousticDecomposition> Decompositions,
     IReadOnlyList<AcousticTimelineBucket> TimelineBuckets,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<AcousticRoomDiagnosticWarning> Warnings);
 
 /// <summary>
 /// Quantitative benchmark result for a simulated scenario in automated evaluation tests.

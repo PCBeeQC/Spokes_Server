@@ -343,4 +343,10 @@ public class VoiceJsInteropService : JsModuleBase, IVoiceJsInteropService
         if (!IsModuleLoaded) return;
         await SafeInvokeVoidAsync("exitParticipantFullscreen", goBack);
     }
+
+    public async Task<bool> SendMeetingChatAsync(string text, string senderName)
+    {
+        if (!IsModuleLoaded || string.IsNullOrWhiteSpace(text)) return false;
+        return await SafeInvokeAsync<bool>("sendMeetingChat", text, senderName ?? string.Empty);
+    }
 }

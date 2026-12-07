@@ -74,9 +74,6 @@
   <data name="Close" xml:space="preserve">
     <value>Close</value>
   </data>
-  <data name="Search" xml:space="preserve">
-    <value>Search</value>
-  </data>
   <data name="Add" xml:space="preserve">
     <value>Add</value>
   </data>
@@ -246,9 +243,6 @@
   <data name="{0} Leader" xml:space="preserve">
     <value>{0} Leader</value>
   </data>
-  <data name="{0} Member" xml:space="preserve">
-    <value>{0} Member</value>
-  </data>
   <data name="{0} Members" xml:space="preserve">
     <value>{0} Members</value>
   </data>
@@ -284,9 +278,6 @@
   </data>
   <data name="{0} Profile Saved" xml:space="preserve">
     <value>{0} Profile Saved</value>
-  </data>
-  <data name="{0} Reaction" xml:space="preserve">
-    <value>{0} Reaction</value>
   </data>
   <data name="{0} results found" xml:space="preserve">
     <value>{0} results found</value>
@@ -588,9 +579,6 @@
   <data name="Are you sure you want to delete '{0}'?" xml:space="preserve">
     <value>Are you sure you want to delete '{0}'?</value>
   </data>
-  <data name="Are you sure you want to delete {0}? Members will need to be reassigned." xml:space="preserve">
-    <value>Are you sure you want to delete {0}? Members will need to be reassigned.</value>
-  </data>
   <data name="Are you sure you want to delete '{0}'? This action cannot be undone." xml:space="preserve">
     <value>Are you sure you want to delete '{0}'? This action cannot be undone.</value>
   </data>
@@ -609,8 +597,8 @@
   <data name="Are you sure you want to restore from &lt;b&gt;{0}&lt;/b&gt;?" xml:space="preserve">
     <value>Are you sure you want to restore from &lt;b&gt;{0}&lt;/b&gt;?</value>
   </data>
-  <data name="Are you sure you want to update Spokes to v{0}?\n\nThe server will be temporarily unavailable for a few minutes while the update is applied." xml:space="preserve">
-    <value>Are you sure you want to update Spokes to v{0}?\n\nThe server will be temporarily unavailable for a few minutes while the update is applied.</value>
+  <data name="Are you sure you want to update Spokes to {0}?\n\nThe server will be temporarily unavailable for a few minutes while the update is applied." xml:space="preserve">
+    <value>Are you sure you want to update Spokes to {0}?\n\nThe server will be temporarily unavailable for a few minutes while the update is applied.</value>
   </data>
   <data name="Are you sure?" xml:space="preserve">
     <value>Are you sure?</value>
@@ -981,8 +969,8 @@
   <data name="Creating Backup..." xml:space="preserve">
     <value>Creating Backup...</value>
   </data>
-  <data name="CriticalStorageFull" xml:space="preserve">
-    <value>CriticalStorageFull</value>
+  <data name="Critical Storage Full" xml:space="preserve">
+    <value>Critical Storage Full</value>
   </data>
   <data name="Crop Avatar" xml:space="preserve">
     <value>Crop Avatar</value>
@@ -1725,9 +1713,6 @@
   <data name="Message deleted globally." xml:space="preserve">
     <value>Message deleted globally.</value>
   </data>
-  <data name="Message Reactions" xml:space="preserve">
-    <value>Message Reactions</value>
-  </data>
   <data name="Message reported successfully." xml:space="preserve">
     <value>Message reported successfully.</value>
   </data>
@@ -1911,9 +1896,6 @@
   <data name="No read receipts found." xml:space="preserve">
     <value>No read receipts found.</value>
   </data>
-  <data name="No results found" xml:space="preserve">
-    <value>No results found</value>
-  </data>
   <data name="No shared albums yet" xml:space="preserve">
     <value>No shared albums yet</value>
   </data>
@@ -1943,9 +1925,6 @@
   </data>
   <data name="None (Raw, high-fidelity)" xml:space="preserve">
     <value>None (Raw, high-fidelity)</value>
-  </data>
-  <data name="NoResultsFound" xml:space="preserve">
-    <value>NoResultsFound</value>
   </data>
   <data name="Not E2E encryption. Protects against db leaks." xml:space="preserve">
     <value>Not E2E encryption. Protects against db leaks.</value>
@@ -1991,9 +1970,6 @@
   </data>
   <data name="Older backups are automatically deleted" xml:space="preserve">
     <value>Older backups are automatically deleted</value>
-  </data>
-  <data name="On mobile devices, incoming call volume is controlled directly using your device's physical volume buttons for optimal audio quality. Individual participant muting remains available." xml:space="preserve">
-    <value>On mobile devices, incoming call volume is controlled directly using your device's physical volume buttons for optimal audio quality. Individual participant muting remains available.</value>
   </data>
   <data name="Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes." xml:space="preserve">
     <value>Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes.</value>
@@ -2123,9 +2099,6 @@
   </data>
   <data name="Preview Sound" xml:space="preserve">
     <value>Preview Sound</value>
-  </data>
-  <data name="Primary {0}" xml:space="preserve">
-    <value>Primary {0}</value>
   </data>
   <data name="Privacy Policy" xml:space="preserve">
     <value>Privacy Policy</value>
@@ -2460,12 +2433,6 @@
   <data name="Search..." xml:space="preserve">
     <value>Search...</value>
   </data>
-  <data name="Search... (Ctrl+K)" xml:space="preserve">
-    <value>Search... (Ctrl+K)</value>
-  </data>
-  <data name="SearchPlaceholder" xml:space="preserve">
-    <value>SearchPlaceholder</value>
-  </data>
   <data name="Secure Channel" xml:space="preserve">
     <value>Secure Channel</value>
   </data>
@@ -2670,14 +2637,14 @@
   <data name="Stop Testing" xml:space="preserve">
     <value>Stop Testing</value>
   </data>
-  <data name="StorageFullDescription" xml:space="preserve">
-    <value>StorageFullDescription</value>
+  <data name="Server storage is almost full. Please free up disk space immediately." xml:space="preserve">
+    <value>Server storage is almost full. Please free up disk space immediately.</value>
   </data>
-  <data name="StorageWarning" xml:space="preserve">
-    <value>StorageWarning</value>
+  <data name="Storage Warning" xml:space="preserve">
+    <value>Storage Warning</value>
   </data>
-  <data name="StorageWarningDescription" xml:space="preserve">
-    <value>StorageWarningDescription</value>
+  <data name="Available disk space is running low. Please free up disk space soon." xml:space="preserve">
+    <value>Available disk space is running low. Please free up disk space soon.</value>
   </data>
   <data name="Strikethrough" xml:space="preserve">
     <value>Strikethrough</value>
@@ -2720,9 +2687,6 @@
   </data>
   <data name="TCP Fallback Port" xml:space="preserve">
     <value>TCP Fallback Port</value>
-  </data>
-  <data name="Team Leader" xml:space="preserve">
-    <value>Team Leader</value>
   </data>
   <data name="Test" xml:space="preserve">
     <value>Test</value>
@@ -2868,9 +2832,6 @@
   <data name="Type to search GIFs" xml:space="preserve">
     <value>Type to search GIFs</value>
   </data>
-  <data name="TypeToSearchPrompt" xml:space="preserve">
-    <value>TypeToSearchPrompt</value>
-  </data>
   <data name="UDP End Port" xml:space="preserve">
     <value>UDP End Port</value>
   </data>
@@ -2886,8 +2847,8 @@
   <data name="Unblock User" xml:space="preserve">
     <value>Unblock User</value>
   </data>
-  <data name="UnhandledErrorOccurred" xml:space="preserve">
-    <value>UnhandledErrorOccurred</value>
+  <data name="An unhandled error has occurred." xml:space="preserve">
+    <value>An unhandled error has occurred.</value>
   </data>
   <data name="Unknown" xml:space="preserve">
     <value>Unknown</value>
@@ -3180,9 +3141,6 @@
   <data name="You're in! Event added to your calendar." xml:space="preserve">
     <value>You're in! Event added to your calendar.</value>
   </data>
-  <data name="BrowserDoesNotSupportVideo" xml:space="preserve">
-    <value>BrowserDoesNotSupportVideo</value>
-  </data>
   <data name="Copied" xml:space="preserve">
     <value>Copied</value>
   </data>
@@ -3327,21 +3285,6 @@
   <data name="You don't have any external contacts connected. Contact discovery is currently disabled by server policy." xml:space="preserve">
     <value>You don't have any external contacts connected. Contact discovery is currently disabled by server policy.</value>
   </data>
-  <data name="BusinessEmail" xml:space="preserve">
-    <value>Business Email</value>
-  </data>
-  <data name="Company" xml:space="preserve">
-    <value>Company</value>
-  </data>
-  <data name="Employee" xml:space="preserve">
-    <value>Employee</value>
-  </data>
-  <data name="Employees" xml:space="preserve">
-    <value>Employees</value>
-  </data>
-  <data name="Favorites" xml:space="preserve">
-    <value>Favorites</value>
-  </data>
   <data name="Group" xml:space="preserve">
     <value>Group</value>
   </data>
@@ -3359,12 +3302,6 @@
   </data>
   <data name="Server" xml:space="preserve">
     <value>Server</value>
-  </data>
-  <data name="Team" xml:space="preserve">
-    <value>Team</value>
-  </data>
-  <data name="Teams" xml:space="preserve">
-    <value>Teams</value>
   </data>
   <data name="Add by email or full name..." xml:space="preserve">
     <value>Add by email or full name...</value>
@@ -3690,9 +3627,6 @@
   <data name="Configure the system's global identity provider (Built-in Casdoor or External OIDC)." xml:space="preserve">
     <value>Configure the system's global identity provider (Built-in Casdoor or External OIDC).</value>
   </data>
-  <data name="Customize company name, logo, app icon, and brand colors." xml:space="preserve">
-    <value>Customize company name, logo, app icon, and brand colors.</value>
-  </data>
   <data name="File Storage &amp; Uploads" xml:space="preserve">
     <value>File Storage &amp; Uploads</value>
   </data>
@@ -3704,9 +3638,6 @@
   </data>
   <data name="Header &amp; Desktop Logo" xml:space="preserve">
     <value>Header &amp; Desktop Logo</value>
-  </data>
-  <data name="Import" xml:space="preserve">
-    <value>Import</value>
   </data>
   <data name="Mobile App &amp; Favicon" xml:space="preserve">
     <value>Mobile App &amp; Favicon</value>
@@ -3858,12 +3789,6 @@
   <data name="4K UHD (3840px)" xml:space="preserve">
     <value>4K UHD (3840px)</value>
   </data>
-  <data name="Album Media &amp; Storage Settings" xml:space="preserve">
-    <value>Album Media &amp; Storage Settings</value>
-  </data>
-  <data name="Album Settings" xml:space="preserve">
-    <value>Album Settings</value>
-  </data>
   <data name="Balanced (5 Mbps)" xml:space="preserve">
     <value>Balanced (5 Mbps)</value>
   </data>
@@ -3875,9 +3800,6 @@
   </data>
   <data name="Configure automatic photo and video compression for chat uploads." xml:space="preserve">
     <value>Configure automatic photo and video compression for chat uploads.</value>
-  </data>
-  <data name="Configure photo resolution, quality, and video handling for albums." xml:space="preserve">
-    <value>Configure photo resolution, quality, and video handling for albums.</value>
   </data>
   <data name="Data Saver (2.5 Mbps)" xml:space="preserve">
     <value>Data Saver (2.5 Mbps)</value>
@@ -4227,9 +4149,6 @@
   <data name="Are you sure you want to scan for and permanently delete all orphaned files? Files modified in the last 15 minutes will be safely preserved." xml:space="preserve">
     <value>Are you sure you want to scan for and permanently delete all orphaned files? Files modified in the last 15 minutes will be safely preserved.</value>
   </data>
-  <data name="Attachments" xml:space="preserve">
-    <value>Attachments</value>
-  </data>
   <data name="Clean Now" xml:space="preserve">
     <value>Clean Now</value>
   </data>
@@ -4259,12 +4178,6 @@
   </data>
   <data name="Storage Optimization" xml:space="preserve">
     <value>Storage Optimization</value>
-  </data>
-  <data name="Upload cancelled" xml:space="preserve">
-    <value>Upload cancelled</value>
-  </data>
-  <data name="Uploading..." xml:space="preserve">
-    <value>Uploading...</value>
   </data>
   <data name="Auto-Loop Disabled" xml:space="preserve">
     <value>Auto-Loop Disabled</value>
@@ -4311,17 +4224,8 @@
   <data name="Configure how the server determines authoritative time and select the system time zone for scheduled jobs, logs, and dates." xml:space="preserve">
     <value>Configure how the server determines authoritative time and select the system time zone for scheduled jobs, logs, and dates.</value>
   </data>
-  <data name="Contributors can upload their own media, delete their own media, and share this album to new channels." xml:space="preserve">
-    <value>Contributors can upload their own media, delete their own media, and share this album to new channels.</value>
-  </data>
   <data name="Created:" xml:space="preserve">
     <value>Created:</value>
-  </data>
-  <data name="Deleted Group" xml:space="preserve">
-    <value>Deleted Group</value>
-  </data>
-  <data name="Deleted Team" xml:space="preserve">
-    <value>Deleted Team</value>
   </data>
   <data name="Effective Local Time" xml:space="preserve">
     <value>Effective Local Time</value>
@@ -4635,755 +4539,11 @@
   <data name="Target Folder in Repository" xml:space="preserve">
     <value>Target Folder in Repository</value>
   </data>
-  <data name="{0} linked identity(ies)" xml:space="preserve">
-    <value>{0} linked identity(ies)</value>
-  </data>
-  <data name="A valid username and sending domain are required." xml:space="preserve">
-    <value>A valid username and sending domain are required.</value>
-  </data>
-  <data name="Add Email to Timeline" xml:space="preserve">
-    <value>Add Email to Timeline</value>
-  </data>
-  <data name="Add Incoming Server" xml:space="preserve">
-    <value>Add Incoming Server</value>
-  </data>
-  <data name="Add to Calendar" xml:space="preserve">
-    <value>Add to Calendar</value>
-  </data>
-  <data name="Add to Project Timeline" xml:space="preserve">
-    <value>Add to Project Timeline</value>
-  </data>
-  <data name="Add to Timeline" xml:space="preserve">
-    <value>Add to Timeline</value>
-  </data>
-  <data name="All Folders" xml:space="preserve">
-    <value>All Folders</value>
-  </data>
-  <data name="All Inboxes" xml:space="preserve">
-    <value>All Inboxes</value>
-  </data>
-  <data name="All Mailbox Messages" xml:space="preserve">
-    <value>All Mailbox Messages</value>
-  </data>
-  <data name="Are you sure you want to delete '{0}' and all its contents? This cannot be undone." xml:space="preserve">
-    <value>Are you sure you want to delete '{0}' and all its contents? This cannot be undone.</value>
-  </data>
-  <data name="Are you sure you want to delete sending identity '{0}'?" xml:space="preserve">
-    <value>Are you sure you want to delete sending identity '{0}'?</value>
-  </data>
-  <data name="Bcc:" xml:space="preserve">
-    <value>Bcc:</value>
-  </data>
-  <data name="Cc:" xml:space="preserve">
-    <value>Cc:</value>
-  </data>
-  <data name="Compose" xml:space="preserve">
-    <value>Compose</value>
-  </data>
-  <data name="Compose Message" xml:space="preserve">
-    <value>Compose Message</value>
-  </data>
-  <data name="Contact deleted" xml:space="preserve">
-    <value>Contact deleted</value>
-  </data>
-  <data name="Could not display calendar event details." xml:space="preserve">
-    <value>Could not display calendar event details.</value>
-  </data>
   <data name="Create" xml:space="preserve">
     <value>Create</value>
   </data>
-  <data name="Create Inbox for {0}" xml:space="preserve">
-    <value>Create Inbox for {0}</value>
-  </data>
-  <data name="Create Private Contact" xml:space="preserve">
-    <value>Create Private Contact</value>
-  </data>
-  <data name="Create Sending Identity" xml:space="preserve">
-    <value>Create Sending Identity</value>
-  </data>
-  <data name="Current View" xml:space="preserve">
-    <value>Current View</value>
-  </data>
-  <data name="Custom IMAP Server" xml:space="preserve">
-    <value>Custom IMAP Server</value>
-  </data>
-  <data name="Custom SMTP Server" xml:space="preserve">
-    <value>Custom SMTP Server</value>
-  </data>
-  <data name="Delete Folder" xml:space="preserve">
-    <value>Delete Folder</value>
-  </data>
-  <data name="Delete Sending Identity" xml:space="preserve">
-    <value>Delete Sending Identity</value>
-  </data>
-  <data name="Deleting a contact cannot be undone. Are you sure you want to delete '{0}'?" xml:space="preserve">
-    <value>Deleting a contact cannot be undone. Are you sure you want to delete '{0}'?</value>
-  </data>
-  <data name="Do you really want to go to" xml:space="preserve">
-    <value>Do you really want to go to</value>
-  </data>
-  <data name="Downloaded:" xml:space="preserve">
-    <value>Downloaded:</value>
-  </data>
-  <data name="Edit Private Contact" xml:space="preserve">
-    <value>Edit Private Contact</value>
-  </data>
-  <data name="Edit Sending Identity" xml:space="preserve">
-    <value>Edit Sending Identity</value>
-  </data>
-  <data name="Email Address" xml:space="preserve">
-    <value>Email Address</value>
-  </data>
-  <data name="Email address is required." xml:space="preserve">
-    <value>Email address is required.</value>
-  </data>
-  <data name="Email Server" xml:space="preserve">
-    <value>Email Server</value>
-  </data>
-  <data name="Email Settings" xml:space="preserve">
-    <value>Email Settings</value>
-  </data>
-  <data name="Email Signature" xml:space="preserve">
-    <value>Email Signature</value>
-  </data>
-  <data name="Enable Background IMAP Sync" xml:space="preserve">
-    <value>Enable Background IMAP Sync</value>
-  </data>
-  <data name="Event added to calendar" xml:space="preserve">
-    <value>Event added to calendar</value>
-  </data>
-  <data name="Export" xml:space="preserve">
-    <value>Export</value>
-  </data>
-  <data name="External Link" xml:space="preserve">
-    <value>External Link</value>
-  </data>
-  <data name="Failed to create folder." xml:space="preserve">
-    <value>Failed to create folder.</value>
-  </data>
-  <data name="Failed to delete folder." xml:space="preserve">
-    <value>Failed to delete folder.</value>
-  </data>
-  <data name="Failed to rename folder." xml:space="preserve">
-    <value>Failed to rename folder.</value>
-  </data>
-  <data name="Flag Message" xml:space="preserve">
-    <value>Flag Message</value>
-  </data>
-  <data name="Folder" xml:space="preserve">
-    <value>Folder</value>
-  </data>
-  <data name="Folder '{0}' created." xml:space="preserve">
-    <value>Folder '{0}' created.</value>
-  </data>
-  <data name="Folder deleted." xml:space="preserve">
-    <value>Folder deleted.</value>
-  </data>
-  <data name="Folder renamed to '{0}'." xml:space="preserve">
-    <value>Folder renamed to '{0}'.</value>
-  </data>
-  <data name="Forward" xml:space="preserve">
-    <value>Forward</value>
-  </data>
-  <data name="Full Sending Address:" xml:space="preserve">
-    <value>Full Sending Address:</value>
-  </data>
-  <data name="Grant other individuals or teams permission to send emails from this identity." xml:space="preserve">
-    <value>Grant other individuals or teams permission to send emails from this identity.</value>
-  </data>
-  <data name="IMAP Host" xml:space="preserve">
-    <value>IMAP Host</value>
-  </data>
-  <data name="Important" xml:space="preserve">
-    <value>Important</value>
-  </data>
-  <data name="Inboxes" xml:space="preserve">
-    <value>Inboxes</value>
-  </data>
-  <data name="Inboxes &amp; Mailboxes" xml:space="preserve">
-    <value>Inboxes &amp; Mailboxes</value>
-  </data>
-  <data name="Incoming Mail Servers (IMAP)" xml:space="preserve">
-    <value>Incoming Mail Servers (IMAP)</value>
-  </data>
-  <data name="Junk" xml:space="preserve">
-    <value>Junk</value>
-  </data>
-  <data name="Last synced:" xml:space="preserve">
-    <value>Last synced:</value>
-  </data>
-  <data name="Leave blank if same as email address" xml:space="preserve">
-    <value>Leave blank if same as email address</value>
-  </data>
-  <data name="Linked Sending Identities" xml:space="preserve">
-    <value>Linked Sending Identities</value>
-  </data>
-  <data name="Load Images" xml:space="preserve">
-    <value>Load Images</value>
-  </data>
-  <data name="Mark as Unread" xml:space="preserve">
-    <value>Mark as Unread</value>
-  </data>
-  <data name="Messages" xml:space="preserve">
-    <value>Messages</value>
-  </data>
-  <data name="Move to Folder" xml:space="preserve">
-    <value>Move to Folder</value>
-  </data>
-  <data name="Move to..." xml:space="preserve">
-    <value>Move to...</value>
-  </data>
-  <data name="New Folder" xml:space="preserve">
-    <value>New Folder</value>
-  </data>
-  <data name="New Private Contact" xml:space="preserve">
-    <value>New Private Contact</value>
-  </data>
-  <data name="New Sending Identity" xml:space="preserve">
-    <value>New Sending Identity</value>
-  </data>
-  <data name="New Subfolder" xml:space="preserve">
-    <value>New Subfolder</value>
-  </data>
-  <data name="New subfolder in {0}" xml:space="preserve">
-    <value>New subfolder in {0}</value>
-  </data>
-  <data name="No" xml:space="preserve">
-    <value>No</value>
-  </data>
-  <data name="No message content available." xml:space="preserve">
-    <value>No message content available.</value>
-  </data>
-  <data name="No messages" xml:space="preserve">
-    <value>No messages</value>
-  </data>
-  <data name="Open the sender's unsubscribe page?" xml:space="preserve">
-    <value>Open the sender's unsubscribe page?</value>
-  </data>
-  <data name="Organizer" xml:space="preserve">
-    <value>Organizer</value>
-  </data>
-  <data name="Password is required." xml:space="preserve">
-    <value>Password is required.</value>
-  </data>
-  <data name="Phone" xml:space="preserve">
-    <value>Phone</value>
-  </data>
-  <data name="Print" xml:space="preserve">
-    <value>Print</value>
-  </data>
-  <data name="Private contact created" xml:space="preserve">
-    <value>Private contact created</value>
-  </data>
-  <data name="Private contact updated" xml:space="preserve">
-    <value>Private contact updated</value>
-  </data>
-  <data name="Private Contacts" xml:space="preserve">
-    <value>Private Contacts</value>
-  </data>
-  <data name="Remote images are blocked to protect your privacy." xml:space="preserve">
-    <value>Remote images are blocked to protect your privacy.</value>
-  </data>
-  <data name="Remove Flag" xml:space="preserve">
-    <value>Remove Flag</value>
-  </data>
-  <data name="Rename {0}" xml:space="preserve">
-    <value>Rename {0}</value>
-  </data>
-  <data name="Repair Cached Emails" xml:space="preserve">
-    <value>Repair Cached Emails</value>
-  </data>
-  <data name="Reply All" xml:space="preserve">
-    <value>Reply All</value>
-  </data>
-  <data name="Save Contact" xml:space="preserve">
-    <value>Save Contact</value>
-  </data>
-  <data name="Search across:" xml:space="preserve">
-    <value>Search across:</value>
-  </data>
-  <data name="Searching" xml:space="preserve">
-    <value>Searching</value>
-  </data>
-  <data name="Security Warning" xml:space="preserve">
-    <value>Security Warning</value>
-  </data>
-  <data name="Select a message to read" xml:space="preserve">
-    <value>Select a message to read</value>
-  </data>
-  <data name="Sender Display Name" xml:space="preserve">
-    <value>Sender Display Name</value>
-  </data>
-  <data name="Sending Domain" xml:space="preserve">
-    <value>Sending Domain</value>
-  </data>
-  <data name="Sending Identities" xml:space="preserve">
-    <value>Sending Identities</value>
-  </data>
-  <data name="Server:" xml:space="preserve">
-    <value>Server:</value>
-  </data>
-  <data name="Share Identity With Users &amp; Groups" xml:space="preserve">
-    <value>Share Identity With Users &amp; Groups</value>
-  </data>
-  <data name="Shared ({0} users, {1} groups)" xml:space="preserve">
-    <value>Shared ({0} users, {1} groups)</value>
-  </data>
-  <data name="Signature" xml:space="preserve">
-    <value>Signature</value>
-  </data>
-  <data name="SMTP Host" xml:space="preserve">
-    <value>SMTP Host</value>
-  </data>
-  <data name="SMTP Password" xml:space="preserve">
-    <value>SMTP Password</value>
-  </data>
-  <data name="SMTP Password (Saved - enter to change)" xml:space="preserve">
-    <value>SMTP Password (Saved - enter to change)</value>
-  </data>
-  <data name="SMTP Username" xml:space="preserve">
-    <value>SMTP Username</value>
-  </data>
-  <data name="SSL / TLS" xml:space="preserve">
-    <value>SSL / TLS</value>
-  </data>
-  <data name="Starred" xml:space="preserve">
-    <value>Starred</value>
-  </data>
-  <data name="Sync Mailbox Now" xml:space="preserve">
-    <value>Sync Mailbox Now</value>
-  </data>
-  <data name="This link was blocked for security reasons." xml:space="preserve">
-    <value>This link was blocked for security reasons.</value>
-  </data>
-  <data name="Title" xml:space="preserve">
-    <value>Title</value>
-  </data>
-  <data name="To:" xml:space="preserve">
-    <value>To:</value>
-  </data>
-  <data name="Unread" xml:space="preserve">
-    <value>Unread</value>
-  </data>
-  <data name="Unsubscribe" xml:space="preserve">
-    <value>Unsubscribe</value>
-  </data>
-  <data name="Username (Before @)" xml:space="preserve">
-    <value>Username (Before @)</value>
-  </data>
   <data name="Warning" xml:space="preserve">
     <value>Warning</value>
-  </data>
-  <data name="Yes" xml:space="preserve">
-    <value>Yes</value>
-  </data>
-  <data name="Add Incoming Server (IMAP)" xml:space="preserve">
-    <value>Add Incoming Server (IMAP)</value>
-  </data>
-  <data name="Add Outgoing Server" xml:space="preserve">
-    <value>Add Outgoing Server</value>
-  </data>
-  <data name="Add Outgoing Server (SMTP)" xml:space="preserve">
-    <value>Add Outgoing Server (SMTP)</value>
-  </data>
-  <data name="All Users" xml:space="preserve">
-    <value>All Users</value>
-  </data>
-  <data name="Allow Users to Configure Custom IMAP/SMTP Servers" xml:space="preserve">
-    <value>Allow Users to Configure Custom IMAP/SMTP Servers</value>
-  </data>
-  <data name="Allow Users to Connect Real Inboxes" xml:space="preserve">
-    <value>Allow Users to Connect Real Inboxes</value>
-  </data>
-  <data name="Allow Users to Create Sending Identities" xml:space="preserve">
-    <value>Allow Users to Create Sending Identities</value>
-  </data>
-  <data name="Allow Users to Create Virtual Inboxes" xml:space="preserve">
-    <value>Allow Users to Create Virtual Inboxes</value>
-  </data>
-  <data name="Allow Users to Share Inboxes &amp; Identities" xml:space="preserve">
-    <value>Allow Users to Share Inboxes &amp; Identities</value>
-  </data>
-  <data name="API Key / SMTP Password" xml:space="preserve">
-    <value>API Key / SMTP Password</value>
-  </data>
-  <data name="API Key / SMTP password is required for shared relay credentials." xml:space="preserve">
-    <value>API Key / SMTP password is required for shared relay credentials.</value>
-  </data>
-  <data name="API Key / SMTP password is required when shared credentials are enabled." xml:space="preserve">
-    <value>API Key / SMTP password is required when shared credentials are enabled.</value>
-  </data>
-  <data name="App Password / Mailbox Password" xml:space="preserve">
-    <value>App Password / Mailbox Password</value>
-  </data>
-  <data name="Are you sure you want to delete Virtual Inbox '{0}'?" xml:space="preserve">
-    <value>Are you sure you want to delete Virtual Inbox '{0}'?</value>
-  </data>
-  <data name="Are you sure you want to delete Virtual Inbox '{0}'? Underlying emails remain in the Real Inbox." xml:space="preserve">
-    <value>Are you sure you want to delete Virtual Inbox '{0}'? Underlying emails remain in the Real Inbox.</value>
-  </data>
-  <data name="Available to all users who are permitted to connect Real Inboxes" xml:space="preserve">
-    <value>Available to all users who are permitted to connect Real Inboxes</value>
-  </data>
-  <data name="Available to all users who are permitted to create identities or inboxes" xml:space="preserve">
-    <value>Available to all users who are permitted to create identities or inboxes</value>
-  </data>
-  <data name="Browse Folders" xml:space="preserve">
-    <value>Browse Folders</value>
-  </data>
-  <data name="Configure incoming IMAP server presets and pair each with an Outgoing Server (or create a new Outgoing Server inline)." xml:space="preserve">
-    <value>Configure incoming IMAP server presets and pair each with an Outgoing Server (or create a new Outgoing Server inline).</value>
-  </data>
-  <data name="Configure New Outgoing Server..." xml:space="preserve">
-    <value>Configure New Outgoing Server...</value>
-  </data>
-  <data name="Configure standalone outgoing SMTP servers or transactional relays (e.g. Resend, Postmark, Amazon SES, or standard SMTP). Outgoing Servers do not require an Incoming Server." xml:space="preserve">
-    <value>Configure standalone outgoing SMTP servers or transactional relays (e.g. Resend, Postmark, Amazon SES, or standard SMTP). Outgoing Servers do not require an Incoming Server.</value>
-  </data>
-  <data name="Connect a Real Inbox above first, then you can create optional Virtual Inboxes to filter specific addresses or domains." xml:space="preserve">
-    <value>Connect a Real Inbox above first, then you can create optional Virtual Inboxes to filter specific addresses or domains.</value>
-  </data>
-  <data name="Connect an existing IMAP mailbox to sync and read messages. Connecting a Real Inbox automatically creates its matching Sending Identity." xml:space="preserve">
-    <value>Connect an existing IMAP mailbox to sync and read messages. Connecting a Real Inbox automatically creates its matching Sending Identity.</value>
-  </data>
-  <data name="Connect Real Inbox" xml:space="preserve">
-    <value>Connect Real Inbox</value>
-  </data>
-  <data name="Connect Real Inbox (IMAP)" xml:space="preserve">
-    <value>Connect Real Inbox (IMAP)</value>
-  </data>
-  <data name="Control which email configuration actions regular users can perform from their personal Email Settings." xml:space="preserve">
-    <value>Control which email configuration actions regular users can perform from their personal Email Settings.</value>
-  </data>
-  <data name="Create filtered inboxes from any Real Inbox by recipient address (e.g. support@, billing@) or @domain, link a Sending Identity, and share them with teammates." xml:space="preserve">
-    <value>Create filtered inboxes from any Real Inbox by recipient address (e.g. support@, billing@) or @domain, link a Sending Identity, and share them with teammates.</value>
-  </data>
-  <data name="Create Virtual Inbox" xml:space="preserve">
-    <value>Create Virtual Inbox</value>
-  </data>
-  <data name="Delete Real Inbox" xml:space="preserve">
-    <value>Delete Real Inbox</value>
-  </data>
-  <data name="Delete Virtual Inbox" xml:space="preserve">
-    <value>Delete Virtual Inbox</value>
-  </data>
-  <data name="Detected addresses in this Real Inbox (click to add):" xml:space="preserve">
-    <value>Detected addresses in this Real Inbox (click to add):</value>
-  </data>
-  <data name="Drafts" xml:space="preserve">
-    <value>Drafts</value>
-  </data>
-  <data name="Each Real Inbox or Sending Identity on this server will authenticate with its own mailbox or SMTP credentials." xml:space="preserve">
-    <value>Each Real Inbox or Sending Identity on this server will authenticate with its own mailbox or SMTP credentials.</value>
-  </data>
-  <data name="Edit Incoming Server (IMAP)" xml:space="preserve">
-    <value>Edit Incoming Server (IMAP)</value>
-  </data>
-  <data name="Edit Outgoing Server (SMTP)" xml:space="preserve">
-    <value>Edit Outgoing Server (SMTP)</value>
-  </data>
-  <data name="Edit Real Inbox" xml:space="preserve">
-    <value>Edit Real Inbox</value>
-  </data>
-  <data name="Edit Virtual Inbox" xml:space="preserve">
-    <value>Edit Virtual Inbox</value>
-  </data>
-  <data name="Encrypted with server master password before storage" xml:space="preserve">
-    <value>Encrypted with server master password before storage</value>
-  </data>
-  <data name="Encrypted with server master password before storage on disk" xml:space="preserve">
-    <value>Encrypted with server master password before storage on disk</value>
-  </data>
-  <data name="Enter one or more recipient addresses (e.g. support@company.com) or domain patterns (e.g. @company.com) to filter from the selected Real Inbox." xml:space="preserve">
-    <value>Enter one or more recipient addresses (e.g. support@company.com) or domain patterns (e.g. @company.com) to filter from the selected Real Inbox.</value>
-  </data>
-  <data name="Filter folders..." xml:space="preserve">
-    <value>Filter folders...</value>
-  </data>
-  <data name="Filtered Email Addresses or @Domain" xml:space="preserve">
-    <value>Filtered Email Addresses or @Domain</value>
-  </data>
-  <data name="Grant other individuals or teams access to view and reply from this Virtual Inbox." xml:space="preserve">
-    <value>Grant other individuals or teams access to view and reply from this Virtual Inbox.</value>
-  </data>
-  <data name="IMAP host is required." xml:space="preserve">
-    <value>IMAP host is required.</value>
-  </data>
-  <data name="IMAP Port" xml:space="preserve">
-    <value>IMAP Port</value>
-  </data>
-  <data name="INBOX" xml:space="preserve">
-    <value>INBOX</value>
-  </data>
-  <data name="Incoming Server Label" xml:space="preserve">
-    <value>Incoming Server Label</value>
-  </data>
-  <data name="Incoming server saved." xml:space="preserve">
-    <value>Incoming server saved.</value>
-  </data>
-  <data name="Incoming server updated." xml:space="preserve">
-    <value>Incoming server updated.</value>
-  </data>
-  <data name="Mailbox Folders" xml:space="preserve">
-    <value>Mailbox Folders</value>
-  </data>
-  <data name="Manage outbound sender addresses, display names, and signatures. Sending Identities are created automatically from Real Inboxes, or from Virtual Inboxes and Outgoing Servers." xml:space="preserve">
-    <value>Manage outbound sender addresses, display names, and signatures. Sending Identities are created automatically from Real Inboxes, or from Virtual Inboxes and Outgoing Servers.</value>
-  </data>
-  <data name="Manage your personal address book and import or export vCard (.vcf) files." xml:space="preserve">
-    <value>Manage your personal address book and import or export vCard (.vcf) files.</value>
-  </data>
-  <data name="New Virtual Inbox" xml:space="preserve">
-    <value>New Virtual Inbox</value>
-  </data>
-  <data name="No folders found." xml:space="preserve">
-    <value>No folders found.</value>
-  </data>
-  <data name="No incoming IMAP server presets configured yet. Click 'Add Incoming Server' above to configure an IMAP server and its paired Outgoing Server." xml:space="preserve">
-    <value>No incoming IMAP server presets configured yet. Click 'Add Incoming Server' above to configure an IMAP server and its paired Outgoing Server.</value>
-  </data>
-  <data name="No outgoing SMTP servers configured yet. Add an Outgoing Server above or inside the Incoming Server dialog." xml:space="preserve">
-    <value>No outgoing SMTP servers configured yet. Add an Outgoing Server above or inside the Incoming Server dialog.</value>
-  </data>
-  <data name="No Real Inboxes connected yet. Click 'Connect Real Inbox' to add an IMAP mailbox." xml:space="preserve">
-    <value>No Real Inboxes connected yet. Click 'Connect Real Inbox' to add an IMAP mailbox.</value>
-  </data>
-  <data name="No Real Inboxes have been shared with your account yet." xml:space="preserve">
-    <value>No Real Inboxes have been shared with your account yet.</value>
-  </data>
-  <data name="No Real Inboxes, Virtual Inboxes, or Sending Identities have been provisioned yet." xml:space="preserve">
-    <value>No Real Inboxes, Virtual Inboxes, or Sending Identities have been provisioned yet.</value>
-  </data>
-  <data name="No Sending Identities available yet. Connect a Real Inbox or create a Sending Identity to send and reply to emails." xml:space="preserve">
-    <value>No Sending Identities available yet. Connect a Real Inbox or create a Sending Identity to send and reply to emails.</value>
-  </data>
-  <data name="No Virtual Inboxes created yet. Real Inboxes already appear directly in your sidebar; create a Virtual Inbox when you want to filter specific addresses (like support@ or @domain)." xml:space="preserve">
-    <value>No Virtual Inboxes created yet. Real Inboxes already appear directly in your sidebar; create a Virtual Inbox when you want to filter specific addresses (like support@ or @domain).</value>
-  </data>
-  <data name="Outgoing Mail Servers (SMTP / Relays)" xml:space="preserve">
-    <value>Outgoing Mail Servers (SMTP / Relays)</value>
-  </data>
-  <data name="Outgoing Server" xml:space="preserve">
-    <value>Outgoing Server</value>
-  </data>
-  <data name="Outgoing Server (SMTP)" xml:space="preserve">
-    <value>Outgoing Server (SMTP)</value>
-  </data>
-  <data name="Outgoing Server Label" xml:space="preserve">
-    <value>Outgoing Server Label</value>
-  </data>
-  <data name="Outgoing SMTP Host" xml:space="preserve">
-    <value>Outgoing SMTP Host</value>
-  </data>
-  <data name="Outgoing SMTP host is required." xml:space="preserve">
-    <value>Outgoing SMTP host is required.</value>
-  </data>
-  <data name="Outgoing: {0}" xml:space="preserve">
-    <value>Outgoing: {0}</value>
-  </data>
-  <data name="Paired Outgoing Server (SMTP)" xml:space="preserve">
-    <value>Paired Outgoing Server (SMTP)</value>
-  </data>
-  <data name="Per-Inbox Credentials" xml:space="preserve">
-    <value>Per-Inbox Credentials</value>
-  </data>
-  <data name="Please add at least one filtered email address or @domain." xml:space="preserve">
-    <value>Please add at least one filtered email address or @domain.</value>
-  </data>
-  <data name="Please select a source Real Inbox." xml:space="preserve">
-    <value>Please select a source Real Inbox.</value>
-  </data>
-  <data name="Please select or configure a paired Outgoing Server." xml:space="preserve">
-    <value>Please select or configure a paired Outgoing Server.</value>
-  </data>
-  <data name="Provision and share Real Inboxes, Virtual Inboxes, and Sending Identities across users and groups from one place." xml:space="preserve">
-    <value>Provision and share Real Inboxes, Virtual Inboxes, and Sending Identities across users and groups from one place.</value>
-  </data>
-  <data name="Provisioned Mailboxes, Virtual Inboxes &amp; Identities" xml:space="preserve">
-    <value>Provisioned Mailboxes, Virtual Inboxes &amp; Identities</value>
-  </data>
-  <data name="Real Inbox" xml:space="preserve">
-    <value>Real Inbox</value>
-  </data>
-  <data name="Real Inbox connected! Starting initial sync..." xml:space="preserve">
-    <value>Real Inbox connected! Starting initial sync...</value>
-  </data>
-  <data name="Real Inbox updated." xml:space="preserve">
-    <value>Real Inbox updated.</value>
-  </data>
-  <data name="Real Inboxes (IMAP Mailboxes)" xml:space="preserve">
-    <value>Real Inboxes (IMAP Mailboxes)</value>
-  </data>
-  <data name="Restrict which users and groups can select this Incoming Server." xml:space="preserve">
-    <value>Restrict which users and groups can select this Incoming Server.</value>
-  </data>
-  <data name="Restrict which users and groups can select this Outgoing Server." xml:space="preserve">
-    <value>Restrict which users and groups can select this Outgoing Server.</value>
-  </data>
-  <data name="Sending Identity created." xml:space="preserve">
-    <value>Sending Identity created.</value>
-  </data>
-  <data name="Sending Identity deleted." xml:space="preserve">
-    <value>Sending Identity deleted.</value>
-  </data>
-  <data name="Sending Identity Linked" xml:space="preserve">
-    <value>Sending Identity Linked</value>
-  </data>
-  <data name="Sending Identity updated." xml:space="preserve">
-    <value>Sending Identity updated.</value>
-  </data>
-  <data name="Sent" xml:space="preserve">
-    <value>Sent</value>
-  </data>
-  <data name="Share Real Inbox With Users &amp; Groups" xml:space="preserve">
-    <value>Share Real Inbox With Users &amp; Groups</value>
-  </data>
-  <data name="Share Virtual Inbox With Users &amp; Groups" xml:space="preserve">
-    <value>Share Virtual Inbox With Users &amp; Groups</value>
-  </data>
-  <data name="Shared Credentials" xml:space="preserve">
-    <value>Shared Credentials</value>
-  </data>
-  <data name="Shared users can monitor and reply from this inbox without duplicating messages on disk." xml:space="preserve">
-    <value>Shared users can monitor and reply from this inbox without duplicating messages on disk.</value>
-  </data>
-  <data name="SMTP host is required." xml:space="preserve">
-    <value>SMTP host is required.</value>
-  </data>
-  <data name="SMTP Port" xml:space="preserve">
-    <value>SMTP Port</value>
-  </data>
-  <data name="Source Real Inbox" xml:space="preserve">
-    <value>Source Real Inbox</value>
-  </data>
-  <data name="Spam" xml:space="preserve">
-    <value>Spam</value>
-  </data>
-  <data name="Trash" xml:space="preserve">
-    <value>Trash</value>
-  </data>
-  <data name="Use shared relay credentials (API key) for all Sending Identities on this server" xml:space="preserve">
-    <value>Use shared relay credentials (API key) for all Sending Identities on this server</value>
-  </data>
-  <data name="Use shared relay credentials (API key) instead of each mailbox's own login" xml:space="preserve">
-    <value>Use shared relay credentials (API key) instead of each mailbox's own login</value>
-  </data>
-  <data name="User Email Permissions &amp; Policies" xml:space="preserve">
-    <value>User Email Permissions &amp; Policies</value>
-  </data>
-  <data name="Virtual Inbox" xml:space="preserve">
-    <value>Virtual Inbox</value>
-  </data>
-  <data name="Virtual Inbox created." xml:space="preserve">
-    <value>Virtual Inbox created.</value>
-  </data>
-  <data name="Virtual Inbox deleted." xml:space="preserve">
-    <value>Virtual Inbox deleted.</value>
-  </data>
-  <data name="Virtual Inbox Name" xml:space="preserve">
-    <value>Virtual Inbox Name</value>
-  </data>
-  <data name="Virtual Inbox name is required." xml:space="preserve">
-    <value>Virtual Inbox name is required.</value>
-  </data>
-  <data name="Virtual Inbox updated." xml:space="preserve">
-    <value>Virtual Inbox updated.</value>
-  </data>
-  <data name="Virtual Inboxes (Filtered Views)" xml:space="preserve">
-    <value>Virtual Inboxes (Filtered Views)</value>
-  </data>
-  <data name="When disabled, users must select from the Incoming and Outgoing Server presets configured below." xml:space="preserve">
-    <value>When disabled, users must select from the Incoming and Outgoing Server presets configured below.</value>
-  </data>
-  <data name="When enabled, users can connect their own IMAP mailboxes in Email Settings." xml:space="preserve">
-    <value>When enabled, users can connect their own IMAP mailboxes in Email Settings.</value>
-  </data>
-  <data name="When enabled, users can create additional Sending Identities from permitted Outgoing Servers." xml:space="preserve">
-    <value>When enabled, users can create additional Sending Identities from permitted Outgoing Servers.</value>
-  </data>
-  <data name="When enabled, users can create address- or domain-filtered Virtual Inboxes from Real Inboxes they can access." xml:space="preserve">
-    <value>When enabled, users can create address- or domain-filtered Virtual Inboxes from Real Inboxes they can access.</value>
-  </data>
-  <data name="When enabled, users can share their Real Inboxes, Virtual Inboxes, and Sending Identities with other users and groups." xml:space="preserve">
-    <value>When enabled, users can share their Real Inboxes, Virtual Inboxes, and Sending Identities with other users and groups.</value>
-  </data>
-  <data name="e.g. support@company.com or @company.com" xml:space="preserve">
-    <value>e.g. support@company.com or @company.com</value>
-  </data>
-  <data name="Private (Only You)" xml:space="preserve">
-    <value>Private (Only You)</value>
-  </data>
-  <data name="Server Shared" xml:space="preserve">
-    <value>Server Shared</value>
-  </data>
-  <data name="Unassigned (Share with users or groups to grant access)" xml:space="preserve">
-    <value>Unassigned (Share with users or groups to grant access)</value>
-  </data>
-  <data name="Custom IMAP / SMTP Server" xml:space="preserve">
-    <value>Custom IMAP / SMTP Server</value>
-  </data>
-  <data name="Custom Server Connection" xml:space="preserve">
-    <value>Custom Server Connection</value>
-  </data>
-  <data name="Domain linked to this Outgoing Server" xml:space="preserve">
-    <value>Domain linked to this Outgoing Server</value>
-  </data>
-  <data name="Email Domain" xml:space="preserve">
-    <value>Email Domain</value>
-  </data>
-  <data name="Every Incoming Server is paired with an Outgoing Server for its domain so Real Inboxes automatically receive a working Sending Identity." xml:space="preserve">
-    <value>Every Incoming Server is paired with an Outgoing Server for its domain so Real Inboxes automatically receive a working Sending Identity.</value>
-  </data>
-  <data name="Incoming IMAP Host" xml:space="preserve">
-    <value>Incoming IMAP Host</value>
-  </data>
-  <data name="Links this Incoming Server and its paired Outgoing Server to this domain" xml:space="preserve">
-    <value>Links this Incoming Server and its paired Outgoing Server to this domain</value>
-  </data>
-  <data name="Login Username (Optional)" xml:space="preserve">
-    <value>Login Username (Optional)</value>
-  </data>
-  <data name="Mailbox" xml:space="preserve">
-    <value>Mailbox</value>
-  </data>
-  <data name="Outgoing Provider Preset" xml:space="preserve">
-    <value>Outgoing Provider Preset</value>
-  </data>
-  <data name="Provider Preset" xml:space="preserve">
-    <value>Provider Preset</value>
-  </data>
-  <data name="Saved - enter to change" xml:space="preserve">
-    <value>Saved - enter to change</value>
-  </data>
-  <data name="Custom / External Email Provider" xml:space="preserve">
-    <value>Custom / External Email Provider</value>
-  </data>
-  <data name="Detect from IMAP Sent folder" xml:space="preserve">
-    <value>Detect from IMAP Sent folder</value>
-  </data>
-  <data name="Detected sender name: {0}" xml:space="preserve">
-    <value>Detected sender name: {0}</value>
-  </data>
-  <data name="Email Provider Preset" xml:space="preserve">
-    <value>Email Provider Preset</value>
-  </data>
-  <data name="Inbox Name (UI Label)" xml:space="preserve">
-    <value>Inbox Name (UI Label)</value>
-  </data>
-  <data name="Incoming Server" xml:space="preserve">
-    <value>Incoming Server</value>
-  </data>
-  <data name="No sender display name found in IMAP Sent folder; using default name." xml:space="preserve">
-    <value>No sender display name found in IMAP Sent folder; using default name.</value>
-  </data>
-  <data name="Only visible inside Spokes to organize your sidebar" xml:space="preserve">
-    <value>Only visible inside Spokes to organize your sidebar</value>
-  </data>
-  <data name="Shown to recipients when you send emails" xml:space="preserve">
-    <value>Shown to recipients when you send emails</value>
-  </data>
-  <data name="View Email with Light Background" xml:space="preserve">
-    <value>View Email with Light Background</value>
   </data>
   <data name="Active device: {0} (room enrollment only applies to this device)." xml:space="preserve">
     <value>Active device: {0} (room enrollment only applies to this device).</value>
@@ -5391,29 +4551,11 @@
   <data name="Admin: Assign Call Participants to a Physical Room" xml:space="preserve">
     <value>Admin: Assign Call Participants to a Physical Room</value>
   </data>
-  <data name="Archive Real Inbox" xml:space="preserve">
-    <value>Archive Real Inbox</value>
-  </data>
   <data name="Archived" xml:space="preserve">
     <value>Archived</value>
   </data>
-  <data name="Archived mailboxes remain stored on disk and never sync automatically. You can browse their emails, trigger a manual sync, restore them, or delete them permanently." xml:space="preserve">
-    <value>Archived mailboxes remain stored on disk and never sync automatically. You can browse their emails, trigger a manual sync, restore them, or delete them permanently.</value>
-  </data>
-  <data name="Archived Real Inboxes" xml:space="preserve">
-    <value>Archived Real Inboxes</value>
-  </data>
-  <data name="Archived:" xml:space="preserve">
-    <value>Archived:</value>
-  </data>
-  <data name="Are you sure you want to permanently delete Real Inbox '{0}', all of its downloaded emails and attachments on disk, and any Virtual Inboxes attached to it?" xml:space="preserve">
-    <value>Are you sure you want to permanently delete Real Inbox '{0}', all of its downloaded emails and attachments on disk, and any Virtual Inboxes attached to it?</value>
-  </data>
   <data name="Assign connected participants' current devices to a physical room." xml:space="preserve">
     <value>Assign connected participants' current devices to a physical room.</value>
-  </data>
-  <data name="Browse Inbox" xml:space="preserve">
-    <value>Browse Inbox</value>
   </data>
   <data name="Could not create room." xml:space="preserve">
     <value>Could not create room.</value>
@@ -5426,9 +4568,6 @@
   </data>
   <data name="Group computers located in the same physical room so the server automatically cancels microphone bleed and room echo between them." xml:space="preserve">
     <value>Group computers located in the same physical room so the server automatically cancels microphone bleed and room echo between them.</value>
-  </data>
-  <data name="Mailbox sync completed." xml:space="preserve">
-    <value>Mailbox sync completed.</value>
   </data>
   <data name="Mute users in my room" xml:space="preserve">
     <value>Mute users in my room</value>
@@ -5448,20 +4587,8 @@
   <data name="Physical Rooms" xml:space="preserve">
     <value>Physical Rooms</value>
   </data>
-  <data name="Real Inbox and all local emails removed." xml:space="preserve">
-    <value>Real Inbox and all local emails removed.</value>
-  </data>
-  <data name="Real Inbox archived. Emails remain on disk and automatic syncing is disabled." xml:space="preserve">
-    <value>Real Inbox archived. Emails remain on disk and automatic syncing is disabled.</value>
-  </data>
-  <data name="Real Inbox restored to active inboxes." xml:space="preserve">
-    <value>Real Inbox restored to active inboxes.</value>
-  </data>
   <data name="Remove device from room" xml:space="preserve">
     <value>Remove device from room</value>
-  </data>
-  <data name="Restore to Active Inboxes" xml:space="preserve">
-    <value>Restore to Active Inboxes</value>
   </data>
   <data name="Room Name (e.g. Family Gaming Room)" xml:space="preserve">
     <value>Room Name (e.g. Family Gaming Room)</value>
@@ -5616,18 +4743,6 @@
   <data name="What question do you want to ask?" xml:space="preserve">
     <value>What question do you want to ask?</value>
   </data>
-  <data name="Default identity when composing or replying from this inbox:" xml:space="preserve">
-    <value>Default identity when composing or replying from this inbox:</value>
-  </data>
-  <data name="Link one or more Sending Identities to send and reply from this Virtual Inbox." xml:space="preserve">
-    <value>Link one or more Sending Identities to send and reply from this Virtual Inbox.</value>
-  </data>
-  <data name="No Sending Identities available yet. Create a Sending Identity in Email Settings to link it to this Virtual Inbox." xml:space="preserve">
-    <value>No Sending Identities available yet. Create a Sending Identity in Email Settings to link it to this Virtual Inbox.</value>
-  </data>
-  <data name="Unlink identity" xml:space="preserve">
-    <value>Unlink identity</value>
-  </data>
   <data name="Attachment" xml:space="preserve">
     <value>Attachment</value>
   </data>
@@ -5742,14 +4857,8 @@
   <data name="Uncalibrated" xml:space="preserve">
     <value>Uncalibrated</value>
   </data>
-  <data name="Failed to refresh email" xml:space="preserve">
-    <value>Failed to refresh email</value>
-  </data>
   <data name="Refresh" xml:space="preserve">
     <value>Refresh</value>
-  </data>
-  <data name="View Email with Dark Background" xml:space="preserve">
-    <value>View Email with Dark Background</value>
   </data>
   <data name="Controls WebRTC media server logging verbosity in container logs. Applies immediately." xml:space="preserve">
     <value>Controls WebRTC media server logging verbosity in container logs. Applies immediately.</value>
@@ -5829,9 +4938,6 @@
   <data name="You cannot modify or delete an Administrator account." xml:space="preserve">
     <value>You cannot modify or delete an Administrator account.</value>
   </data>
-  <data name="You do not have permission to manage email servers." xml:space="preserve">
-    <value>You do not have permission to manage email servers.</value>
-  </data>
   <data name="Pinned automatically on first connection (TOFU), or enter an expected SHA256:... fingerprint manually." xml:space="preserve">
     <value>Pinned automatically on first connection (TOFU), or enter an expected SHA256:... fingerprint manually.</value>
   </data>
@@ -5841,9 +4947,6 @@
   <data name="Reset / Re-trust Host Key" xml:space="preserve">
     <value>Reset / Re-trust Host Key</value>
   </data>
-  <data name="SSL / TLS is required for custom mail servers." xml:space="preserve">
-    <value>SSL / TLS is required for custom mail servers.</value>
-  </data>
   <data name="This presentation stage is unavailable or has ended." xml:space="preserve">
     <value>This presentation stage is unavailable or has ended.</value>
   </data>
@@ -5852,21 +4955,6 @@
   </data>
   <data name="Trusted SSH Host Key Fingerprint" xml:space="preserve">
     <value>Trusted SSH Host Key Fingerprint</value>
-  </data>
-  <data name="You are not authorized to compose or send emails." xml:space="preserve">
-    <value>You are not authorized to compose or send emails.</value>
-  </data>
-  <data name="You do not have permission to manage server Virtual Inboxes." xml:space="preserve">
-    <value>You do not have permission to manage server Virtual Inboxes.</value>
-  </data>
-  <data name="You do not have permission to manage Virtual Inboxes." xml:space="preserve">
-    <value>You do not have permission to manage Virtual Inboxes.</value>
-  </data>
-  <data name="You do not have permission to open this draft." xml:space="preserve">
-    <value>You do not have permission to open this draft.</value>
-  </data>
-  <data name="You do not have permission to send email from this inbox." xml:space="preserve">
-    <value>You do not have permission to send email from this inbox.</value>
   </data>
   <data name="You do not have permission to view this album." xml:space="preserve">
     <value>You do not have permission to view this album.</value>
@@ -5982,14 +5070,8 @@
   <data name="Video playback is active in the floating window." xml:space="preserve">
     <value>Video playback is active in the floating window.</value>
   </data>
-  <data name="{0} photos will be moved into the album and shared in this channel." xml:space="preserve">
-    <value>{0} photos will be moved into the album and shared in this channel.</value>
-  </data>
   <data name="Add &amp; Post Album" xml:space="preserve">
     <value>Add &amp; Post Album</value>
-  </data>
-  <data name="Add to Album &amp; Replace Photos" xml:space="preserve">
-    <value>Add to Album &amp; Replace Photos</value>
   </data>
   <data name="Add to Existing Album" xml:space="preserve">
     <value>Add to Existing Album</value>
@@ -6000,12 +5082,6 @@
   <data name="Create &amp; Post Album" xml:space="preserve">
     <value>Create &amp; Post Album</value>
   </data>
-  <data name="Create Album &amp; Replace Photos" xml:space="preserve">
-    <value>Create Album &amp; Replace Photos</value>
-  </data>
-  <data name="Create Album from Photos" xml:space="preserve">
-    <value>Create Album from Photos</value>
-  </data>
   <data name="Create New Album" xml:space="preserve">
     <value>Create New Album</value>
   </data>
@@ -6015,47 +5091,17 @@
   <data name="Failed to create album." xml:space="preserve">
     <value>Failed to create album.</value>
   </data>
-  <data name="Organize Photos into Album" xml:space="preserve">
-    <value>Organize Photos into Album</value>
-  </data>
-  <data name="Photos organized into album." xml:space="preserve">
-    <value>Photos organized into album.</value>
-  </data>
-  <data name="Posting {0} photos — want to create an album instead?" xml:space="preserve">
-    <value>Posting {0} photos — want to create an album instead?</value>
-  </data>
   <data name="Select Album" xml:space="preserve">
     <value>Select Album</value>
   </data>
   <data name="Unlock secure chat to create an album in this channel." xml:space="preserve">
     <value>Unlock secure chat to create an album in this channel.</value>
   </data>
-  <data name="You posted {0} photos — organize them into an album?" xml:space="preserve">
-    <value>You posted {0} photos — organize them into an album?</value>
-  </data>
   <data name="All Users View" xml:space="preserve">
     <value>All Users View</value>
   </data>
   <data name="Focus Speaker" xml:space="preserve">
     <value>Focus Speaker</value>
-  </data>
-  <data name="Back to Edit" xml:space="preserve">
-    <value>Back to Edit</value>
-  </data>
-  <data name="Back to Markdown" xml:space="preserve">
-    <value>Back to Markdown</value>
-  </data>
-  <data name="Copy Markdown" xml:space="preserve">
-    <value>Copy Markdown</value>
-  </data>
-  <data name="Could not copy to clipboard." xml:space="preserve">
-    <value>Could not copy to clipboard.</value>
-  </data>
-  <data name="Markdown copied to clipboard." xml:space="preserve">
-    <value>Markdown copied to clipboard.</value>
-  </data>
-  <data name="Read-Only Markdown" xml:space="preserve">
-    <value>Read-Only Markdown</value>
   </data>
   <data name="Could not update room audio mode." xml:space="preserve">
     <value>Could not update room audio mode.</value>
@@ -6071,33 +5117,6 @@
   </data>
   <data name="Server Audio Cleanup" xml:space="preserve">
     <value>Server Audio Cleanup</value>
-  </data>
-  <data name="e.g. {0} IMAP or Gmail" xml:space="preserve">
-    <value>e.g. {0} IMAP or Gmail</value>
-  </data>
-  <data name="e.g. {0} SMTP or Resend" xml:space="preserve">
-    <value>e.g. {0} SMTP or Resend</value>
-  </data>
-  <data name="e.g. Jane Doe" xml:space="preserve">
-    <value>e.g. Jane Doe</value>
-  </data>
-  <data name="e.g. Resend Relay or {0} SMTP" xml:space="preserve">
-    <value>e.g. Resend Relay or {0} SMTP</value>
-  </data>
-  <data name="e.g. Support or Jane Doe" xml:space="preserve">
-    <value>e.g. Support or Jane Doe</value>
-  </data>
-  <data name="e.g. Support, Sales, Billing" xml:space="preserve">
-    <value>e.g. Support, Sales, Billing</value>
-  </data>
-  <data name="e.g. Work Email, Support Mailbox" xml:space="preserve">
-    <value>e.g. Work Email, Support Mailbox</value>
-  </data>
-  <data name="Real Inbox connected." xml:space="preserve">
-    <value>Real Inbox connected.</value>
-  </data>
-  <data name="Real Inbox updated! Starting initial sync..." xml:space="preserve">
-    <value>Real Inbox updated! Starting initial sync...</value>
   </data>
   <data name="Direct LAN Audio Pipeline (Active)" xml:space="preserve">
     <value>Direct LAN Audio Pipeline (Active)</value>
@@ -6162,17 +5181,8 @@
   <data name="Starting microphone &amp; noise filter..." xml:space="preserve">
     <value>Starting microphone &amp; noise filter...</value>
   </data>
-  <data name="Status" xml:space="preserve">
-    <value>Status</value>
-  </data>
-  <data name="View" xml:space="preserve">
-    <value>View</value>
-  </data>
   <data name="Label" xml:space="preserve">
     <value>Label</value>
-  </data>
-  <data name="Include" xml:space="preserve">
-    <value>Include</value>
   </data>
   <data name="Administrator access is required to view or manage remote backup destinations." xml:space="preserve">
     <value>Administrator access is required to view or manage remote backup destinations.</value>
@@ -6189,20 +5199,8 @@
   <data name="Cannot delete the sole active administrator account. Promote another administrator first." xml:space="preserve">
     <value>Cannot delete the sole active administrator account. Promote another administrator first.</value>
   </data>
-  <data name="Company Bill Inbox can only bind to a server-managed Email Account." xml:space="preserve">
-    <value>Company Bill Inbox can only bind to a server-managed Email Account.</value>
-  </data>
-  <data name="Company Bill Inbox can only bind to a server-managed Virtual Inbox on the selected account." xml:space="preserve">
-    <value>Company Bill Inbox can only bind to a server-managed Virtual Inbox on the selected account.</value>
-  </data>
-  <data name="Company Bill Inbox can only use a server-managed Sending Identity." xml:space="preserve">
-    <value>Company Bill Inbox can only use a server-managed Sending Identity.</value>
-  </data>
   <data name="Could not assign room." xml:space="preserve">
     <value>Could not assign room.</value>
-  </data>
-  <data name="Email is not available in Family edition." xml:space="preserve">
-    <value>Email is not available in Family edition.</value>
   </data>
   <data name="Failed to create category." xml:space="preserve">
     <value>Failed to create category.</value>
@@ -6231,18 +5229,6 @@
   <data name="Secure Vault setup is unavailable while your account is suspended or restricted." xml:space="preserve">
     <value>Secure Vault setup is unavailable while your account is suspended or restricted.</value>
   </data>
-  <data name="Selected Real Inbox is no longer accessible." xml:space="preserve">
-    <value>Selected Real Inbox is no longer accessible.</value>
-  </data>
-  <data name="Selected Sending Identity is no longer authorized." xml:space="preserve">
-    <value>Selected Sending Identity is no longer authorized.</value>
-  </data>
-  <data name="Selected Source Real Inbox is no longer accessible." xml:space="preserve">
-    <value>Selected Source Real Inbox is no longer accessible.</value>
-  </data>
-  <data name="Unauthorized team leader selection." xml:space="preserve">
-    <value>Unauthorized team leader selection.</value>
-  </data>
   <data name="Unauthorized." xml:space="preserve">
     <value>Unauthorized.</value>
   </data>
@@ -6252,20 +5238,8 @@
   <data name="You cannot set a default permission group containing permissions you do not hold." xml:space="preserve">
     <value>You cannot set a default permission group containing permissions you do not hold.</value>
   </data>
-  <data name="You do not have access to the selected project." xml:space="preserve">
-    <value>You do not have access to the selected project.</value>
-  </data>
   <data name="You do not have permission to access this calendar event." xml:space="preserve">
     <value>You do not have permission to access this calendar event.</value>
-  </data>
-  <data name="You do not have permission to compose or send emails." xml:space="preserve">
-    <value>You do not have permission to compose or send emails.</value>
-  </data>
-  <data name="You do not have permission to create calendar events." xml:space="preserve">
-    <value>You do not have permission to create calendar events.</value>
-  </data>
-  <data name="You do not have permission to manage this Virtual Inbox." xml:space="preserve">
-    <value>You do not have permission to manage this Virtual Inbox.</value>
   </data>
   <data name="You do not have permission to modify this calendar event." xml:space="preserve">
     <value>You do not have permission to modify this calendar event.</value>
@@ -6291,9 +5265,6 @@
   <data name="Your account is currently in read-only mode and cannot modify contacts." xml:space="preserve">
     <value>Your account is currently in read-only mode and cannot modify contacts.</value>
   </data>
-  <data name="Your account is currently in read-only mode." xml:space="preserve">
-    <value>Your account is currently in read-only mode.</value>
-  </data>
   <data name="Your account is currently suspended or inactive." xml:space="preserve">
     <value>Your account is currently suspended or inactive.</value>
   </data>
@@ -6311,9 +5282,6 @@
   </data>
   <data name="Your account is not permitted to unlock the vault." xml:space="preserve">
     <value>Your account is not permitted to unlock the vault.</value>
-  </data>
-  <data name="Your account is read-only or lacks permission to modify business settings." xml:space="preserve">
-    <value>Your account is read-only or lacks permission to modify business settings.</value>
   </data>
   <data name="Low-Latency Direct LAN" xml:space="preserve">
     <value>Low-Latency Direct LAN</value>
@@ -6503,5 +5471,1304 @@
   </data>
   <data name="You have unsaved LiveKit port changes. Save your settings first if you want to test the new port configuration." xml:space="preserve">
     <value>You have unsaved LiveKit port changes. Save your settings first if you want to test the new port configuration.</value>
+  </data>
+  <data name="{0} media items will be moved into the album and shared in this channel." xml:space="preserve">
+    <value>{0} media items will be moved into the album and shared in this channel.</value>
+  </data>
+  <data name="Add to Album &amp; Replace Media" xml:space="preserve">
+    <value>Add to Album &amp; Replace Media</value>
+  </data>
+  <data name="Create Album &amp; Replace Media" xml:space="preserve">
+    <value>Create Album &amp; Replace Media</value>
+  </data>
+  <data name="Create Album from Media" xml:space="preserve">
+    <value>Create Album from Media</value>
+  </data>
+  <data name="Media organized into album." xml:space="preserve">
+    <value>Media organized into album.</value>
+  </data>
+  <data name="Organize Media into Album" xml:space="preserve">
+    <value>Organize Media into Album</value>
+  </data>
+  <data name="{0} in call" xml:space="preserve">
+    <value>{0} in call</value>
+  </data>
+  <data name="{0} waiting" xml:space="preserve">
+    <value>{0} waiting</value>
+  </data>
+  <data name="4–64 characters" xml:space="preserve">
+    <value>4–64 characters</value>
+  </data>
+  <data name="Active Meetings" xml:space="preserve">
+    <value>Active Meetings</value>
+  </data>
+  <data name="Admit" xml:space="preserve">
+    <value>Admit</value>
+  </data>
+  <data name="All Active Shared Links" xml:space="preserve">
+    <value>All Active Shared Links</value>
+  </data>
+  <data name="All Meetings" xml:space="preserve">
+    <value>All Meetings</value>
+  </data>
+  <data name="Allow Guest Meeting Links" xml:space="preserve">
+    <value>Allow Guest Meeting Links</value>
+  </data>
+  <data name="Allow members to generate guest drop-in links for existing voice channels (guests only join audio/video and never see channel text history)." xml:space="preserve">
+    <value>Allow members to generate guest drop-in links for existing voice channels (guests only join audio/video and never see channel text history).</value>
+  </data>
+  <data name="Allow Voice Channel Guest Invites" xml:space="preserve">
+    <value>Allow Voice Channel Guest Invites</value>
+  </data>
+  <data name="Ask to Join" xml:space="preserve">
+    <value>Ask to Join</value>
+  </data>
+  <data name="Back to Meetings" xml:space="preserve">
+    <value>Back to Meetings</value>
+  </data>
+  <data name="Camera is off" xml:space="preserve">
+    <value>Camera is off</value>
+  </data>
+  <data name="Camera unavailable" xml:space="preserve">
+    <value>Camera unavailable</value>
+  </data>
+  <data name="Continue as Guest" xml:space="preserve">
+    <value>Continue as Guest</value>
+  </data>
+  <data name="Copy Invite" xml:space="preserve">
+    <value>Copy Invite</value>
+  </data>
+  <data name="Copy Link" xml:space="preserve">
+    <value>Copy Link</value>
+  </data>
+  <data name="Create Link" xml:space="preserve">
+    <value>Create Link</value>
+  </data>
+  <data name="Created By" xml:space="preserve">
+    <value>Created By</value>
+  </data>
+  <data name="Default Camera" xml:space="preserve">
+    <value>Default Camera</value>
+  </data>
+  <data name="Default Microphone" xml:space="preserve">
+    <value>Default Microphone</value>
+  </data>
+  <data name="Deny" xml:space="preserve">
+    <value>Deny</value>
+  </data>
+  <data name="Disconnected from the meeting." xml:space="preserve">
+    <value>Disconnected from the meeting.</value>
+  </data>
+  <data name="e.g. Family Catch-Up or Client Review" xml:space="preserve">
+    <value>e.g. Family Catch-Up or Client Review</value>
+  </data>
+  <data name="End" xml:space="preserve">
+    <value>End</value>
+  </data>
+  <data name="End Meeting" xml:space="preserve">
+    <value>End Meeting</value>
+  </data>
+  <data name="Enter passcode" xml:space="preserve">
+    <value>Enter passcode</value>
+  </data>
+  <data name="Enter your display name" xml:space="preserve">
+    <value>Enter your display name</value>
+  </data>
+  <data name="Expires" xml:space="preserve">
+    <value>Expires</value>
+  </data>
+  <data name="External Sharing &amp; Guest Links" xml:space="preserve">
+    <value>External Sharing &amp; Guest Links</value>
+  </data>
+  <data name="Failed to create link." xml:space="preserve">
+    <value>Failed to create link.</value>
+  </data>
+  <data name="Guest" xml:space="preserve">
+    <value>Guest</value>
+  </data>
+  <data name="Guest Invite Link" xml:space="preserve">
+    <value>Guest Invite Link</value>
+  </data>
+  <data name="Guest Permissions" xml:space="preserve">
+    <value>Guest Permissions</value>
+  </data>
+  <data name="Guests will only join voice/video in '{0}' — they cannot view chat history or other channels." xml:space="preserve">
+    <value>Guests will only join voice/video in '{0}' — they cannot view chat history or other channels.</value>
+  </data>
+  <data name="Hosted by {0}" xml:space="preserve">
+    <value>Hosted by {0}</value>
+  </data>
+  <data name="Incorrect passcode. Please try again." xml:space="preserve">
+    <value>Incorrect passcode. Please try again.</value>
+  </data>
+  <data name="Invite Guest" xml:space="preserve">
+    <value>Invite Guest</value>
+  </data>
+  <data name="Invite Guest to Voice Channel" xml:space="preserve">
+    <value>Invite Guest to Voice Channel</value>
+  </data>
+  <data name="Join" xml:space="preserve">
+    <value>Join</value>
+  </data>
+  <data name="Join Meeting" xml:space="preserve">
+    <value>Join Meeting</value>
+  </data>
+  <data name="Leave" xml:space="preserve">
+    <value>Leave</value>
+  </data>
+  <data name="Link copied to clipboard." xml:space="preserve">
+    <value>Link copied to clipboard.</value>
+  </data>
+  <data name="Link Expires In" xml:space="preserve">
+    <value>Link Expires In</value>
+  </data>
+  <data name="Max Concurrent Guest Sessions" xml:space="preserve">
+    <value>Max Concurrent Guest Sessions</value>
+  </data>
+  <data name="Meeting" xml:space="preserve">
+    <value>Meeting</value>
+  </data>
+  <data name="Meeting Chat" xml:space="preserve">
+    <value>Meeting Chat</value>
+  </data>
+  <data name="Meeting ended." xml:space="preserve">
+    <value>Meeting ended.</value>
+  </data>
+  <data name="Meeting not found or has ended" xml:space="preserve">
+    <value>Meeting not found or has ended</value>
+  </data>
+  <data name="Meeting Title" xml:space="preserve">
+    <value>Meeting Title</value>
+  </data>
+  <data name="Meetings" xml:space="preserve">
+    <value>Meetings</value>
+  </data>
+  <data name="Microphone" xml:space="preserve">
+    <value>Microphone</value>
+  </data>
+  <data name="Microphone Test" xml:space="preserve">
+    <value>Microphone Test</value>
+  </data>
+  <data name="Mute Microphone" xml:space="preserve">
+    <value>Mute Microphone</value>
+  </data>
+  <data name="My Active Shared Links" xml:space="preserve">
+    <value>My Active Shared Links</value>
+  </data>
+  <data name="My Shared Links" xml:space="preserve">
+    <value>My Shared Links</value>
+  </data>
+  <data name="No active external share links." xml:space="preserve">
+    <value>No active external share links.</value>
+  </data>
+  <data name="No active meetings" xml:space="preserve">
+    <value>No active meetings</value>
+  </data>
+  <data name="No messages yet. Say hello!" xml:space="preserve">
+    <value>No messages yet. Say hello!</value>
+  </data>
+  <data name="or continue as guest" xml:space="preserve">
+    <value>or continue as guest</value>
+  </data>
+  <data name="Passcode" xml:space="preserve">
+    <value>Passcode</value>
+  </data>
+  <data name="Passcode (Optional)" xml:space="preserve">
+    <value>Passcode (Optional)</value>
+  </data>
+  <data name="Passcode: {0}" xml:space="preserve">
+    <value>Passcode: {0}</value>
+  </data>
+  <data name="Protects server memory on small self-hosted instances." xml:space="preserve">
+    <value>Protects server memory on small self-hosted instances.</value>
+  </data>
+  <data name="Rejoin" xml:space="preserve">
+    <value>Rejoin</value>
+  </data>
+  <data name="Remove Guest" xml:space="preserve">
+    <value>Remove Guest</value>
+  </data>
+  <data name="Revoke" xml:space="preserve">
+    <value>Revoke</value>
+  </data>
+  <data name="Revoke All" xml:space="preserve">
+    <value>Revoke All</value>
+  </data>
+  <data name="Revoke all active external share links across the entire server? Connected guests will be disconnected immediately." xml:space="preserve">
+    <value>Revoke all active external share links across the entire server? Connected guests will be disconnected immediately.</value>
+  </data>
+  <data name="Revoke All Links" xml:space="preserve">
+    <value>Revoke All Links</value>
+  </data>
+  <data name="Revoked {0} external share link(s)." xml:space="preserve">
+    <value>Revoked {0} external share link(s).</value>
+  </data>
+  <data name="Revoking a link immediately disconnects active guests and blocks further access." xml:space="preserve">
+    <value>Revoking a link immediately disconnects active guests and blocks further access.</value>
+  </data>
+  <data name="Screen Share" xml:space="preserve">
+    <value>Screen Share</value>
+  </data>
+  <data name="Share link revoked." xml:space="preserve">
+    <value>Share link revoked.</value>
+  </data>
+  <data name="Shared Link" xml:space="preserve">
+    <value>Shared Link</value>
+  </data>
+  <data name="Someone in '{0}' will let you in shortly." xml:space="preserve">
+    <value>Someone in '{0}' will let you in shortly.</value>
+  </data>
+  <data name="Sorry, there's nothing at this address." xml:space="preserve">
+    <value>Sorry, there's nothing at this address.</value>
+  </data>
+  <data name="Temporary — disappears when meeting ends" xml:space="preserve">
+    <value>Temporary — disappears when meeting ends</value>
+  </data>
+  <data name="Temporary Meeting Chat" xml:space="preserve">
+    <value>Temporary Meeting Chat</value>
+  </data>
+  <data name="The host will admit you from the waiting room." xml:space="preserve">
+    <value>The host will admit you from the waiting room.</value>
+  </data>
+  <data name="The link may have expired, been revoked by the host, or reached its usage limit." xml:space="preserve">
+    <value>The link may have expired, been revoked by the host, or reached its usage limit.</value>
+  </data>
+  <data name="This link has reached its maximum usage limit." xml:space="preserve">
+    <value>This link has reached its maximum usage limit.</value>
+  </data>
+  <data name="This link is no longer active" xml:space="preserve">
+    <value>This link is no longer active</value>
+  </data>
+  <data name="This link is no longer active." xml:space="preserve">
+    <value>This link is no longer active.</value>
+  </data>
+  <data name="This meeting has ended." xml:space="preserve">
+    <value>This meeting has ended.</value>
+  </data>
+  <data name="This meeting link has been revoked by the host." xml:space="preserve">
+    <value>This meeting link has been revoked by the host.</value>
+  </data>
+  <data name="This shared link has expired, been revoked, or you do not have access to this page." xml:space="preserve">
+    <value>This shared link has expired, been revoked, or you do not have access to this page.</value>
+  </data>
+  <data name="Too many incorrect passcode attempts. Please try again later." xml:space="preserve">
+    <value>Too many incorrect passcode attempts. Please try again later.</value>
+  </data>
+  <data name="Too many requests. Please wait a moment and try again." xml:space="preserve">
+    <value>Too many requests. Please wait a moment and try again.</value>
+  </data>
+  <data name="Turn Camera Off" xml:space="preserve">
+    <value>Turn Camera Off</value>
+  </data>
+  <data name="Turn Camera On" xml:space="preserve">
+    <value>Turn Camera On</value>
+  </data>
+  <data name="Unable to admit guest." xml:space="preserve">
+    <value>Unable to admit guest.</value>
+  </data>
+  <data name="Unable to connect to meeting." xml:space="preserve">
+    <value>Unable to connect to meeting.</value>
+  </data>
+  <data name="Unable to copy link automatically." xml:space="preserve">
+    <value>Unable to copy link automatically.</value>
+  </data>
+  <data name="Unable to deny guest." xml:space="preserve">
+    <value>Unable to deny guest.</value>
+  </data>
+  <data name="Unable to join meeting." xml:space="preserve">
+    <value>Unable to join meeting.</value>
+  </data>
+  <data name="Unable to remove guest." xml:space="preserve">
+    <value>Unable to remove guest.</value>
+  </data>
+  <data name="Unable to revoke share link." xml:space="preserve">
+    <value>Unable to revoke share link.</value>
+  </data>
+  <data name="Unlock &amp; Continue" xml:space="preserve">
+    <value>Unlock &amp; Continue</value>
+  </data>
+  <data name="Unmute Microphone" xml:space="preserve">
+    <value>Unmute Microphone</value>
+  </data>
+  <data name="Uses" xml:space="preserve">
+    <value>Uses</value>
+  </data>
+  <data name="Waiting for the host..." xml:space="preserve">
+    <value>Waiting for the host...</value>
+  </data>
+  <data name="Waiting Room ({0})" xml:space="preserve">
+    <value>Waiting Room ({0})</value>
+  </data>
+  <data name="Waiting room is enabled — the host will admit you once you connect." xml:space="preserve">
+    <value>Waiting room is enabled — the host will admit you once you connect.</value>
+  </data>
+  <data name="You left the meeting." xml:space="preserve">
+    <value>You left the meeting.</value>
+  </data>
+  <data name="You may close this tab or rejoin if the link is still active." xml:space="preserve">
+    <value>You may close this tab or rejoin if the link is still active.</value>
+  </data>
+  <data name="You were disconnected from this meeting." xml:space="preserve">
+    <value>You were disconnected from this meeting.</value>
+  </data>
+  <data name="You were removed from the meeting by the host." xml:space="preserve">
+    <value>You were removed from the meeting by the host.</value>
+  </data>
+  <data name="Your access to this meeting has ended." xml:space="preserve">
+    <value>Your access to this meeting has ended.</value>
+  </data>
+  <data name="Your Name" xml:space="preserve">
+    <value>Your Name</value>
+  </data>
+  <data name="Your request to join was declined." xml:space="preserve">
+    <value>Your request to join was declined.</value>
+  </data>
+  <data name="Video Camera" xml:space="preserve">
+    <value>Video Camera</value>
+  </data>
+  <data name="Expires {0}" xml:space="preserve">
+    <value>Expires {0}</value>
+  </data>
+  <data name="Secret Link" xml:space="preserve">
+    <value>Secret Link</value>
+  </data>
+  <data name="Share Link" xml:space="preserve">
+    <value>Share Link</value>
+  </data>
+  <data name="Share link created! Anyone with this link can join according to your security settings." xml:space="preserve">
+    <value>Share link created! Anyone with this link can join according to your security settings.</value>
+  </data>
+  <data name="Share this link with guests to invite them. You can revoke it at any time from My Shared Links." xml:space="preserve">
+    <value>Share this link with guests to invite them. You can revoke it at any time from My Shared Links.</value>
+  </data>
+  <data name="This link is protected with a passcode." xml:space="preserve">
+    <value>This link is protected with a passcode.</value>
+  </data>
+  <data name="This meeting link is no longer active." xml:space="preserve">
+    <value>This meeting link is no longer active.</value>
+  </data>
+  <data name="Unable to retrieve share link." xml:space="preserve">
+    <value>Unable to retrieve share link.</value>
+  </data>
+  <data name="View Link" xml:space="preserve">
+    <value>View Link</value>
+  </data>
+  <data name="Waiting Room" xml:space="preserve">
+    <value>Waiting Room</value>
+  </data>
+  <data name="{0} uses" xml:space="preserve">
+    <value>{0} uses</value>
+  </data>
+  <data name="Access &amp; Security" xml:space="preserve">
+    <value>Access &amp; Security</value>
+  </data>
+  <data name="All Active Channel Links" xml:space="preserve">
+    <value>All Active Channel Links</value>
+  </data>
+  <data name="Allow guests to send ephemeral in-call chat messages." xml:space="preserve">
+    <value>Allow guests to send ephemeral in-call chat messages.</value>
+  </data>
+  <data name="Allow guests to share their screen." xml:space="preserve">
+    <value>Allow guests to share their screen.</value>
+  </data>
+  <data name="Allow guests to turn on their camera." xml:space="preserve">
+    <value>Allow guests to turn on their camera.</value>
+  </data>
+  <data name="Auto-Close When Empty" xml:space="preserve">
+    <value>Auto-Close When Empty</value>
+  </data>
+  <data name="Create New Invite Link" xml:space="preserve">
+    <value>Create New Invite Link</value>
+  </data>
+  <data name="Guests cannot join after the link expires." xml:space="preserve">
+    <value>Guests cannot join after the link expires.</value>
+  </data>
+  <data name="Meeting Details" xml:space="preserve">
+    <value>Meeting Details</value>
+  </data>
+  <data name="No active guest links for this channel yet." xml:space="preserve">
+    <value>No active guest links for this channel yet.</value>
+  </data>
+  <data name="Require host approval before guests enter the call." xml:space="preserve">
+    <value>Require host approval before guests enter the call.</value>
+  </data>
+  <data name="Short Code Link" xml:space="preserve">
+    <value>Short Code Link</value>
+  </data>
+  <data name="Unable to end meeting." xml:space="preserve">
+    <value>Unable to end meeting.</value>
+  </data>
+  <data name="Unable to update meeting lock." xml:space="preserve">
+    <value>Unable to update meeting lock.</value>
+  </data>
+  <data name="Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room." xml:space="preserve">
+    <value>Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room.</value>
+  </data>
+  <data name="Waiting Room (Lobby)" xml:space="preserve">
+    <value>Waiting Room (Lobby)</value>
+  </data>
+  <data name="Your Active Channel Links" xml:space="preserve">
+    <value>Your Active Channel Links</value>
+  </data>
+  <data name="Connect to Meeting" xml:space="preserve">
+    <value>Connect to Meeting</value>
+  </data>
+  <data name="Invited by {0}" xml:space="preserve">
+    <value>Invited by {0}</value>
+  </data>
+  <data name="Meeting is locked — click to unlock" xml:space="preserve">
+    <value>Meeting is locked — click to unlock</value>
+  </data>
+  <data name="Meeting is unlocked — click to lock" xml:space="preserve">
+    <value>Meeting is unlocked — click to lock</value>
+  </data>
+  <data name="Never expires" xml:space="preserve">
+    <value>Never expires</value>
+  </data>
+  <data name="Default Speaker" xml:space="preserve">
+    <value>Default Speaker</value>
+  </data>
+  <data name="Devices" xml:space="preserve">
+    <value>Devices</value>
+  </data>
+  <data name="Speaker" xml:space="preserve">
+    <value>Speaker</value>
+  </data>
+  <data name="Admit All" xml:space="preserve">
+    <value>Admit All</value>
+  </data>
+  <data name="Allow guests to post and read new channel messages while connected (no prior history)." xml:space="preserve">
+    <value>Allow guests to post and read new channel messages while connected (no prior history).</value>
+  </data>
+  <data name="Channel Chat (Live Only)" xml:space="preserve">
+    <value>Channel Chat (Live Only)</value>
+  </data>
+  <data name="Click to enable audio" xml:space="preserve">
+    <value>Click to enable audio</value>
+  </data>
+  <data name="End '{0}' for all participants? Everyone in the call will be disconnected and the invite link will be revoked." xml:space="preserve">
+    <value>End '{0}' for all participants? Everyone in the call will be disconnected and the invite link will be revoked.</value>
+  </data>
+  <data name="End this meeting for all participants? Everyone in the call will be disconnected and the invite link will be revoked." xml:space="preserve">
+    <value>End this meeting for all participants? Everyone in the call will be disconnected and the invite link will be revoked.</value>
+  </data>
+  <data name="Live channel chat — messages stay in this channel" xml:space="preserve">
+    <value>Live channel chat — messages stay in this channel</value>
+  </data>
+  <data name="Reconnecting..." xml:space="preserve">
+    <value>Reconnecting...</value>
+  </data>
+  <data name="This meeting is currently locked by the host. You can join as soon as it is unlocked." xml:space="preserve">
+    <value>This meeting is currently locked by the host. You can join as soon as it is unlocked.</value>
+  </data>
+  <data name="This meeting is locked by the host." xml:space="preserve">
+    <value>This meeting is locked by the host.</value>
+  </data>
+  <data name="Unable to send message." xml:space="preserve">
+    <value>Unable to send message.</value>
+  </data>
+  <data name="Unavailable for encrypted voice channels." xml:space="preserve">
+    <value>Unavailable for encrypted voice channels.</value>
+  </data>
+  <data name="Apps &amp; Features" xml:space="preserve">
+    <value>Apps &amp; Features</value>
+  </data>
+  <data name="Collapse" xml:space="preserve">
+    <value>Collapse</value>
+  </data>
+  <data name="Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests." xml:space="preserve">
+    <value>Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests.</value>
+  </data>
+  <data name="Disabled in Features" xml:space="preserve">
+    <value>Disabled in Features</value>
+  </data>
+  <data name="Enable shared photo and video albums and configure media upload compression. Disabling hides Albums from navigation and disables Album permissions without deleting stored media." xml:space="preserve">
+    <value>Enable shared photo and video albums and configure media upload compression. Disabling hides Albums from navigation and disables Album permissions without deleting stored media.</value>
+  </data>
+  <data name="Enable the shared calendar and configure default calendar categories assigned to new users. Disabling hides Calendar from navigation and disables Calendar permissions without deleting existing events." xml:space="preserve">
+    <value>Enable the shared calendar and configure default calendar categories assigned to new users. Disabling hides Calendar from navigation and disables Calendar permissions without deleting existing events.</value>
+  </data>
+  <data name="Enable this feature in Settings → Features to manage its permissions." xml:space="preserve">
+    <value>Enable this feature in Settings → Features to manage its permissions.</value>
+  </data>
+  <data name="Features" xml:space="preserve">
+    <value>Features</value>
+  </data>
+  <data name="Meetings are currently disabled" xml:space="preserve">
+    <value>Meetings are currently disabled</value>
+  </data>
+  <data name="Server Administration" xml:space="preserve">
+    <value>Server Administration</value>
+  </data>
+  <data name="{0} - Shared by {1}" xml:space="preserve">
+    <value>{0} - Shared by {1}</value>
+  </data>
+  <data name="{0} {1}" xml:space="preserve">
+    <value>{0} {1}</value>
+  </data>
+  <data name="{0}'s Meeting" xml:space="preserve">
+    <value>{0}'s Meeting</value>
+  </data>
+  <data name="Allow {0} to Admit Guests" xml:space="preserve">
+    <value>Allow {0} to Admit Guests</value>
+  </data>
+  <data name="Any {0} {1} in the call can admit waiting guests." xml:space="preserve">
+    <value>Any {0} {1} in the call can admit waiting guests.</value>
+  </data>
+  <data name="Are you sure you want to delete {0}? {1} will need to be reassigned." xml:space="preserve">
+    <value>Are you sure you want to delete {0}? {1} will need to be reassigned.</value>
+  </data>
+  <data name="Deleted {0}" xml:space="preserve">
+    <value>Deleted {0}</value>
+  </data>
+  <data name="Demo Settings" xml:space="preserve">
+    <value>Demo Settings</value>
+  </data>
+  <data name="Family Calendar" xml:space="preserve">
+    <value>Family Calendar</value>
+  </data>
+  <data name="Join as {0} ({1})" xml:space="preserve">
+    <value>Join as {0} ({1})</value>
+  </data>
+  <data name="Server Admin" xml:space="preserve">
+    <value>Server Admin</value>
+  </data>
+  <data name="Unauthorized {0} leader selection." xml:space="preserve">
+    <value>Unauthorized {0} leader selection.</value>
+  </data>
+  <data name="Customize {0} name, logo, app icon, and brand colors." xml:space="preserve">
+    <value>Customize {0} name, logo, app icon, and brand colors.</value>
+  </data>
+  <data name="(you)" xml:space="preserve">
+    <value>(you)</value>
+  </data>
+  <data name="{0} (Default)" xml:space="preserve">
+    <value>{0} (Default)</value>
+  </data>
+  <data name="{0} before" xml:space="preserve">
+    <value>{0} before</value>
+  </data>
+  <data name="{0} reported a message for: {1}" xml:space="preserve">
+    <value>{0} reported a message for: {1}</value>
+  </data>
+  <data name="A new server update is available ({0})" xml:space="preserve">
+    <value>A new server update is available ({0})</value>
+  </data>
+  <data name="Access Denied. You do not have the required permissions to view this page." xml:space="preserve">
+    <value>Access Denied. You do not have the required permissions to view this page.</value>
+  </data>
+  <data name="Access to system-wide settings and configurations." xml:space="preserve">
+    <value>Access to system-wide settings and configurations.</value>
+  </data>
+  <data name="Allows accessing the calendar." xml:space="preserve">
+    <value>Allows accessing the calendar.</value>
+  </data>
+  <data name="Allows creating new chat channels." xml:space="preserve">
+    <value>Allows creating new chat channels.</value>
+  </data>
+  <data name="Allows editing all public channels, even if not the creator." xml:space="preserve">
+    <value>Allows editing all public channels, even if not the creator.</value>
+  </data>
+  <data name="Allows using the {0} chat." xml:space="preserve">
+    <value>Allows using the {0} chat.</value>
+  </data>
+  <data name="Allows viewing and interacting with albums." xml:space="preserve">
+    <value>Allows viewing and interacting with albums.</value>
+  </data>
+  <data name="Allows viewing archived chat channels." xml:space="preserve">
+    <value>Allows viewing archived chat channels.</value>
+  </data>
+  <data name="Auto-Login User Pool" xml:space="preserve">
+    <value>Auto-Login User Pool</value>
+  </data>
+  <data name="Calendar Alerts" xml:space="preserve">
+    <value>Calendar Alerts</value>
+  </data>
+  <data name="Chat Messages" xml:space="preserve">
+    <value>Chat Messages</value>
+  </data>
+  <data name="Compressing {0}%" xml:space="preserve">
+    <value>Compressing {0}%</value>
+  </data>
+  <data name="Cowbell Hit" xml:space="preserve">
+    <value>Cowbell Hit</value>
+  </data>
+  <data name="Demo Mode Setup" xml:space="preserve">
+    <value>Demo Mode Setup</value>
+  </data>
+  <data name="Demo Setup is not active." xml:space="preserve">
+    <value>Demo Setup is not active.</value>
+  </data>
+  <data name="Demo Setup is not active. Please set Spokes_DemoSetup=true in your environment variables to use this page." xml:space="preserve">
+    <value>Demo Setup is not active. Please set Spokes_DemoSetup=true in your environment variables to use this page.</value>
+  </data>
+  <data name="Destination Channel" xml:space="preserve">
+    <value>Destination Channel</value>
+  </data>
+  <data name="Direct Message" xml:space="preserve">
+    <value>Direct Message</value>
+  </data>
+  <data name="Direction from {0} -&gt; roommates has not been directly calibrated yet (have {0} speak a short phrase)." xml:space="preserve">
+    <value>Direction from {0} -&gt; roommates has not been directly calibrated yet (have {0} speak a short phrase).</value>
+  </data>
+  <data name="Downloading from iCloud {0}%" xml:space="preserve">
+    <value>Downloading from iCloud {0}%</value>
+  </data>
+  <data name="Enable" xml:space="preserve">
+    <value>Enable</value>
+  </data>
+  <data name="Error saving snapshot: {0}" xml:space="preserve">
+    <value>Error saving snapshot: {0}</value>
+  </data>
+  <data name="Failed to import sample media." xml:space="preserve">
+    <value>Failed to import sample media.</value>
+  </data>
+  <data name="Failed to process upload results." xml:space="preserve">
+    <value>Failed to process upload results.</value>
+  </data>
+  <data name="Fewer than 2 devices are currently active in this physical room." xml:space="preserve">
+    <value>Fewer than 2 devices are currently active in this physical room.</value>
+  </data>
+  <data name="Finishing up..." xml:space="preserve">
+    <value>Finishing up...</value>
+  </data>
+  <data name="Full admin access to manage user access permissions, roles, and account activation." xml:space="preserve">
+    <value>Full admin access to manage user access permissions, roles, and account activation.</value>
+  </data>
+  <data name="Global administrator privileges are required." xml:space="preserve">
+    <value>Global administrator privileges are required.</value>
+  </data>
+  <data name="Go to channel" xml:space="preserve">
+    <value>Go to channel</value>
+  </data>
+  <data name="Golden Snapshot" xml:space="preserve">
+    <value>Golden Snapshot</value>
+  </data>
+  <data name="Golden snapshot is ready! Created at: {0}" xml:space="preserve">
+    <value>Golden snapshot is ready! Created at: {0}</value>
+  </data>
+  <data name="Golden snapshot saved successfully!" xml:space="preserve">
+    <value>Golden snapshot saved successfully!</value>
+  </data>
+  <data name="Group Chat" xml:space="preserve">
+    <value>Group Chat</value>
+  </data>
+  <data name="Happy Bell" xml:space="preserve">
+    <value>Happy Bell</value>
+  </data>
+  <data name="High acoustic bleed ({0:F1} dB) from {1} into {2}'s mic — consider moving microphones further apart or lowering mic gain." xml:space="preserve">
+    <value>High acoustic bleed ({0:F1} dB) from {1} into {2}'s mic — consider moving microphones further apart or lowering mic gain.</value>
+  </data>
+  <data name="Incoming Calls" xml:space="preserve">
+    <value>Incoming Calls</value>
+  </data>
+  <data name="Input clipping detected on {0}'s microphone (Peak={1:F1} dBFS, ClippedSamples={2}) — non-linear mic clipping distorts waveforms and degrades echo cancellation; lower hardware microphone boost." xml:space="preserve">
+    <value>Input clipping detected on {0}'s microphone (Peak={1:F1} dBFS, ClippedSamples={2}) — non-linear mic clipping distorts waveforms and degrades echo cancellation; lower hardware microphone boost.</value>
+  </data>
+  <data name="Invalid sample media path." xml:space="preserve">
+    <value>Invalid sample media path.</value>
+  </data>
+  <data name="Large negative latency offset ({0:F1} ms) detected from {1} -&gt; {2} (capture/filter pipeline delay on {1}; adaptive lookahead at {3} ms)." xml:space="preserve">
+    <value>Large negative latency offset ({0:F1} ms) detected from {1} -&gt; {2} (capture/filter pipeline delay on {1}; adaptive lookahead at {3} ms).</value>
+  </data>
+  <data name="Last seen {0}" xml:space="preserve">
+    <value>Last seen {0}</value>
+  </data>
+  <data name="Last seen {0} days ago" xml:space="preserve">
+    <value>Last seen {0} days ago</value>
+  </data>
+  <data name="Last seen {0} hours ago" xml:space="preserve">
+    <value>Last seen {0} hours ago</value>
+  </data>
+  <data name="Last seen {0} minutes ago" xml:space="preserve">
+    <value>Last seen {0} minutes ago</value>
+  </data>
+  <data name="Last seen 1 hour ago" xml:space="preserve">
+    <value>Last seen 1 hour ago</value>
+  </data>
+  <data name="Last seen 1 minute ago" xml:space="preserve">
+    <value>Last seen 1 minute ago</value>
+  </data>
+  <data name="Last seen just now" xml:space="preserve">
+    <value>Last seen just now</value>
+  </data>
+  <data name="Last seen yesterday" xml:space="preserve">
+    <value>Last seen yesterday</value>
+  </data>
+  <data name="Low vocal activity detected ({0:F2}s of speech across room) — speak a full sentence for reliable calibration (short coughs or brief noises are ignored)." xml:space="preserve">
+    <value>Low vocal activity detected ({0:F2}s of speech across room) — speak a full sentence for reliable calibration (short coughs or brief noises are ignored).</value>
+  </data>
+  <data name="Marimba Ringtone" xml:space="preserve">
+    <value>Marimba Ringtone</value>
+  </data>
+  <data name="Me" xml:space="preserve">
+    <value>Me</value>
+  </data>
+  <data name="Media deleted" xml:space="preserve">
+    <value>Media deleted</value>
+  </data>
+  <data name="Media uploaded successfully." xml:space="preserve">
+    <value>Media uploaded successfully.</value>
+  </data>
+  <data name="Need at least 2 enrolled devices connected to the same voice channel in this Physical Room for server-side isolation DSP to activate." xml:space="preserve">
+    <value>Need at least 2 enrolled devices connected to the same voice channel in this Physical Room for server-side isolation DSP to activate.</value>
+  </data>
+  <data name="No sample media found. An admin needs to upload sample media in Demo Settings first." xml:space="preserve">
+    <value>No sample media found. An admin needs to upload sample media in Demo Settings first.</value>
+  </data>
+  <data name="Not authorized to inspect diagnostics for this physical room." xml:space="preserve">
+    <value>Not authorized to inspect diagnostics for this physical room.</value>
+  </data>
+  <data name="Notifications for direct messages, mentions, and channel updates." xml:space="preserve">
+    <value>Notifications for direct messages, mentions, and channel updates.</value>
+  </data>
+  <data name="On-Hold Ringtone" xml:space="preserve">
+    <value>On-Hold Ringtone</value>
+  </data>
+  <data name="Pop" xml:space="preserve">
+    <value>Pop</value>
+  </data>
+  <data name="Preparing..." xml:space="preserve">
+    <value>Preparing...</value>
+  </data>
+  <data name="Quick Chime" xml:space="preserve">
+    <value>Quick Chime</value>
+  </data>
+  <data name="Restore failed: {0}" xml:space="preserve">
+    <value>Restore failed: {0}</value>
+  </data>
+  <data name="Restore Golden State Now" xml:space="preserve">
+    <value>Restore Golden State Now</value>
+  </data>
+  <data name="Review" xml:space="preserve">
+    <value>Review</value>
+  </data>
+  <data name="Ringtone and alerts for incoming voice call invitations." xml:space="preserve">
+    <value>Ringtone and alerts for incoming voice call invitations.</value>
+  </data>
+  <data name="Sample Media Library" xml:space="preserve">
+    <value>Sample Media Library</value>
+  </data>
+  <data name="Save Current State as Golden Snapshot" xml:space="preserve">
+    <value>Save Current State as Golden Snapshot</value>
+  </data>
+  <data name="Saving Snapshot..." xml:space="preserve">
+    <value>Saving Snapshot...</value>
+  </data>
+  <data name="Select which users random visitors will be logged in as during the public demo." xml:space="preserve">
+    <value>Select which users random visitors will be logged in as during the public demo.</value>
+  </data>
+  <data name="Share to Spokes" xml:space="preserve">
+    <value>Share to Spokes</value>
+  </data>
+  <data name="Sharing to:" xml:space="preserve">
+    <value>Sharing to:</value>
+  </data>
+  <data name="Snapshot file not found" xml:space="preserve">
+    <value>Snapshot file not found</value>
+  </data>
+  <data name="Spokes Chime" xml:space="preserve">
+    <value>Spokes Chime</value>
+  </data>
+  <data name="Spokes Default" xml:space="preserve">
+    <value>Spokes Default</value>
+  </data>
+  <data name="Starts in {0} ({1})" xml:space="preserve">
+    <value>Starts in {0} ({1})</value>
+  </data>
+  <data name="Starts now ({0})" xml:space="preserve">
+    <value>Starts now ({0})</value>
+  </data>
+  <data name="System Default" xml:space="preserve">
+    <value>System Default</value>
+  </data>
+  <data name="Target mic {0} applies hardware/AGC gain boost (+{1:F1} dB relative to {2}) — far-field room speech is amplified by {0}'s device." xml:space="preserve">
+    <value>Target mic {0} applies hardware/AGC gain boost (+{1:F1} dB relative to {2}) — far-field room speech is amplified by {0}'s device.</value>
+  </data>
+  <data name="Today (All Day)" xml:space="preserve">
+    <value>Today (All Day)</value>
+  </data>
+  <data name="Unknown permission." xml:space="preserve">
+    <value>Unknown permission.</value>
+  </data>
+  <data name="Unnamed Channel" xml:space="preserve">
+    <value>Unnamed Channel</value>
+  </data>
+  <data name="Untitled Event" xml:space="preserve">
+    <value>Untitled Event</value>
+  </data>
+  <data name="Upcoming event reminders and calendar notifications." xml:space="preserve">
+    <value>Upcoming event reminders and calendar notifications.</value>
+  </data>
+  <data name="Uplifting Bells" xml:space="preserve">
+    <value>Uplifting Bells</value>
+  </data>
+  <data name="Upload completed but server returned no file data." xml:space="preserve">
+    <value>Upload completed but server returned no file data.</value>
+  </data>
+  <data name="Upload sample images that users can pick from during the demo (since real uploads are blocked)." xml:space="preserve">
+    <value>Upload sample images that users can pick from during the demo (since real uploads are blocked).</value>
+  </data>
+  <data name="Upload Sample Media" xml:space="preserve">
+    <value>Upload Sample Media</value>
+  </data>
+  <data name="Upload verification failed." xml:space="preserve">
+    <value>Upload verification failed.</value>
+  </data>
+  <data name="Vintage Phone" xml:space="preserve">
+    <value>Vintage Phone</value>
+  </data>
+  <data name="Waiting for live audio frames from connected room devices." xml:space="preserve">
+    <value>Waiting for live audio frames from connected room devices.</value>
+  </data>
+  <data name="When you are finished setting up the demo environment, save the state. The Demo Reset Service will automatically restore this snapshot every hour." xml:space="preserve">
+    <value>When you are finished setting up the demo environment, save the state. The Demo Reset Service will automatically restore this snapshot every hour.</value>
+  </data>
+  <data name="Work" xml:space="preserve">
+    <value>Work</value>
+  </data>
+  <data name="Would you like to enable push notifications for this {0}?" xml:space="preserve">
+    <value>Would you like to enable push notifications for this {0}?</value>
+  </data>
+  <data name="Your account has been suspended. You are in read-only mode." xml:space="preserve">
+    <value>Your account has been suspended. You are in read-only mode.</value>
+  </data>
+  <data name="City" xml:space="preserve">
+    <value>City</value>
+  </data>
+  <data name="Country" xml:space="preserve">
+    <value>Country</value>
+  </data>
+  <data name="Phone" xml:space="preserve">
+    <value>Phone</value>
+  </data>
+  <data name="Folder Name" xml:space="preserve">
+    <value>Folder Name</value>
+  </data>
+  <data name="Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}." xml:space="preserve">
+    <value>Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}.</value>
+  </data>
+  <data name="Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}." xml:space="preserve">
+    <value>Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}.</value>
+  </data>
+  <data name="Change Landing Page" xml:space="preserve">
+    <value>Change Landing Page</value>
+  </data>
+  <data name="Enable All Notifications" xml:space="preserve">
+    <value>Enable All Notifications</value>
+  </data>
+  <data name="Landing Page" xml:space="preserve">
+    <value>Landing Page</value>
+  </data>
+  <data name="Official postal address for your organization." xml:space="preserve">
+    <value>Official postal address for your organization.</value>
+  </data>
+  <data name="Organization Address" xml:space="preserve">
+    <value>Organization Address</value>
+  </data>
+  <data name="Primary Brand Color" xml:space="preserve">
+    <value>Primary Brand Color</value>
+  </data>
+  <data name="Secondary Brand Color" xml:space="preserve">
+    <value>Secondary Brand Color</value>
+  </data>
+  <data name="Set as Landing Page" xml:space="preserve">
+    <value>Set as Landing Page</value>
+  </data>
+  <data name="State/Province" xml:space="preserve">
+    <value>State/Province</value>
+  </data>
+  <data name="Street Address" xml:space="preserve">
+    <value>Street Address</value>
+  </data>
+  <data name="Website" xml:space="preserve">
+    <value>Website</value>
+  </data>
+  <data name="Zip/Postal" xml:space="preserve">
+    <value>Zip/Postal</value>
+  </data>
+  <data name="Automatic" xml:space="preserve">
+    <value>Automatic</value>
+  </data>
+  <data name="Failed to update push delivery provider." xml:space="preserve">
+    <value>Failed to update push delivery provider.</value>
+  </data>
+  <data name="Google Play Services is not available on this device." xml:space="preserve">
+    <value>Google Play Services is not available on this device.</value>
+  </data>
+  <data name="Install a UnifiedPush distributor app to enable free self-hosted push notifications." xml:space="preserve">
+    <value>Install a UnifiedPush distributor app to enable free self-hosted push notifications.</value>
+  </data>
+  <data name="No UnifiedPush distributor app was detected on this device. Install a distributor app (such as ntfy or Sunup) to receive free self-hosted push notifications." xml:space="preserve">
+    <value>No UnifiedPush distributor app was detected on this device. Install a distributor app (such as ntfy or Sunup) to receive free self-hosted push notifications.</value>
+  </data>
+  <data name="Or install a free UnifiedPush app (such as ntfy or Sunup) on Android to receive notifications using your own push server." xml:space="preserve">
+    <value>Or install a free UnifiedPush app (such as ntfy or Sunup) on Android to receive notifications using your own push server.</value>
+  </data>
+  <data name="Push Delivery Provider" xml:space="preserve">
+    <value>Push Delivery Provider</value>
+  </data>
+  <data name="Spokes Relay" xml:space="preserve">
+    <value>Spokes Relay</value>
+  </data>
+  <data name="UnifiedPush" xml:space="preserve">
+    <value>UnifiedPush</value>
+  </data>
+  <data name="UnifiedPush Distributor" xml:space="preserve">
+    <value>UnifiedPush Distributor</value>
+  </data>
+  <data name="Using Spokes Relay for push delivery." xml:space="preserve">
+    <value>Using Spokes Relay for push delivery.</value>
+  </data>
+  <data name="Using UnifiedPush ({0}) — free, direct delivery via your own push server." xml:space="preserve">
+    <value>Using UnifiedPush ({0}) — free, direct delivery via your own push server.</value>
+  </data>
+  <data name="Allow members with permission to generate external guest links for standalone meetings." xml:space="preserve">
+    <value>Allow members with permission to generate external guest links for standalone meetings.</value>
+  </data>
+  <data name="Auto-Close Empty Meetings by Default" xml:space="preserve">
+    <value>Auto-Close Empty Meetings by Default</value>
+  </data>
+  <data name="Create a meeting to connect with members, guests, family, or clients." xml:space="preserve">
+    <value>Create a meeting to connect with members, guests, family, or clients.</value>
+  </data>
+  <data name="Create External Guest Link" xml:space="preserve">
+    <value>Create External Guest Link</value>
+  </data>
+  <data name="Create Meeting" xml:space="preserve">
+    <value>Create Meeting</value>
+  </data>
+  <data name="Default Idle Timeout (Minutes)" xml:space="preserve">
+    <value>Default Idle Timeout (Minutes)</value>
+  </data>
+  <data name="Duration amount" xml:space="preserve">
+    <value>Duration amount</value>
+  </data>
+  <data name="Duration unit" xml:space="preserve">
+    <value>Duration unit</value>
+  </data>
+  <data name="Enable standalone video and voice meetings. Disabling hides Meetings from navigation, ends active meetings, and disables Meetings permissions without affecting voice channels." xml:space="preserve">
+    <value>Enable standalone video and voice meetings. Disabling hides Meetings from navigation, ends active meetings, and disables Meetings permissions without affecting voice channels.</value>
+  </data>
+  <data name="Enable the Meetings feature below to allow guest meeting links." xml:space="preserve">
+    <value>Enable the Meetings feature below to allow guest meeting links.</value>
+  </data>
+  <data name="End the meeting automatically {0} minutes after everyone leaves." xml:space="preserve">
+    <value>End the meeting automatically {0} minutes after everyone leaves.</value>
+  </data>
+  <data name="Generate a public share link so guests without an account can join from their browser." xml:space="preserve">
+    <value>Generate a public share link so guests without an account can join from their browser.</value>
+  </data>
+  <data name="Guests cannot join after the link expires. Server maximum: {0}." xml:space="preserve">
+    <value>Guests cannot join after the link expires. Server maximum: {0}.</value>
+  </data>
+  <data name="Max Link Lifetime" xml:space="preserve">
+    <value>Max Link Lifetime</value>
+  </data>
+  <data name="Meeting created! Share this link with other members to join." xml:space="preserve">
+    <value>Meeting created! Share this link with other members to join.</value>
+  </data>
+  <data name="Meeting Link" xml:space="preserve">
+    <value>Meeting Link</value>
+  </data>
+  <data name="Meetings are currently disabled by your server administrator." xml:space="preserve">
+    <value>Meetings are currently disabled by your server administrator.</value>
+  </data>
+  <data name="Minutes to wait after the last participant leaves before ending an empty meeting." xml:space="preserve">
+    <value>Minutes to wait after the last participant leaves before ending an empty meeting.</value>
+  </data>
+  <data name="New Meeting" xml:space="preserve">
+    <value>New Meeting</value>
+  </data>
+  <data name="Pre-selects empty-room auto-close when members create a new standalone meeting." xml:space="preserve">
+    <value>Pre-selects empty-room auto-close when members create a new standalone meeting.</value>
+  </data>
+  <data name="Start a meeting to connect with other members." xml:space="preserve">
+    <value>Start a meeting to connect with other members.</value>
+  </data>
+  <data name="Start a standalone meeting for members or generate temporary guest links anyone can join from their browser." xml:space="preserve">
+    <value>Start a standalone meeting for members or generate temporary guest links anyone can join from their browser.</value>
+  </data>
+  <data name="Start and join standalone video and voice meetings with other members." xml:space="preserve">
+    <value>Start and join standalone video and voice meetings with other members.</value>
+  </data>
+  <data name="The server maximum link lifetime is {0}; the link will be capped to this limit." xml:space="preserve">
+    <value>The server maximum link lifetime is {0}; the link will be capped to this limit.</value>
+  </data>
+  <data name="Upper limit enforced when members create new external links. Choose Never for no server limit." xml:space="preserve">
+    <value>Upper limit enforced when members create new external links. Choose Never for no server limit.</value>
+  </data>
+  <data name="Year" xml:space="preserve">
+    <value>Year</value>
+  </data>
+  <data name="Years" xml:space="preserve">
+    <value>Years</value>
+  </data>
+  <data name="Allows creating and revoking your own guest invite links on accessible voice channels." xml:space="preserve">
+    <value>Allows creating and revoking your own guest invite links on accessible voice channels.</value>
+  </data>
+  <data name="Allows creating temporary standalone meetings and managing meetings you host." xml:space="preserve">
+    <value>Allows creating temporary standalone meetings and managing meetings you host.</value>
+  </data>
+  <data name="Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}." xml:space="preserve">
+    <value>Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}.</value>
+  </data>
+  <data name="Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links)." xml:space="preserve">
+    <value>Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links).</value>
+  </data>
+  <data name="Allows viewing and copying active guest invite links on accessible voice channels." xml:space="preserve">
+    <value>Allows viewing and copying active guest invite links on accessible voice channels.</value>
+  </data>
+  <data name="Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links." xml:space="preserve">
+    <value>Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links.</value>
+  </data>
+  <data name="Voice Channel Invite Links" xml:space="preserve">
+    <value>Voice Channel Invite Links</value>
+  </data>
+  <data name="Image unavailable" xml:space="preserve">
+    <value>Image unavailable</value>
+  </data>
+  <data name="Search messages..." xml:space="preserve">
+    <value>Search messages...</value>
+  </data>
+  <data name="Check Again" xml:space="preserve">
+    <value>Check Again</value>
+  </data>
+  <data name="Check for Updates" xml:space="preserve">
+    <value>Check for Updates</value>
+  </data>
+  <data name="Checking..." xml:space="preserve">
+    <value>Checking...</value>
+  </data>
+  <data name="Failed to check for server updates." xml:space="preserve">
+    <value>Failed to check for server updates.</value>
+  </data>
+  <data name="Last checked: {0}" xml:space="preserve">
+    <value>Last checked: {0}</value>
+  </data>
+  <data name="Server Updates" xml:space="preserve">
+    <value>Server Updates</value>
+  </data>
+  <data name="Up to date" xml:space="preserve">
+    <value>Up to date</value>
+  </data>
+  <data name="Update checks are disabled for development builds." xml:space="preserve">
+    <value>Update checks are disabled for development builds.</value>
+  </data>
+  <data name="Your server is up to date ({0})." xml:space="preserve">
+    <value>Your server is up to date ({0}).</value>
+  </data>
+  <data name="Add a caption..." xml:space="preserve">
+    <value>Add a caption...</value>
+  </data>
+  <data name="Add a description..." xml:space="preserve">
+    <value>Add a description...</value>
+  </data>
+  <data name="Add a short title..." xml:space="preserve">
+    <value>Add a short title...</value>
+  </data>
+  <data name="Add context or the story behind this album..." xml:space="preserve">
+    <value>Add context or the story behind this album...</value>
+  </data>
+  <data name="Album description updated." xml:space="preserve">
+    <value>Album description updated.</value>
+  </data>
+  <data name="Can caption all photos" xml:space="preserve">
+    <value>Can caption all photos</value>
+  </data>
+  <data name="Caption" xml:space="preserve">
+    <value>Caption</value>
+  </data>
+  <data name="Caption Permissions" xml:space="preserve">
+    <value>Caption Permissions</value>
+  </data>
+  <data name="Captioned by {0}" xml:space="preserve">
+    <value>Captioned by {0}</value>
+  </data>
+  <data name="Captioned by {0} on {1}" xml:space="preserve">
+    <value>Captioned by {0} on {1}</value>
+  </data>
+  <data name="Choose whether each contributor can caption any photo in this album or only their own uploads." xml:space="preserve">
+    <value>Choose whether each contributor can caption any photo in this album or only their own uploads.</value>
+  </data>
+  <data name="Close details" xml:space="preserve">
+    <value>Close details</value>
+  </data>
+  <data name="Contributors can upload and delete their own media, and add captions based on their permission below." xml:space="preserve">
+    <value>Contributors can upload and delete their own media, and add captions based on their permission below.</value>
+  </data>
+  <data name="Details" xml:space="preserve">
+    <value>Details</value>
+  </data>
+  <data name="Details &amp; Caption" xml:space="preserve">
+    <value>Details &amp; Caption</value>
+  </data>
+  <data name="Details &amp; Caption (I)" xml:space="preserve">
+    <value>Details &amp; Caption (I)</value>
+  </data>
+  <data name="Edit description" xml:space="preserve">
+    <value>Edit description</value>
+  </data>
+  <data name="Failed to save caption." xml:space="preserve">
+    <value>Failed to save caption.</value>
+  </data>
+  <data name="Failed to update album description." xml:space="preserve">
+    <value>Failed to update album description.</value>
+  </data>
+  <data name="Has caption" xml:space="preserve">
+    <value>Has caption</value>
+  </data>
+  <data name="Hide captions on TV" xml:space="preserve">
+    <value>Hide captions on TV</value>
+  </data>
+  <data name="Hide details (I)" xml:space="preserve">
+    <value>Hide details (I)</value>
+  </data>
+  <data name="No caption yet." xml:space="preserve">
+    <value>No caption yet.</value>
+  </data>
+  <data name="No matching photos or videos" xml:space="preserve">
+    <value>No matching photos or videos</value>
+  </data>
+  <data name="Own uploads only" xml:space="preserve">
+    <value>Own uploads only</value>
+  </data>
+  <data name="Saved" xml:space="preserve">
+    <value>Saved</value>
+  </data>
+  <data name="Show captions on TV" xml:space="preserve">
+    <value>Show captions on TV</value>
+  </data>
+  <data name="Taken {0}" xml:space="preserve">
+    <value>Taken {0}</value>
+  </data>
+  <data name="Title (optional)" xml:space="preserve">
+    <value>Title (optional)</value>
+  </data>
+  <data name="Toggle captions on TV" xml:space="preserve">
+    <value>Toggle captions on TV</value>
+  </data>
+  <data name="Write the story behind this photo..." xml:space="preserve">
+    <value>Write the story behind this photo...</value>
+  </data>
+  <data name="Clear search" xml:space="preserve">
+    <value>Clear search</value>
+  </data>
+  <data name="Search this album..." xml:space="preserve">
+    <value>Search this album...</value>
+  </data>
+  <data name="More actions" xml:space="preserve">
+    <value>More actions</value>
+  </data>
+  <data name="Select Photos" xml:space="preserve">
+    <value>Select Photos</value>
+  </data>
+  <data name="{0} selected" xml:space="preserve">
+    <value>{0} selected</value>
+  </data>
+  <data name="Activities" xml:space="preserve">
+    <value>Activities</value>
+  </data>
+  <data name="Animals &amp; Nature" xml:space="preserve">
+    <value>Animals &amp; Nature</value>
+  </data>
+  <data name="Clear" xml:space="preserve">
+    <value>Clear</value>
+  </data>
+  <data name="Flags" xml:space="preserve">
+    <value>Flags</value>
+  </data>
+  <data name="Food &amp; Drink" xml:space="preserve">
+    <value>Food &amp; Drink</value>
+  </data>
+  <data name="More matches available — type to narrow" xml:space="preserve">
+    <value>More matches available — type to narrow</value>
+  </data>
+  <data name="No matching results" xml:space="preserve">
+    <value>No matching results</value>
+  </data>
+  <data name="None selected" xml:space="preserve">
+    <value>None selected</value>
+  </data>
+  <data name="Objects" xml:space="preserve">
+    <value>Objects</value>
+  </data>
+  <data name="People &amp; Body" xml:space="preserve">
+    <value>People &amp; Body</value>
+  </data>
+  <data name="Select All" xml:space="preserve">
+    <value>Select All</value>
+  </data>
+  <data name="Select matching" xml:space="preserve">
+    <value>Select matching</value>
+  </data>
+  <data name="Showing first {0} of {1} matches — type to narrow" xml:space="preserve">
+    <value>Showing first {0} of {1} matches — type to narrow</value>
+  </data>
+  <data name="Smileys &amp; Emotion" xml:space="preserve">
+    <value>Smileys &amp; Emotion</value>
+  </data>
+  <data name="Symbols" xml:space="preserve">
+    <value>Symbols</value>
+  </data>
+  <data name="Travel &amp; Places" xml:space="preserve">
+    <value>Travel &amp; Places</value>
+  </data>
+  <data name="Info" xml:space="preserve">
+    <value>Info</value>
+  </data>
+  <data name="Search" xml:space="preserve">
+    <value>Search</value>
+  </data>
+  <data name="{0} media items posted" xml:space="preserve">
+    <value>{0} media items posted</value>
+  </data>
+  <data name="{0} media items ready" xml:space="preserve">
+    <value>{0} media items ready</value>
+  </data>
+  <data name="Organize them into an album?" xml:space="preserve">
+    <value>Organize them into an album?</value>
+  </data>
+  <data name="Add them to '{0}'?" xml:space="preserve">
+    <value>Add them to '{0}'?</value>
+  </data>
+  <data name="Add to {0}" xml:space="preserve">
+    <value>Add to {0}</value>
+  </data>
+  <data name="Added {0} items to '{1}'." xml:space="preserve">
+    <value>Added {0} items to '{1}'.</value>
+  </data>
+  <data name="Drag to resize · Double-click to reset" xml:space="preserve">
+    <value>Drag to resize · Double-click to reset</value>
+  </data>
+  <data name="Resize channel sidebar" xml:space="preserve">
+    <value>Resize channel sidebar</value>
+  </data>
+  <data name="Archived channels cannot be modified." xml:space="preserve">
+    <value>Archived channels cannot be modified.</value>
+  </data>
+  <data name="Are you sure you want to convert this channel to an encrypted channel? This action cannot be reversed." xml:space="preserve">
+    <value>Are you sure you want to convert this channel to an encrypted channel? This action cannot be reversed.</value>
+  </data>
+  <data name="Encrypt Channel" xml:space="preserve">
+    <value>Encrypt Channel</value>
+  </data>
+  <data name="Only channel managers can enable encryption." xml:space="preserve">
+    <value>Only channel managers can enable encryption.</value>
+  </data>
+  <data name="Secure Chat Setup" xml:space="preserve">
+    <value>Secure Chat Setup</value>
+  </data>
+  <data name="Set Up Secure Chat" xml:space="preserve">
+    <value>Set Up Secure Chat</value>
+  </data>
+  <data name="Standard channel (not encrypted)." xml:space="preserve">
+    <value>Standard channel (not encrypted).</value>
+  </data>
+  <data name="Waiting for Secure Chat setup: {0}" xml:space="preserve">
+    <value>Waiting for Secure Chat setup: {0}</value>
+  </data>
+  <data name="You must set up Secure Chat before enabling encryption on this channel." xml:space="preserve">
+    <value>You must set up Secure Chat before enabling encryption on this channel.</value>
   </data>
 </root>

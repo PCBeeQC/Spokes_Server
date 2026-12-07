@@ -38,7 +38,7 @@ public class SpokesLandingPageRedirectMiddlewareTests : TestDataTestBase
         _openIdAccountRepo = new OpenIdAccountRepository(_persistence, mockConfig.Object);
 
         var mockAuthStateProvider = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
-        _userService = new UserService(mockAuthStateProvider.Object, _employeeRepo, _openIdAccountRepo, _companyProfileRepo, null);
+        _userService = new UserService(mockAuthStateProvider.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employeeRepo, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(_companyProfileRepo, _openIdAccountRepo, null!, null!, null!, null!));
 
         var services = new ServiceCollection();
         services.AddSingleton(_companyProfileRepo);

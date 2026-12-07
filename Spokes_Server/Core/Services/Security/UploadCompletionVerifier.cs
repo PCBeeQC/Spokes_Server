@@ -113,6 +113,10 @@ public sealed class UploadCompletionVerifier
             item.ContextId = expectedContextId;
             item.FilePath = $"/spokesapi/files/{expectedCategory}/{expectedContextId}/{safeName}";
             item.FileName = FileHelper.SanitizeDisplayFileName(item.FileName);
+            if (item.ExtractedMetadata != null)
+            {
+                item.ExtractedMetadata = AlbumMetadataHelper.SanitizeMetadata(item.ExtractedMetadata, filterExifBoilerplate: true);
+            }
             verified.Add(item);
         }
 

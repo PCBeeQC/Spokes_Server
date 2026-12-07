@@ -696,3 +696,50 @@ export class SwipePagerController {
 export function createSwipePager(viewportEl, trackEl, dotNetRef, options) {
     return new SwipePagerController(viewportEl, trackEl, dotNetRef, options);
 }
+
+const controllersByViewport = new WeakMap();
+
+export function attachSwipePager(viewportEl, trackEl, dotNetRef, options) {
+    if (!viewportEl || !trackEl) return;
+    const existing = controllersByViewport.get(viewportEl);
+    if (existing) {
+        existing.destroy();
+    }
+    const controller = new SwipePagerController(viewportEl, trackEl, dotNetRef, options);
+    controllersByViewport.set(viewportEl, controller);
+}
+
+export function updateSwipePagerOptions(viewportEl, options) {
+    const controller = viewportEl ? controllersByViewport.get(viewportEl) : null;
+    if (controller) {
+        controller.updateOptions(options);
+    }
+}
+
+export function notifySwipePagerCommit(viewportEl, pageKey) {
+    const controller = viewportEl ? controllersByViewport.get(viewportEl) : null;
+    if (controller) {
+        controller.notifyCommitFromBlazor(pageKey);
+    }
+}
+
+export function animateSwipePagerNavigate(viewportEl, delta) {
+    const controller = viewportEl ? controllersByViewport.get(viewportEl) : null;
+    return controller ? controller.animateNavigate(delta) : false;
+}
+
+export function snapSwipePagerToCenter(viewportEl) {
+    const controller = viewportEl ? controllersByViewport.get(viewportEl) : null;
+    if (controller) {
+        controller.snapToCenterImmediate();
+    }
+}
+
+export function detachSwipePager(viewportEl) {
+    if (!viewportEl) return;
+    const controller = controllersByViewport.get(viewportEl);
+    if (controller) {
+        controllersByViewport.delete(viewportEl);
+        controller.destroy();
+    }
+}

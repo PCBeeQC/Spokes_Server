@@ -23,8 +23,7 @@ using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
-using Spokes_Server.Core.Services.Accounting;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Communication.Notifications.Routing;
@@ -32,7 +31,6 @@ using Spokes_Server.Core.Services.Communication.Presence;
 using Spokes_Server.Core.Services.Communication.Voice;
 using Spokes_Server.Core.Services.Content;
 using Spokes_Server.Core.Services.Identity;
-using Spokes_Server.Core.Services.Projects;
 using Spokes_Server.Core.Services.Security;
 using Spokes_Server.Core.Services.Storage;
 using Xunit;
@@ -178,28 +176,28 @@ public sealed class ChatModerationVoiceCastAndCascadeSecurityTests : IDisposable
         return employee;
     }
 
-    private ChatAuthorizationService CreateChatAuth(IUserPrivacyService? privacy = null) =>
-        new(_db.ChatChannels, _db.Projects, _db.Teams, _db.Employees, privacy ?? _mockPrivacy.Object);
+    private ChatAuthorizationService CreateChatAuth(
+        IUserPrivacyService? privacy = null,
+        IChatProjectAccessProvider? projectAccess = null) =>
+        new(_db.CommunicationContext, _db.HrContext, privacy ?? _mockPrivacy.Object, projectAccess);
 
     private AlbumService CreateAlbumService(IChatAuthorizationService? chatAuth = null, IFileService? fileService = null) =>
-        new(_db.Albums,
-            _db.ChatChannels,
+        new(_db.CommunicationContext,
+            _db.HrContext,
             _crypto,
             _escrow,
-            _db.Employees,
             chatAuth ?? CreateChatAuth(),
             NullLogger<AlbumService>.Instance,
             _fileTokenService,
-            fileService ?? _mockFileService.Object,
-            _db.ChatMessages);
+            fileService ?? _mockFileService.Object);
 
     private ChatService CreateChatService(
         IChatAuthorizationService? chatAuth = null,
         IFileService? fileService = null,
-        IUserPrivacyService? privacy = null) =>
+        IUserPrivacyService? privacy = null,
+        IChatProjectAccessProvider? projectAccess = null) =>
         new(_db.CommunicationContext,
             _db.HrContext,
-            _db.ProjectsContext,
             _chatState,
             _notificationRouting,
             _presenceState,
@@ -207,10 +205,11 @@ public sealed class ChatModerationVoiceCastAndCascadeSecurityTests : IDisposable
             _mockModeration.Object,
             CreateAlbumService(chatAuth, fileService),
             NullLogger<ChatService>.Instance,
-            chatAuth: chatAuth ?? CreateChatAuth(privacy),
+            chatAuth: chatAuth ?? CreateChatAuth(privacy, projectAccess),
             crypto: _crypto,
             privacyService: privacy ?? _mockPrivacy.Object,
-            fileTokenService: _fileTokenService);
+            fileTokenService: _fileTokenService,
+            projectAccess: projectAccess);
 
     private ChatSecurityService CreateChatSecurityService(IChatAuthorizationService? chatAuth = null) =>
         new(_db.Employees,
@@ -411,21 +410,21 @@ public sealed class ChatModerationVoiceCastAndCascadeSecurityTests : IDisposable
         _db.Teams.Save(new Team { Id = "team-a", Name = "Team A" });
         _db.Teams.Save(new Team { Id = "team-b", Name = "Team B" });
 
-        _db.Projects.Save(new Project
-        {
-            Id = "proj-secret",
-            Name = "Secret Project",
-            AccessPolicy = ProjectAccessPolicy.Restricted,
-            AllowedUserIds = ["owner-only"]
-        });
+        var projectAccessMock = new Mock<IChatProjectAccessProvider>();
+        projectAccessMock
+            .Setup(p => p.CanUserAccessProject(It.IsAny<Employee>(), "proj-allowed", It.IsAny<IEnumerable<string>?>()))
+            .Returns(true);
+        projectAccessMock
+            .Setup(p => p.CanUserAccessProject(It.IsAny<Employee>(), "proj-secret", It.IsAny<IEnumerable<string>?>()))
+            .Returns((Employee emp, string _, IEnumerable<string>? _) => emp.Id == "owner-only");
 
         var noCreateUser = SaveEmployee("user-no-create", teamId: "team-a", permissions: AppPermissions.Chat.Use);
         var creatorUser = SaveEmployee(
             "user-creator",
             teamId: "team-a",
-            permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.CreateChannels, AppPermissions.Projects.View]);
+            permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.CreateChannels]);
 
-        var chatService = CreateChatService();
+        var chatService = CreateChatService(projectAccess: projectAccessMock.Object);
 
         Assert.Throws<UnauthorizedAccessException>(() =>
             chatService.CreateTeamChannel(noCreateUser.Id, ["team-a"]));
@@ -469,12 +468,6 @@ public sealed class ChatModerationVoiceCastAndCascadeSecurityTests : IDisposable
             LinkedEntityId = "proj-allowed",
             CreatedById = admin.Id
         };
-        _db.Projects.Save(new Project
-        {
-            Id = "proj-allowed",
-            Name = "Allowed",
-            AccessPolicy = ProjectAccessPolicy.Public
-        });
         _db.ChatChannels.Save(projectChannel);
 
         var typeMutateAttempt = new ChatChannel
@@ -574,72 +567,9 @@ public sealed class ChatModerationVoiceCastAndCascadeSecurityTests : IDisposable
         Assert.True(album.EncryptedAlbumKeys.ContainsKey(admin.Id));
     }
 
-    // #29, #45: ProjectService.DeleteProject cascades linked project channel, messages, disk attachments+thumbs, polls, reports, and albums.
-    [Fact]
-    public void DeleteProject_CascadesLinkedChannelMessagesPollsReportsDiskFilesAndAlbumShares()
-    {
-        var admin = SaveEmployee("admin-proj-del", isAdmin: true);
-        var project = new Project { Id = "proj-cascade-45", Name = "Cascade Project" };
-        _db.Projects.Save(project);
-
-        var projChannel = new ChatChannel
-        {
-            Id = "chan-proj-cascade",
-            Name = project.Name,
-            ChannelType = ChatChannelType.Project,
-            LinkedEntityId = project.Id,
-            CreatedById = admin.Id
-        };
-        _db.ChatChannels.Save(projChannel);
-
-        var fileUrl = CreateDiskUploadAndThumb("chat", projChannel.Id, "spec.png");
-        _db.ChatMessages.Save(new ChatMessage
-        {
-            Id = "msg-proj-45",
-            ChannelId = projChannel.Id,
-            SenderId = admin.Id,
-            Content = "Project file",
-            Attachments = [new ChatAttachment { Id = "att-proj-45", FileName = "spec.png", FilePath = fileUrl }]
-        });
-        _db.ChatPolls.Save(new ChatPoll { Id = "poll-proj-45", ChannelId = projChannel.Id, CreatorId = admin.Id, Question = "Ship?" });
-        _db.ReportedMessages.Save(new ReportedMessage
-        {
-            Id = "rep-proj-45",
-            ChannelId = projChannel.Id,
-            MessageId = "msg-proj-45",
-            ReporterId = admin.Id,
-            ReportedUserId = admin.Id,
-            Reason = "Test"
-        });
-        _db.Albums.Save(new Album
-        {
-            Id = "alb-proj-45",
-            OwnerId = admin.Id,
-            SharedWithChannelIds = [projChannel.Id],
-            EncryptedAlbumKeys = new Dictionary<string, string> { [$"Channel_{projChannel.Id}"] = "enc" }
-        });
-
-        var projectService = new ProjectService(_db, _persistence, _config, NullLogger<ProjectService>.Instance);
-        var result = projectService.DeleteProject(project.Id);
-
-        Assert.True(result.IsSuccess);
-        Assert.Null(_db.Projects.GetById(project.Id));
-        Assert.Null(_db.ChatChannels.GetById(projChannel.Id));
-        Assert.Empty(_db.ChatMessages.GetAllByChannelIncludingCold(projChannel.Id));
-        Assert.Null(_db.ChatPolls.GetById("poll-proj-45"));
-        Assert.Null(_db.ReportedMessages.GetById("rep-proj-45"));
-
-        Assert.False(File.Exists(Path.Combine(_testDataPath, "Uploads", "chat", projChannel.Id, "spec.png")));
-        Assert.False(File.Exists(Path.Combine(_testDataPath, "Uploads", "chat", projChannel.Id, "spec_thumb.jpg")));
-
-        var album = _db.Albums.GetById("alb-proj-45")!;
-        Assert.DoesNotContain(projChannel.Id, album.SharedWithChannelIds);
-        Assert.False(album.EncryptedAlbumKeys.ContainsKey($"Channel_{projChannel.Id}"));
-    }
-
     // #29, #45: AccountDeletionService.DeleteAccount scrubs targeted reports and cleans owned/shared albums.
     [Fact]
-    public void DeleteAccount_ScrubsTargetedReportsAndCleansOwnedAndSharedAlbums()
+    public async Task DeleteAccount_ScrubsTargetedReportsAndCleansOwnedAndSharedAlbums()
     {
         SaveEmployee("admin-keeper", isAdmin: true);
         var victim = SaveEmployee("victim-45", permissions: [AppPermissions.Chat.Use, AppPermissions.Albums.View]);
@@ -677,16 +607,27 @@ public sealed class ChatModerationVoiceCastAndCascadeSecurityTests : IDisposable
             }
         });
 
+        var sessionService = new SessionService(
+            _db.CoreContext,
+            _db.HrContext,
+            fileTokenService: _fileTokenService);
+        var shareService = new Spokes_Server.Core.Services.Security.ExternalShare.ExternalShareService(
+            _db.CoreContext,
+            _db.HrContext,
+            []);
         var deletionService = new AccountDeletionService(
             _db.HrContext,
             _db.CoreContext,
             _db.CommunicationContext,
-            _db.ProjectsContext,
             _config,
-            null,
-            NullLogger<AccountDeletionService>.Instance);
+            sessionService,
+            new FileService(_config, NullLogger<FileService>.Instance, _crypto),
+            _fileTokenService,
+            new Mock<VoiceChannelService>().Object,
+            shareService,
+            logger: NullLogger<AccountDeletionService>.Instance);
 
-        deletionService.DeleteAccount(victim.Id);
+        await deletionService.DeleteAccountAsync(victim.Id);
 
         var scrubbedReport = _db.ReportedMessages.GetById("rep-victim-45")!;
         Assert.Equal(AccountDeletionService.SystemDeletedUserId, scrubbedReport.ReportedUserId);
@@ -704,17 +645,10 @@ public sealed class ChatModerationVoiceCastAndCascadeSecurityTests : IDisposable
         Assert.True(sharedAlbum.EncryptedAlbumKeys.ContainsKey(colleague.Id));
     }
 
-    // #66: BillFileAccessProvider, ChatFileAccessProvider, and AlbumFileAccessProvider enforce bill, chat, album, and archive permissions.
+    // #66: ChatFileAccessProvider and AlbumFileAccessProvider enforce chat, album, and archive permissions.
     [Fact]
-    public void FileAccessProviders_EnforceBillChatAndAlbumPermissionsAndArchiveBoundary()
+    public void FileAccessProviders_EnforceChatAndAlbumPermissionsAndArchiveBoundary()
     {
-        var billViewer = SaveEmployee("bill-view", permissions: AppPermissions.Purchases.ViewBills);
-        var poOnlyUser = SaveEmployee("po-only", permissions: AppPermissions.Purchases.ViewPOs);
-        var billProvider = new BillFileAccessProvider();
-
-        Assert.True(billProvider.CanAccess(billViewer, "bill-1"));
-        Assert.False(billProvider.CanAccess(poOnlyUser, "bill-1"));
-
         var chatUser = SaveEmployee("chat-no-arch", permissions: [AppPermissions.Chat.Use, AppPermissions.Albums.View]);
         var archiveUser = SaveEmployee("chat-arch", permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.ViewArchive, AppPermissions.Albums.View]);
         var noAlbumOwner = SaveEmployee("owner-no-alb", permissions: AppPermissions.Chat.Use);
@@ -1047,24 +981,24 @@ public sealed class ChatModerationVoiceCastAndCascadeSecurityTests : IDisposable
             .Returns([owner.Id, presenter.Id]);
 
         var albumService = new AlbumService(
-            _db.Albums,
-            _db.ChatChannels,
+            _db.CommunicationContext,
+            _db.HrContext,
             _crypto,
             _escrow,
-            _db.Employees,
             chatAuth,
             NullLogger<AlbumService>.Instance,
             _fileTokenService,
-            fileService,
-            _db.ChatMessages);
+            fileService);
 
         var fileAuth = new FileAuthorizationService(
-            [new AlbumFileAccessProvider(_db.Albums, chatAuth, _db.ChatChannels)]);
+            [new AlbumFileAccessProvider(_db.Albums, chatAuth, _db.ChatChannels)],
+            [],
+            _db.CoreContext.CompanyProfile);
 
         var mockAuthState = new Mock<AuthenticationStateProvider>();
         mockAuthState.Setup(s => s.GetAuthenticationStateAsync())
             .ReturnsAsync(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity())));
-        var userService = new UserService(mockAuthState.Object, _db.Employees, _db.CoreContext.OpenIdAccounts);
+        var userService = new UserService(mockAuthState.Object, _db.HrContext, _db.CoreContext);
 
         var fileController = new FileController(
             fileService,

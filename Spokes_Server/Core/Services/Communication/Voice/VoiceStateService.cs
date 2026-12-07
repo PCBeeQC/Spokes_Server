@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Spokes_Server.Core.Models.HR;
 
 namespace Spokes_Server.Core.Services.Communication.Voice;
 
@@ -54,16 +55,50 @@ public class VoiceStateService
 
     private readonly record struct ClosedVoiceSessionEntry(
         DateTime ClosedAtUtc,
-        bool ExplicitlyClosed,
-        string? LastClosedParticipantSid);
+        bool ExplicitlyClosed);
 
     private readonly Dictionary<string, HashSet<string>> _voiceParticipants = new();
     private readonly Dictionary<(string ChannelId, string UserId), VoiceParticipantState> _voiceStates = new();
     private readonly Dictionary<string, ClosedVoiceSessionEntry> _closedVoiceSessionIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _closedParticipantSids = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _activeSpeakersList = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _physicalRoomDspManagedUsers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _physicalRoomDspSpeakers = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string RoomKey, string GuestIdentity), string> _guestDisplayNames = new();
     private readonly object _voiceLock = new();
+
+    public void SetGuestParticipantDisplayName(string roomKey, string guestIdentity, string displayName)
+    {
+        if (string.IsNullOrWhiteSpace(roomKey) || string.IsNullOrWhiteSpace(guestIdentity)) return;
+        lock (_voiceLock)
+        {
+            _guestDisplayNames[(roomKey, guestIdentity)] = string.IsNullOrWhiteSpace(displayName) ? "Guest" : displayName.Trim();
+        }
+    }
+
+    public string? GetGuestParticipantDisplayName(string roomKey, string guestIdentity)
+    {
+        if (string.IsNullOrWhiteSpace(roomKey) || string.IsNullOrWhiteSpace(guestIdentity)) return null;
+        lock (_voiceLock)
+        {
+            return _guestDisplayNames.TryGetValue((roomKey, guestIdentity), out var name) ? name : null;
+        }
+    }
+
+    public Employee CreateGuestEmployeePlaceholder(string roomKey, string participantId, string fallbackName = "Guest") =>
+        LiveKitService.CreateGuestEmployeePlaceholder(
+            participantId,
+            GetGuestParticipantDisplayName(roomKey, participantId),
+            fallbackName);
+
+    public void RemoveGuestParticipantDisplayName(string roomKey, string guestIdentity)
+    {
+        if (string.IsNullOrWhiteSpace(roomKey) || string.IsNullOrWhiteSpace(guestIdentity)) return;
+        lock (_voiceLock)
+        {
+            _guestDisplayNames.Remove((roomKey, guestIdentity));
+        }
+    }
 
     public event Action<string, string>? VoiceMemberJoined;
     public event Action<string, string>? VoiceMemberLeft;
@@ -157,8 +192,7 @@ public class VoiceStateService
 
     /// <summary>
     /// Returns true if the given session ID was closed solely by an SFU <c>participant_left</c> webhook
-    /// (not an explicit user/server disconnect) and the incoming LiveKit participant SID is a newly
-    /// negotiated PeerConnection (<c>incomingParticipantSid != LastClosedParticipantSid</c>).
+    /// (not an explicit user/server disconnect) and the incoming LiveKit participant SID is not closed.
     /// </summary>
     public bool CanReopenWebhookClosedSession(string? voiceSessionId, string? incomingParticipantSid)
     {
@@ -173,23 +207,35 @@ public class VoiceStateService
         lock (_voiceLock)
         {
             PruneClosedVoiceSessionsLocked(nowUtc);
-            if (!_closedVoiceSessionIds.TryGetValue(trimmedSession, out var entry))
-            {
-                return true;
-            }
-
-            if (entry.ExplicitlyClosed)
+            if (_closedParticipantSids.ContainsKey(trimmedSid))
             {
                 return false;
             }
 
-            return !string.Equals(entry.LastClosedParticipantSid, trimmedSid, StringComparison.Ordinal);
+            return !_closedVoiceSessionIds.TryGetValue(trimmedSession, out var entry) || !entry.ExplicitlyClosed;
+        }
+    }
+
+    public bool IsParticipantSidClosed(string? participantSid)
+    {
+        if (string.IsNullOrWhiteSpace(participantSid))
+        {
+            return false;
+        }
+
+        string trimmed = participantSid.Trim();
+        DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        lock (_voiceLock)
+        {
+            PruneClosedVoiceSessionsLocked(nowUtc);
+            return _closedParticipantSids.ContainsKey(trimmed);
         }
     }
 
     /// <summary>
     /// Un-tombstones and re-activates a voice session ID when an authoritative live client circuit
     /// completes a LiveKit full reconnect using the same JWT/session ID after a transient transport drop.
+    /// Explicitly closed sessions remain permanently closed and can never be reopened.
     /// </summary>
     public void ReopenVoiceSession(string channelId, string userId, string? voiceSessionId, string? participantSid = null)
     {
@@ -204,6 +250,14 @@ public class VoiceStateService
         lock (_voiceLock)
         {
             PruneClosedVoiceSessionsLocked(nowUtc);
+            if (_closedVoiceSessionIds.TryGetValue(normalizedSessionId, out var existingEntry) && existingEntry.ExplicitlyClosed)
+            {
+                return;
+            }
+            if (normalizedSid != null && _closedParticipantSids.ContainsKey(normalizedSid))
+            {
+                return;
+            }
             _closedVoiceSessionIds.Remove(normalizedSessionId);
             var state = GetOrCreateVoiceStateLocked(channelId, userId);
             if (!string.IsNullOrWhiteSpace(state.SessionId) &&
@@ -267,49 +321,63 @@ public class VoiceStateService
         bool explicitlyClosed = true,
         string? participantSid = null)
     {
+        PruneClosedVoiceSessionsLocked(nowUtc);
+        string? cleanSid = string.IsNullOrWhiteSpace(participantSid) ? null : participantSid.Trim();
+        if (cleanSid != null)
+        {
+            _closedParticipantSids[cleanSid] = nowUtc;
+        }
+
         if (string.IsNullOrWhiteSpace(voiceSessionId))
         {
             return;
         }
 
-        PruneClosedVoiceSessionsLocked(nowUtc);
         string key = voiceSessionId.Trim();
-        string? cleanSid = string.IsNullOrWhiteSpace(participantSid) ? null : participantSid.Trim();
         if (_closedVoiceSessionIds.TryGetValue(key, out var existing))
         {
             _closedVoiceSessionIds[key] = new ClosedVoiceSessionEntry(
                 nowUtc,
-                existing.ExplicitlyClosed || explicitlyClosed,
-                cleanSid ?? existing.LastClosedParticipantSid);
+                existing.ExplicitlyClosed || explicitlyClosed);
         }
         else
         {
-            _closedVoiceSessionIds[key] = new ClosedVoiceSessionEntry(nowUtc, explicitlyClosed, cleanSid);
+            _closedVoiceSessionIds[key] = new ClosedVoiceSessionEntry(nowUtc, explicitlyClosed);
         }
     }
 
     private void PruneClosedVoiceSessionsLocked(DateTime nowUtc)
     {
-        if (_closedVoiceSessionIds.Count == 0)
+        DateTime cutoffUtc = nowUtc - ClosedVoiceSessionRetention;
+        PruneTimedDictionaryLocked(_closedVoiceSessionIds, cutoffUtc, MaxClosedVoiceSessions, static entry => entry.ClosedAtUtc);
+        PruneTimedDictionaryLocked(_closedParticipantSids, cutoffUtc, MaxClosedVoiceSessions, static timestamp => timestamp);
+    }
+
+    private static void PruneTimedDictionaryLocked<TValue>(
+        Dictionary<string, TValue> map,
+        DateTime cutoffUtc,
+        int maxEntries,
+        Func<TValue, DateTime> timestampSelector)
+    {
+        if (map.Count == 0)
         {
             return;
         }
 
-        DateTime cutoffUtc = nowUtc - ClosedVoiceSessionRetention;
-        foreach (var key in _closedVoiceSessionIds.Where(kvp => kvp.Value.ClosedAtUtc < cutoffUtc).Select(kvp => kvp.Key).ToList())
+        foreach (var key in map.Where(kvp => timestampSelector(kvp.Value) < cutoffUtc).Select(kvp => kvp.Key).ToList())
         {
-            _closedVoiceSessionIds.Remove(key);
+            map.Remove(key);
         }
 
-        if (_closedVoiceSessionIds.Count > MaxClosedVoiceSessions)
+        if (map.Count > maxEntries)
         {
-            foreach (var key in _closedVoiceSessionIds
-                .OrderBy(kvp => kvp.Value.ClosedAtUtc)
-                .Take(_closedVoiceSessionIds.Count - MaxClosedVoiceSessions)
+            foreach (var key in map
+                .OrderBy(kvp => timestampSelector(kvp.Value))
+                .Take(map.Count - maxEntries)
                 .Select(kvp => kvp.Key)
                 .ToList())
             {
-                _closedVoiceSessionIds.Remove(key);
+                map.Remove(key);
             }
         }
     }

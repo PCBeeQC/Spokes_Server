@@ -246,8 +246,7 @@
             {
                 if (!string.Equals(otherSession.Id, CircuitContext?.SessionId, StringComparison.Ordinal) && otherSession.HasVaultCookie)
                 {
-                    otherSession.HasVaultCookie = false;
-                    otherSession.VaultNonce = Guid.NewGuid().ToString("N");
+                    otherSession.RotateVaultNonce(hasVaultCookie: false);
                     Db.DeviceSessions.Save(otherSession);
                     SessionService.TriggerRemoteVaultLock(otherSession.Id);
                 }

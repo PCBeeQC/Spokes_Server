@@ -13,7 +13,7 @@
 @inject NavigationManager Nav
 @inject IConfiguration Config
 @inject StartupTimingService StartupTimings
-@implements IDisposable
+@inherits SpokesComponentBase
 
 @if (StartupTimings.IsChatProfilerEnabled)
 {
@@ -22,10 +22,7 @@
 
 @if (VoiceService.IsInVoiceCall)
 {
-    var channel = !string.IsNullOrEmpty(VoiceService.CurrentChannelId)
-        ? Db.ChatChannels.GetById(VoiceService.CurrentChannelId)
-        : null;
-    var channelName = channel?.Name ?? Loc["Voice Channel"].Value;
+    var channelName = ResolveVoiceRoomTitle(VoiceService.CurrentChannelId);
     var isNativeMobileClient = CircuitContext.IsCapacitorApp || VoiceService.IsNativePlatform;
     var isMobileClient = isNativeMobileClient || CircuitContext.IsMobile;
     var verifiedParticipants = !string.IsNullOrEmpty(VoiceService.CurrentChannelId)
@@ -191,7 +188,7 @@
                                OnClick="ReturnToCall"
                                title="@Loc["Return to Call"]"
                                aria-label="@Loc["Return to Call"]" />
-                <MudIconButton Icon="@Icons.Material.Filled.CallEnd"
+                <MudIconButton Icon="@Icons.Material.Filled.PhoneDisabled"
                                Size="Size.Small"
                                Class="voice-pip-ctrl-btn is-hangup"
                                OnClick="DisconnectAsync"
@@ -297,26 +294,23 @@
         CircuitContext.OnDeviceTypeChanged += HandleStateChanged;
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         VoiceService.OnChange -= HandleStateChanged;
         VoiceUiState.OnPipStateChanged -= HandleStateChanged;
         VoiceUiState.OnReturnToCallStageRequested -= HandleReturnToCallRequested;
         CircuitContext.OnDeviceTypeChanged -= HandleStateChanged;
+        return base.DisposeAsync();
     }
 
     private void HandleStateChanged()
     {
-        _ = InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private void HandleReturnToCallRequested()
     {
-        _ = InvokeAsync(() =>
-        {
-            NavigateToVoiceChannel();
-            StateHasChanged();
-        });
+        _ = SafeInvokeAsync(NavigateToVoiceChannel);
     }
 
     private Employee? ResolveLiveCurrentUser()
@@ -341,6 +335,11 @@
             {
                 return null;
             }
+        }
+
+        if (LiveKitService.IsGuestParticipantIdentity(participantId))
+        {
+            return VoiceState.CreateGuestEmployeePlaceholder(VoiceService.CurrentChannelId, participantId, Loc["Guest"].Value);
         }
 
         var target = Db.Employees.GetById(participantId);
@@ -527,15 +526,28 @@
         NavigateToVoiceChannel();
     }
 
+    private string ResolveVoiceRoomTitle(string? roomKey)
+    {
+        if (string.IsNullOrWhiteSpace(roomKey)) return Loc["Voice Channel"].Value;
+        if (LiveKitService.TryExtractMeetingIdFromRoomName(roomKey, out var meetingId))
+        {
+            return Db.MeetingRooms.GetById(meetingId)?.Title ?? Loc["Meeting"].Value;
+        }
+        return Db.ChatChannels.GetById(roomKey)?.Name ?? Loc["Voice Channel"].Value;
+    }
+
     private void NavigateToVoiceChannel()
     {
         if (string.IsNullOrEmpty(VoiceService.CurrentChannelId)) return;
-        var target = $"/chat/{VoiceService.CurrentChannelId}";
+        var baseTarget = LiveKitService.TryExtractMeetingIdFromRoomName(VoiceService.CurrentChannelId, out var meetingId)
+            ? $"/meetings/{meetingId}"
+            : $"/chat/{VoiceService.CurrentChannelId}";
+        var target = baseTarget;
         if (Nav.Uri.Contains("client=mobile", StringComparison.OrdinalIgnoreCase))
         {
             target += "?client=mobile";
         }
-        if (!Nav.Uri.Contains($"/chat/{VoiceService.CurrentChannelId}", StringComparison.OrdinalIgnoreCase))
+        if (!Nav.Uri.Contains(baseTarget, StringComparison.OrdinalIgnoreCase))
         {
             Nav.NavigateTo(target);
         }

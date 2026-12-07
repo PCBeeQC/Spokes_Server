@@ -380,20 +380,33 @@
             var isCapacitorApp = (typeof options.isCapacitorApp === 'boolean')
                 ? options.isCapacitorApp
                 : Boolean(window.SpokesBridge.isMobile);
-            var [permissionStatus, existingSubscription, nativeSettings] = await Promise.all([(pn && typeof pn.getPermissionStatus === 'function') ? Promise.resolve(pn.getPermissionStatus()).catch(function () { return 'default'; }) : Promise.resolve('default'),
+            var isNativePushLicensed = options.isNativePushLicensed !== false;
+            var [permissionStatus, existingSubscription, nativeSettings, resolvedTransport] = await Promise.all([
+                (pn && typeof pn.getPermissionStatus === 'function') ? Promise.resolve(pn.getPermissionStatus()).catch(function () { return 'default'; }) : Promise.resolve('default'),
                 (pn && typeof pn.getExistingSubscription === 'function')
-                    ? Promise.resolve(pn.getExistingSubscription({ allowNativeTokenFetch: Boolean(options.hasServerPush) })).catch(function () { return null; })
+                    ? Promise.resolve(pn.getExistingSubscription({ allowNativeTokenFetch: Boolean(options.hasServerPush), isNativePushLicensed: isNativePushLicensed })).catch(function () { return null; })
                     : Promise.resolve(null),
                 (isCapacitorApp && pn && typeof pn.getNativeSettings === 'function')
                     ? Promise.resolve(pn.getNativeSettings()).catch(function () { return null; })
+                    : Promise.resolve(null),
+                (isCapacitorApp && pn && typeof pn.resolveNativePushTransport === 'function')
+                    ? Promise.resolve(pn.resolveNativePushTransport(isNativePushLicensed)).catch(function () { return null; })
                     : Promise.resolve(null)
             ]);
             var iosSoundDisabled = Boolean(
                 nativeSettings && nativeSettings.authorizationStatus === 'authorized' && !nativeSettings.soundEnabled
             );
+            var requiresPushRelay = Boolean(window.SpokesBridge.isDesktop)
+                ? true
+                : (isCapacitorApp
+                    ? (!resolvedTransport || resolvedTransport.effectiveTransport === 'fcm')
+                    : false);
             return {
                 existingSubscription: existingSubscription,
-                iosSoundDisabled: iosSoundDisabled, permissionStatus: permissionStatus || 'default'
+                iosSoundDisabled: iosSoundDisabled,
+                permissionStatus: permissionStatus || 'default',
+                requiresPushRelay: requiresPushRelay,
+                effectiveTransport: resolvedTransport ? resolvedTransport.effectiveTransport : null
             };
         },
 
@@ -410,9 +423,9 @@
                 if (window.SpokesBridge && window.SpokesBridge.backStack) {
                     window.SpokesBridge.backStack.clearByPrefix('dialog:');
                     window.SpokesBridge.backStack.remove('mobileActionSheet', { popHistory: false });
-                    window.SpokesBridge.backStack.remove('mobileEmojiPicker', { popHistory: false });
                 }
             } catch (e) {}
+            try { window.spokesEmojiPicker?.close?.(); } catch (e) {}
         },
 
         // Unified LIFO Back-Dismissal Stack (Android Capacitor backButton + Web/iOS popstate)
@@ -682,6 +695,49 @@
             };
         })(),
 
+        // Safe teardown bridge for lazy-loaded Google Cast sender (js/google-cast-sender.js)
+        cast: {
+            endSession: function () {
+                if (window.spokesCast && typeof window.spokesCast.endCastSession === 'function') {
+                    try {
+                        Promise.resolve(window.spokesCast.endCastSession()).catch(function () {});
+                        return true;
+                    } catch (e) {
+                        console.warn('[SpokesBridge] cast.endSession error:', e);
+                        return false;
+                    }
+                }
+                const nativePlugin = (window.Capacitor?.isPluginAvailable?.('SpokesCastPlugin') && window.Capacitor?.Plugins?.SpokesCastPlugin)
+                    || window.Capacitor?.Plugins?.SpokesCastPlugin
+                    || null;
+                if (nativePlugin && typeof nativePlugin.endCastSession === 'function') {
+                    try {
+                        Promise.resolve(nativePlugin.endCastSession()).catch(function () {});
+                        return true;
+                    } catch (e) {
+                        console.warn('[SpokesBridge] native cast.endSession error:', e);
+                        return false;
+                    }
+                }
+                return false;
+            },
+            cleanupDialog: function (ownerId, shouldCoolDiscovery) {
+                if (!window.spokesCast) return false;
+                try {
+                    if (typeof window.spokesCast.detachCallbacks === 'function') {
+                        window.spokesCast.detachCallbacks(ownerId);
+                    }
+                    if (shouldCoolDiscovery && typeof window.spokesCast.coolDiscovery === 'function') {
+                        Promise.resolve(window.spokesCast.coolDiscovery()).catch(function () {});
+                    }
+                    return true;
+                } catch (e) {
+                    console.warn('[SpokesBridge] cast.cleanupDialog error:', e);
+                    return false;
+                }
+            }
+        },
+
         // External Display (Screen Mirroring / AirPlay to TV / Android Smart View)
         externalDisplay: {
             isAvailable: async function () {
@@ -734,6 +790,9 @@
         }
     });
 
+    let _externalDisplayTarget = null;
+    let _externalDisplayNativeListenerAttached = false;
+
     window.spokesExternalDisplay = {
         checkAvailability: async function () {
             return await window.SpokesBridge.externalDisplay.isAvailable();
@@ -744,18 +803,39 @@
         stopPresentation: async function () {
             return await window.SpokesBridge.externalDisplay.stopPresentation();
         },
-        initListener: function (dotNetRef) {
+        initListener: function (dotNetRef, ownerId) {
             const plugin = window.Capacitor?.Plugins?.BridgeManager || window.Capacitor?.Plugins?.ExternalDisplay;
-            if (!plugin || typeof plugin.addListener !== 'function') return null;
+            if (!plugin || typeof plugin.addListener !== 'function') return false;
+            _externalDisplayTarget = dotNetRef ? { dotNetRef: dotNetRef, ownerId: ownerId || null } : null;
+            if (_externalDisplayNativeListenerAttached) {
+                return true;
+            }
             try {
-                return plugin.addListener('onExternalDisplayChange', function (data) {
-                    if (dotNetRef) {
-                        dotNetRef.invokeMethodAsync('OnExternalDisplayChanged', Boolean(data && data.isConnected));
+                const handleOrPromise = plugin.addListener('onExternalDisplayChange', function (data) {
+                    const target = _externalDisplayTarget;
+                    if (target && target.dotNetRef && typeof target.dotNetRef.invokeMethodAsync === 'function') {
+                        try {
+                            Promise.resolve(target.dotNetRef.invokeMethodAsync('OnExternalDisplayChanged', Boolean(data && data.isConnected))).catch(function () {});
+                        } catch (e) {}
                     }
                 });
+                if (handleOrPromise && typeof handleOrPromise.catch === 'function') {
+                    handleOrPromise.catch(function (e) {
+                        _externalDisplayNativeListenerAttached = false;
+                        console.warn('[SpokesBridge] ExternalDisplay listener registration error:', e);
+                    });
+                }
+                _externalDisplayNativeListenerAttached = true;
+                return true;
             } catch (e) {
                 console.warn('[SpokesBridge] ExternalDisplay listener registration error:', e);
-                return null;
+                return false;
+            }
+        },
+        removeListener: function (ownerId) {
+            if (!_externalDisplayTarget) return;
+            if (!ownerId || !_externalDisplayTarget.ownerId || _externalDisplayTarget.ownerId === ownerId) {
+                _externalDisplayTarget = null;
             }
         }
     };
@@ -1098,6 +1178,22 @@
                     session.mediaCounts.totalTransferBytes += evt.transferSize;
                 }
 
+                let serverTotalMs = null;
+                let proxyHints = null;
+                if (Array.isArray(item.serverTiming) && item.serverTiming.length > 0) {
+                    for (let i = 0; i < item.serverTiming.length; i++) {
+                        const st = item.serverTiming[i];
+                        const stName = String(st?.name || '');
+                        if (stName === 'total' && typeof st?.dur === 'number' && Number.isFinite(st.dur)) {
+                            serverTotalMs = st.dur;
+                        } else if (/^cf/i.test(stName)) {
+                            if (!proxyHints) proxyHints = [];
+                            const tag = `cloudflare:${stName}`;
+                            if (!proxyHints.includes(tag)) proxyHints.push(tag);
+                        }
+                    }
+                }
+
                 pushCapped(session.mediaImages, {
                     priority: item.priority,
                     order: item.order,
@@ -1109,7 +1205,9 @@
                     transferSize: item.transferSize,
                     cacheHit: item.cacheHit,
                     cacheTier: item.cacheTier,
-                    selfHealed: item.selfHealed
+                    selfHealed: item.selfHealed,
+                    serverTotalMs,
+                    proxyHints
                 });
 
                 if (mediaHook) mediaHook.onMediaItemLoaded(evt.transferSize || 0);
@@ -1149,6 +1247,36 @@
             const imgLoadDurs = session.mediaImages.map(x => x.loadMs).filter(v => typeof v === 'number');
             const imgWaitDurs = session.mediaImages.map(x => x.queueWaitMs).filter(v => typeof v === 'number');
             const imgTtfbDurs = session.mediaImages.map(x => x.ttfbMs).filter(v => typeof v === 'number');
+            const imgSrvTotalDurs = session.mediaImages.map(x => x.serverTotalMs).filter(v => typeof v === 'number');
+            const idleRttVals = session.channelOpens.map(x => x.idleRttMs).filter(v => typeof v === 'number');
+            const mergedProxyHints = [];
+            const addHint = (h) => { if (h && !mergedProxyHints.includes(h)) mergedProxyHints.push(h); };
+            if (Array.isArray(perfTelemetry?.networkDiagnosis?.proxyIndicators)) {
+                perfTelemetry.networkDiagnosis.proxyIndicators.forEach(addHint);
+            }
+            if (Array.isArray(nav?.proxyHints)) {
+                nav.proxyHints.forEach(addHint);
+            }
+            for (let i = 0; i < session.mediaImages.length; i++) {
+                const ph = session.mediaImages[i].proxyHints;
+                if (Array.isArray(ph)) ph.forEach(addHint);
+            }
+            const imgTtfbStats = statsOf(imgTtfbDurs);
+            const imgSrvTotalStats = statsOf(imgSrvTotalDurs);
+            const idleRttStats = statsOf(idleRttVals);
+            const startupDiag = perfTelemetry?.networkDiagnosis || null;
+            const networkDiagnosis = typeof window.__spokesDiagnoseNetwork === 'function'
+                ? window.__spokesDiagnoseNetwork({
+                    htmlTtfbMs: startupDiag?.startupHtmlTtfbMs ?? nav?.ttfbMs ?? null,
+                    wsConnectMs: startupDiag?.startupWsConnectMs ?? null,
+                    originServerInitMs: startupDiag?.startupOriginServerMs ?? null,
+                    mediaTtfbP50Ms: imgTtfbStats?.p50 ?? null,
+                    mediaOriginP50Ms: imgSrvTotalStats?.p50 ?? null,
+                    idleRttP50Ms: idleRttStats?.p50 ?? null,
+                    protocol: nav?.protocol || null,
+                    proxyHints: mergedProxyHints
+                })
+                : startupDiag;
             const initialTapBatches = session.mediaBatches.filter(x => x.isInitialTapBatch !== false);
             const batchFirstImg = initialTapBatches.map(x => x.tapToFirstImgMs).filter(v => typeof v === 'number');
             const batchNewestImg = initialTapBatches.map(x => x.tapToNewestChatImgMs).filter(v => typeof v === 'number');
@@ -1165,6 +1293,7 @@
                 platform: window.SpokesBridge?.platform || 'unknown',
                 viewport: `${window.innerWidth}x${window.innerHeight}`,
                 network: getNetworkSummary(),
+                networkDiagnosis,
                 startup: boot ? {
                     clickToUsableMs: boot.clickToUsableMs ?? null,
                     shellTtiMs: boot.shellTtiMs ?? null,
@@ -1251,6 +1380,9 @@
             srow('Image TTFB', fmtStats(b.media.ttfbMs));
             srow('Tap → 1st / newest / all visible img', `${b.media.tapToFirstImgMs?.p50 ?? 'n/a'}ms / ${b.media.tapToNewestChatImgMs?.p50 ?? 'n/a'}ms / ${b.media.tapToAllVisibleMs?.p50 ?? 'n/a'}ms (p50)`);
             srow('Main Thread Long Tasks', `${b.longTasks.count} tasks, ${b.longTasks.totalMs}ms total, max ${b.longTasks.maxMs}ms`);
+            if (b.networkDiagnosis && b.networkDiagnosis.summary) {
+                srow('Network / Proxy Diagnosis', b.networkDiagnosis.summary);
+            }
             const tapDiag = typeof window.spokesTouch?.getDiagnostics === 'function' ? window.spokesTouch.getDiagnostics() : null;
             if (tapDiag && (tapDiag.rescuedTaps > 0 || tapDiag.suppressedDuplicates > 0 || tapDiag.abortedRipples > 0)) {
                 srow('Touch Tap Reconciliation', `${tapDiag.rescuedTaps} rescued, ${tapDiag.nativeClicks} native, ${tapDiag.suppressedDuplicates} dup-shield, ${tapDiag.abortedRipples} aborted-ripples`);

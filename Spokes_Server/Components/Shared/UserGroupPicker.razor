@@ -3,6 +3,7 @@
 @inject UserService UserService
 @inject IUserPrivacyService PrivacyService
 @inject AppLabelService AppLabels
+@inject EmployeeDisplayService EmployeeDisplay
 
 @if (Style == UserGroupPickerStyle.Chips)
 {
@@ -75,7 +76,7 @@
                                      Size="Size.Small"
                                      Disabled="@Disabled"
                                      OnClose="@GetRemoveGroupMudChipCallback(groupId)">
-                                @Loc["Deleted Group"]
+                                @string.Format(Loc["Deleted {0}"].Value, AppLabels.Team)
                             </MudChip>
                         }
                     }
@@ -169,9 +170,10 @@ else
                                 <EmployeeAvatar Employee="@emp" Size="Size.Small" ShowPresence="false" />
                                 <div class="d-flex flex-column">
                                     <MudText Typo="Typo.body2" Style="font-weight: 600;">@emp.FullName</MudText>
-                                    @if (!string.IsNullOrWhiteSpace(emp.Position))
+                                    @{ var empSubtitle = EmployeeDisplay.GetSubtitle(emp); }
+                                    @if (!string.IsNullOrWhiteSpace(empSubtitle))
                                     {
-                                        <MudText Typo="Typo.caption" Color="Color.Secondary">@emp.Position</MudText>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary">@empSubtitle</MudText>
                                     }
                                 </div>
                             </div>
@@ -189,15 +191,6 @@ else
         </MudCard>
     </div>
 }
-
-<style>
-    .hover-bg {
-        transition: background-color 0.2s;
-    }
-    .hover-bg:hover {
-        background-color: var(--mud-palette-action-default-hover);
-    }
-</style>
 
 @code {
     [Parameter] public UserGroupPickerTarget Target { get; set; } = UserGroupPickerTarget.UsersOnly;
@@ -327,7 +320,7 @@ else
                 list = list.Where(u =>
                     u.FullName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                     (PrivacyService.CanViewUserEmail(_currentUser, u) && u.Email != null && u.Email.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
-                    (!string.IsNullOrEmpty(u.Position) && u.Position.Contains(q, StringComparison.OrdinalIgnoreCase)));
+                    (EmployeeDisplay.GetSubtitle(u)?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false));
             }
 
             return list.OrderBy(u => u.FullName);

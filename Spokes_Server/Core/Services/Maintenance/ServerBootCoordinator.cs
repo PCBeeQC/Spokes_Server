@@ -111,13 +111,14 @@ public static class ServerBootCoordinator
             db.CompanyProfile.Save(activeProfile);
         }
 
-        // 7. Apply configured currency localization
-        if (!string.IsNullOrEmpty(activeProfile?.CurrencySymbol))
+        // 7. Run registered module boot hooks (e.g. Business currency localization)
+        var moduleRegistry = services.GetService<Spokes_Server.Core.Modules.ISpokesModuleRegistry>();
+        if (moduleRegistry != null)
         {
-            var culture = (CultureInfo)CultureInfo.CurrentCulture.Clone();
-            culture.NumberFormat.CurrencySymbol = activeProfile.CurrencySymbol;
-            CultureInfo.DefaultThreadCurrentCulture = culture;
-            CultureInfo.DefaultThreadCurrentUICulture = culture;
+            foreach (var module in moduleRegistry.Modules)
+            {
+                module.OnBoot(services);
+            }
         }
 
         // 8. Apply LiveKit port configuration

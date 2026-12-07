@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Data;
@@ -49,14 +50,14 @@ public class AlbumServiceTests : IDisposable
         _albums = new AlbumRepository(_persistence, _config);
         _channels = new ChatChannelRepository(_persistence, _config);
         _employees = new EmployeeRepository(_persistence, _config);
-        _chatAuth = new ChatAuthorizationService(
-            _channels,
-            new Spokes_Server.Core.Data.Repositories.Projects.ProjectRepository(_persistence, _config),
-            new TeamRepository(_persistence, _config),
-            _employees);
+        var commCtxInit = new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!);
+        var hrCtxInit = new HrContext(_employees, new TeamRepository(_persistence, _config), null!);
+        _chatAuth = new ChatAuthorizationService(commCtxInit, hrCtxInit);
 
         _mockCrypto = new Mock<ICryptoService>();
         _mockCrypto.Setup(c => c.GenerateAesKeyBase64()).Returns("plain-aes-key");
+        _mockCrypto.Setup(c => c.GenerateRsaKeyPair()).Returns(("escrow-pub", "escrow-priv"));
+        _mockCrypto.Setup(c => c.DeriveKeyFromPassword(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>())).Returns("escrow-kek");
         _mockCrypto.Setup(c => c.EncryptRsa(It.IsAny<string>(), It.IsAny<string>())).Returns("rsa-enc-key");
         _mockCrypto.Setup(c => c.DecryptRsa(It.IsAny<string>(), It.IsAny<string>())).Returns("plain-aes-key");
         _mockCrypto.Setup(c => c.EncryptAes(It.IsAny<string>(), It.IsAny<string>())).Returns("aes-enc-key");
@@ -64,9 +65,10 @@ public class AlbumServiceTests : IDisposable
 
         var companyProfiles = new CompanyProfileRepository(_persistence, _config);
         var serverConfigs = new ServerConfigRepository(_persistence, _config);
-        var escrow = new ServerEscrowService(companyProfiles, serverConfigs, _mockCrypto.Object);
+        var escrow = new ServerEscrowService(companyProfiles, serverConfigs, _mockCrypto.Object, configuration: _config);
+        escrow.Initialize();
 
-        _service = new AlbumService(_albums, _channels, _mockCrypto.Object, escrow, _employees, _chatAuth);
+        _service = new AlbumService(commCtxInit, hrCtxInit, _mockCrypto.Object, escrow, _chatAuth);
 
         _employees.Save(new Employee { Id = "u1", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
         _employees.Save(new Employee { Id = "u2", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
@@ -115,7 +117,7 @@ public class AlbumServiceTests : IDisposable
     }
 
     [Fact]
-    public void CreateAlbum_NoPrivateKey_SavesWithoutUserKey()
+    public void CreateAlbum_NoPersonalVault_SavesWithServerEscrowAndWithoutUserKey()
     {
         var album = new Album { Id = "a2" };
         var result = _service.CreateAlbum(album, "u2");
@@ -123,7 +125,9 @@ public class AlbumServiceTests : IDisposable
         Assert.True(result.IsSuccess);
         Assert.NotNull(result.Value);
         Assert.Equal("u2", result.Value.OwnerId);
-        Assert.Empty(result.Value.EncryptedAlbumKeys);
+        Assert.True(result.Value.IsEncrypted);
+        Assert.False(result.Value.EncryptedAlbumKeys.ContainsKey("u2"));
+        Assert.True(result.Value.EncryptedAlbumKeys.ContainsKey("Escrow"));
     }
 
     [Fact]
@@ -436,7 +440,7 @@ public class AlbumServiceTests : IDisposable
                 .Callback<string>(p => deletedPaths.Add(p))
                 .ReturnsAsync(true);
             var escrow = new ServerEscrowService(new CompanyProfileRepository(_persistence, _config), new ServerConfigRepository(_persistence, _config), _mockCrypto.Object);
-            var service = new AlbumService(_albums, _channels, _mockCrypto.Object, escrow, _employees, _chatAuth, fileService: mockFileService.Object);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), _mockCrypto.Object, escrow, _chatAuth, fileService: mockFileService.Object);
 
             var album = new Album { Id = "a23", OwnerId = "u1", ContributorUserIds = ["u2"] };
             album.Media.Add(new AlbumMedia { Id = "m1", AddedByUserId = "u1", FilePath = "/spokesapi/files/albums/a23/m1.jpg" });
@@ -588,7 +592,7 @@ public class AlbumServiceTests : IDisposable
                 .Callback<string>(p => deletedPaths.Add(p))
                 .ReturnsAsync(true);
             var escrow = new ServerEscrowService(new CompanyProfileRepository(_persistence, _config), new ServerConfigRepository(_persistence, _config), _mockCrypto.Object);
-            var service = new AlbumService(_albums, _channels, _mockCrypto.Object, escrow, _employees, _chatAuth, fileService: mockFileService.Object);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), _mockCrypto.Object, escrow, _chatAuth, fileService: mockFileService.Object);
 
             var album = new Album { Id = "a25", OwnerId = "u1" };
             album.ContributorUserIds.Add("u2");
@@ -715,7 +719,7 @@ public class AlbumServiceTests : IDisposable
             var companyProfiles = new CompanyProfileRepository(_persistence, _config);
             var serverConfigs = new ServerConfigRepository(_persistence, _config);
             var escrow = new ServerEscrowService(companyProfiles, serverConfigs, realCrypto);
-            var service = new AlbumService(_albums, _channels, realCrypto, escrow, _employees, _chatAuth, fileService: fileService);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth, fileService: fileService);
 
             using var stream1 = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("photo-1-bytes"));
             var fileUrl1 = await fileService.UploadStreamAsync("albums", "alb-async", stream1, "photo1.jpg");
@@ -961,7 +965,7 @@ public class AlbumServiceTests : IDisposable
             var realCrypto = new CryptoService();
             var escrow = CreateInitializedEscrow(realCrypto);
 
-            var service = new AlbumService(_albums, _channels, realCrypto, escrow, _employees, _chatAuth);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth);
 
             var (ownerPub, ownerPriv) = realCrypto.GenerateRsaKeyPair();
             _employees.Save(new Employee { Id = "owner_bug_repro", PublicKey = ownerPub, EncryptedPrivateKey = "enc_priv", Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
@@ -1006,7 +1010,7 @@ public class AlbumServiceTests : IDisposable
             var realCrypto = new CryptoService();
             var escrow = CreateInitializedEscrow(realCrypto);
 
-            var service = new AlbumService(_albums, _channels, realCrypto, escrow, _employees, _chatAuth);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth);
 
             var (ownerPub, ownerPriv) = realCrypto.GenerateRsaKeyPair();
             _employees.Save(new Employee { Id = "owner_lifecycle", PublicKey = ownerPub, EncryptedPrivateKey = "enc", Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
@@ -1053,7 +1057,7 @@ public class AlbumServiceTests : IDisposable
             var realCrypto = new CryptoService();
             var escrow = CreateInitializedEscrow(realCrypto);
 
-            var service = new AlbumService(_albums, _channels, realCrypto, escrow, _employees, _chatAuth);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth);
 
             // User initially has no vault password when creating the album
             var user = new Employee { Id = "u_claim", PublicKey = "", EncryptedPrivateKey = "", Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] };
@@ -1115,7 +1119,7 @@ public class AlbumServiceTests : IDisposable
         {
             var realCrypto = new CryptoService();
             var escrow = CreateInitializedEscrow(realCrypto);
-            var service = new AlbumService(_albums, _channels, realCrypto, escrow, _employees, _chatAuth);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth);
 
             var plainKey = realCrypto.GenerateAesKeyBase64();
             var (strangerPub, strangerPriv) = realCrypto.GenerateRsaKeyPair();
@@ -1142,7 +1146,7 @@ public class AlbumServiceTests : IDisposable
         {
             var realCrypto = new CryptoService();
             var escrow = CreateInitializedEscrow(realCrypto);
-            var service = new AlbumService(_albums, _channels, realCrypto, escrow, _employees, _chatAuth);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth);
 
             var (ownerPub, ownerPriv) = realCrypto.GenerateRsaKeyPair();
             var (contribPub, contribPriv) = realCrypto.GenerateRsaKeyPair();
@@ -1195,7 +1199,7 @@ public class AlbumServiceTests : IDisposable
             mockChatAuth.Setup(a => a.CanUserAccessChannel(It.Is<ChatChannel>(c => c.Id == "chan_shared_re"), It.Is<Employee>(e => e.Id == "u_outsider_re"))).Returns(false);
 
             var escrow = CreateInitializedEscrow(_mockCrypto.Object);
-            var service = new AlbumService(_albums, _channels, _mockCrypto.Object, escrow, _employees, chatAuth: mockChatAuth.Object);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), _mockCrypto.Object, escrow, chatAuth: mockChatAuth.Object);
 
             var album = new Album
             {
@@ -1240,7 +1244,7 @@ public class AlbumServiceTests : IDisposable
             mockChatAuth.Setup(a => a.CanUserPostToChannel(It.Is<ChatChannel>(c => c.Id == "chan_announce"), It.Is<Employee>(e => e.Id == "u_owner_nopost"))).Returns(false);
 
             var escrow = CreateInitializedEscrow(_mockCrypto.Object);
-            var service = new AlbumService(_albums, _channels, _mockCrypto.Object, escrow, _employees, chatAuth: mockChatAuth.Object);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), _mockCrypto.Object, escrow, chatAuth: mockChatAuth.Object);
 
             var album = new Album
             {
@@ -1284,11 +1288,10 @@ public class AlbumServiceTests : IDisposable
 
             var escrow = CreateInitializedEscrow(_mockCrypto.Object);
             var service = new AlbumService(
-                _albums,
-                _channels,
+                new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!),
+                new HrContext(_employees, null!, null!),
                 _mockCrypto.Object,
                 escrow,
-                _employees,
                 mockChatAuth.Object,
                 fileTokenService: tokenService);
 
@@ -1379,7 +1382,7 @@ public class AlbumServiceTests : IDisposable
             var companyProfiles = new CompanyProfileRepository(_persistence, _config);
             var serverConfigs = new ServerConfigRepository(_persistence, _config);
             var escrow = new ServerEscrowService(companyProfiles, serverConfigs, realCrypto);
-            var service = new AlbumService(_albums, _channels, realCrypto, escrow, _employees, _chatAuth, fileService: fileService);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth, fileService: fileService);
 
             var (pubKey, privKey) = realCrypto.GenerateRsaKeyPair();
 
@@ -1480,7 +1483,7 @@ public class AlbumServiceTests : IDisposable
             var companyProfiles = new CompanyProfileRepository(_persistence, _config);
             var serverConfigs = new ServerConfigRepository(_persistence, _config);
             var escrow = new ServerEscrowService(companyProfiles, serverConfigs, realCrypto);
-            var service = new AlbumService(_albums, _channels, realCrypto, escrow, _employees, _chatAuth, fileService: fileService);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth, fileService: fileService);
 
             _employees.Save(new Employee { Id = "u_locked", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
             _channels.Save(new ChatChannel { Id = "c_locked", ChannelType = ChatChannelType.General, IsEncrypted = true });
@@ -1496,6 +1499,149 @@ public class AlbumServiceTests : IDisposable
 
             Assert.False(result.IsSuccess);
             Assert.Equal("VAULT_LOCKED", result.Code);
+        }
+
+        [Fact]
+        public async Task ImportChatAttachmentsToAlbumAsync_MixedPhotosAndVideos_ImportsBothPreservesDurationAndThumbnailAndSkipsNonMedia()
+        {
+            var realCrypto = new CryptoService();
+            var fileService = new Spokes_Server.Core.Services.Storage.FileService(
+                _config,
+                new Mock<ILogger<Spokes_Server.Core.Services.Storage.FileService>>().Object,
+                realCrypto);
+            var companyProfiles = new CompanyProfileRepository(_persistence, _config);
+            var serverConfigs = new ServerConfigRepository(_persistence, _config);
+            var escrow = new ServerEscrowService(companyProfiles, serverConfigs, realCrypto);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth, fileService: fileService);
+
+            var (pubKey, privKey) = realCrypto.GenerateRsaKeyPair();
+            var owner = new Employee { Id = "u_mixed_owner", PublicKey = pubKey, EncryptedPrivateKey = "enc-priv", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] };
+            _employees.Save(owner);
+
+            var plainChannelKey = realCrypto.GenerateAesKeyBase64();
+            var channel = new ChatChannel
+            {
+                Id = "c_mixed_import",
+                Name = "Mixed Media",
+                ChannelType = ChatChannelType.General,
+                IsEncrypted = true,
+                EncryptedChannelKeys = new Dictionary<string, string>
+                {
+                    [owner.Id] = realCrypto.EncryptRsa(plainChannelKey, pubKey)
+                }
+            };
+            _channels.Save(channel);
+
+            var photoPayload = System.Text.Encoding.UTF8.GetBytes("photo-payload-0123456789");
+            using var photoStream = new MemoryStream(photoPayload);
+            var photoPath = await fileService.UploadStreamAsync("chat", channel.Id, photoStream, "sunset.jpg", plainChannelKey);
+
+            var mp4Payload = System.Text.Encoding.UTF8.GetBytes("mp4-video-payload-0123456789");
+            using var mp4Stream = new MemoryStream(mp4Payload);
+            var mp4Path = await fileService.UploadStreamAsync("chat", channel.Id, mp4Stream, "clip.mp4", plainChannelKey);
+            var mp4SafeName = Path.GetFileName(mp4Path);
+            using var mp4ThumbStream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("video-thumb-bytes"));
+            await fileService.UploadThumbnailAsync("chat", channel.Id, mp4ThumbStream, mp4SafeName, plainChannelKey);
+
+            var mkvPayload = System.Text.Encoding.UTF8.GetBytes("mkv-video-payload-0123456789");
+            using var mkvStream = new MemoryStream(mkvPayload);
+            var mkvPath = await fileService.UploadStreamAsync("chat", channel.Id, mkvStream, "drone.mkv", plainChannelKey);
+
+            var pdfPayload = System.Text.Encoding.UTF8.GetBytes("pdf-doc-payload");
+            using var pdfStream = new MemoryStream(pdfPayload);
+            var pdfPath = await fileService.UploadStreamAsync("chat", channel.Id, pdfStream, "itinerary.pdf", plainChannelKey);
+
+            var voicePayload = System.Text.Encoding.UTF8.GetBytes("voice-ogg-payload");
+            using var voiceStream = new MemoryStream(voicePayload);
+            var voicePath = await fileService.UploadStreamAsync("chat", channel.Id, voiceStream, "VoiceMessage_2026.ogg", plainChannelKey);
+
+            var attachments = new List<ChatAttachment>
+            {
+                new() { Id = "a1", FileName = "sunset.jpg", FilePath = photoPath, ContentType = "image/jpeg", FileSizeBytes = photoPayload.Length, ImageWidth = 1920, ImageHeight = 1080 },
+                new() { Id = "a2", FileName = "clip.mp4", FilePath = mp4Path, ContentType = "video/mp4", FileSizeBytes = mp4Payload.Length, HasServerThumbnail = true, ImageWidth = 1280, ImageHeight = 720, DurationSeconds = 14.5 },
+                new() { Id = "a3", FileName = "drone.mkv", FilePath = mkvPath, ContentType = "application/octet-stream", FileSizeBytes = mkvPayload.Length },
+                new() { Id = "a4", FileName = "itinerary.pdf", FilePath = pdfPath, ContentType = "application/pdf", FileSizeBytes = pdfPayload.Length },
+                new() { Id = "a5", FileName = "VoiceMessage_2026.ogg", FilePath = voicePath, ContentType = "audio/ogg", FileSizeBytes = voicePayload.Length }
+            };
+
+            var importResult = await service.ImportChatAttachmentsToAlbumAsync(
+                owner.Id,
+                channel.Id,
+                attachments,
+                targetAlbumId: null,
+                newAlbumTitle: "Trip Highlights",
+                currentPrivateKey: privKey,
+                plainChannelKey: null,
+                deleteSourceFiles: true);
+
+            Assert.True(importResult.IsSuccess);
+            var album = importResult.Value!;
+            Assert.Equal(3, album.Media.Count);
+            Assert.Contains(album.Media, m => m.FileName == "sunset.jpg");
+
+            var importedMp4 = Assert.Single(album.Media, m => m.FileName == "clip.mp4");
+            Assert.Equal("video/mp4", importedMp4.ContentType);
+            Assert.Equal(14.5, importedMp4.DurationSeconds);
+            Assert.True(importedMp4.HasServerThumbnail);
+
+            var plainAlbumKey = service.GetPlainAlbumKey(album, owner.Id, privKey);
+            Assert.False(string.IsNullOrEmpty(plainAlbumKey));
+
+            var albumMp4SafeName = Path.GetFileName(importedMp4.FilePath);
+            using (var decryptedMp4 = fileService.OpenRead("albums", album.Id, albumMp4SafeName, plainAlbumKey))
+            {
+                Assert.NotNull(decryptedMp4);
+                using var ms = new MemoryStream();
+                await decryptedMp4!.CopyToAsync(ms);
+                Assert.Equal(mp4Payload, ms.ToArray());
+            }
+            Assert.True(fileService.FileExists("albums", album.Id, Spokes_Server.Core.Services.Storage.FileService.GetThumbnailFileName(albumMp4SafeName)));
+
+            var importedMkv = Assert.Single(album.Media, m => m.FileName == "drone.mkv");
+            var albumMkvSafeName = Path.GetFileName(importedMkv.FilePath);
+            using (var decryptedMkv = fileService.OpenRead("albums", album.Id, albumMkvSafeName, plainAlbumKey))
+            {
+                Assert.NotNull(decryptedMkv);
+                using var ms = new MemoryStream();
+                await decryptedMkv!.CopyToAsync(ms);
+                Assert.Equal(mkvPayload, ms.ToArray());
+            }
+
+            // Migrated media files are deleted from chat, while non-media files remain untouched
+            Assert.False(fileService.FileExists("chat", channel.Id, mp4SafeName));
+            Assert.False(fileService.FileExists("chat", channel.Id, Spokes_Server.Core.Services.Storage.FileService.GetThumbnailFileName(mp4SafeName)));
+            Assert.True(fileService.FileExists("chat", channel.Id, Path.GetFileName(pdfPath)));
+            Assert.True(fileService.FileExists("chat", channel.Id, Path.GetFileName(voicePath)));
+        }
+
+        [Fact]
+        public async Task ImportChatAttachmentsToAlbumAsync_OnlyNonMediaAttachments_ReturnsInvalidArgument()
+        {
+            var realCrypto = new CryptoService();
+            var fileService = new Spokes_Server.Core.Services.Storage.FileService(
+                _config,
+                new Mock<ILogger<Spokes_Server.Core.Services.Storage.FileService>>().Object,
+                realCrypto);
+            var companyProfiles = new CompanyProfileRepository(_persistence, _config);
+            var serverConfigs = new ServerConfigRepository(_persistence, _config);
+            var escrow = new ServerEscrowService(companyProfiles, serverConfigs, realCrypto);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth, fileService: fileService);
+
+            _employees.Save(new Employee { Id = "u_nonmedia", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+            _channels.Save(new ChatChannel { Id = "c_nonmedia", ChannelType = ChatChannelType.General });
+
+            var result = await service.ImportChatAttachmentsToAlbumAsync(
+                "u_nonmedia",
+                "c_nonmedia",
+                [
+                    new ChatAttachment { FileName = "doc.pdf", FilePath = "/spokesapi/files/chat/c_nonmedia/doc.pdf", ContentType = "application/pdf" },
+                    new ChatAttachment { FileName = "VoiceMessage_1.ogg", FilePath = "/spokesapi/files/chat/c_nonmedia/v1.ogg", ContentType = "audio/ogg" }
+                ],
+                targetAlbumId: null,
+                newAlbumTitle: "Should Fail");
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("INVALID_ARGUMENT", result.Code);
         }
 
         [Fact]
@@ -1550,7 +1696,7 @@ public class AlbumServiceTests : IDisposable
         {
             var realCrypto = new CryptoService();
             var escrow = CreateInitializedEscrow(realCrypto);
-            var service = new AlbumService(_albums, _channels, realCrypto, escrow, _employees, _chatAuth);
+            var service = new AlbumService(new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrow, _chatAuth);
 
             var (ownerPub, ownerPriv) = realCrypto.GenerateRsaKeyPair();
             var (contribPub, _) = realCrypto.GenerateRsaKeyPair();
@@ -1580,6 +1726,351 @@ public class AlbumServiceTests : IDisposable
 
             var persisted = _albums.GetById("alb_readonly_check")!;
             Assert.False(persisted.EncryptedAlbumKeys.ContainsKey("u_ro_contrib"));
+        }
+
+        [Fact]
+        public void ResolveAlbumKey_DistinguishesPersonalVaultFromServerEscrow()
+        {
+            var realCrypto = new CryptoService();
+            var escrow = CreateInitializedEscrow(realCrypto);
+            var service = new AlbumService(
+                new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!),
+                new HrContext(_employees, null!, null!),
+                realCrypto,
+                escrow,
+                _chatAuth);
+
+            // 1. Vault-less owner: album is still encrypted on disk via Server Escrow, but does NOT require personal vault cookie.
+            _employees.Save(new Employee { Id = "u_vaultless_owner", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+            var escrowCreate = service.CreateAlbum(new Album { Id = "alb_escrow_owner", Title = "Family Photos" }, "u_vaultless_owner");
+            Assert.True(escrowCreate.IsSuccess);
+            Assert.True(escrowCreate.Value!.IsEncrypted);
+            Assert.True(escrowCreate.Value.EncryptedAlbumKeys.ContainsKey("Escrow"));
+
+            var escrowResolution = service.ResolveAlbumKey(escrowCreate.Value, "u_vaultless_owner", currentPrivateKey: null);
+            Assert.False(string.IsNullOrEmpty(escrowResolution.PlainAlbumKey));
+            Assert.False(escrowResolution.RequiresPersonalVault);
+
+            // 2. Vault-enabled owner (private album): encrypted exclusively with personal RSA key, REQUIRES unlocked personal vault.
+            var (ownerPub, ownerPriv) = realCrypto.GenerateRsaKeyPair();
+            _employees.Save(new Employee { Id = "u_vault_owner", PublicKey = ownerPub, EncryptedPrivateKey = "enc", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+            var privateCreate = service.CreateAlbum(new Album { Id = "alb_vault_owner", Title = "Private Vault Album" }, "u_vault_owner");
+            Assert.True(privateCreate.IsSuccess);
+            Assert.False(privateCreate.Value!.EncryptedAlbumKeys.ContainsKey("Escrow"));
+
+            var lockedResolution = service.ResolveAlbumKey(privateCreate.Value, "u_vault_owner", currentPrivateKey: null);
+            Assert.Null(lockedResolution.PlainAlbumKey);
+
+            var unlockedResolution = service.ResolveAlbumKey(privateCreate.Value, "u_vault_owner", currentPrivateKey: ownerPriv);
+            Assert.False(string.IsNullOrEmpty(unlockedResolution.PlainAlbumKey));
+            Assert.True(unlockedResolution.RequiresPersonalVault);
+        }
+
+        [Fact]
+        public void CreateAlbum_WhenNoVaultAndEscrowUnavailable_FailsWithoutSaving()
+        {
+            var realCrypto = new CryptoService();
+            var emptyConfig = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["DataPath"] = _testDataDir })
+                .Build();
+            var uninitializedEscrow = new ServerEscrowService(
+                new CompanyProfileRepository(_persistence, emptyConfig),
+                new ServerConfigRepository(_persistence, emptyConfig),
+                realCrypto,
+                configuration: emptyConfig);
+            var service = new AlbumService(
+                new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!),
+                new HrContext(_employees, null!, null!),
+                realCrypto,
+                uninitializedEscrow,
+                _chatAuth);
+
+            _employees.Save(new Employee { Id = "u_no_keys", IsActive = true, Permissions = [AppPermissions.Albums.View] });
+
+            var result = service.CreateAlbum(new Album { Id = "alb_should_fail", Title = "Blocked" }, "u_no_keys");
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("ENCRYPTION_UNAVAILABLE", result.Code);
+            Assert.Null(_albums.GetById("alb_should_fail"));
+        }
+
+        [Fact]
+        public void EncryptedAlbum_DescriptionAndCaptions_EncryptAtRest_SurviveReload_AndHidePlaintextOnDisk()
+        {
+            var realCrypto = new CryptoService();
+            var escrow = CreateInitializedEscrow(realCrypto);
+            var service = new AlbumService(
+                new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!),
+                new HrContext(_employees, null!, null!),
+                realCrypto,
+                escrow,
+                _chatAuth);
+
+            var (ownerPub, ownerPriv) = realCrypto.GenerateRsaKeyPair();
+            _employees.Save(new Employee { Id = "u_cap_owner", PublicKey = ownerPub, EncryptedPrivateKey = "enc", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+
+            var createRes = service.CreateAlbum(new Album { Id = "alb_enc_cap", Title = "Mountain Trip" }, "u_cap_owner");
+            Assert.True(createRes.IsSuccess);
+            var plainKey = service.GetPlainAlbumKey(createRes.Value!, "u_cap_owner", ownerPriv);
+            Assert.False(string.IsNullOrEmpty(plainKey));
+
+            // 1. Add media with extracted EXIF metadata -> encrypted immediately on disk
+            var addRes = service.AddMedia("alb_enc_cap", "u_cap_owner", [
+                new AlbumMedia
+                {
+                    Id = "m_exif_1",
+                    FileName = "ridge.jpg",
+                    FilePath = "/spokesapi/files/albums/alb_enc_cap/ridge.jpg",
+                    ContentType = "image/jpeg",
+                    Metadata = new AlbumMediaMetadata
+                    {
+                        Title = "Pine Ridge Overlook",
+                        Caption = "OLYMPUS DIGITAL CAMERA", // boilerplate should be dropped
+                        CameraMake = "Northstar",
+                        CameraModel = "X100",
+                        LensModel = "35mm f/2",
+                        Aperture = "f/2.8",
+                        ShutterSpeed = "1/500s",
+                        FocalLength = "35mm",
+                        Iso = 200
+                    }
+                }
+            ], plainKey);
+            Assert.True(addRes.IsSuccess);
+
+            // 2. Update album description & photo caption
+            var descRes = service.UpdateAlbumDescription("alb_enc_cap", "u_cap_owner", "Family weekend at Northstar Lake", ownerPriv);
+            Assert.True(descRes.IsSuccess);
+
+            var capRes = service.UpdateMediaCaption("alb_enc_cap", "u_cap_owner", "m_exif_1", "Morning Fog", "Coffee by the tent before sunrise", ownerPriv);
+            Assert.True(capRes.IsSuccess);
+            Assert.NotNull(capRes.Value);
+            Assert.Equal("Northstar X100", capRes.Value!.FormatCameraSummary()); // Preserves EXIF
+
+            // 3. Flush async disk queue and verify raw JSON on disk contains ZERO plaintext secrets
+            _persistence.FlushAll();
+            var jsonPath = Path.Combine(_testDataDir, "Albums", "alb_enc_cap.json");
+            Assert.True(File.Exists(jsonPath));
+            var rawJson = File.ReadAllText(jsonPath);
+            Assert.DoesNotContain("Northstar Lake", rawJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Morning Fog", rawJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Coffee by the tent", rawJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("35mm f/2", rawJson, StringComparison.OrdinalIgnoreCase);
+
+            // 4. Reload from a fresh repository instance (simulating server restart) and verify decryption roundtrip
+            var freshRepo = new AlbumRepository(_persistence, _config);
+            var reloaded = freshRepo.GetById("alb_enc_cap")!;
+            Assert.Equal(string.Empty, reloaded.Description);
+            Assert.Null(reloaded.Media[0].Metadata);
+            Assert.Equal("Family weekend at Northstar Lake", service.GetAlbumDescription(reloaded, plainKey));
+            var meta = service.GetMediaMetadata(reloaded, reloaded.Media[0], plainKey);
+            Assert.NotNull(meta);
+            Assert.Equal("Morning Fog", meta!.Title);
+            Assert.Equal("Coffee by the tent before sunrise", meta.Caption);
+            Assert.Equal("35mm · f/2.8 · 1/500s · ISO 200", meta.FormatExposureSummary());
+            Assert.Equal("u_cap_owner", meta.CaptionUpdatedByUserId);
+        }
+
+        [Fact]
+        public void PerContributorCaptionPermissions_EnforcesAllVsOwnUploadsOnly_AndCleansUpOnRemoval()
+        {
+            var realCrypto = new CryptoService();
+            var escrow = CreateInitializedEscrow(realCrypto);
+            var service = new AlbumService(
+                new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!),
+                new HrContext(_employees, null!, null!),
+                realCrypto,
+                escrow,
+                _chatAuth);
+
+            _employees.Save(new Employee { Id = "u_own", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+            _employees.Save(new Employee { Id = "u_open", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+            _employees.Save(new Employee { Id = "u_rest", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+            _employees.Save(new Employee { Id = "u_view", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+
+            var createRes = service.CreateAlbum(new Album { Id = "alb_perm", Title = "Shared Family Album" }, "u_own");
+            Assert.True(createRes.IsSuccess);
+
+            var contribRes = service.UpdateContributors("alb_perm", "u_own", ["u_open", "u_rest"], null, captionRestrictedContributorIds: ["u_rest"]);
+            Assert.True(contribRes.IsSuccess);
+
+            Assert.True(service.AddMedia("alb_perm", "u_own", [
+                new AlbumMedia { Id = "m_own", FileName = "own.jpg", FilePath = "/spokesapi/files/albums/alb_perm/own.jpg", ContentType = "image/jpeg" }
+            ]).IsSuccess);
+            Assert.True(service.AddMedia("alb_perm", "u_rest", [
+                new AlbumMedia { Id = "m_rest", FileName = "rest.jpg", FilePath = "/spokesapi/files/albums/alb_perm/rest.jpg", ContentType = "image/jpeg" }
+            ]).IsSuccess);
+
+            // Unrestricted contributor can caption owner's photo
+            var openEdit = service.UpdateMediaCaption("alb_perm", "u_open", "m_own", null, "Added by co-editor");
+            Assert.True(openEdit.IsSuccess);
+
+            // Restricted contributor CANNOT caption owner's photo, CAN caption own photo
+            var restOwnPhotoEdit = service.UpdateMediaCaption("alb_perm", "u_rest", "m_rest", null, "My own photo caption");
+            Assert.True(restOwnPhotoEdit.IsSuccess);
+            var restOtherPhotoEdit = service.UpdateMediaCaption("alb_perm", "u_rest", "m_own", null, "Should be blocked");
+            Assert.False(restOtherPhotoEdit.IsSuccess);
+            Assert.Equal("FORBIDDEN", restOtherPhotoEdit.Code);
+
+            // Viewer cannot caption anything
+            var viewerEdit = service.UpdateMediaCaption("alb_perm", "u_view", "m_own", null, "Viewer blocked");
+            Assert.False(viewerEdit.IsSuccess);
+            Assert.Equal("FORBIDDEN", viewerEdit.Code);
+
+            var persisted = _albums.GetById("alb_perm")!;
+            var key = service.GetPlainAlbumKey(persisted, "u_own", null);
+            Assert.Equal("Added by co-editor", service.GetMediaMetadata(persisted, persisted.Media.Single(m => m.Id == "m_own"), key)!.Caption);
+            Assert.Equal("My own photo caption", service.GetMediaMetadata(persisted, persisted.Media.Single(m => m.Id == "m_rest"), key)!.Caption);
+
+            // Removing restricted contributor cleans up CaptionRestrictedContributorIds
+            var removeRes = service.UpdateContributors("alb_perm", "u_own", ["u_open"], null);
+            Assert.True(removeRes.IsSuccess);
+            var afterRemove = _albums.GetById("alb_perm")!;
+            Assert.DoesNotContain("u_rest", afterRemove.CaptionRestrictedContributorIds);
+        }
+
+        [Fact]
+        public void SlideshowCaptions_DecryptMetadataAndToggleVisibilityCorrectly()
+        {
+            var realCrypto = new CryptoService();
+            var escrow = CreateInitializedEscrow(realCrypto);
+            var service = new AlbumService(
+                new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!),
+                new HrContext(_employees, null!, null!),
+                realCrypto,
+                escrow,
+                _chatAuth);
+
+            _employees.Save(new Employee { Id = "u_v_own", IsActive = true, Permissions = [AppPermissions.Albums.View] });
+
+            var createRes = service.CreateAlbum(new Album { Id = "alb_view", Title = "Storybook" }, "u_v_own");
+            Assert.True(createRes.IsSuccess);
+
+            Assert.True(service.AddMedia("alb_view", "u_v_own", [
+                new AlbumMedia { Id = "m_slide_1", FileName = "s1.jpg", FilePath = "/spokesapi/files/albums/alb_view/s1.jpg", ContentType = "image/jpeg" }
+            ]).IsSuccess);
+            Assert.True(service.UpdateMediaCaption("alb_view", "u_v_own", "m_slide_1", "Lakefront", "Golden hour reflection").IsSuccess);
+
+            var album = _albums.GetById("alb_view")!;
+            var key = service.GetPlainAlbumKey(album, "u_v_own", null);
+            var decrypted = service.DecryptAllMediaMetadata(album, key);
+            var payload = SlideshowStagePayload.Create("sess-1", "secret-1", album, 0, null, decrypted);
+            Assert.Single(payload.Items);
+            Assert.Equal("Lakefront", payload.Items[0].Title);
+            Assert.Equal("Golden hour reflection", payload.Items[0].Caption);
+
+            // SlideshowSessionService live caption toggle defaults true and broadcasts change
+            var slideshowSvc = new SlideshowSessionService();
+            var session = slideshowSvc.CreateDirectSession("u_v_own", "host-1", album.Id);
+            Assert.True(session.ShowCaptionsOnTv);
+            bool? receivedToggle = null;
+            slideshowSvc.OnCaptionVisibilityChanged += (_, show) => receivedToggle = show;
+
+            slideshowSvc.NotifyCaptionVisibilityChanged(session.SessionId, false);
+            Assert.False(session.ShowCaptionsOnTv);
+            Assert.False(receivedToggle);
+        }
+
+        [Theory]
+        [InlineData(true, 2)]
+        [InlineData(false, 4)]
+        public void GetAlbumSuggestionThreshold_ReturnsExpectedCount(bool hasSameDayAlbum, int expectedThreshold)
+        {
+            Assert.Equal(expectedThreshold, AlbumService.GetAlbumSuggestionThreshold(hasSameDayAlbum));
+        }
+
+        [Fact]
+        public void GetSameDayAlbumForChannel_MatchesCreatedOrSharedToday_EnforcesContributorAccess_AndPersistsShareTimestamp()
+        {
+            var realCrypto = new CryptoService();
+            var escrow = CreateInitializedEscrow(realCrypto);
+            var service = new AlbumService(
+                new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!),
+                new HrContext(_employees, null!, null!),
+                realCrypto,
+                escrow,
+                _chatAuth);
+
+            _employees.Save(new Employee { Id = "u_sameday_owner", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+            _employees.Save(new Employee { Id = "u_sameday_contrib", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+            _employees.Save(new Employee { Id = "u_sameday_viewer", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
+
+            _channels.Save(new ChatChannel
+            {
+                Id = "chan_a",
+                Name = "Family Chat",
+                ChannelType = ChatChannelType.Group,
+                ParticipantIds = ["u_sameday_owner", "u_sameday_contrib", "u_sameday_viewer"],
+                IsEncrypted = false
+            });
+            _channels.Save(new ChatChannel
+            {
+                Id = "chan_b",
+                Name = "Other Chat",
+                ChannelType = ChatChannelType.Group,
+                ParticipantIds = ["u_sameday_owner"],
+                IsEncrypted = false
+            });
+
+            var todayLocal = DateTime.Now.Date;
+            var yesterdayUtc = DateTime.UtcNow.AddDays(-2);
+
+            // 1. Old album created & shared two days ago should NOT match today
+            var oldAlbum = new Album
+            {
+                Id = "alb_old_day",
+                Title = "Last Week",
+                OwnerId = "u_sameday_owner",
+                CreatedAt = yesterdayUtc,
+                SharedWithChannelIds = ["chan_a"],
+                ChannelSharedAtUtc = new Dictionary<string, DateTime> { ["chan_a"] = yesterdayUtc },
+                IsEncrypted = false
+            };
+            _albums.Save(oldAlbum);
+
+            Assert.Null(service.GetSameDayAlbumForChannel("u_sameday_owner", "chan_a", todayLocal));
+
+            // 2. Album created earlier but shared into chan_a TODAY persists ChannelSharedAtUtc and matches today
+            var resharedAlbum = new Album
+            {
+                Id = "alb_reshared_today",
+                Title = "Winter Trip",
+                OwnerId = "u_sameday_owner",
+                CreatedAt = yesterdayUtc,
+                ContributorUserIds = ["u_sameday_contrib"],
+                IsEncrypted = false
+            };
+            _albums.Save(resharedAlbum);
+
+            Assert.True(service.ShareAlbumWithChannel("alb_reshared_today", "u_sameday_owner", "chan_a", null).IsSuccess);
+            var reloadedShared = _albums.GetById("alb_reshared_today")!;
+            Assert.True(reloadedShared.ChannelSharedAtUtc.ContainsKey("chan_a"));
+
+            // Owner & contributor both see it in chan_a; viewer cannot write to it; owner does not see it in chan_b
+            Assert.Equal("alb_reshared_today", service.GetSameDayAlbumForChannel("u_sameday_owner", "chan_a", todayLocal)?.Id);
+            Assert.Equal("alb_reshared_today", service.GetSameDayAlbumForChannel("u_sameday_contrib", "chan_a", todayLocal)?.Id);
+            Assert.Null(service.GetSameDayAlbumForChannel("u_sameday_viewer", "chan_a", todayLocal));
+            Assert.Null(service.GetSameDayAlbumForChannel("u_sameday_owner", "chan_b", todayLocal));
+
+            // 3. Newer album created & shared in chan_a today takes precedence over earlier album today
+            var newerAlbum = new Album
+            {
+                Id = "alb_newer_today",
+                Title = "Evening Dinner",
+                OwnerId = "u_sameday_owner",
+                CreatedAt = DateTime.UtcNow.AddSeconds(5),
+                SharedWithChannelIds = ["chan_a"],
+                ChannelSharedAtUtc = new Dictionary<string, DateTime> { ["chan_a"] = DateTime.UtcNow.AddSeconds(5) },
+                IsEncrypted = false
+            };
+            _albums.Save(newerAlbum);
+
+            Assert.Equal("alb_newer_today", service.GetSameDayAlbumForChannel("u_sameday_owner", "chan_a", todayLocal)?.Id);
+
+            // 4. Unsharing clears ChannelSharedAtUtc and falls back to the remaining same-day album
+            Assert.True(service.UnshareAlbumWithChannel("alb_newer_today", "u_sameday_owner", "chan_a").IsSuccess);
+            Assert.False(_albums.GetById("alb_newer_today")!.ChannelSharedAtUtc.ContainsKey("chan_a"));
+            Assert.Equal("alb_reshared_today", service.GetSameDayAlbumForChannel("u_sameday_owner", "chan_a", todayLocal)?.Id);
         }
     }
 

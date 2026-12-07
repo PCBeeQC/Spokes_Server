@@ -19,9 +19,12 @@ public class Album : IDataEntity, IHasAssociatedFiles
     public override int GetHashCode() => Id?.GetHashCode() ?? base.GetHashCode();
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
+    public string? EncryptedDescription { get; set; }
     public string OwnerId { get; set; } = string.Empty;
     public List<string> SharedWithChannelIds { get; set; } = [];
+    public Dictionary<string, DateTime> ChannelSharedAtUtc { get; set; } = [];
     public List<string> ContributorUserIds { get; set; } = [];
+    public List<string> CaptionRestrictedContributorIds { get; set; } = [];
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public bool IsEncrypted { get; set; } = true;
     public Dictionary<string, string> EncryptedAlbumKeys { get; set; } = [];
@@ -64,6 +67,8 @@ public class AlbumMedia : IHasAssociatedFiles
     public int? ImageWidth { get; set; }
     public int? ImageHeight { get; set; }
     public double? DurationSeconds { get; set; }
+    public string? EncryptedMetadata { get; set; }
+    public AlbumMediaMetadata? Metadata { get; set; }
 
     [JsonIgnore]
     public bool CanUseServerThumbnail =>
@@ -77,4 +82,82 @@ public class AlbumMedia : IHasAssociatedFiles
     {
         if (!string.IsNullOrWhiteSpace(FilePath)) yield return FilePath;
     }
+}
+
+public class AlbumMediaMetadata
+{
+    public string? Title { get; set; }
+    public string? Caption { get; set; }
+    public string? CameraMake { get; set; }
+    public string? CameraModel { get; set; }
+    public string? LensModel { get; set; }
+    public string? FocalLength { get; set; }
+    public string? Aperture { get; set; }
+    public string? ShutterSpeed { get; set; }
+    public int? Iso { get; set; }
+    public DateTime? DateTakenUtc { get; set; }
+    public DateTime? CaptionUpdatedAtUtc { get; set; }
+    public string? CaptionUpdatedByUserId { get; set; }
+
+    [JsonIgnore]
+    public bool HasTitleOrCaption =>
+        !string.IsNullOrWhiteSpace(Title) || !string.IsNullOrWhiteSpace(Caption);
+
+    [JsonIgnore]
+    public bool HasCameraMetadata =>
+        !string.IsNullOrWhiteSpace(CameraMake) ||
+        !string.IsNullOrWhiteSpace(CameraModel) ||
+        !string.IsNullOrWhiteSpace(LensModel) ||
+        !string.IsNullOrWhiteSpace(FocalLength) ||
+        !string.IsNullOrWhiteSpace(Aperture) ||
+        !string.IsNullOrWhiteSpace(ShutterSpeed) ||
+        Iso.HasValue ||
+        DateTakenUtc.HasValue;
+
+    [JsonIgnore]
+    public bool HasAnyContent => HasTitleOrCaption || HasCameraMetadata;
+
+    public string? FormatCameraSummary()
+    {
+        var make = CameraMake?.Trim();
+        var model = CameraModel?.Trim();
+        if (string.IsNullOrEmpty(make) && string.IsNullOrEmpty(model))
+        {
+            return null;
+        }
+        if (string.IsNullOrEmpty(make)) return model;
+        if (string.IsNullOrEmpty(model)) return make;
+        // Avoid duplicating manufacturer name when model already starts with make (e.g. "Canon" + "Canon EOS R5")
+        if (model.StartsWith(make, StringComparison.OrdinalIgnoreCase))
+        {
+            return model;
+        }
+        return $"{make} {model}";
+    }
+
+    public string? FormatExposureSummary()
+    {
+        var parts = new List<string>(4);
+        if (!string.IsNullOrWhiteSpace(FocalLength)) parts.Add(FocalLength.Trim());
+        if (!string.IsNullOrWhiteSpace(Aperture)) parts.Add(Aperture.Trim());
+        if (!string.IsNullOrWhiteSpace(ShutterSpeed)) parts.Add(ShutterSpeed.Trim());
+        if (Iso.HasValue && Iso.Value > 0) parts.Add($"ISO {Iso.Value}");
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    public AlbumMediaMetadata Clone() => new()
+    {
+        Title = Title,
+        Caption = Caption,
+        CameraMake = CameraMake,
+        CameraModel = CameraModel,
+        LensModel = LensModel,
+        FocalLength = FocalLength,
+        Aperture = Aperture,
+        ShutterSpeed = ShutterSpeed,
+        Iso = Iso,
+        DateTakenUtc = DateTakenUtc,
+        CaptionUpdatedAtUtc = CaptionUpdatedAtUtc,
+        CaptionUpdatedByUserId = CaptionUpdatedByUserId
+    };
 }

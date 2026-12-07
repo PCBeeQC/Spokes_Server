@@ -1,0 +1,99 @@
+@using Microsoft.JSInterop
+@using Spokes_Server.Core.Models.Communication
+@inject IJSRuntime JS
+
+<MudPaper Elevation="4" Class="meeting-chat-drawer d-flex flex-column">
+    <div class="d-flex align-center justify-space-between px-4 py-3" style="border-bottom: 1px solid var(--mud-palette-divider);">
+        <div>
+            <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">@Loc["Meeting Chat"]</MudText>
+            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                @(string.IsNullOrWhiteSpace(Subtitle) ? Loc["Temporary — disappears when meeting ends"].Value : Subtitle)
+            </MudText>
+        </div>
+        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="OnClose" />
+    </div>
+
+    <div @ref="_messagesContainer" class="flex-grow-1 pa-3" style="overflow-y: auto; min-height: 0;">
+        @if (Messages.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Color="Color.Secondary" Align="Align.Center" Class="mt-6">
+                @Loc["No messages yet. Say hello!"]
+            </MudText>
+        }
+        else
+        {
+            <MudStack Spacing="2">
+                @foreach (var msg in Messages)
+                {
+                    <div class="pa-2 rounded" style="background: rgba(255,255,255,0.04);">
+                        <div class="d-flex align-center gap-1 mb-1">
+                            <MudText Typo="Typo.caption" Style="font-weight: 600;">@msg.SenderName</MudText>
+                            @if (msg.IsGuest)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Style="height: 18px; font-size: 0.65rem;">@Loc["Guest"]</MudChip>
+                            }
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="ml-auto">
+                                @msg.SentAtUtc.ToLocalTime().ToString("HH:mm")
+                            </MudText>
+                        </div>
+                        <MudText Typo="Typo.body2" Style="white-space: pre-wrap; word-break: break-word;">@msg.Text</MudText>
+                    </div>
+                }
+            </MudStack>
+        }
+    </div>
+
+    <div class="pa-3 d-flex align-center gap-2" style="border-top: 1px solid var(--mud-palette-divider);">
+        <MudTextField @bind-Value="_draft"
+                      Placeholder="@Loc["Type a message..."]"
+                      Variant="Variant.Outlined"
+                      Margin="Margin.Dense"
+                      Immediate="true"
+                      OnKeyDown="HandleKeyDown"
+                      FullWidth="true" />
+        <MudIconButton Icon="@Icons.Material.Filled.Send"
+                       Color="Color.Primary"
+                       Disabled="@string.IsNullOrWhiteSpace(_draft)"
+                       OnClick="SendAsync" />
+    </div>
+</MudPaper>
+
+@code {
+    [Parameter] public IReadOnlyList<MeetingChatMessageDto> Messages { get; set; } = [];
+    [Parameter] public string? Subtitle { get; set; }
+    [Parameter] public EventCallback<string> OnSendMessage { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ElementReference _messagesContainer;
+    private int _lastScrolledMessageCount = -1;
+    private string _draft = string.Empty;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender || Messages.Count != _lastScrolledMessageCount)
+        {
+            _lastScrolledMessageCount = Messages.Count;
+            try
+            {
+                await JS.InvokeVoidAsync("spokesScrollToBottom", _messagesContainer);
+            }
+            catch { }
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey && !string.IsNullOrWhiteSpace(_draft))
+        {
+            await SendAsync();
+        }
+    }
+
+    private async Task SendAsync()
+    {
+        var text = _draft.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return;
+        _draft = string.Empty;
+        await OnSendMessage.InvokeAsync(text);
+    }
+}

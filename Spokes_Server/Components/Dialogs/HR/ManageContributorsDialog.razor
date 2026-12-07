@@ -10,14 +10,48 @@
     <DialogContent>
         <div class="d-flex flex-column gap-3 pb-2">
             <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-1">
-                @Loc["Contributors can upload their own media, delete their own media, and share this album to new channels."]
+                @Loc["Contributors can upload and delete their own media, and add captions based on their permission below."]
             </MudText>
 
             <UserGroupPicker Target="UserGroupPickerTarget.UsersOnly"
                              Style="UserGroupPickerStyle.Checklist"
                              AllowSelf="false"
                              @bind-SelectedUserIds="SelectedUserIds"
-                             MaxChecklistHeightPx="360" />
+                             MaxChecklistHeightPx="280" />
+
+            @if (SelectedContributorEmployees.Count > 0)
+            {
+                <MudDivider Class="my-1" />
+                <div class="d-flex flex-column gap-1">
+                    <MudText Typo="Typo.subtitle2" Style="font-weight: 700;">@Loc["Caption Permissions"]</MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-1">
+                        @Loc["Choose whether each contributor can caption any photo in this album or only their own uploads."]
+                    </MudText>
+                    <MudPaper Elevation="0" Outlined="true" Class="pa-2 rounded-lg" Style="max-height: 200px; overflow-y: auto;">
+                        @foreach (var emp in SelectedContributorEmployees)
+                        {
+                            var canCaptionAll = !CaptionRestrictedUserIds.Contains(emp.Id);
+                            <div @key="@emp.Id" class="d-flex align-center justify-space-between gap-2 py-1 px-1">
+                                <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                    <EmployeeAvatar Employee="@emp" Size="Size.Small" />
+                                    <div style="min-width: 0;">
+                                        <MudText Typo="Typo.body2" Class="text-truncate" Style="font-weight: 500;">@emp.FullName</MudText>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                            @(canCaptionAll ? Loc["Can caption all photos"] : Loc["Own uploads only"])
+                                        </MudText>
+                                    </div>
+                                </div>
+                                <MudSwitch T="bool"
+                                           Value="@canCaptionAll"
+                                           ValueChanged="@(val => SetCanCaptionAll(emp.Id, val))"
+                                           Color="Color.Primary"
+                                           Size="Size.Small"
+                                           Class="ma-0 flex-shrink-0" />
+                            </div>
+                        }
+                    </MudPaper>
+                </div>
+            }
 
             @if (IsEncrypted && HasSelectedUsersWithoutVault)
             {
@@ -38,19 +72,54 @@
 
     [Parameter] public List<Employee>? Employees { get; set; }
     [Parameter] public HashSet<string> InitialSelectedUserIds { get; set; } = new();
+    [Parameter] public HashSet<string> InitialCaptionRestrictedUserIds { get; set; } = new();
     [Parameter] public bool IsEncrypted { get; set; } = true;
 
     private HashSet<string> SelectedUserIds { get; set; } = new();
+    private HashSet<string> CaptionRestrictedUserIds { get; set; } = new(StringComparer.Ordinal);
+
+    private List<Employee> SelectedContributorEmployees =>
+        Employees?
+            .Where(e => SelectedUserIds.Contains(e.Id))
+            .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList() ?? [];
 
     private bool HasSelectedUsersWithoutVault =>
         Employees?.Any(e => SelectedUserIds.Contains(e.Id) && string.IsNullOrEmpty(e.PublicKey)) == true;
 
     protected override void OnInitialized()
     {
-        SelectedUserIds = new HashSet<string>(InitialSelectedUserIds);
+        SelectedUserIds = new HashSet<string>(InitialSelectedUserIds, StringComparer.Ordinal);
+        CaptionRestrictedUserIds = new HashSet<string>(
+            InitialCaptionRestrictedUserIds.Where(id => SelectedUserIds.Contains(id)),
+            StringComparer.Ordinal);
+    }
+
+    private void SetCanCaptionAll(string userId, bool canCaptionAll)
+    {
+        if (canCaptionAll)
+        {
+            CaptionRestrictedUserIds.Remove(userId);
+        }
+        else
+        {
+            CaptionRestrictedUserIds.Add(userId);
+        }
     }
 
     private void Close() => MudDialog.Cancel();
 
-    private void Save() => MudDialog.Close(DialogResult.Ok(SelectedUserIds.ToList()));
+    private void Save()
+    {
+        var activeRestricted = CaptionRestrictedUserIds
+            .Where(id => SelectedUserIds.Contains(id))
+            .ToList();
+        MudDialog.Close(DialogResult.Ok(new ManageContributorsResult(
+            SelectedUserIds.ToList(),
+            activeRestricted)));
+    }
+
+    public sealed record ManageContributorsResult(
+        List<string> ContributorIds,
+        List<string> CaptionRestrictedContributorIds);
 }

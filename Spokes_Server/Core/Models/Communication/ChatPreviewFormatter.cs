@@ -6,7 +6,6 @@ namespace Spokes_Server.Core.Models.Communication;
 public static class ChatPreviewFormatter
 {
     private static readonly Regex GifRegex = new(@"!\[gif\]\([^)]+\)|\[gif\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex RichTagRegex = new(@"#\[([^\]]+)\]\(([a-zA-Z0-9_-]+):[^\)]+\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static string FormatPreviewContent(string? rawContent, List<ChatAttachment>? attachments = null)
     {
@@ -42,7 +41,7 @@ public static class ChatPreviewFormatter
         formatted = GifRegex.Replace(formatted, "Sent a GIF");
 
         // 2. Handle Rich Tags: #[Title](type:Id)
-        formatted = RichTagRegex.Replace(formatted, match =>
+        formatted = ChatEntityTagHelper.EntityTagRegex.Replace(formatted, match =>
         {
             var title = match.Groups[1].Value;
             var type = match.Groups[2].Value.ToLowerInvariant();

@@ -52,7 +52,7 @@ public class VoiceCircuitHandler : CircuitHandler
             {
                 // To avoid circuit handler deadlocks caused by JS interop during reconnection,
                 // we only flag the service here. The actual verification will run safely
-                // during the GlobalVoiceBar component's OnAfterRenderAsync lifecycle.
+                // during the VoiceSessionHost component's OnAfterRenderAsync lifecycle.
                 _globalVoiceService.MarkForIntegrityCheck();
             }
         }

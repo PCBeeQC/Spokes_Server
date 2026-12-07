@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -6,9 +8,11 @@ using Spokes_Server.Aggregate;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
 using Spokes_Server.Core.Services.Communication.Chat;
+using Spokes_Server.Core.Services.Communication.Voice;
 using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Security.ExternalShare;
+using Spokes_Server.Core.Services.Storage;
 
 namespace Spokes_Server.Tests.Core.Services.Identity;
 
@@ -17,7 +21,9 @@ public class AccountDeletionServiceTests : TestDataTestBase
     private readonly ServiceProvider _serviceProvider;
     private readonly Database _db;
     private readonly Mock<IConfiguration> _mockConfig;
+    private readonly FileTokenService _fileTokenService;
     private readonly SessionService _sessionService;
+    private readonly ExternalShareService _externalShareService;
     private readonly AccountDeletionService _service;
     private readonly List<string> _loggedOutSessionIds = [];
 
@@ -30,17 +36,48 @@ public class AccountDeletionServiceTests : TestDataTestBase
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(_mockConfig.Object);
         services.AddLogging(builder => builder.AddConsole());
+        services.AddDataProtection().UseEphemeralDataProtectionProvider();
         services.AddSingleton<EncryptionService>();
         services.AddSpokesDatabase();
 
         _serviceProvider = services.BuildServiceProvider();
         _db = _serviceProvider.GetRequiredService<Database>();
 
-        _sessionService = new SessionService(_db.CoreContext, _db.HrContext);
+        _fileTokenService = new FileTokenService(
+            _serviceProvider.GetRequiredService<IDataProtectionProvider>(),
+            new MemoryCache(new MemoryCacheOptions()),
+            _db.CoreContext.SystemConfigs);
+        _sessionService = new SessionService(
+            _db.CoreContext,
+            _db.HrContext,
+            fileTokenService: _fileTokenService);
         _sessionService.OnSessionRevoked += sessionId => _loggedOutSessionIds.Add(sessionId);
+        _externalShareService = new ExternalShareService(
+            _db.CoreContext,
+            _db.HrContext,
+            []);
 
-        _service = new AccountDeletionService(_db.HrContext, _db.CoreContext, _db.CommunicationContext, _db.ProjectsContext, _mockConfig.Object, _sessionService);
+        _service = CreateDeletionService(_sessionService);
     }
+
+    private AccountDeletionService CreateDeletionService(
+        SessionService sessionService,
+        VoiceChannelService? voiceChannelService = null,
+        IEnumerable<Spokes_Server.Core.Modules.IUserLifecycleHook>? lifecycleHooks = null) =>
+        new(
+            _db.HrContext,
+            _db.CoreContext,
+            _db.CommunicationContext,
+            _mockConfig.Object,
+            sessionService,
+            new FileService(
+                _mockConfig.Object,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<FileService>.Instance,
+                new CryptoService()),
+            _fileTokenService,
+            voiceChannelService ?? new Mock<VoiceChannelService>().Object,
+            _externalShareService,
+            lifecycleHooks);
 
     public override void Dispose()
     {
@@ -51,14 +88,14 @@ public class AccountDeletionServiceTests : TestDataTestBase
     #region 1. System Deleted User
 
     [Fact]
-    public void DeleteAccount_WhenSystemDeletedUserDoesNotExist_CreatesSystemDeletedUser()
+    public async Task DeleteAccount_WhenSystemDeletedUserDoesNotExist_CreatesSystemDeletedUser()
     {
         var emp = new Employee { Id = "emp-del-1", FirstName = "Alice", LastName = "Smith" };
         _db.Employees.Save(emp);
 
         Assert.Null(_db.Employees.GetById("system-deleted-user"));
 
-        _service.DeleteAccount("emp-del-1");
+        await _service.DeleteAccountAsync("emp-del-1");
 
         var sysUser = _db.Employees.GetById("system-deleted-user");
         Assert.NotNull(sysUser);
@@ -72,7 +109,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public void DeleteAccount_WhenSystemDeletedUserAlreadyExists_PreservesExistingUser()
+    public async Task DeleteAccount_WhenSystemDeletedUserAlreadyExists_PreservesExistingUser()
     {
         var existingSysUser = new Employee
         {
@@ -87,7 +124,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         var emp = new Employee { Id = "emp-del-2", FirstName = "Bob", LastName = "Jones" };
         _db.Employees.Save(emp);
 
-        _service.DeleteAccount("emp-del-2");
+        await _service.DeleteAccountAsync("emp-del-2");
 
         var sysUser = _db.Employees.GetById("system-deleted-user");
         Assert.NotNull(sysUser);
@@ -100,7 +137,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public void DeleteAccount_CleansUpChannelParticipantsAndAllowedPostUsers()
+    public async Task DeleteAccount_CleansUpChannelParticipantsAndAllowedPostUsers()
     {
         var empId = "emp-channel-member";
         var otherId = "emp-channel-admin";
@@ -116,7 +153,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         };
         _db.ChatChannels.Save(channel);
 
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         var reloadedChannel = _db.ChatChannels.GetById("ch-test-cleanup");
         Assert.NotNull(reloadedChannel);
@@ -131,7 +168,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     #region 2. Device Sessions & Remote Logout
 
     [Fact]
-    public void DeleteAccount_DeletesActiveSessions_AndTriggersRemoteLogout()
+    public async Task DeleteAccount_DeletesActiveSessions_AndTriggersRemoteLogout()
     {
         var empId = "emp-sessions";
         _db.Employees.Save(new Employee { Id = empId, FirstName = "User", LastName = "Sessions" });
@@ -144,7 +181,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         _db.DeviceSessions.Save(s2);
         _db.DeviceSessions.Save(sOther);
 
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         Assert.Null(_db.DeviceSessions.GetById("sess-1"));
         Assert.Null(_db.DeviceSessions.GetById("sess-2"));
@@ -156,7 +193,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public void DeleteAccount_WithExcludeSessionId_AnonymizesAndRevokesExcludedSession_AndDeletesOthers()
+    public async Task DeleteAccount_WithExcludeSessionId_AnonymizesAndRevokesExcludedSession_AndDeletesOthers()
     {
         var empId = "emp-exclude";
         _db.Employees.Save(new Employee { Id = empId, FirstName = "Exclude", LastName = "Tester" });
@@ -168,7 +205,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         _db.DeviceSessions.Save(sOld);
 
         var beforeTime = DateTime.UtcNow.AddSeconds(-1);
-        _service.DeleteAccount(empId, excludeSessionId: "sess-current");
+        await _service.DeleteAccountAsync(empId, excludeSessionId: "sess-current");
         var afterTime = DateTime.UtcNow.AddSeconds(1);
 
         // Excluded session should NOT be deleted; it should be re-parented and revoked
@@ -225,7 +262,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     #region 3. Chat Messages & Attachments
 
     [Fact]
-    public void DeleteAccount_ReparentsChatMessages_ClearsAttachments_DeletesAttachmentFiles_AndSetsDeletedText()
+    public async Task DeleteAccount_ReparentsChatMessages_ClearsAttachments_DeletesAttachmentFiles_AndSetsDeletedText()
     {
         var empId = "emp-chat";
         _db.Employees.Save(new Employee { Id = empId, FirstName = "Chat", LastName = "User" });
@@ -290,7 +327,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         _db.ChatMessages.Save(msg3);
         _db.ChatMessages.Save(msgOther);
 
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         // Physical attachment files should be deleted from disk
         Assert.False(File.Exists(file1Full));
@@ -324,7 +361,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public void DeleteAccount_WhenAttachmentFileDoesNotExistOnDisk_CleansUpWithoutThrowing()
+    public async Task DeleteAccount_WhenAttachmentFileDoesNotExistOnDisk_CleansUpWithoutThrowing()
     {
         var empId = "emp-missing-file";
         _db.Employees.Save(new Employee { Id = empId });
@@ -341,7 +378,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         };
         _db.ChatMessages.Save(msg);
 
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         var updated = _db.ChatMessages.GetById("msg-missing-file");
         Assert.NotNull(updated);
@@ -351,7 +388,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public void DeleteAccount_AnonymizesOldMessagesNotCurrentlyInCache()
+    public async Task DeleteAccount_AnonymizesOldMessagesNotCurrentlyInCache()
     {
         var empId = "emp-old-chat";
         _db.Employees.Save(new Employee { Id = empId, FirstName = "Old", LastName = "User" });
@@ -386,7 +423,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         Assert.DoesNotContain(_db.ChatMessages.GetByChannel("ch-archive"), m => m.Id == "msg-old-uncached");
 
         // Act
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         // Assert: The message was found and anonymized
         var reloaded = _db.ChatMessages.GetById("msg-old-uncached");
@@ -399,33 +436,10 @@ public class AccountDeletionServiceTests : TestDataTestBase
 
     #endregion
 
-    #region 4. Shared Data Re-parenting (ProjectNotes & ReportedMessages)
+    #region 4. Shared Data Re-parenting (ReportedMessages) & Module Lifecycle Hooks
 
     [Fact]
-    public void DeleteAccount_ReparentsProjectNotes_ToSystemDeletedUser()
-    {
-        var empId = "emp-notes";
-        _db.Employees.Save(new Employee { Id = empId });
-
-        var note1 = new ProjectNote { Id = "note-1", CreatedBy = empId, Title = "Note 1" };
-        var note2 = new ProjectNote { Id = "note-2", CreatedBy = "emp-other", Title = "Other Note" };
-
-        _db.ProjectNotes.Save(note1);
-        _db.ProjectNotes.Save(note2);
-
-        _service.DeleteAccount(empId);
-
-        var updated1 = _db.ProjectNotes.GetById("note-1");
-        Assert.NotNull(updated1);
-        Assert.Equal("system-deleted-user", updated1.CreatedBy);
-
-        var updated2 = _db.ProjectNotes.GetById("note-2");
-        Assert.NotNull(updated2);
-        Assert.Equal("emp-other", updated2.CreatedBy);
-    }
-
-    [Fact]
-    public void DeleteAccount_ReparentsReportedMessages_ToSystemDeletedUser()
+    public async Task DeleteAccount_ReparentsReportedMessages_ToSystemDeletedUser()
     {
         var empId = "emp-reporter";
         _db.Employees.Save(new Employee { Id = empId });
@@ -436,7 +450,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         _db.ReportedMessages.Save(report1);
         _db.ReportedMessages.Save(report2);
 
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         var updated1 = _db.ReportedMessages.GetById("rep-1");
         Assert.NotNull(updated1);
@@ -447,52 +461,31 @@ public class AccountDeletionServiceTests : TestDataTestBase
         Assert.Equal("other-reporter", updated2.ReporterId);
     }
 
-    #endregion
-
-    #region 5. Private Data Hard-Deletion (EmailFolders, EmailMessages, PrivateContacts)
-
     [Fact]
-    public void DeleteAccount_DeletesEmailFolders_EmailMessages_AndPrivateContacts()
+    public async Task DeleteAccount_InvokesRegisteredUserLifecycleHooks_AndContinuesOnHookFailure()
     {
-        var empId = "emp-private";
-        var otherId = "emp-keep";
+        var empId = "emp-hooks";
+        _db.Employees.Save(new Employee { Id = empId, FirstName = "Hook", LastName = "Target", IsActive = true });
 
-        _db.Employees.Save(new Employee { Id = empId });
-        _db.Employees.Save(new Employee { Id = otherId });
+        var invokedIds = new List<string>();
+        var failingHook = new Mock<Spokes_Server.Core.Modules.IUserLifecycleHook>();
+        failingHook.SetupGet(h => h.ModuleId).Returns("FailingModule");
+        failingHook.Setup(h => h.OnUserDeletingAsync(It.IsAny<Employee>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Simulated hook failure"));
 
-        // Email folders
-        var f1 = new EmailFolder { Id = "f-1", AccountId = empId, Name = "Inbox", Path = "INBOX" };
-        var fKeep = new EmailFolder { Id = "f-keep", AccountId = otherId, Name = "Inbox", Path = "INBOX" };
-        _db.EmailFolders.Save(f1);
-        _db.EmailFolders.Save(fKeep);
+        var succeedingHook = new Mock<Spokes_Server.Core.Modules.IUserLifecycleHook>();
+        succeedingHook.SetupGet(h => h.ModuleId).Returns("HealthyModule");
+        succeedingHook.Setup(h => h.OnUserDeletingAsync(It.IsAny<Employee>(), It.IsAny<CancellationToken>()))
+            .Callback<Employee, CancellationToken>((emp, _) => invokedIds.Add(emp.Id))
+            .Returns(Task.CompletedTask);
 
-        // Email messages
-        var em1 = new EmailMessage { Id = "em-1", AccountId = empId, FolderPath = "INBOX", UniqueId = 1 };
-        var emKeep = new EmailMessage { Id = "em-keep", AccountId = otherId, FolderPath = "INBOX", UniqueId = 2 };
-        _db.EmailMessages.Save(em1);
-        _db.EmailMessages.Save(emKeep);
+        var serviceWithHooks = CreateDeletionService(_sessionService, lifecycleHooks: [failingHook.Object, succeedingHook.Object]);
 
-        // Private contacts
-        var c1 = new ContactPerson { Id = "c-1", Name = "Private Guy" };
-        var cKeep = new ContactPerson { Id = "c-keep", Name = "Other Guy" };
-        _db.PrivateContacts.Save(empId, c1);
-        _db.PrivateContacts.Save(otherId, cKeep);
+        await serviceWithHooks.DeleteAccountAsync(empId);
 
-        _service.DeleteAccount(empId);
-
-        // Email Folders: deleted for empId, preserved for otherId
-        Assert.Null(_db.EmailFolders.GetById("f-1"));
-        Assert.NotNull(_db.EmailFolders.GetById("f-keep"));
-
-        // Email Messages: deleted for empId, preserved for otherId
-        Assert.Null(_db.EmailMessages.GetById("em-1"));
-        Assert.NotNull(_db.EmailMessages.GetById("em-keep"));
-
-        // Private Contacts: deleted for empId, preserved for otherId
-        Assert.Empty(_db.PrivateContacts.GetAllForEmployee(empId));
-        var otherContacts = _db.PrivateContacts.GetAllForEmployee(otherId);
-        Assert.Single(otherContacts);
-        Assert.Equal("c-keep", otherContacts[0].Id);
+        Assert.Single(invokedIds);
+        Assert.Equal(empId, invokedIds[0]);
+        Assert.Null(_db.Employees.GetById(empId));
     }
 
     #endregion
@@ -500,7 +493,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     #region 6. User Records & Linked OpenId Accounts
 
     [Fact]
-    public void DeleteAccount_DeletesLinkedOpenIdAccounts_AndEmployeeRecord()
+    public async Task DeleteAccount_DeletesLinkedOpenIdAccounts_AndEmployeeRecord()
     {
         var empId = "emp-oid";
         var otherId = "emp-oid-other";
@@ -516,7 +509,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         _db.OpenIdAccounts.Save(acc2);
         _db.OpenIdAccounts.Save(accKeep);
 
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         // OpenID accounts for empId deleted
         Assert.Null(_db.OpenIdAccounts.GetById("oid-1"));
@@ -534,7 +527,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     #region 7. Physical Directory Wipe
 
     [Fact]
-    public void DeleteAccount_DeletesPhysicalEmployeeDirectory()
+    public async Task DeleteAccount_DeletesPhysicalEmployeeDirectory()
     {
         var empId = "emp-disk";
         var otherId = "emp-disk-keep";
@@ -554,14 +547,14 @@ public class AccountDeletionServiceTests : TestDataTestBase
         Assert.True(Directory.Exists(empDir));
         Assert.True(Directory.Exists(otherDir));
 
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         Assert.False(Directory.Exists(empDir));
         Assert.True(Directory.Exists(otherDir));
     }
 
     [Fact]
-    public void DeleteAccount_WhenEmployeeDirectoryDoesNotExist_CompletesSuccessfully()
+    public async Task DeleteAccount_WhenEmployeeDirectoryDoesNotExist_CompletesSuccessfully()
     {
         var empId = "emp-no-dir";
         _db.Employees.Save(new Employee { Id = empId });
@@ -569,7 +562,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         var empDir = Path.Combine(_testDataPath, "Employees", empId);
         Assert.False(Directory.Exists(empDir));
 
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         Assert.Null(_db.Employees.GetById(empId));
     }
@@ -579,7 +572,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     #region End-to-End Integration
 
     [Fact]
-    public void DeleteAccount_FullAccountDeletion_CleansAllUserAssetsAndPreservesOthers()
+    public async Task DeleteAccount_FullAccountDeletion_CleansAllUserAssetsAndPreservesOthers()
     {
         var empId = "emp-full-test";
         var otherId = "emp-untouched";
@@ -610,14 +603,8 @@ public class AccountDeletionServiceTests : TestDataTestBase
             Attachments = new List<ChatAttachment> { new ChatAttachment { FilePath = attachRel } }
         });
 
-        // Project Notes & Reported Messages
-        _db.ProjectNotes.Save(new ProjectNote { Id = "n-full", CreatedBy = empId, Title = "Note" });
+        // Reported Messages
         _db.ReportedMessages.Save(new ReportedMessage { Id = "r-full", ReporterId = empId, ReportedUserId = "other" });
-
-        // Email Folders, Messages, Private Contacts
-        _db.EmailFolders.Save(new EmailFolder { Id = "ef-full", AccountId = empId, Name = "Trash" });
-        _db.EmailMessages.Save(new EmailMessage { Id = "em-full", AccountId = empId, FolderPath = "Trash", UniqueId = 99 });
-        _db.PrivateContacts.Save(empId, new ContactPerson { Id = "pc-full", Name = "Secret Contact" });
 
         // Linked OpenID
         _db.OpenIdAccounts.Save(new OpenIdAccount { Id = "oid-full", LinkedEmployeeId = empId, Sub = "sub-full" });
@@ -628,7 +615,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         File.WriteAllText(Path.Combine(empDir, "data.bin"), "some bytes");
 
         // Act: Delete account while keeping s-cur as the excluded session
-        _service.DeleteAccount(empId, excludeSessionId: "s-cur");
+        await _service.DeleteAccountAsync(empId, excludeSessionId: "s-cur");
 
         // Verify System Deleted User created
         var sysUser = _db.Employees.GetById("system-deleted-user");
@@ -654,14 +641,8 @@ public class AccountDeletionServiceTests : TestDataTestBase
         Assert.Empty(chatMsg.Attachments);
         Assert.False(File.Exists(attachFull));
 
-        // Verify Project Notes & Reports
-        Assert.Equal("system-deleted-user", _db.ProjectNotes.GetById("n-full")!.CreatedBy);
+        // Verify Reports
         Assert.Equal("system-deleted-user", _db.ReportedMessages.GetById("r-full")!.ReporterId);
-
-        // Verify Private Data
-        Assert.Null(_db.EmailFolders.GetById("ef-full"));
-        Assert.Null(_db.EmailMessages.GetById("em-full"));
-        Assert.Empty(_db.PrivateContacts.GetAllForEmployee(empId));
 
         // Verify OpenId
         Assert.Null(_db.OpenIdAccounts.GetById("oid-full"));
@@ -671,7 +652,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public void DeleteAccount_WhenAttachmentPathInvalidOrLocked_ContinuesAndCompletesAnonymization()
+    public async Task DeleteAccount_WhenAttachmentPathInvalidOrLocked_ContinuesAndCompletesAnonymization()
     {
         var empId = "emp-locked-file";
         _db.Employees.Save(new Employee { Id = empId, FirstName = "FileFail", LastName = "User" });
@@ -686,7 +667,7 @@ public class AccountDeletionServiceTests : TestDataTestBase
         });
 
         // Act - should not throw
-        _service.DeleteAccount(empId);
+        await _service.DeleteAccountAsync(empId);
 
         // Verify account deletion and anonymization completed
         Assert.Null(_db.Employees.GetById(empId));
@@ -696,23 +677,109 @@ public class AccountDeletionServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public void DeleteAccount_WhenTargetIsSoleActiveAdmin_ThrowsAndPreservesAccount()
+    public async Task DeleteAccount_WhenTargetIsSoleActiveAdmin_ThrowsAndPreservesAccount()
     {
         var soleAdmin = new Employee { Id = "emp-sole-admin", FirstName = "Sole", LastName = "Admin", IsActive = true, IsAdmin = true };
         var regular = new Employee { Id = "emp-reg-stay", FirstName = "Regular", LastName = "User", IsActive = true, IsAdmin = false };
         _db.Employees.Save(soleAdmin);
         _db.Employees.Save(regular);
 
-        Assert.Throws<InvalidOperationException>(() => _service.DeleteAccount(soleAdmin.Id));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _service.DeleteAccountAsync(soleAdmin.Id));
         Assert.NotNull(_db.Employees.GetById(soleAdmin.Id));
 
         // Promoting a second active admin permits deleting the first admin
         var secondAdmin = new Employee { Id = "emp-second-admin", FirstName = "Second", LastName = "Admin", IsActive = true, IsAdmin = true };
         _db.Employees.Save(secondAdmin);
 
-        _service.DeleteAccount(soleAdmin.Id);
+        await _service.DeleteAccountAsync(soleAdmin.Id);
         Assert.Null(_db.Employees.GetById(soleAdmin.Id));
         Assert.NotNull(_db.Employees.GetById(secondAdmin.Id));
+    }
+
+    [Fact]
+    public async Task DeleteAccountAsync_EvictsVoiceEndsSlideshowsAndScrubsCalendarAvatarsReactionsAndKeys()
+    {
+        var empId = "emp-full-wipe";
+        var otherId = "emp-other-cal";
+        _db.Employees.Save(new Employee { Id = empId, FirstName = "Wipe", LastName = "User", IsActive = true });
+        _db.Employees.Save(new Employee { Id = otherId, FirstName = "Keep", LastName = "User", IsActive = true, IsAdmin = true });
+
+        var avatarDir = Path.Combine(_testDataPath, "Uploads", "avatars", empId);
+        var sigDir = Path.Combine(_testDataPath, "Uploads", "signatures", empId);
+        Directory.CreateDirectory(avatarDir);
+        Directory.CreateDirectory(sigDir);
+        File.WriteAllText(Path.Combine(avatarDir, "avatar.png"), "png");
+        File.WriteAllText(Path.Combine(sigDir, "sig.png"), "png");
+
+        _db.CalendarEvents.Save(new CalendarEvent { Id = "evt-own-del", EmployeeId = empId, Title = "Private Owned" });
+        var sharedEvt = new CalendarEvent { Id = "evt-shared-del", EmployeeId = otherId, Title = "Shared", Attendees = [otherId, empId] };
+        sharedEvt.UserReminderPreferences[empId] = new CalendarUserReminderPreference { IsMuted = true };
+        _db.CalendarEvents.Save(sharedEvt);
+
+        var chan = new ChatChannel { Id = "ch-wipe", ParticipantIds = [empId, otherId] };
+        chan.EncryptedEpochKeys[1] = new Dictionary<string, string> { [empId] = "enc-key", [otherId] = "keep-key" };
+        _db.ChatChannels.Save(chan);
+
+        var otherMsg = new ChatMessage
+        {
+            Id = "msg-react-wipe",
+            ChannelId = chan.Id,
+            SenderId = otherId,
+            Reactions = [$"👍:{empId}", $"👍:{otherId}"],
+            ReadBy = [empId, otherId]
+        };
+        _db.ChatMessages.Save(otherMsg);
+
+        var voiceSvcMock = new Mock<Spokes_Server.Core.Services.Communication.Voice.VoiceChannelService>();
+        voiceSvcMock.Setup(v => v.EvictUserFromAllVoiceChannelsAsync(empId, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var shareLink = new ExternalShareLink
+        {
+            Id = "link-del-1",
+            ResourceType = ExternalShareCapabilities.ResourceTypeMeeting,
+            ResourceId = "mtg-del-1",
+            CreatedByEmployeeId = empId,
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(2)
+        };
+        _db.CoreContext.ExternalShareLinks.Save(shareLink);
+        var guestSession = new ExternalGuestSession
+        {
+            Id = "gsess-del-1",
+            ShareLinkId = shareLink.Id,
+            DisplayName = "Guest User",
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(2)
+        };
+        _db.CoreContext.ExternalGuestSessions.Save(guestSession);
+
+        var slideshowSvc = new SlideshowSessionService();
+        var slideSess = slideshowSvc.CreateDirectSession(empId, "conn-del", "alb-1");
+        var sessionWithSlideshow = new SessionService(
+            _db.CoreContext,
+            _db.HrContext,
+            fileTokenService: _fileTokenService,
+            slideshowSessions: slideshowSvc);
+
+        var fullService = CreateDeletionService(sessionWithSlideshow, voiceChannelService: voiceSvcMock.Object);
+
+        await fullService.DeleteAccountAsync(empId);
+
+        voiceSvcMock.Verify(v => v.EvictUserFromAllVoiceChannelsAsync(empId, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.NotNull(_db.CoreContext.ExternalShareLinks.GetById(shareLink.Id)!.RevokedAtUtc);
+        Assert.NotNull(_db.CoreContext.ExternalGuestSessions.GetById(guestSession.Id)!.RevokedAtUtc);
+        Assert.Null(slideshowSvc.GetSessionById(slideSess.SessionId));
+        Assert.Null(_db.CalendarEvents.GetById("evt-own-del"));
+        Assert.DoesNotContain(empId, _db.CalendarEvents.GetById("evt-shared-del")!.Attendees);
+        Assert.False(_db.CalendarEvents.GetById("evt-shared-del")!.UserReminderPreferences.ContainsKey(empId));
+        Assert.False(Directory.Exists(avatarDir));
+        Assert.False(Directory.Exists(sigDir));
+        Assert.False(_db.ChatChannels.GetById(chan.Id)!.EncryptedEpochKeys[1].ContainsKey(empId));
+        Assert.Equal([$"👍:{otherId}"], _db.ChatMessages.GetById(otherMsg.Id)!.Reactions);
+        Assert.Equal([otherId], _db.ChatMessages.GetById(otherMsg.Id)!.ReadBy);
+
+        // Deleted user avatar context must fail closed even for an admin
+        var avatarProvider = new Spokes_Server.Core.Services.Storage.AvatarFileAccessProvider(_db.Employees);
+        Assert.False(avatarProvider.CanAccess(_db.Employees.GetById(otherId)!, empId));
     }
 
     #endregion

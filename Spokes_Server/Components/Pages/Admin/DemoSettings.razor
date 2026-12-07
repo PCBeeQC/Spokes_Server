@@ -10,15 +10,15 @@
 @inject UserService UserService
 @attribute [Authorize(Policy = AppPermissions.Admin.PolicyName)]
 
-<PageTitle>Demo Settings</PageTitle>
+<PageTitle>@Loc["Demo Settings"]</PageTitle>
 
 <MudContainer MaxWidth="MaxWidth.Large" Class="mt-4">
-    <MudText Typo="Typo.h4" GutterBottom="true">Demo Mode Setup</MudText>
+    <MudText Typo="Typo.h4" GutterBottom="true">@Loc["Demo Mode Setup"]</MudText>
 
     @if (!_isDemoSetup)
     {
         <MudAlert Severity="Severity.Error">
-            Demo Setup is not active. Please set Spokes_DemoSetup=true in your environment variables to use this page.
+            @Loc["Demo Setup is not active. Please set Spokes_DemoSetup=true in your environment variables to use this page."]
         </MudAlert>
     }
     else
@@ -28,8 +28,8 @@
                 <MudCard Elevation="2">
                     <MudCardHeader>
                         <CardHeaderContent>
-                            <MudText Typo="Typo.h6">Auto-Login User Pool</MudText>
-                            <MudText Typo="Typo.body2">Select which users random visitors will be logged in as during the public demo.</MudText>
+                            <MudText Typo="Typo.h6">@Loc["Auto-Login User Pool"]</MudText>
+                            <MudText Typo="Typo.body2">@Loc["Select which users random visitors will be logged in as during the public demo."]</MudText>
                         </CardHeaderContent>
                     </MudCardHeader>
                     <MudCardContent>
@@ -45,8 +45,8 @@
                 <MudCard Elevation="2">
                     <MudCardHeader>
                         <CardHeaderContent>
-                            <MudText Typo="Typo.h6">Sample Media Library</MudText>
-                            <MudText Typo="Typo.body2">Upload sample images that users can pick from during the demo (since real uploads are blocked).</MudText>
+                            <MudText Typo="Typo.h6">@Loc["Sample Media Library"]</MudText>
+                            <MudText Typo="Typo.body2">@Loc["Upload sample images that users can pick from during the demo (since real uploads are blocked)."]</MudText>
                         </CardHeaderContent>
                     </MudCardHeader>
                     <MudCardContent>
@@ -56,7 +56,7 @@
                                            Color="Color.Primary"
                                            OnClick="@context.OpenFilePickerAsync"
                                            StartIcon="@Icons.Material.Filled.CloudUpload">
-                                    Upload Sample Media
+                                    @Loc["Upload Sample Media"]
                                 </MudButton>
                             </CustomContent>
                             <SelectedTemplate></SelectedTemplate>
@@ -85,15 +85,15 @@
                 <MudCard Elevation="2" Class="mt-4">
                     <MudCardHeader>
                         <CardHeaderContent>
-                            <MudText Typo="Typo.h6">Golden Snapshot</MudText>
-                            <MudText Typo="Typo.body2">When you are finished setting up the demo environment, save the state. The Demo Reset Service will automatically restore this snapshot every hour.</MudText>
+                            <MudText Typo="Typo.h6">@Loc["Golden Snapshot"]</MudText>
+                            <MudText Typo="Typo.body2">@Loc["When you are finished setting up the demo environment, save the state. The Demo Reset Service will automatically restore this snapshot every hour."]</MudText>
                         </CardHeaderContent>
                     </MudCardHeader>
                     <MudCardContent>
                         @if (_lastSnapshotTime.HasValue)
                         {
                             <MudAlert Severity="Severity.Success" Class="mb-4">
-                                Golden snapshot is ready! Created at: @_lastSnapshotTime.Value.ToLocalTime().ToString("g")
+                                @string.Format(Loc["Golden snapshot is ready! Created at: {0}"].Value, _lastSnapshotTime.Value.ToLocalTime().ToString("g"))
                             </MudAlert>
                         }
                         
@@ -102,18 +102,18 @@
                                 @if (_isSaving)
                                 {
                                     <MudProgressCircular Class="ms-n1" Size="Size.Small" Indeterminate="true"/>
-                                    <MudText Class="ms-2">Saving Snapshot...</MudText>
+                                    <MudText Class="ms-2">@Loc["Saving Snapshot..."]</MudText>
                                 }
                                 else
                                 {
-                                    <MudText>Save Current State as Golden Snapshot</MudText>
+                                    <MudText>@Loc["Save Current State as Golden Snapshot"]</MudText>
                                 }
                             </MudButton>
                             
                             @if (_lastSnapshotTime.HasValue)
                             {
                                 <MudButton Variant="Variant.Outlined" Color="Color.Warning" Size="Size.Large" OnClick="RestoreSnapshot">
-                                    Restore Golden State Now
+                                    @Loc["Restore Golden State Now"]
                                 </MudButton>
                             }
                         </div>
@@ -182,13 +182,13 @@
         if (!Config.GetValue<bool>("Spokes_DemoSetup"))
         {
             _isDemoSetup = false;
-            Snackbar.Add("Demo Setup is not active.", Severity.Error);
+            Snackbar.Add(Loc["Demo Setup is not active."].Value, Severity.Error);
             return false;
         }
 
         if (!await UserService.IsAdminAsync())
         {
-            Snackbar.Add("Global administrator privileges are required.", Severity.Error);
+            Snackbar.Add(Loc["Global administrator privileges are required."].Value, Severity.Error);
             return false;
         }
 
@@ -264,14 +264,14 @@
 
                 await File.WriteAllBytesAsync(path, bytes);
             }
-            Snackbar.Add("Media uploaded successfully.", Severity.Success);
+            Snackbar.Add(Loc["Media uploaded successfully."].Value, Severity.Success);
             _sampleMedia = Directory.GetFiles(_demoMediaPath)
                 .Where(f => AllowedDemoMediaExtensions.Contains(Path.GetExtension(f)))
                 .ToList();
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"Upload failed: {ex.Message}", Severity.Error);
+            Snackbar.Add(string.Format(Loc["Upload failed: {0}"].Value, ex.Message), Severity.Error);
         }
     }
 
@@ -300,7 +300,7 @@
             var result = await BackupService.RunBackupNowAsync();
             if (!result.Success || string.IsNullOrEmpty(result.ZipPath))
             {
-                Snackbar.Add(result.ErrorMessage ?? "Backup failed", result.IsBusy ? Severity.Warning : Severity.Error);
+                Snackbar.Add(result.ErrorMessage ?? Loc["Backup failed"].Value, result.IsBusy ? Severity.Warning : Severity.Error);
                 return;
             }
 
@@ -317,11 +317,11 @@
             File.Move(zipPath, goldenPath);
 
             _lastSnapshotTime = File.GetCreationTimeUtc(goldenPath);
-            Snackbar.Add("Golden snapshot saved successfully!", Severity.Success);
+            Snackbar.Add(Loc["Golden snapshot saved successfully!"].Value, Severity.Success);
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"Error saving snapshot: {ex.Message}", Severity.Error);
+            Snackbar.Add(string.Format(Loc["Error saving snapshot: {0}"].Value, ex.Message), Severity.Error);
         }
         finally
         {
@@ -341,13 +341,13 @@
             if (!candidateFull.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase) ||
                 !AllowedDemoMediaExtensions.Contains(Path.GetExtension(candidateFull)))
             {
-                Snackbar.Add("Invalid sample media path.", Severity.Error);
+                Snackbar.Add(Loc["Invalid sample media path."].Value, Severity.Error);
                 return;
             }
 
             if (File.Exists(candidateFull)) File.Delete(candidateFull);
             _sampleMedia.RemoveAll(p => string.Equals(Path.GetFullPath(p), candidateFull, StringComparison.OrdinalIgnoreCase));
-            Snackbar.Add("Media deleted", Severity.Success);
+            Snackbar.Add(Loc["Media deleted"].Value, Severity.Success);
             StateHasChanged();
         }
         catch (Exception ex)
@@ -371,12 +371,12 @@
             }
             else
             {
-                Snackbar.Add($"Restore failed: {result.ErrorMessage}", Severity.Error);
+                Snackbar.Add(string.Format(Loc["Restore failed: {0}"].Value, result.ErrorMessage), Severity.Error);
             }
         }
         else
         {
-            Snackbar.Add("Snapshot file not found", Severity.Warning);
+            Snackbar.Add(Loc["Snapshot file not found"].Value, Severity.Warning);
         }
     }
 }

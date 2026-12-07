@@ -1170,7 +1170,7 @@ public class SessionServiceTests : IDisposable
         Assert.NotNull(result.LogoutRequestId);
         var html = MobileSsoHelper.CreateMobileLogoutPage(context, result.LogoutRequestId!);
         Assert.Contains("Signing out", html);
-        Assert.Contains("Preferences.remove", html);
+        Assert.Contains("/js/spokes-mobile-sso.js", html);
     }
 
     [Fact]
@@ -1187,8 +1187,9 @@ public class SessionServiceTests : IDisposable
         Assert.Equal(LogoutHandoffType.MobileLocalRedirect, result.HandoffType);
         Assert.Equal("https://spokes.test", result.ServerBaseUrl);
         var html = MobileSsoHelper.CreateMobileLocalLogoutPage(result.ServerBaseUrl!);
-        Assert.Contains("Spokes_Refresh=;", html);
-        Assert.Contains("https://spokes.test?client=mobile", html);
+        Assert.Contains("data-spokes-mobile-mode='local-logout'", html);
+        Assert.Contains("data-spokes-server-base='https://spokes.test'", html);
+        Assert.Contains("/js/spokes-mobile-sso.js", html);
     }
 
     [Fact]

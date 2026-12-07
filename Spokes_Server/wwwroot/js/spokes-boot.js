@@ -33,6 +33,8 @@ window.__spokesPrintConsoleCommands = function () {
 };
 window.__spokesPrintConsoleCommands();
 window.__isStaticLoginRoute = Boolean(bootConfig.isStaticLoginRoute);
+window.__isExternalShareAppRoute = Boolean(bootConfig.isExternalShareAppRoute) ||
+    window.location.pathname.toLowerCase().startsWith('/s/app/');
 window.__spokesSession = window.__spokesSession || bootConfig.session || { authenticated: false, expiresAt: 0, userScope: null, hasVaultKey: false };
 document.addEventListener('submit', function (ev) {
     try {
@@ -44,11 +46,134 @@ document.addEventListener('submit', function (ev) {
         }
     } catch (e) {}
 }, true);
+
+if (!window.__spokesEscapeDismissInitialized) {
+    window.__spokesEscapeDismissInitialized = true;
+    const getNumericZIndex = (el) => {
+        if (!el || typeof window.getComputedStyle !== 'function') return 0;
+        let cur = el;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+            const z = parseInt(window.getComputedStyle(cur).zIndex, 10);
+            if (!Number.isNaN(z)) return z;
+            cur = cur.parentElement;
+        }
+        return 0;
+    };
+    const isElementVisible = (el) => {
+        if (!el || el.hidden) return false;
+        if (typeof window.getComputedStyle === 'function') {
+            const st = window.getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden') return false;
+        }
+        return true;
+    };
+    document.addEventListener('keydown', function (ev) {
+        try {
+            if (!ev || ev.key !== 'Escape' || ev.defaultPrevented) return;
+            const popups = Array.from(document.querySelectorAll('[data-spokes-back-dismiss]')).filter(isElementVisible);
+            if (popups.length === 0) return;
+
+            let topPopup = popups[0];
+            let topPopupZ = getNumericZIndex(topPopup);
+            for (let i = 1; i < popups.length; i++) {
+                const z = getNumericZIndex(popups[i]);
+                if (z >= topPopupZ) {
+                    topPopup = popups[i];
+                    topPopupZ = z;
+                }
+            }
+
+            // Do not dismiss a popup that sits behind a higher-z-index open MudDialog.
+            const dialogs = Array.from(document.querySelectorAll('.mud-dialog-container')).filter(isElementVisible);
+            for (let i = 0; i < dialogs.length; i++) {
+                if (getNumericZIndex(dialogs[i]) > topPopupZ) return;
+            }
+
+            ev.preventDefault();
+            ev.stopPropagation();
+            topPopup.click();
+        } catch (e) {}
+    });
+}
 window.startupTimings = window.startupTimings || {};
 if (!window.startupTimings.remote_html_received) {
     window.startupTimings.remote_html_received = Date.now();
 }
 window.startupTimings.boot_script_ready = Date.now();
+
+// Shared passive origin-vs-proxy network bottleneck classifier used by both
+// [STARTUP TIMELINE REPORT] and spokesPerf.summary()/exportBaseline().
+window.__spokesDetectUnloadPolicyBlocked = function detectUnloadPolicyBlocked() {
+    try {
+        const policy = document.permissionsPolicy || document.featurePolicy;
+        if (policy && typeof policy.allowsFeature === 'function') {
+            return policy.allowsFeature('unload') === false;
+        }
+    } catch (_) { }
+    return false;
+};
+
+window.__spokesDiagnoseNetwork = function diagnoseSpokesNetwork(input) {
+    const m = input || {};
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v)) ? Math.round(v * 10) / 10 : null;
+    const htmlTtfbMs = num(m.htmlTtfbMs);
+    const wsConnectMs = num(m.wsConnectMs);
+    const originServerInitMs = num(m.originServerInitMs);
+    const mediaTtfbP50Ms = num(m.mediaTtfbP50Ms);
+    const mediaOriginP50Ms = num(m.mediaOriginP50Ms);
+    const idleRttP50Ms = num(m.idleRttP50Ms);
+    const protocol = typeof m.protocol === 'string' && m.protocol ? m.protocol : null;
+    const hints = [];
+    if (Array.isArray(m.proxyHints)) {
+        for (let i = 0; i < m.proxyHints.length; i++) {
+            const h = String(m.proxyHints[i] || '').trim();
+            if (h && !hints.includes(h)) hints.push(h);
+        }
+    }
+    if (protocol && !hints.includes(protocol)) {
+        hints.push(protocol);
+    }
+
+    const originSlow =
+        (originServerInitMs != null && originServerInitMs >= 150) ||
+        (mediaOriginP50Ms != null && mediaOriginP50Ms >= 150);
+
+    const networkOrProxySlow =
+        (htmlTtfbMs != null && htmlTtfbMs >= 300 && (originServerInitMs == null || originServerInitMs < 100)) ||
+        (wsConnectMs != null && wsConnectMs >= 350) ||
+        (mediaTtfbP50Ms != null && mediaTtfbP50Ms >= 300 && (mediaOriginP50Ms == null || mediaTtfbP50Ms >= mediaOriginP50Ms * 4)) ||
+        (idleRttP50Ms != null && idleRttP50Ms >= 200);
+
+    let verdict = 'healthy';
+    if (originSlow && networkOrProxySlow) verdict = 'mixed';
+    else if (networkOrProxySlow) verdict = 'proxy-or-wan-bound';
+    else if (originSlow) verdict = 'origin-bound';
+
+    const details = [];
+    if (htmlTtfbMs != null) details.push(`HTML TTFB ${htmlTtfbMs}ms`);
+    if (wsConnectMs != null) details.push(`WS connect ${wsConnectMs}ms`);
+    if (originServerInitMs != null) details.push(`origin init ${originServerInitMs}ms`);
+    if (idleRttP50Ms != null) details.push(`idle RTT ${idleRttP50Ms}ms`);
+    if (mediaTtfbP50Ms != null) {
+        details.push(mediaOriginP50Ms != null
+            ? `media TTFB p50 ${mediaTtfbP50Ms}ms vs origin ${mediaOriginP50Ms}ms`
+            : `media TTFB p50 ${mediaTtfbP50Ms}ms`);
+    }
+    const hintSuffix = hints.length > 0 ? `; hints: ${hints.join(', ')}` : '';
+    const summary = `${verdict}${details.length ? ` (${details.join(', ')}${hintSuffix})` : (hintSuffix ? ` (${hints.join(', ')})` : '')}`;
+
+    return {
+        verdict,
+        startupHtmlTtfbMs: htmlTtfbMs,
+        startupWsConnectMs: wsConnectMs,
+        startupOriginServerMs: originServerInitMs,
+        mediaNetworkTtfbP50Ms: mediaTtfbP50Ms,
+        mediaOriginServerP50Ms: mediaOriginP50Ms,
+        idleRttP50Ms,
+        proxyIndicators: hints,
+        summary
+    };
+};
 
 // Shared exact .NET 9 Blazor Server binary RenderBatch X-Ray inspector.
 // Reads the trailing 5 int32 section offsets (updatedComponents, referenceFrames,
@@ -1370,6 +1495,43 @@ window.startupDiagnostics = {
         const wsExt = (window.__spokesBlazorSocket && window.__spokesBlazorSocket.extensions) || window.__spokesWsExtensions || '';
         const fmtKb = (b) => b >= 1024 ? `${(b / 1024).toFixed(1)}KB` : `${b || 0}B`;
 
+        const wsConnectMs = (window.startupTimings.ws_open_start && window.startupTimings.ws_open_end)
+            ? Math.max(0, Math.round(window.startupTimings.ws_open_end - window.startupTimings.ws_open_start))
+            : null;
+        let originServerInitMs = null;
+        if (Array.isArray(serverTimings) && serverTimings.length > 0) {
+            const initOnly = serverTimings
+                .filter(st => {
+                    const n = String(st && (st.name || st.Name) || '');
+                    return n.startsWith('Server:') && !n.includes('OnAfterRenderAsync') && !n.includes('Settled');
+                })
+                .map(st => st.timestamp || st.Timestamp)
+                .filter(v => typeof v === 'number' && Number.isFinite(v));
+            if (initOnly.length >= 2) {
+                originServerInitMs = Math.max(0, Math.round(Math.max(...initOnly) - Math.min(...initOnly)));
+            } else if (initOnly.length === 1) {
+                originServerInitMs = 0;
+            }
+        }
+        const startupProxyHints = Array.isArray(navSnap && navSnap.proxyHints) ? navSnap.proxyHints.slice() : [];
+        if (typeof window.__spokesDetectUnloadPolicyBlocked === 'function' && window.__spokesDetectUnloadPolicyBlocked()) {
+            if (!startupProxyHints.includes('permissions-policy:unload-blocked')) {
+                startupProxyHints.push('permissions-policy:unload-blocked');
+            }
+        }
+        const startupNetDiag = typeof window.__spokesDiagnoseNetwork === 'function'
+            ? window.__spokesDiagnoseNetwork({
+                htmlTtfbMs: navSnap ? navSnap.ttfbMs : null,
+                wsConnectMs,
+                originServerInitMs,
+                protocol: navSnap ? navSnap.protocol : null,
+                proxyHints: startupProxyHints
+            })
+            : null;
+        if (perfSnap && startupNetDiag) {
+            perfSnap.networkDiagnosis = startupNetDiag;
+        }
+
         console.log('==================================================');
         console.log('[STARTUP TIMELINE REPORT] ID: ' + correlationId);
         console.log('User ID: ' + userId + ' | Avatar Size: ' + avatarLength + ' bytes');
@@ -1393,6 +1555,9 @@ window.startupDiagnostics = {
         }
         if (mtSnap) {
             console.log(`Startup MainThread: ${mtSnap.longTaskCount} long tasks, TBT ${mtSnap.totalBlockingTimeMs}ms, max ${mtSnap.maxLongTaskMs}ms${mtSnap.topAttribution ? ' | top: ' + mtSnap.topAttribution : ''}`);
+        }
+        if (startupNetDiag && startupNetDiag.verdict !== 'healthy') {
+            console.log(`Network/Proxy Diagnosis: ${startupNetDiag.summary}`);
         }
         console.log('--------------------------------------------------');
         
@@ -1481,6 +1646,16 @@ Object.assign(window.startupDiagnostics, {
             const nav = performance.getEntriesByType('navigation')[0];
             if (nav) {
                 const d = (a, b) => Math.max(0, Math.round(b - a));
+                const navProxyHints = [];
+                if (Array.isArray(nav.serverTiming)) {
+                    for (let i = 0; i < nav.serverTiming.length; i++) {
+                        const stName = String(nav.serverTiming[i]?.name || '');
+                        if (/^cf/i.test(stName)) {
+                            const tag = `cloudflare:${stName}`;
+                            if (!navProxyHints.includes(tag)) navProxyHints.push(tag);
+                        }
+                    }
+                }
                 perf.navigation = {
                     type: nav.type,
                     protocol: nav.nextHopProtocol || '',
@@ -1492,7 +1667,8 @@ Object.assign(window.startupDiagnostics, {
                     htmlDownloadMs: d(nav.responseStart, nav.responseEnd),
                     transferBytes: nav.transferSize || 0,
                     encodedBytes: nav.encodedBodySize || 0,
-                    decodedBytes: nav.decodedBodySize || 0
+                    decodedBytes: nav.decodedBodySize || 0,
+                    proxyHints: navProxyHints
                 };
             }
 
@@ -1550,7 +1726,8 @@ Object.assign(window.startupDiagnostics, {
                     blockingHeadResources.push({ url: r.name, category: cat, transferBytes: xfer, decodedBytes: dec, durationMs: Math.round(r.duration || 0) });
                 }
                 const enc = r.encodedBodySize || xfer;
-                if (dec >= 30720 && (cat === 'audio' || (enc > 0 && enc >= dec * 0.95))) {
+                const isPrecompressedBinary = (cat === 'image' && !cleanUrl.endsWith('.svg')) || /\.(woff2|png|jpe?g|webp|gif|avif)$/i.test(cleanUrl);
+                if (dec >= 30720 && (cat === 'audio' || (!isPrecompressedBinary && enc > 0 && enc >= dec * 0.95))) {
                     uncompressedLargeAssets.push({ url: r.name, category: cat, transferBytes: xfer, decodedBytes: dec });
                 }
             }
@@ -2063,15 +2240,35 @@ const startBlazor = () => {
 
         const useDirectWebSocket = Boolean(window.WebSocket) && sessionStorage.getItem('spokes_force_negotiate') !== '1';
 
+        const blazorHubUrl = window.__isExternalShareAppRoute ? '/_blazor?extshare=1' : '/_blazor';
+
+        // Custom Blazor events raised by the client-side emoji picker on its trigger element
+        // (EmojiPickerButton @onemojipicked, ChatComposer @ongifpicked). Registered before the first
+        // interactive render so components can attach handlers immediately.
+        try {
+            Blazor.registerCustomEventType('emojipicked', {
+                browserEventName: 'spokes-emoji-picked',
+                createEventArgs: (event) => ({ emoji: event.detail && event.detail.emoji ? event.detail.emoji : null })
+            });
+            Blazor.registerCustomEventType('gifpicked', {
+                browserEventName: 'spokes-gif-picked',
+                createEventArgs: (event) => ({ url: event.detail && event.detail.url ? event.detail.url : '' })
+            });
+        } catch (e) {
+            console.warn('[App.razor] Failed to register emoji picker custom events:', e);
+        }
+
         Blazor.start({
         circuit: {
             configureSignalR: function (builder) {
                 if (useDirectWebSocket) {
-                    builder.withUrl('/_blazor', {
+                    builder.withUrl(blazorHubUrl, {
                         skipNegotiation: true,
                         transport: 1, // HttpTransportType.WebSockets
                         WebSocket: window.SpokesBlazorWebSocket
                     });
+                } else if (window.__isExternalShareAppRoute) {
+                    builder.withUrl(blazorHubUrl);
                 }
 
                 // Align client timeout with server (120s) so client does not abort during cellular latency spikes
@@ -2352,6 +2549,7 @@ const ensureCookiesFlushed = async () => {
     window.ensureUploadScriptsLoaded = function () {
         if (!uploadBundlePromise) {
             uploadBundlePromise = Promise.all([
+                loadScriptOnce(bootAssets.exifMetadata || 'js/exifMetadata.js'),
                 loadScriptOnce(bootAssets.upload || 'js/upload.js'),
                 loadScriptOnce(bootAssets.download || 'js/download.js'),
                 loadScriptOnce(bootAssets.voiceRecorder || 'js/voice-recorder.js')
@@ -2371,6 +2569,76 @@ const ensureCookiesFlushed = async () => {
         await window.ensureUploadScriptsLoaded();
         if (window.spokesUpload && typeof window.spokesUpload.initDropZone === 'function') {
             window.spokesUpload.initDropZone(elementId, dotNetHelper, maxAllowedSize, options);
+        }
+    };
+
+    window.spokesOpenUploadFilePicker = async function (inputId) {
+        await window.ensureUploadScriptsLoaded();
+        if (window.spokesUpload && typeof window.spokesUpload.openFilePicker === 'function') {
+            return window.spokesUpload.openFilePicker(inputId);
+        }
+        document.getElementById(inputId)?.click();
+    };
+
+    window.spokesImportDemoMedia = async function (uploadUrl, filename) {
+        await window.ensureUploadScriptsLoaded();
+        if (window.spokesUpload && typeof window.spokesUpload.importDemoMedia === 'function') {
+            return await window.spokesUpload.importDemoMedia(uploadUrl, filename);
+        }
+        throw new Error('Upload helper is unavailable.');
+    };
+
+    window.spokesAbortUpload = function () {
+        if (window.spokesUpload && typeof window.spokesUpload.abortUpload === 'function') {
+            window.spokesUpload.abortUpload();
+        }
+    };
+
+    window.spokesChunkedUploadInitPicker = async function (inputId, dotNetRef, options) {
+        await window.ensureUploadScriptsLoaded();
+        if (window.spokesUpload?.chunked && typeof window.spokesUpload.chunked.initPicker === 'function') {
+            window.spokesUpload.chunked.initPicker(inputId, dotNetRef, options);
+        }
+    };
+
+    window.spokesChunkedUploadOpenPicker = async function (inputId) {
+        await window.ensureUploadScriptsLoaded();
+        if (window.spokesUpload?.chunked && typeof window.spokesUpload.chunked.openPicker === 'function') {
+            window.spokesUpload.chunked.openPicker(inputId);
+        } else {
+            document.getElementById(inputId)?.click();
+        }
+    };
+
+    window.spokesChunkedUploadHandleDrop = async function (event, inputId) {
+        if (window.spokesUpload?.chunked && typeof window.spokesUpload.chunked.handleDrop === 'function') {
+            window.spokesUpload.chunked.handleDrop(event, inputId);
+            return;
+        }
+        const droppedFiles = event?.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
+        await window.ensureUploadScriptsLoaded();
+        if (window.spokesUpload?.chunked && typeof window.spokesUpload.chunked.handleDrop === 'function') {
+            window.spokesUpload.chunked.handleDrop({ dataTransfer: { files: droppedFiles } }, inputId);
+        }
+    };
+
+    window.spokesChunkedUploadStart = async function (fileToken, baseUrl, dotNetRef, options) {
+        await window.ensureUploadScriptsLoaded();
+        if (window.spokesUpload?.chunked && typeof window.spokesUpload.chunked.startUpload === 'function') {
+            return await window.spokesUpload.chunked.startUpload(fileToken, baseUrl, dotNetRef, options);
+        }
+        throw new Error('Chunked upload helper is unavailable.');
+    };
+
+    window.spokesChunkedUploadCancel = function (fileToken) {
+        if (window.spokesUpload?.chunked && typeof window.spokesUpload.chunked.cancelUpload === 'function') {
+            window.spokesUpload.chunked.cancelUpload(fileToken);
+        }
+    };
+
+    window.spokesChunkedUploadRelease = function (fileToken) {
+        if (window.spokesUpload?.chunked && typeof window.spokesUpload.chunked.releaseFile === 'function') {
+            window.spokesUpload.chunked.releaseFile(fileToken);
         }
     };
 
@@ -2434,6 +2702,49 @@ const ensureCookiesFlushed = async () => {
         return shareBundlePromise;
     };
 
+    // Client-side emoji/GIF picker (spokes-emoji-picker.js ES module). Opening, searching and inserting
+    // never touch the Blazor circuit: declarative [data-spokes-emoji-trigger] buttons are handled here
+    // in the capture phase, so the click is never dispatched to the server.
+    let emojiPickerPromise = null;
+    let emojiPickerModule = null;
+    const ensureEmojiPickerLoaded = function () {
+        if (emojiPickerModule) return Promise.resolve(emojiPickerModule);
+        if (!emojiPickerPromise) {
+            const logicalPath = '/js/spokes-emoji-picker.js';
+            const resolved = typeof window.spokesResolveAssetUrl === 'function'
+                ? window.spokesResolveAssetUrl(logicalPath)
+                : logicalPath;
+            emojiPickerPromise = import(resolved)
+                .then((mod) => {
+                    mod.configure(bootConfig.emojiPicker || {}, bootAssets.emojiData || '/data/emoji.json');
+                    emojiPickerModule = mod;
+                    return mod;
+                })
+                .catch((err) => {
+                    emojiPickerPromise = null;
+                    throw err;
+                });
+        }
+        return emojiPickerPromise;
+    };
+    window.spokesEmojiPicker = {
+        load: ensureEmojiPickerLoaded,
+        open: (anchor, options) => ensureEmojiPickerLoaded().then((mod) => mod.open(anchor, options)),
+        close: () => { if (emojiPickerModule) emojiPickerModule.close(); },
+        attachAutocomplete: (textarea) => ensureEmojiPickerLoaded().then((mod) => mod.attachAutocomplete(textarea))
+    };
+    window.addEventListener('click', (e) => {
+        const trigger = e.target && typeof e.target.closest === 'function'
+            ? e.target.closest('[data-spokes-emoji-trigger]')
+            : null;
+        if (!trigger || trigger.disabled || trigger.getAttribute('aria-disabled') === 'true') return;
+        e.preventDefault();
+        e.stopPropagation();
+        ensureEmojiPickerLoaded()
+            .then((mod) => mod.toggleForTrigger(trigger))
+            .catch((err) => console.warn('[EmojiPicker] Failed to load picker:', err));
+    }, true);
+
     // Safe Capacitor-gated stubs so callers invoked before share-target.js finishes loading
     // no-op cleanly on Web/Desktop and lazy-load on Capacitor Native.
     if (typeof window.spokesPushDirectShareShortcut !== 'function') {
@@ -2479,6 +2790,16 @@ const ensureCookiesFlushed = async () => {
             window.ensureUploadScriptsLoaded();
         };
         setTimeout(triggerPreload, 300);
+        // Warm the emoji picker (module + immutable emoji dataset + recents) once the app is idle so the
+        // first open paints instantly. Skipped for external-share guests (no member session).
+        if (!window.__isExternalShareAppRoute) {
+            const warmEmojiPicker = () => ensureEmojiPickerLoaded().then((mod) => mod.prewarm()).catch(() => {});
+            if (typeof window.requestIdleCallback === 'function') {
+                setTimeout(() => window.requestIdleCallback(warmEmojiPicker, { timeout: 5000 }), 1500);
+            } else {
+                setTimeout(warmEmojiPicker, 2500);
+            }
+        }
     };
 })();
 

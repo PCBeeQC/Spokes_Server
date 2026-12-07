@@ -39,14 +39,21 @@ public class FileAuthorizationService : IFileAuthorizationService
 {
     private readonly IEnumerable<IFileAccessProvider> _providers;
     private readonly IEnumerable<IFileKeyResolver> _keyResolvers;
+    private readonly Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository _companyProfiles;
 
     public FileAuthorizationService(
-        IEnumerable<IFileAccessProvider>? providers = null,
-        IEnumerable<IFileKeyResolver>? keyResolvers = null)
+        IEnumerable<IFileAccessProvider> providers,
+        IEnumerable<IFileKeyResolver> keyResolvers,
+        Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository companyProfiles)
     {
-        _providers = providers ?? Enumerable.Empty<IFileAccessProvider>();
-        _keyResolvers = keyResolvers ?? Enumerable.Empty<IFileKeyResolver>();
+        _providers = providers ?? throw new ArgumentNullException(nameof(providers));
+        _keyResolvers = keyResolvers ?? throw new ArgumentNullException(nameof(keyResolvers));
+        _companyProfiles = companyProfiles ?? throw new ArgumentNullException(nameof(companyProfiles));
     }
+
+    private bool IsBlockedByFamilyEdition(IFileAccessProvider provider) =>
+        provider.IsBusinessOnly &&
+        _companyProfiles.Get()?.IsFamilyEdition == true;
 
     public bool IsKnownCategory(string category)
     {
@@ -56,21 +63,21 @@ public class FileAuthorizationService : IFileAuthorizationService
     public bool CanAccess(string category, string contextId, Employee user)
     {
         var provider = _providers.FirstOrDefault(p => p.Category.Equals(category, StringComparison.OrdinalIgnoreCase));
-        if (provider != null)
+        if (provider == null || IsBlockedByFamilyEdition(provider))
         {
-            return provider.CanAccess(user, contextId);
+            return false;
         }
-        return false;
+        return provider.CanAccess(user, contextId);
     }
 
     public bool CanUpload(string category, string contextId, Employee user)
     {
         var provider = _providers.FirstOrDefault(p => p.Category.Equals(category, StringComparison.OrdinalIgnoreCase));
-        if (provider != null)
+        if (provider == null || IsBlockedByFamilyEdition(provider))
         {
-            return provider.CanUpload(user, contextId);
+            return false;
         }
-        return false;
+        return provider.CanUpload(user, contextId);
     }
 
     public FileKeyResolutionResult ResolveAlbumKey(string albumId, Employee user, string? tokenEncryptionKey = null, HttpContext? httpContext = null)

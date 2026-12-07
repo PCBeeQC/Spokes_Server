@@ -4133,6 +4133,264 @@ public class VoiceVideoLifecycleTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task NativeMobileCameraQualityChange_InPortraitMode_PreservesPortraitSelfPreviewAspect()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_native_portrait_quality_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            await VoiceJsTestModuleLoader.StageStandaloneAsync(tempDir);
+
+            const string runnerScript = """
+                import assert from 'node:assert/strict';
+
+                const storage = new Map();
+                globalThis.localStorage = {
+                    getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+                    setItem(k, v) { storage.set(k, String(v)); },
+                    removeItem(k) { storage.delete(k); }
+                };
+
+                function createStyleStore() {
+                    const map = new Map();
+                    return {
+                        setProperty(k, v) { map.set(k, String(v)); },
+                        getPropertyValue(k) { return map.get(k) || ''; },
+                        removeProperty(k) { map.delete(k); }
+                    };
+                }
+                function createClassList(...initial) {
+                    const set = new Set(initial);
+                    return {
+                        add(...cls) { for (const c of cls) set.add(c); },
+                        remove(...cls) { for (const c of cls) set.delete(c); },
+                        toggle(c, force) {
+                            const on = force === undefined ? !set.has(c) : Boolean(force);
+                            if (on) set.add(c); else set.delete(c);
+                            return on;
+                        },
+                        contains(c) { return set.has(c); }
+                    };
+                }
+
+                const selfAttrs = new Map();
+                const selfTileEl = {
+                    id: 'participant-rect-user-local',
+                    classList: createClassList('participant-rect', 'is-facetime-corner'),
+                    style: createStyleStore(),
+                    getAttribute(k) { return selfAttrs.get(k) ?? null; },
+                    setAttribute(k, v) { selfAttrs.set(k, String(v)); },
+                    removeAttribute(k) { selfAttrs.delete(k); },
+                    getBoundingClientRect() {
+                        const aspect = parseFloat(this.style.getPropertyValue('--tile-video-aspect') || '0');
+                        if (aspect > 0) {
+                            const w = Math.min(156, 148 * aspect);
+                            const h = Math.min(156 / aspect, 148);
+                            return { left: 12, top: 12, width: w, height: h, right: 12 + w, bottom: 12 + h };
+                        }
+                        return { left: 12, top: 12, width: 112, height: 148, right: 124, bottom: 160 };
+                    }
+                };
+                const videoContainerEl = {
+                    id: 'voice-video-container',
+                    getBoundingClientRect() { return { left: 0, top: 0, width: 412, height: 600, right: 412, bottom: 600 }; }
+                };
+                const videoAreaEl = { className: 'voice-video-area' };
+
+                const listeners = new Map();
+                const updatedSlotsHistory = [];
+                const setCameraCalls = [];
+
+                const fakeNativeVoice = {
+                    async addListener(name, cb) {
+                        listeners.set(name, cb);
+                        return { remove() {} };
+                    },
+                    async connect() {
+                        return {
+                            connected: true,
+                            localIdentity: 'user-local',
+                            effectiveFilter: 'rnnoise',
+                            remoteParticipants: ['user-remote'],
+                            remoteParticipantStates: [{ userId: 'user-remote', isMuted: false, isMicMuted: false, metadata: '' }],
+                            remoteMutedParticipants: [],
+                            remoteScreenAudioParticipants: [],
+                            remoteVideoTracks: []
+                        };
+                    },
+                    async setCameraEnabled(opts) {
+                        setCameraCalls.push(opts);
+                        return { enabled: Boolean(opts.enabled), facingMode: opts.facingMode || 'user' };
+                    },
+                    async setMasterVolume() {},
+                    async setPhysicalRoomRouting() {},
+                    async setNoiseFilter() {},
+                    async updateVideoSlots(payload) { updatedSlotsHistory.push(payload); },
+                    async disconnect() {}
+                };
+
+                let nextRafId = 1;
+                const cancelledRafs = new Set();
+                const flushRaf = async () => {
+                    await Promise.resolve();
+                    await Promise.resolve();
+                };
+
+                globalThis.window = {
+                    innerWidth: 412,
+                    innerHeight: 915,
+                    Capacitor: {
+                        isNativePlatform: () => true,
+                        getPlatform: () => 'android',
+                        Plugins: {
+                            SpokesNativeVoice: fakeNativeVoice,
+                            TelecomConnectionPlugin: {
+                                async getNativeCameras() {
+                                    return {
+                                        cameras: [{
+                                            cameraId: '1',
+                                            deviceId: '1',
+                                            label: 'Front Camera',
+                                            facingMode: 'user',
+                                            maxWidth: 1920,
+                                            maxHeight: 1080,
+                                            maxFps: 60
+                                        }]
+                                    };
+                                }
+                            }
+                        }
+                    },
+                    addEventListener() {},
+                    removeEventListener() {},
+                    requestAnimationFrame(cb) {
+                        const id = nextRafId++;
+                        queueMicrotask(() => {
+                            if (!cancelledRafs.has(id)) cb();
+                        });
+                        return id;
+                    },
+                    cancelAnimationFrame(id) { cancelledRafs.add(id); }
+                };
+                globalThis.getComputedStyle = () => ({
+                    display: 'block',
+                    borderLeftWidth: '0',
+                    borderTopWidth: '0',
+                    borderRightWidth: '0',
+                    borderBottomWidth: '0',
+                    borderTopLeftRadius: '12px'
+                });
+                globalThis.document = {
+                    documentElement: { classList: createClassList() },
+                    body: null,
+                    addEventListener() {},
+                    removeEventListener() {},
+                    getElementById(id) {
+                        if (id === 'participant-rect-user-local') return selfTileEl;
+                        if (id === 'voice-video-container') return videoContainerEl;
+                        return null;
+                    },
+                    querySelector(sel) {
+                        if (sel === '.voice-video-area') return videoAreaEl;
+                        return null;
+                    },
+                    querySelectorAll(sel) {
+                        if (sel === '.participant-rect[data-native-video-active="true"]') {
+                            return selfTileEl.getAttribute('data-native-video-active') === 'true' ? [selfTileEl] : [];
+                        }
+                        return [];
+                    }
+                };
+                Object.defineProperty(globalThis, 'navigator', {
+                    value: { userAgent: 'Mozilla/5.0 (Linux; Android 15)' },
+                    configurable: true,
+                    writable: true
+                });
+
+                const { voiceState } = await import('./voice/voiceState.js');
+                const adapter = await import('./voice/voiceNativeMobileAdapter.js');
+                const interop = await import('./voiceInterop.js');
+
+                voiceState.dotnetHelper = {
+                    async invokeMethodAsync() {}
+                };
+
+                await adapter.connectNativeMobileVoice(fakeNativeVoice, 'tok', 'wss://lk.local', 'rnnoise', false);
+
+                // 1. Enable camera initially: must NOT seed nativeVideoDims with unrotated landscape 1920x1080
+                await interop.setCameraEnabled(true, 'Auto', 30, '1');
+                await flushRaf();
+                assert.equal(voiceState.nativeVideoDims.has('user-local:camera'), false, 'Initial enable must not pollute dims with unrotated 16:9 capture preset');
+                assert.equal(selfTileEl.style.getPropertyValue('--tile-video-aspect'), '', 'Corner tile must not flash 16:9 before portrait frame arrives');
+
+                // 2. Native renderer resolves true rotated portrait display dimensions (1080x1920)
+                listeners.get('onVideoDimensionsChanged')({
+                    identity: 'user-local',
+                    source: 'camera',
+                    width: 1080,
+                    height: 1920
+                });
+                await flushRaf();
+                assert.deepEqual(voiceState.nativeVideoDims.get('user-local:camera'), { width: 1080, height: 1920 });
+                assert.equal(selfTileEl.style.getPropertyValue('--tile-video-aspect'), '0.5625');
+
+                // 3. Change video quality in-call (Auto -> 1080p 60fps) while remaining in portrait mode
+                await interop.updateCameraSettings('1080p', 60, '1');
+                await flushRaf();
+
+                // Remote-only track mute/unmute listeners must never clobber local camera state or dims
+                listeners.get('onTrackMuted')?.({
+                    identity: 'user-local',
+                    kind: 'video',
+                    source: 'camera',
+                    sid: 'TR_LOCAL_CAM',
+                    muted: true
+                });
+                listeners.get('onTrackUnmuted')?.({
+                    identity: 'user-local',
+                    kind: 'video',
+                    source: 'camera',
+                    sid: 'TR_LOCAL_CAM',
+                    muted: false,
+                    width: 1920,
+                    height: 1080
+                });
+                await flushRaf();
+
+                assert.deepEqual(
+                    voiceState.nativeVideoDims.get('user-local:camera'),
+                    { width: 1080, height: 1920 },
+                    'Portrait dimensions must be preserved across in-call quality/FPS change'
+                );
+                assert.equal(
+                    selfTileEl.style.getPropertyValue('--tile-video-aspect'),
+                    '0.5625',
+                    'Self-preview corner tile must remain 9:16 portrait instead of resetting to 16:9'
+                );
+
+                const lastSlotsPayload = updatedSlotsHistory[updatedSlotsHistory.length - 1];
+                const selfSlot = lastSlotsPayload?.slots?.find(s => s.identity === 'user-local' && s.source === 'camera');
+                assert.ok(selfSlot, 'Self camera slot must remain active after quality switch');
+                assert.ok(selfSlot.height > selfSlot.width, `Expected portrait self slot (height > width), got ${selfSlot.width}x${selfSlot.height}`);
+
+                await adapter.cleanupNativeMobileVoiceState();
+                console.log('PORTRAIT_QUALITY_CHANGE_OK');
+                """;
+
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_portrait_quality.mjs"), runnerScript, Encoding.UTF8);
+            var stdout = await RunNodeRunnerAsync(tempDir, "runner_portrait_quality.mjs");
+            Assert.Contains("PORTRAIT_QUALITY_CHANGE_OK", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
     public async Task NativeMobileCamera_AdaptsSelfPreviewAspectRatio_AndResetsToFrontCameraOnNewCall()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_native_cam_aspect_reset_{Guid.NewGuid():N}");
@@ -4348,6 +4606,715 @@ public class VoiceVideoLifecycleTests : IAsyncDisposable
             await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_native_cam_aspect_reset.mjs"), runnerScript, Encoding.UTF8);
             var stdout = await RunNodeRunnerAsync(tempDir, "runner_native_cam_aspect_reset.mjs");
             Assert.Contains("NATIVE_MOBILE_ASPECT_AND_FRONT_CAM_OK", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task NativeMobileVoice_MicPermissionDeniedOnJoinAndUnmute_ReconcilesMutedState()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_native_mic_perm_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            await VoiceJsTestModuleLoader.StageStandaloneAsync(tempDir);
+
+            const string runnerScript = """
+                import assert from 'node:assert/strict';
+
+                const dotNetCalls = [];
+                const hostVoiceStates = [];
+                const storage = new Map();
+                globalThis.localStorage = {
+                    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                    setItem: (k, v) => storage.set(k, String(v)),
+                    removeItem: (k) => storage.delete(k)
+                };
+                globalThis.document = {
+                    documentElement: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false } },
+                    addEventListener() {},
+                    removeEventListener() {},
+                    getElementById: () => null,
+                    querySelector: () => null,
+                    querySelectorAll: () => []
+                };
+                globalThis.addEventListener = () => {};
+                globalThis.removeEventListener = () => {};
+                globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+                globalThis.cancelAnimationFrame = () => {};
+                globalThis.innerWidth = 412;
+                globalThis.innerHeight = 915;
+                globalThis.SpokesNative = {
+                    setVoiceCallState(active, muted) {
+                        hostVoiceStates.push({ active: Boolean(active), muted: Boolean(muted) });
+                    }
+                };
+
+                let micGrantAllowed = false;
+                const nativeVoice = {
+                    async isAvailable() { return { available: true }; },
+                    async addListener() { return { remove: async () => {} }; },
+                    async connect() {
+                        return {
+                            connected: true,
+                            localIdentity: 'user-local',
+                            effectiveFilter: 'rnnoise',
+                            microphoneEnabled: false,
+                            cameraEnabled: false,
+                            remoteParticipants: [],
+                            remoteParticipantStates: [],
+                            remoteMutedParticipants: [],
+                            remoteScreenAudioParticipants: [],
+                            remoteVideoTracks: []
+                        };
+                    },
+                    async disconnect() {},
+                    async setMicrophoneEnabled(opts) {
+                        if (opts.enabled && !micGrantAllowed) {
+                            return { enabled: false, permissionDenied: true };
+                        }
+                        return { enabled: Boolean(opts.enabled) };
+                    },
+                    async setMasterVolume() {},
+                    async setPhysicalRoomRouting() {},
+                    async setNoiseFilter() {},
+                    async updateVideoSlots() {}
+                };
+
+                globalThis.window = globalThis;
+                Object.defineProperty(globalThis, 'navigator', {
+                    value: { userAgent: 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36' },
+                    configurable: true
+                });
+                globalThis.Capacitor = {
+                    isNativePlatform: () => true,
+                    getPlatform: () => 'android',
+                    Plugins: {
+                        SpokesNativeVoice: nativeVoice,
+                        TelecomConnectionPlugin: {
+                            async startCall() { return { route: 'speaker' }; },
+                            async endCall() {},
+                            async getNativeCameras() { return { cameras: [] }; },
+                            async addListener() { return { remove: async () => {} }; },
+                            async removeAllListeners() {}
+                        }
+                    }
+                };
+
+                const voice = await import('./voiceInterop.js');
+                const { voiceState } = await import('./voice/voiceState.js');
+
+                const helper = {
+                    invokeMethodAsync: async (method, ...args) => {
+                        dotNetCalls.push({ method, args });
+                        return null;
+                    }
+                };
+
+                // 1. Join when native RECORD_AUDIO was denied -> connects listen-only (muted) and notifies Blazor
+                const connected = await voice.connectToVoice('tok-1', 'wss://lk.test', helper, 64, 'rnnoise');
+                assert.equal(connected, true, 'Must still connect listen-only when mic permission is denied');
+                assert.equal(voiceState.isLocalSoftwareMuted, true, 'voiceState must reflect muted listen-only state');
+                assert.ok(
+                    dotNetCalls.some(c => c.method === 'OnLocalMuted' && c.args[0] === true),
+                    'Blazor must be notified OnLocalMuted(true) on listen-only join'
+                );
+                assert.equal(hostVoiceStates.at(-1)?.muted, true, 'Native host foreground state must be muted');
+
+                // 2. Tap Unmute while permission still denied -> snaps back to muted
+                dotNetCalls.length = 0;
+                await voice.setMicrophoneEnabled(true);
+                assert.equal(voiceState.isLocalSoftwareMuted, true, 'Unmute with denied permission must stay muted');
+                assert.ok(
+                    dotNetCalls.some(c => c.method === 'OnLocalMuted' && c.args[0] === true),
+                    'Blazor must receive OnLocalMuted(true) when unmute permission is denied'
+                );
+
+                // 3. Grant permission and tap Unmute -> transitions cleanly to unmuted
+                micGrantAllowed = true;
+                dotNetCalls.length = 0;
+                await voice.setMicrophoneEnabled(true);
+                assert.equal(voiceState.isLocalSoftwareMuted, false, 'Unmute after permission grant must unmute');
+                assert.ok(
+                    dotNetCalls.some(c => c.method === 'OnLocalMuted' && c.args[0] === false),
+                    'Blazor must receive OnLocalMuted(false) after mic grant'
+                );
+
+                await voice.disconnectFromVoice();
+                console.log('NATIVE_MOBILE_MIC_PERM_SYNC_OK');
+                """;
+
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_native_mic_perm.mjs"), runnerScript, Encoding.UTF8);
+            var stdout = await RunNodeRunnerAsync(tempDir, "runner_native_mic_perm.mjs");
+            Assert.Contains("NATIVE_MOBILE_MIC_PERM_SYNC_OK", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task VoicePipJs_MobileDefaultCornerIsTopRight_AndBottomClearanceRespectsChatComposer()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_voice_pip_mobile_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var jsRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Spokes_Server", "wwwroot", "js"));
+            var voicePipPath = Path.Combine(jsRoot, "voicePip.js");
+            var voicePipUri = new Uri(voicePipPath).AbsoluteUri;
+
+            var runnerScript = $$"""
+                import assert from 'node:assert/strict';
+
+                let composerHeight = 0;
+                globalThis.window = { innerWidth: 384, innerHeight: 832 };
+                globalThis.document = {
+                    querySelector(sel) {
+                        if (sel === '.chat-composer-bar' && composerHeight > 0) {
+                            return { getBoundingClientRect: () => ({ width: 384, height: composerHeight }) };
+                        }
+                        return null;
+                    }
+                };
+
+                const { resolveDefaultPipCorner, resolvePipBottomClearance } = await import({{JsonSerializer.Serialize(voicePipUri)}});
+
+                // Mobile defaults to top-right; desktop defaults to bottom-right
+                assert.equal(resolveDefaultPipCorner(384), 'top-right');
+                assert.equal(resolveDefaultPipCorner(599), 'top-right');
+                assert.equal(resolveDefaultPipCorner(600), 'bottom-right');
+                assert.equal(resolveDefaultPipCorner(1280), 'bottom-right');
+
+                // Without composer on mobile, clearance stays compact (8px)
+                assert.equal(resolvePipBottomClearance(384), 8);
+
+                // With chat composer visible on mobile, clearance clears composer + 12px margin
+                composerHeight = 64;
+                assert.equal(resolvePipBottomClearance(384), 76);
+
+                // On desktop (>= 600px), composer clearance does not offset bottom clamping
+                assert.equal(resolvePipBottomClearance(1024), 8);
+
+                console.log('VOICE_PIP_MOBILE_POSITION_OK');
+                """;
+
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_pip_mobile.mjs"), runnerScript, Encoding.UTF8);
+            var stdout = await RunNodeRunnerAsync(tempDir, "runner_pip_mobile.mjs");
+            Assert.Contains("VOICE_PIP_MOBILE_POSITION_OK", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MediaLoaderJs_EmptyDataMediaSrc_MarksContainerAsErrorInsteadOfStuckSkeleton()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_media_loader_err_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var jsRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Spokes_Server", "wwwroot", "js"));
+            var mediaLoaderPath = Path.Combine(jsRoot, "mediaLoader.js");
+
+            var runnerScript = $$"""
+                import assert from 'node:assert/strict';
+                import fs from 'node:fs';
+                import vm from 'node:vm';
+
+                class FakeClassList {
+                    constructor() { this.set = new Set(); }
+                    add(...cls) { cls.forEach(c => this.set.add(c)); }
+                    remove(...cls) { cls.forEach(c => this.set.delete(c)); }
+                    contains(c) { return this.set.has(c); }
+                }
+
+                class FakeHTMLImageElement {
+                    constructor(attrs = {}, container = null) {
+                        this.tagName = 'IMG';
+                        this.nodeType = 1;
+                        this._attrs = attrs;
+                        this._container = container;
+                        this.dataset = {};
+                        this.isConnected = true;
+                        this.errorEvents = 0;
+                    }
+                    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this._attrs, k); }
+                    getAttribute(k) { return this.hasAttribute(k) ? this._attrs[k] : null; }
+                    closest() { return this._container; }
+                    dispatchEvent(ev) { if (ev?.type === 'error') this.errorEvents++; }
+                }
+
+                const container = { classList: new FakeClassList() };
+                const emptyImg = new FakeHTMLImageElement({ 'data-media-src': '' }, container);
+
+                const sandbox = {
+                    console,
+                    setTimeout,
+                    clearTimeout,
+                    Event: class Event { constructor(type) { this.type = type; } },
+                    HTMLImageElement: FakeHTMLImageElement,
+                    location: { origin: 'https://spokes.test', pathname: '/chat/dm' },
+                    performance: { now: () => Date.now() },
+                    document: {
+                        readyState: 'complete',
+                        body: {
+                            nodeType: 1,
+                            tagName: 'BODY',
+                            hasAttribute: () => false,
+                            querySelectorAll: (sel) => sel === 'img[data-media-src]' ? [emptyImg] : []
+                        }
+                    },
+                    window: {}
+                };
+                sandbox.window = sandbox;
+
+                const code = fs.readFileSync({{JsonSerializer.Serialize(mediaLoaderPath)}}, 'utf8');
+                vm.runInNewContext(code, sandbox);
+
+                assert.equal(emptyImg.dataset.error, 'true', 'Empty data-media-src must mark img dataset.error=true');
+                assert.equal(container.classList.contains('is-error'), true, 'Container must receive .is-error to reveal fallback instead of stuck skeleton');
+                assert.equal(emptyImg.errorEvents, 1, 'Error event must be dispatched for empty data-media-src');
+                console.log('MEDIA_LOADER_EMPTY_SRC_ERROR_OK');
+                """;
+
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_media_loader_err.mjs"), runnerScript, Encoding.UTF8);
+            var stdout = await RunNodeRunnerAsync(tempDir, "runner_media_loader_err.mjs");
+            Assert.Contains("MEDIA_LOADER_EMPTY_SRC_ERROR_OK", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task NativeMobile_GuestJoinFaceTimeToGridTransition_PreservesNativeVideoAttributeAndActiveSlots()
+    {
+        var jsRoot = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Spokes_Server", "wwwroot", "js");
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes-native-guest-join-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(tempDir, "voice"));
+            foreach (var file in new[] { "voiceInterop.js", "voicePip.js", "noiseSuppressionManager.js", "voiceCaptureConditioner.js", "mediaZoomGesture.js" })
+            {
+                File.Copy(Path.Combine(jsRoot, file), Path.Combine(tempDir, file), overwrite: true);
+            }
+            foreach (var file in new[] { "voiceState.js", "voiceNativeMobileAdapter.js", "voiceFullscreenController.js", "voiceScreenShare.js", "voiceDirectLanCoordinator.js" })
+            {
+                File.Copy(Path.Combine(jsRoot, "voice", file), Path.Combine(tempDir, "voice", file), overwrite: true);
+            }
+
+            var runnerScript = """
+                import assert from 'node:assert/strict';
+
+                function createStyleStore() {
+                    const map = new Map();
+                    return {
+                        setProperty(k, v) { map.set(k, String(v)); },
+                        getPropertyValue(k) { return map.get(k) || ''; },
+                        removeProperty(k) { map.delete(k); }
+                    };
+                }
+
+                function createClassList(...initial) {
+                    const set = new Set(initial);
+                    return {
+                        add(...cls) { for (const c of cls) set.add(c); },
+                        remove(...cls) { for (const c of cls) set.delete(c); },
+                        replaceAll(...cls) { set.clear(); for (const c of cls) set.add(c); },
+                        toggle(c, force) {
+                            const on = force === undefined ? !set.has(c) : Boolean(force);
+                            if (on) set.add(c); else set.delete(c);
+                            return on;
+                        },
+                        contains(c) { return set.has(c); }
+                    };
+                }
+
+                function createTile(id, initialClasses, rectFn) {
+                    const attrs = new Map();
+                    const classList = createClassList(...initialClasses);
+                    return {
+                        id,
+                        classList,
+                        style: createStyleStore(),
+                        getAttribute(k) { return attrs.get(k) ?? null; },
+                        setAttribute(k, v) { attrs.set(k, String(v)); },
+                        removeAttribute(k) { attrs.delete(k); },
+                        getBoundingClientRect() { return rectFn(this); }
+                    };
+                }
+
+                let gridMode = false;
+                const selfTileEl = createTile('participant-rect-user-local', ['participant-rect', 'is-facetime-corner'], () =>
+                    gridMode
+                        ? { left: 12, top: 470, width: 140, height: 105, right: 152, bottom: 575 }
+                        : { left: 12, top: 12, width: 112, height: 148, right: 124, bottom: 160 }
+                );
+                const remoteTileEl = createTile('participant-rect-user-pc', ['participant-rect', 'is-facetime-focused'], () =>
+                    gridMode
+                        ? { left: 8, top: 24, width: 396, height: 430, right: 404, bottom: 454 }
+                        : { left: 0, top: 0, width: 412, height: 600, right: 412, bottom: 600 }
+                );
+                const guestTileEl = createTile('participant-rect-guest-123', ['participant-rect', 'is-grid-unfocused'], () =>
+                    ({ left: 160, top: 470, width: 140, height: 105, right: 300, bottom: 575 })
+                );
+
+                let guestMounted = false;
+                const videoContainerEl = {
+                    id: 'voice-video-container',
+                    getBoundingClientRect() { return { left: 0, top: 0, width: 412, height: 600, right: 412, bottom: 600 }; }
+                };
+                const videoAreaEl = { className: 'voice-video-area' };
+
+                const listeners = new Map();
+                const updatedSlotsHistory = [];
+                const fakeNativeVoice = {
+                    async addListener(name, cb) {
+                        listeners.set(name, cb);
+                        return { remove() {} };
+                    },
+                    async connect() {
+                        return {
+                            connected: true,
+                            localIdentity: 'user-local',
+                            effectiveFilter: 'rnnoise',
+                            remoteParticipants: ['user-pc'],
+                            remoteParticipantStates: [{ userId: 'user-pc', isMuted: false, isMicMuted: false, metadata: '' }],
+                            remoteMutedParticipants: [],
+                            remoteScreenAudioParticipants: [],
+                            remoteVideoTracks: [{ identity: 'user-pc', source: 'screen', sid: 'TR_PC_SCREEN', muted: false, width: 1920, height: 1080 }]
+                        };
+                    },
+                    async setCameraEnabled(opts) {
+                        return { enabled: Boolean(opts.enabled), facingMode: opts.facingMode || 'user' };
+                    },
+                    async setMasterVolume() {},
+                    async setPhysicalRoomRouting() {},
+                    async setNoiseFilter() {},
+                    async updateVideoSlots(payload) { updatedSlotsHistory.push(payload); },
+                    async disconnect() {}
+                };
+
+                let nextRafId = 1;
+                const cancelledRafs = new Set();
+                const flushRaf = async () => {
+                    await Promise.resolve();
+                    await Promise.resolve();
+                };
+
+                globalThis.window = {
+                    innerWidth: 412,
+                    innerHeight: 915,
+                    Capacitor: {
+                        isNativePlatform: () => true,
+                        getPlatform: () => 'android',
+                        Plugins: {
+                            SpokesNativeVoice: fakeNativeVoice,
+                            TelecomConnectionPlugin: {
+                                async getNativeCameras() {
+                                    return {
+                                        cameras: [{ cameraId: '1', deviceId: '1', label: 'Front', facingMode: 'user', maxWidth: 1920, maxHeight: 1080, maxFps: 30 }]
+                                    };
+                                }
+                            }
+                        }
+                    },
+                    addEventListener() {},
+                    removeEventListener() {},
+                    requestAnimationFrame(cb) {
+                        const id = nextRafId++;
+                        queueMicrotask(() => {
+                            if (!cancelledRafs.has(id)) cb();
+                        });
+                        return id;
+                    },
+                    cancelAnimationFrame(id) { cancelledRafs.add(id); }
+                };
+                globalThis.getComputedStyle = () => ({
+                    display: 'block',
+                    borderLeftWidth: '0',
+                    borderTopWidth: '0',
+                    borderRightWidth: '0',
+                    borderBottomWidth: '0',
+                    borderTopLeftRadius: '12px'
+                });
+                const docElClassList = createClassList();
+                globalThis.document = {
+                    documentElement: { classList: docElClassList },
+                    body: null,
+                    addEventListener() {},
+                    removeEventListener() {},
+                    getElementById(id) {
+                        if (id === 'participant-rect-user-local') return selfTileEl;
+                        if (id === 'participant-rect-user-pc') return remoteTileEl;
+                        if (id === 'participant-rect-guest-123' && guestMounted) return guestTileEl;
+                        if (id === 'voice-video-container') return videoContainerEl;
+                        return null;
+                    },
+                    querySelector(sel) {
+                        if (sel === '.voice-video-area') return videoAreaEl;
+                        return null;
+                    },
+                    querySelectorAll(sel) {
+                        if (sel === '.participant-rect[data-native-video-active="true"]') {
+                            const tiles = [selfTileEl, remoteTileEl];
+                            if (guestMounted) tiles.push(guestTileEl);
+                            return tiles.filter(t => t.getAttribute('data-native-video-active') === 'true');
+                        }
+                        return [];
+                    }
+                };
+                Object.defineProperty(globalThis, 'navigator', {
+                    value: { userAgent: 'Mozilla/5.0 (Linux; Android 15)' },
+                    configurable: true,
+                    writable: true
+                });
+
+                const { voiceState } = await import('./voice/voiceState.js');
+                const adapter = await import('./voice/voiceNativeMobileAdapter.js');
+                const interop = await import('./voiceInterop.js');
+
+                voiceState.dotnetHelper = { async invokeMethodAsync() {} };
+
+                await adapter.connectNativeMobileVoice(fakeNativeVoice, 'tok', 'wss://lk.local', 'rnnoise', false);
+                await interop.setCameraEnabled(true, 'Auto', 30, '1');
+                await flushRaf();
+
+                // Both active tiles must use JS-owned data-native-video-active (never mutating Blazor classList)
+                assert.equal(selfTileEl.getAttribute('data-native-video-active'), 'true');
+                assert.equal(remoteTileEl.getAttribute('data-native-video-active'), 'true');
+                assert.equal(selfTileEl.classList.contains('native-video-active'), false);
+                assert.equal(remoteTileEl.classList.contains('native-video-active'), false);
+                assert.equal(docElClassList.contains('spokes-native-video-underlay'), true);
+
+                // Guest joins -> Blazor transitions layout 2 -> 3 (FaceTime -> Focused Grid),
+                // rewriting the entire class attribute on existing tiles and mounting guest tile + calling reattachAllTracks.
+                listeners.get('onParticipantConnected')({ identity: 'guest-123', metadata: '' });
+                gridMode = true;
+                guestMounted = true;
+                selfTileEl.classList.replaceAll('mud-paper', 'participant-rect', 'is-grid-unfocused');
+                remoteTileEl.classList.replaceAll('mud-paper', 'participant-rect', 'is-grid-focused');
+
+                // Immediately after Blazor's Class overwrite (even before next RAF), data-native-video-active MUST still be intact
+                assert.equal(selfTileEl.getAttribute('data-native-video-active'), 'true');
+                assert.equal(remoteTileEl.getAttribute('data-native-video-active'), 'true');
+
+                await interop.reattachAllTracks();
+                await flushRaf();
+
+                assert.equal(docElClassList.contains('spokes-native-video-underlay'), true);
+                assert.equal(guestTileEl.getAttribute('data-native-video-active'), null);
+
+                const lastPayload = updatedSlotsHistory[updatedSlotsHistory.length - 1];
+                assert.equal(lastPayload.underlaid, true);
+                assert.equal(lastPayload.suppressed, false);
+                const camSlot = lastPayload.slots.find(s => s.identity === 'user-local' && s.source === 'camera');
+                const screenSlot = lastPayload.slots.find(s => s.identity === 'user-pc' && s.source === 'screen');
+                assert.ok(camSlot && camSlot.visible && camSlot.zOrder === 0, 'Local camera slot must stay visible in grid filmstrip');
+                assert.ok(screenSlot && screenSlot.visible && screenSlot.zOrder === 0, 'Remote screen share slot must stay visible in focused stage');
+
+                await adapter.cleanupNativeMobileVoiceState();
+                assert.equal(selfTileEl.getAttribute('data-native-video-active'), null);
+                assert.equal(remoteTileEl.getAttribute('data-native-video-active'), null);
+                console.log('GUEST_JOIN_NATIVE_VIDEO_OK');
+                """;
+
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_guest_join.mjs"), runnerScript, Encoding.UTF8);
+            var stdout = await RunNodeRunnerAsync(tempDir, "runner_guest_join.mjs");
+            Assert.Contains("GUEST_JOIN_NATIVE_VIDEO_OK", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task VoiceInteropJs_SwitchActiveMicrophoneThenMuteAndUnmute_PreservesSelectedMicAndClearsHardwareMute()
+    {
+        var serverWwwrootJs = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Spokes_Server", "wwwroot", "js"));
+        var voiceInteropPath = Path.Combine(serverWwwrootJs, "voiceInterop.js");
+        Assert.True(File.Exists(voiceInteropPath), $"Expected voiceInterop.js at {voiceInteropPath}");
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "spokes_voice_mic_switch_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var runnerScript = $$"""
+                import assert from 'node:assert/strict';
+                import { pathToFileURL } from 'node:url';
+
+                const storage = new Map();
+                globalThis.localStorage = {
+                    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                    setItem: (k, v) => storage.set(k, String(v)),
+                    removeItem: (k) => storage.delete(k)
+                };
+
+                const hwMuteEvents = [];
+                const createdTrackOpts = [];
+                const devices = [
+                    { deviceId: 'mic-a', kind: 'audioinput', label: 'Headset Mic (Hardware Muted)' },
+                    { deviceId: 'mic-b', kind: 'audioinput', label: 'USB Desk Mic' }
+                ];
+
+                function makeTrack(deviceId) {
+                    const listeners = new Map();
+                    const rawTrack = {
+                        kind: 'audio',
+                        readyState: 'live',
+                        muted: deviceId === 'mic-a' || !deviceId,
+                        enabled: true,
+                        getSettings: () => ({ deviceId: deviceId || 'mic-a', autoGainControl: true }),
+                        applyConstraints: async () => {},
+                        addEventListener: (ev, fn) => listeners.set(ev, fn),
+                        removeEventListener: (ev) => listeners.delete(ev),
+                        stop: () => { rawTrack.readyState = 'ended'; }
+                    };
+                    return {
+                        kind: 'audio',
+                        source: 'microphone',
+                        mediaStreamTrack: rawTrack,
+                        stop: () => rawTrack.stop(),
+                        detach: () => []
+                    };
+                }
+
+                let activePubs = new Map();
+                const fakeRoom = {
+                    name: 'channel-demo',
+                    options: { audioCaptureDefaults: {} },
+                    localParticipant: {
+                        identity: 'user-local',
+                        audioTrackPublications: activePubs,
+                        videoTrackPublications: new Map(),
+                        trackPublications: activePubs,
+                        publishTrack: async (track) => {
+                            activePubs.set('mic-pub', { source: 'microphone', kind: 'audio', track, audioTrack: track, isMuted: false });
+                        },
+                        unpublishTrack: async () => {
+                            activePubs.clear();
+                        },
+                        setMicrophoneEnabled: async () => {}
+                    },
+                    remoteParticipants: new Map(),
+                    switchActiveDevice: async (kind, id) => {
+                        if (kind === 'audioinput' && activePubs.has('mic-pub')) {
+                            const nextTrack = makeTrack(id);
+                            activePubs.set('mic-pub', { source: 'microphone', kind: 'audio', track: nextTrack, audioTrack: nextTrack, isMuted: false });
+                        }
+                    },
+                    disconnect: async () => {}
+                };
+
+                Object.defineProperty(globalThis, 'navigator', {
+                    configurable: true,
+                    value: {
+                        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+                        mediaDevices: {
+                            enumerateDevices: async () => devices
+                        }
+                    }
+                });
+                globalThis.document = {
+                    getElementById: () => null,
+                    querySelector: () => null,
+                    querySelectorAll: () => [],
+                    addEventListener: () => {},
+                    removeEventListener: () => {}
+                };
+                globalThis.window = {
+                    navigator: globalThis.navigator,
+                    localStorage: globalThis.localStorage,
+                    addEventListener: () => {},
+                    removeEventListener: () => {},
+                    LivekitClient: {
+                        Track: {
+                            Kind: { Audio: 'audio', Video: 'video' },
+                            Source: { Microphone: 'microphone', ScreenShareAudio: 'screen_share_audio', Unknown: 'unknown' }
+                        },
+                        TrackEvent: {},
+                        Room: {
+                            getLocalDevices: async (kind) => devices.filter(d => d.kind === kind)
+                        },
+                        createLocalAudioTrack: async (opts) => {
+                            createdTrackOpts.push({ ...opts });
+                            return makeTrack(opts.deviceId);
+                        }
+                    }
+                };
+
+                const interop = await import(pathToFileURL({{JsonSerializer.Serialize(voiceInteropPath)}}).href);
+                const stateMod = await import(pathToFileURL({{JsonSerializer.Serialize(Path.Combine(serverWwwrootJs, "voice", "voiceState.js"))}}).href);
+
+                stateMod.voiceState.currentRoom = fakeRoom;
+                stateMod.voiceState.currentNoiseSuppression = 'webrtc';
+                stateMod.voiceState.dotnetHelper = {
+                    invokeMethodAsync: async (method, ...args) => {
+                        if (method === 'OnLocalHardwareMuteChanged') {
+                            hwMuteEvents.push(args[0]);
+                        }
+                    }
+                };
+
+                // 1. Simulate joining with mic-a (hardware-muted), then switching to mic-b
+                await interop.switchActiveMicrophone('mic-a');
+                await interop.setMicrophoneEnabled(true);
+                assert.equal(createdTrackOpts.at(-1).deviceId, 'mic-a');
+                assert.equal(stateMod.voiceState.isLocalHardwareMuted, true);
+                assert.equal(hwMuteEvents.at(-1), true);
+
+                // 2. Switch to mic-b in voice bar drawer -> hardware mute clears immediately
+                await interop.switchActiveMicrophone('mic-b');
+                assert.equal(stateMod.voiceState.isLocalHardwareMuted, false);
+                assert.equal(hwMuteEvents.at(-1), false);
+
+                // 3. Mute then unmute -> MUST re-open mic-b, NOT OS default / mic-a!
+                await interop.setMicrophoneEnabled(false);
+                await interop.setMicrophoneEnabled(true);
+                assert.equal(createdTrackOpts.at(-1).deviceId, 'mic-b', 'Unmute after switching devices must open the selected mic-b');
+                assert.equal(stateMod.voiceState.isLocalHardwareMuted, false, 'Selected mic-b must not report hardware mute');
+
+                // 4. Switching away from a hardware-muted mic while software-muted clears stale hardware mute
+                await interop.switchActiveMicrophone('mic-a');
+                assert.equal(stateMod.voiceState.isLocalHardwareMuted, true);
+                await interop.setMicrophoneEnabled(false);
+                await interop.switchActiveMicrophone('mic-b');
+                assert.equal(stateMod.voiceState.isLocalHardwareMuted, false);
+                assert.equal(hwMuteEvents.at(-1), false);
+
+                console.log('VOICE_MIC_SWITCH_UNMUTE_OK');
+                """;
+
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_mic_switch.mjs"), runnerScript, Encoding.UTF8);
+            var stdout = await RunNodeRunnerAsync(tempDir, "runner_mic_switch.mjs");
+            Assert.Contains("VOICE_MIC_SWITCH_UNMUTE_OK", stdout);
         }
         finally
         {

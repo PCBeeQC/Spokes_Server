@@ -70,7 +70,7 @@ public class OpenIdConfigurationProvider : IOpenIdConfigurationProvider
 
             var docRetriever = new HttpDocumentRetriever(httpClient)
             {
-                RequireHttps = false
+                RequireHttps = ServerUrlResolver.IsHttpsAuthority(auth)
             };
 
             return new ConfigurationManager<OpenIdConnectConfiguration>(

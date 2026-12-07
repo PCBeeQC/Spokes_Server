@@ -60,6 +60,15 @@ public class UserCircuitContext
     public event Action? OnFocusChanged;
     public void NotifyFocusChanged() => OnFocusChanged?.Invoke();
 
+    public event Action? OnFocusHealed;
+    public void NotifyFocusHealed() => OnFocusHealed?.Invoke();
+
+    public event Func<Task>? OnGlobalSearchRequested;
+    public Task InvokeGlobalSearchRequestedAsync() => OnGlobalSearchRequested?.Invoke() ?? Task.CompletedTask;
+
+    public event Func<Task>? OnCircuitNotificationsDisposeRequested;
+    public Task InvokeCircuitNotificationsDisposeRequestedAsync() => OnCircuitNotificationsDisposeRequested?.Invoke() ?? Task.CompletedTask;
+
     public event Action<bool>? OnChatChannelOpenChanged;
     public void NotifyChatChannelOpenChanged(bool isOpen) => OnChatChannelOpenChanged?.Invoke(isOpen);
 

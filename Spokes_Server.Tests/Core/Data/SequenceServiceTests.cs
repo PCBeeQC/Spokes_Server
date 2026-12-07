@@ -222,5 +222,17 @@ public class SequenceServiceTests : IDisposable
         service.EnsureLoaded();
         Assert.Equal(1, service.GetNextSequence("IdempotentTest"));
     }
+
+    [Fact]
+    public void GetNextSequence_SurvivesReloadFromDisk_WithoutLeavingTempFiles()
+    {
+        var writerService = CreateService();
+        Assert.Equal(1, writerService.GetNextSequence("ReloadKey"));
+        Assert.Equal(2, writerService.GetNextSequence("ReloadKey"));
+
+        var readerService = CreateService();
+        Assert.Equal(3, readerService.GetNextSequence("ReloadKey"));
+        Assert.Empty(Directory.GetFiles(_testDataDir, "*.tmp"));
+    }
 }
 

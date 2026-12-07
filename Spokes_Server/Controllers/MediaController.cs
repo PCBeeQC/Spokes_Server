@@ -265,21 +265,14 @@ public class MediaController : SpokesControllerBase
         {
             try
             {
-                var safeFileName = Path.GetFileName(employee.AvatarFile);
-                if (safeFileName != employee.AvatarFile || safeFileName.Contains("..") || safeFileName.Contains("/") || safeFileName.Contains("\\"))
+                if (AvatarGeneratorService.TryResolveSafeAvatarFilePath(employee, _fileService, out var avatarPath, out var invalidFileName))
+                {
+                    return PhysicalFile(avatarPath!, "image/png");
+                }
+                if (invalidFileName)
                 {
                     return BadRequestError("Invalid avatar file name.");
                 }
-
-                var path = _fileService.GetAvatarPhysicalPath(employee.Id, safeFileName);
-                if (System.IO.File.Exists(path))
-                {
-                    return PhysicalFile(Path.GetFullPath(path), "image/png");
-                }
-            }
-            catch (ArgumentException)
-            {
-                return BadRequestError("Invalid avatar file name.");
             }
             catch (Exception ex)
             {

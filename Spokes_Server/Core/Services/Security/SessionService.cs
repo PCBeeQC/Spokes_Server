@@ -26,6 +26,7 @@ using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Security;
+using Spokes_Server.Core.Services.Communication.Chat;
 
 namespace Spokes_Server.Core.Services.Security;
 
@@ -46,6 +47,7 @@ public class SessionService
     private readonly ILogger<SessionService>? _logger;
     private readonly GlobalKeystoreService? _globalKeystore;
     private readonly FileTokenService? _fileTokenService;
+    private readonly ISlideshowSessionService? _slideshowSessions;
 
     public event Action<string>? OnSessionRevoked;
     public event Action<string>? OnSessionBanned;
@@ -56,21 +58,40 @@ public class SessionService
     public SessionService(
         CoreContext coreContext,
         HrContext hrContext,
+        IOptionsMonitor<OpenIdConnectOptions> oidcOptionsMonitor,
+        IMemoryCache cache,
+        ILogger<SessionService> logger,
+        IOpenIdConfigurationProvider openIdConfigurationProvider,
+        GlobalKeystoreService globalKeystore,
+        FileTokenService fileTokenService,
+        ISlideshowSessionService slideshowSessions)
+        : this(
+            coreContext?.DeviceSessions ?? throw new ArgumentNullException(nameof(coreContext)),
+            hrContext?.Employees ?? throw new ArgumentNullException(nameof(hrContext)),
+            coreContext.SystemConfigs ?? throw new ArgumentNullException(nameof(coreContext)),
+            oidcOptionsMonitor ?? throw new ArgumentNullException(nameof(oidcOptionsMonitor)),
+            cache ?? throw new ArgumentNullException(nameof(cache)),
+            logger ?? throw new ArgumentNullException(nameof(logger)),
+            null,
+            openIdConfigurationProvider ?? throw new ArgumentNullException(nameof(openIdConfigurationProvider)),
+            globalKeystore ?? throw new ArgumentNullException(nameof(globalKeystore)),
+            fileTokenService ?? throw new ArgumentNullException(nameof(fileTokenService)),
+            slideshowSessions ?? throw new ArgumentNullException(nameof(slideshowSessions)))
+    {
+    }
+
+    internal SessionService(
+        CoreContext coreContext,
+        HrContext hrContext,
         IOptionsMonitor<OpenIdConnectOptions>? oidcOptionsMonitor = null,
         IMemoryCache? cache = null,
         ILogger<SessionService>? logger = null,
         IConfigurationManager<OpenIdConnectConfiguration>? injectedConfigManager = null,
         IOpenIdConfigurationProvider? openIdConfigurationProvider = null,
         GlobalKeystoreService? globalKeystore = null,
-        FileTokenService? fileTokenService = null)
-        : this(coreContext?.DeviceSessions!, hrContext?.Employees!, coreContext?.SystemConfigs, oidcOptionsMonitor, cache, logger, injectedConfigManager, openIdConfigurationProvider, globalKeystore, fileTokenService)
-    {
-    }
-
-    public SessionService(
-        CoreContext coreContext,
-        HrContext hrContext)
-        : this(coreContext, hrContext, null, null, null, null, null, null, null)
+        FileTokenService? fileTokenService = null,
+        ISlideshowSessionService? slideshowSessions = null)
+        : this(coreContext?.DeviceSessions!, hrContext?.Employees!, coreContext?.SystemConfigs, oidcOptionsMonitor, cache, logger, injectedConfigManager, openIdConfigurationProvider, globalKeystore, fileTokenService, slideshowSessions)
     {
     }
 
@@ -84,7 +105,8 @@ public class SessionService
         IConfigurationManager<OpenIdConnectConfiguration>? injectedConfigManager = null,
         IOpenIdConfigurationProvider? openIdConfigurationProvider = null,
         GlobalKeystoreService? globalKeystore = null,
-        FileTokenService? fileTokenService = null)
+        FileTokenService? fileTokenService = null,
+        ISlideshowSessionService? slideshowSessions = null)
     {
         _deviceSessions = deviceSessions ?? throw new ArgumentNullException(nameof(deviceSessions));
         _employees = employees ?? throw new ArgumentNullException(nameof(employees));
@@ -94,6 +116,7 @@ public class SessionService
         _logger = logger;
         _globalKeystore = globalKeystore;
         _fileTokenService = fileTokenService;
+        _slideshowSessions = slideshowSessions;
         _openIdConfigurationProvider = openIdConfigurationProvider
             ?? (injectedConfigManager != null || oidcOptionsMonitor != null
                 ? new OpenIdConfigurationProvider(null, oidcOptionsMonitor, injectedConfigManager)
@@ -254,15 +277,7 @@ public class SessionService
 
         if (issueCookie)
         {
-            var refreshCookieOptions = new CookieOptions
-            {
-                HttpOnly = true, // Desktop JS never reads this cookie; mobile uses Preferences
-                Secure = context.Request.IsHttps,
-                SameSite = SameSiteMode.Lax,
-                Path = "/",
-                Expires = DateTimeOffset.UtcNow.AddDays(90)
-            };
-            context.Response.Cookies.Append("Spokes_Refresh", refreshToken, refreshCookieOptions);
+            VaultCookieProtector.AppendRefreshCookie(context, refreshToken);
         }
 
         return (deviceSession, rawToken);
@@ -437,14 +452,16 @@ public class SessionService
     }
 
     /// <summary>
-    /// Atomically assigns and persists a fresh <see cref="DeviceSession.VaultNonce"/> for an un-migrated
-    /// legacy (server-v2026.11.0) session during its one-time v1 -> v2 vault token upgrade.
-    /// Returns null if the session was revoked, expired, logged out of the vault, or already upgraded concurrently.
+    /// Atomically retrieves or stages a fresh <see cref="DeviceSession.PendingVaultNonce"/> for an
+    /// un-migrated legacy (server-v2026.11.0) session during its two-phase v1 -> v2 vault upgrade.
+    /// Leaves <see cref="DeviceSession.VaultNonce"/> empty until client persistence is confirmed via
+    /// <see cref="TryPromotePendingVaultNonce(DeviceSession, string)"/> so a dropped circuit or
+    /// interrupted client write never strands the device.
     /// </summary>
-    public string? TryAssignLegacyVaultNonce(DeviceSession session) =>
-        TryAssignLegacyVaultNonce(_deviceSessions, session);
+    public string? TryGetOrCreatePendingLegacyVaultNonce(DeviceSession session) =>
+        TryGetOrCreatePendingLegacyVaultNonce(_deviceSessions, session);
 
-    internal static string? TryAssignLegacyVaultNonce(DeviceSessionRepository deviceSessions, DeviceSession session)
+    internal static string? TryGetOrCreatePendingLegacyVaultNonce(DeviceSessionRepository deviceSessions, DeviceSession session)
     {
         if (deviceSessions == null || session == null || string.IsNullOrWhiteSpace(session.Id) || string.IsNullOrWhiteSpace(session.EmployeeId))
         {
@@ -464,10 +481,56 @@ public class SessionService
                 return null;
             }
 
-            live.VaultNonce = Guid.NewGuid().ToString("N");
+            if (string.IsNullOrEmpty(live.PendingVaultNonce))
+            {
+                live.PendingVaultNonce = Guid.NewGuid().ToString("N");
+                deviceSessions.Save(live);
+            }
+
+            session.PendingVaultNonce = live.PendingVaultNonce;
+            return live.PendingVaultNonce;
+        }
+    }
+
+    /// <summary>
+    /// Atomically promotes a staged <see cref="DeviceSession.PendingVaultNonce"/> to
+    /// <see cref="DeviceSession.VaultNonce"/> and clears <see cref="DeviceSession.PendingVaultNonce"/>
+    /// once the client has durably persisted (or presented) the v2 token bound to <paramref name="expectedPendingNonce"/>.
+    /// </summary>
+    public bool TryPromotePendingVaultNonce(DeviceSession session, string expectedPendingNonce) =>
+        TryPromotePendingVaultNonce(_deviceSessions, session, expectedPendingNonce);
+
+    internal static bool TryPromotePendingVaultNonce(DeviceSessionRepository deviceSessions, DeviceSession session, string expectedPendingNonce)
+    {
+        if (deviceSessions == null ||
+            session == null ||
+            string.IsNullOrWhiteSpace(session.Id) ||
+            string.IsNullOrWhiteSpace(session.EmployeeId) ||
+            string.IsNullOrWhiteSpace(expectedPendingNonce))
+        {
+            return false;
+        }
+
+        var empLock = _employeeSessionLocks.GetOrAdd(session.EmployeeId, _ => new object());
+        lock (empLock)
+        {
+            var live = deviceSessions.GetById(session.Id);
+            if (live == null ||
+                live.RevokedAt != null ||
+                live.ExpiresAt <= DateTime.UtcNow ||
+                !live.HasVaultCookie ||
+                !string.IsNullOrEmpty(live.VaultNonce) ||
+                !string.Equals(live.PendingVaultNonce, expectedPendingNonce, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            live.VaultNonce = expectedPendingNonce;
+            live.PendingVaultNonce = string.Empty;
             deviceSessions.Save(live);
             session.VaultNonce = live.VaultNonce;
-            return live.VaultNonce;
+            session.PendingVaultNonce = string.Empty;
+            return true;
         }
     }
 
@@ -475,12 +538,20 @@ public class SessionService
     /// Evicts the user's decrypted private key from <see cref="GlobalKeystoreService"/>
     /// when no remaining active, unrevoked, unexpired <see cref="DeviceSession"/> has <c>HasVaultCookie == true</c>.
     /// </summary>
-    public void EvictGlobalKeystoreIfNoUnlockedSessions(string? employeeId, GlobalKeystoreService? fallbackKeystore = null)
+    public void EvictGlobalKeystoreIfNoUnlockedSessions(
+        string? employeeId,
+        GlobalKeystoreService? fallbackKeystore = null,
+        string? lockedDeviceSessionId = null)
     {
         if (string.IsNullOrWhiteSpace(employeeId)) return;
 
+        if (!string.IsNullOrWhiteSpace(lockedDeviceSessionId))
+        {
+            _slideshowSessions?.EndSessionsForDeviceSession(lockedDeviceSessionId, vaultBackedOnly: true);
+        }
+
         var keystore = _globalKeystore ?? fallbackKeystore;
-        if (keystore == null) return;
+        if (keystore == null && _slideshowSessions == null) return;
 
         var now = DateTime.UtcNow;
         bool hasRemainingUnlockedSession = _deviceSessions
@@ -489,8 +560,22 @@ public class SessionService
 
         if (!hasRemainingUnlockedSession)
         {
-            keystore.LockVault(employeeId);
+            keystore?.LockVault(employeeId);
+            _slideshowSessions?.EndSessionsForUser(employeeId, vaultBackedOnly: true);
         }
+    }
+
+    /// <summary>
+    /// Unconditionally locks cached vault keys, invalidates encrypted file tokens,
+    /// and ends active slideshow sessions for the specified employee.
+    /// </summary>
+    public void RevokeUserTransientSecurityState(string? employeeId)
+    {
+        if (string.IsNullOrWhiteSpace(employeeId)) return;
+
+        _globalKeystore?.LockVault(employeeId);
+        _fileTokenService?.InvalidateUserEncryptedTokens(employeeId);
+        _slideshowSessions?.EndSessionsForUser(employeeId);
     }
 
     /// <summary>
@@ -509,8 +594,7 @@ public class SessionService
         foreach (var session in activeSessions)
         {
             session.RevokedAt = now;
-            session.HasVaultCookie = false;
-            session.VaultNonce = Guid.NewGuid().ToString("N");
+            session.RotateVaultNonce(hasVaultCookie: false);
             session.PushExplicitlyDisabled = false;
             if (session.HasPush)
             {
@@ -523,8 +607,7 @@ public class SessionService
             TriggerRemoteLogout(session.Id);
         }
 
-        _globalKeystore?.LockVault(employeeId);
-        _fileTokenService?.InvalidateUserEncryptedTokens(employeeId);
+        RevokeUserTransientSecurityState(employeeId);
     }
 
     /// <summary>
@@ -543,8 +626,7 @@ public class SessionService
 
         foreach (var session in activeSessions)
         {
-            session.HasVaultCookie = false;
-            session.VaultNonce = Guid.NewGuid().ToString("N");
+            session.RotateVaultNonce(hasVaultCookie: false);
             session.TokenHash = string.Empty;
             session.PushExplicitlyDisabled = false;
             if (session.HasPush)
@@ -558,8 +640,7 @@ public class SessionService
             TriggerRemoteBanRedirect(session.Id);
         }
 
-        _globalKeystore?.LockVault(employeeId);
-        _fileTokenService?.InvalidateUserEncryptedTokens(employeeId);
+        RevokeUserTransientSecurityState(employeeId);
     }
 
     /// <summary>
@@ -615,6 +696,7 @@ public class SessionService
     {
         if (!string.IsNullOrEmpty(sessionId))
         {
+            _slideshowSessions?.EndSessionsForDeviceSession(sessionId);
             OnSessionRevoked?.Invoke(sessionId);
         }
     }
@@ -661,13 +743,11 @@ public class SessionService
                     continue;
                 }
 
-                session.HasVaultCookie = false;
-                session.VaultNonce = Guid.NewGuid().ToString("N");
+                session.RotateVaultNonce(hasVaultCookie: false);
                 _deviceSessions.Save(session);
             }
 
-            _globalKeystore?.LockVault(employeeId);
-            _fileTokenService?.InvalidateUserEncryptedTokens(employeeId);
+            RevokeUserTransientSecurityState(employeeId);
         }
 
         OnUserSuspensionChanged?.Invoke(employeeId, isSuspended);
@@ -763,8 +843,7 @@ public class SessionService
         if (revokeActiveSession && session != null)
         {
             session.RevokedAt ??= DateTime.UtcNow;
-            session.HasVaultCookie = false;
-            session.VaultNonce = Guid.NewGuid().ToString("N");
+            session.RotateVaultNonce(hasVaultCookie: false);
             session.PushExplicitlyDisabled = false;
             if (session.HasPush)
             {
@@ -780,7 +859,8 @@ public class SessionService
                 (_fileTokenService ?? context.RequestServices?.GetService<FileTokenService>())?.InvalidateUserEncryptedTokens(session.EmployeeId);
                 EvictGlobalKeystoreIfNoUnlockedSessions(
                     session.EmployeeId,
-                    _globalKeystore == null ? context.RequestServices?.GetService<GlobalKeystoreService>() : null);
+                    _globalKeystore == null ? context.RequestServices?.GetService<GlobalKeystoreService>() : null,
+                    lockedDeviceSessionId: session.Id);
             }
         }
         else if (session != null && !string.IsNullOrEmpty(session.EmployeeId))

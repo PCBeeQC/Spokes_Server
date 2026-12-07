@@ -48,44 +48,71 @@ public static class StoredFileCleanupHelper
                 File.Delete(fullPath);
             }
 
-            var directory = Path.GetDirectoryName(fullPath);
-            var fileName = Path.GetFileName(fullPath);
-            var fileNameWithoutExt = Path.GetFileNameWithoutExtension(fullPath);
-            if (!string.IsNullOrEmpty(directory) &&
-                !string.IsNullOrEmpty(fileName) &&
-                !string.IsNullOrEmpty(fileNameWithoutExt) &&
-                !fileName.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase) &&
-                !fileName.EndsWith("_thumb_sm.jpg", StringComparison.OrdinalIgnoreCase) &&
-                !fileNameWithoutExt.EndsWith("_thumb", StringComparison.OrdinalIgnoreCase) &&
-                !fileNameWithoutExt.EndsWith("_thumb_sm", StringComparison.OrdinalIgnoreCase))
-            {
-                var canonicalThumbPath = Path.Combine(directory, FileService.GetThumbnailFileName(fileName));
-                if (File.Exists(canonicalThumbPath))
-                {
-                    File.Delete(canonicalThumbPath);
-                }
-
-                var smallThumbPath = Path.Combine(directory, FileService.GetThumbnailFileName(fileName, small: true));
-                if (File.Exists(smallThumbPath))
-                {
-                    File.Delete(smallThumbPath);
-                }
-
-                var legacyThumbPath = Path.Combine(directory, $"{fileNameWithoutExt}_thumb.jpg");
-                if (File.Exists(legacyThumbPath))
-                {
-                    File.Delete(legacyThumbPath);
-                }
-            }
-
-            if (!string.IsNullOrEmpty(directory) && Directory.Exists(directory) && Directory.GetFiles(directory).Length == 0 && Directory.GetDirectories(directory).Length == 0)
-            {
-                Directory.Delete(directory);
-            }
+            CleanupCompanionThumbnailsAndEmptyDir(fullPath, pruneRootPath: null);
         }
         catch (Exception ex)
         {
             logger?.LogWarning(ex, "Failed to delete stored file {FileIdentifier} via fallback cleanup", fileIdentifier);
+        }
+    }
+
+    internal static void CleanupCompanionThumbnailsAndEmptyDir(
+        string physicalPath,
+        string? pruneRootPath,
+        ThumbnailCacheService? thumbnailCache = null)
+    {
+        thumbnailCache?.InvalidateFileAndThumbnails(physicalPath);
+        var directory = Path.GetDirectoryName(physicalPath);
+        var fileName = Path.GetFileName(physicalPath);
+        var fileNameWithoutExt = Path.GetFileNameWithoutExtension(physicalPath);
+        if (!string.IsNullOrEmpty(directory) &&
+            !string.IsNullOrEmpty(fileName) &&
+            !string.IsNullOrEmpty(fileNameWithoutExt) &&
+            !fileName.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase) &&
+            !fileName.EndsWith("_thumb_sm.jpg", StringComparison.OrdinalIgnoreCase) &&
+            !fileNameWithoutExt.EndsWith("_thumb", StringComparison.OrdinalIgnoreCase) &&
+            !fileNameWithoutExt.EndsWith("_thumb_sm", StringComparison.OrdinalIgnoreCase))
+        {
+            var canonicalThumbPath = Path.Combine(directory, FileService.GetThumbnailFileName(fileName));
+            if (File.Exists(canonicalThumbPath))
+            {
+                try { File.Delete(canonicalThumbPath); } catch { /* Ignore thumbnail delete error */ }
+            }
+
+            var smallThumbPath = Path.Combine(directory, FileService.GetThumbnailFileName(fileName, small: true));
+            if (File.Exists(smallThumbPath))
+            {
+                try { File.Delete(smallThumbPath); } catch { /* Ignore thumbnail delete error */ }
+            }
+
+            var legacyThumbPath = Path.Combine(directory, $"{fileNameWithoutExt}_thumb.jpg");
+            if (File.Exists(legacyThumbPath))
+            {
+                try { File.Delete(legacyThumbPath); } catch { /* Ignore thumbnail delete error */ }
+            }
+        }
+
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(pruneRootPath))
+        {
+            var fullDirPath = Path.GetFullPath(directory);
+            var fullBasePath = Path.GetFullPath(pruneRootPath);
+            if (fullDirPath.StartsWith(fullBasePath, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(fullDirPath, fullBasePath, StringComparison.OrdinalIgnoreCase) &&
+                !Directory.EnumerateFileSystemEntries(fullDirPath).Any())
+            {
+                try { Directory.Delete(fullDirPath); } catch { /* Ignore */ }
+            }
+            return;
+        }
+
+        if (Directory.GetFiles(directory).Length == 0 && Directory.GetDirectories(directory).Length == 0)
+        {
+            try { Directory.Delete(directory); } catch { /* Ignore */ }
         }
     }
 

@@ -102,8 +102,8 @@ public class WebPushServiceTests : IDisposable
         var httpClient = new HttpClient(_mockHttpMessageHandler.Object);
         _mockHttpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(httpClient);
 
-            var coreContext = new CoreContext(_companyProfile, null!, null!, _serverConfigs, _systemConfigs, _sessions, null!, null!);
-            var hrContext = new HrContext(_employees, null!, null!, null!, null!, null!, _companyProfile);
+            var coreContext = new CoreContext(_companyProfile, null!, _serverConfigs, _systemConfigs, _sessions, null!);
+            var hrContext = new HrContext(_employees, null!, null!);
 
             _sut = new WebPushService(
                 coreContext,
@@ -508,8 +508,8 @@ public class WebPushServiceTests : IDisposable
             var licenseValidation = new LicenseValidationService(
                 new Mock<ILogger<LicenseValidationService>>().Object);
 
-            var coreContext = new CoreContext(_companyProfile, null!, null!, _serverConfigs, _systemConfigs, _sessions, null!, null!);
-            var hrContext = new HrContext(_employees, null!, null!, null!, null!, null!, _companyProfile);
+            var coreContext = new CoreContext(_companyProfile, null!, _serverConfigs, _systemConfigs, _sessions, null!);
+            var hrContext = new HrContext(_employees, null!, null!);
 
             var sut = new WebPushService(
                 coreContext,
@@ -552,8 +552,8 @@ public class WebPushServiceTests : IDisposable
 
             var mockHttpFactory = new Mock<IHttpClientFactory>(MockBehavior.Strict);
 
-            var coreContext = new CoreContext(_companyProfile, null!, null!, _serverConfigs, _systemConfigs, _sessions, null!, null!);
-            var hrContext = new HrContext(_employees, null!, null!, null!, null!, null!, _companyProfile);
+            var coreContext = new CoreContext(_companyProfile, null!, _serverConfigs, _systemConfigs, _sessions, null!);
+            var hrContext = new HrContext(_employees, null!, null!);
 
             var sut = new WebPushService(
                 coreContext,
@@ -621,18 +621,25 @@ public class WebPushServiceTests : IDisposable
 
         private static string ReadContentStream(HttpContent content)
         {
-            var stream = content.ReadAsStream();
-            if (stream.CanSeek)
+            try
             {
-                stream.Position = 0;
+                var stream = content.ReadAsStream();
+                if (stream.CanSeek)
+                {
+                    stream.Position = 0;
+                }
+                using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
+                var text = reader.ReadToEnd();
+                if (stream.CanSeek)
+                {
+                    stream.Position = 0;
+                }
+                return text;
             }
-            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
-            var text = reader.ReadToEnd();
-            if (stream.CanSeek)
+            catch (NotSupportedException)
             {
-                stream.Position = 0;
+                return content.ReadAsStringAsync().GetAwaiter().GetResult();
             }
-            return text;
         }
 
         private bool ContentContains(HttpContent? content, string text)
@@ -910,6 +917,88 @@ public class WebPushServiceTests : IDisposable
                     ContentContains(req.Content, "\"threadId\":\"chan-42\"", StringComparison.OrdinalIgnoreCase)),
                 ItExpr.IsAny<CancellationToken>()
             );
+        }
+
+        [Fact]
+        public async Task UnifiedPush_DeliversDirectlyWithoutLicense_SupportsClearAndTest_AndCleansUpOn410Gone()
+        {
+            SetupValidVapidConfig();
+            var (clientP256dh, _) = WebPushService.GenerateVapidKeys();
+            var clientAuth = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(new byte[16]);
+
+            // Force expired license to verify UnifiedPush bypasses Spokes_PushRelay license gating completely
+            var globalCfg = _serverConfigs.GetOrCreateGlobalConfig();
+            SetExpiredRelayTrialTicket(globalCfg);
+            _serverConfigs.Save(globalCfg);
+
+            _employees.Save(new Employee { Id = "user-up-1", PushNotificationsEnabled = true });
+            var upSession = new DeviceSession
+            {
+                Id = "sub-up-1",
+                EmployeeId = "user-up-1",
+                DeviceType = DeviceType.Mobile,
+                IsCapacitor = true,
+                PushEnabled = true,
+                PushEndpoint = "https://ntfy.example.test/up_channel_1",
+                PushP256dh = clientP256dh,
+                PushAuth = clientAuth,
+                PushSubscriptionType = PushSubscriptionType.UnifiedPush
+            };
+            _sessions.Save(upSession);
+
+            // 1. Direct notification delivery succeeds even with expired license (never calls relay)
+            await _sut.SendNotificationAsync(new PushNotificationRequest
+            {
+                UserId = "user-up-1",
+                Title = "Alex Tremblay",
+                Body = "Direct UnifiedPush message",
+                Category = "chat",
+                ThreadId = "chan-up"
+            });
+
+            // 2. Clear notification is delivered to UnifiedPush (unlike browser WebPush)
+            await _sut.SendClearNotificationAsync("user-up-1", "chan-up");
+
+            // 3. Test notification succeeds without Spokes Pass and reports RFC 8291 encryption
+            var testResult = await _sut.SendDeviceTestNotificationAsync(new DeviceTestNotificationRequest
+            {
+                SubscriptionId = "sub-up-1",
+                UserId = "user-up-1",
+                Title = "Test Notification",
+                Body = "UnifiedPush test",
+                Category = "chat"
+            });
+            Assert.True(testResult.IsPayloadEncrypted);
+
+            _mockHttpMessageHandler.Protected().Verify(
+                "SendAsync",
+                Times.Exactly(3),
+                ItExpr.Is<HttpRequestMessage>(req =>
+                    req.Method == HttpMethod.Post &&
+                    req.RequestUri != null &&
+                    req.RequestUri.ToString() == "https://ntfy.example.test/up_channel_1"),
+                ItExpr.IsAny<CancellationToken>()
+            );
+
+            // 4. 410 Gone response clears the stale UnifiedPush subscription from DeviceSession
+            _mockHttpMessageHandler.Protected()
+                .Setup<Task<HttpResponseMessage>>(
+                    "SendAsync",
+                    ItExpr.Is<HttpRequestMessage>(r => r.RequestUri != null && r.RequestUri.ToString() == "https://ntfy.example.test/up_channel_1"),
+                    ItExpr.IsAny<CancellationToken>())
+                .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.Gone));
+
+            await _sut.SendNotificationAsync(new PushNotificationRequest
+            {
+                UserId = "user-up-1",
+                Title = "Expired",
+                Body = "Should prune",
+                Category = "chat"
+            });
+
+            var pruned = _sessions.GetById("sub-up-1");
+            Assert.NotNull(pruned);
+            Assert.False(pruned!.HasPush);
         }
     }
 

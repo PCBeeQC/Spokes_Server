@@ -1,7 +1,41 @@
 @namespace Spokes_Server.Components.Shared
+@using Microsoft.Extensions.DependencyInjection
+@using Spokes_Server.Core.Services.Communication.Presence
+@inherits SpokesComponentBase
+@inject IServiceProvider Services
 
-@* Standardized flat, outlined tab container with bordered header and padded panel area. *@
-<MudTabs Elevation="0"
+@* Standardized flat, outlined tab container with bordered header and padded panel area.
+   When MobileDropdown is enabled on mobile viewports, renders a Settings-style full-width
+   MudMenu dropdown (< 600px) and keeps horizontal MudTabs on desktop without paying a second
+   render pass or mounting hidden mobile dropdown chrome on desktop circuits. *@
+@if (ShouldRenderMobileDropdown && _tabs != null && _tabs.Panels.Count > 1)
+{
+    var activePanel = GetActivePanel();
+    <div class="d-block d-sm-none mb-3">
+        <MudMenu Label="@(activePanel?.Text ?? string.Empty)"
+                 StartIcon="@activePanel?.Icon"
+                 EndIcon="@Icons.Material.Filled.KeyboardArrowDown"
+                 Variant="Variant.Outlined"
+                 Color="Color.Default"
+                 FullWidth="true"
+                 AnchorOrigin="Origin.BottomCenter"
+                 TransformOrigin="Origin.TopCenter">
+            @for (int i = 0; i < _tabs.Panels.Count; i++)
+            {
+                var panelIndex = i;
+                var panel = _tabs.Panels[i];
+                <MudMenuItem OnClick="@(() => SelectMobileTabAsync(panelIndex))"
+                             Icon="@panel.Icon"
+                             Disabled="@panel.Disabled">
+                    @panel.Text
+                </MudMenuItem>
+            }
+        </MudMenu>
+    </div>
+}
+
+<MudTabs @ref="_tabs"
+         Elevation="0"
          Outlined="true"
          Border="true"
          Rounded="true"
@@ -9,11 +43,11 @@
          Color="@Color"
          SliderColor="@SliderColor"
          KeepPanelsAlive="@KeepPanelsAlive"
-         ActivePanelIndex="@ActivePanelIndex"
-         ActivePanelIndexChanged="@ActivePanelIndexChanged"
+         ActivePanelIndex="@_activeIndex"
+         ActivePanelIndexChanged="HandleActivePanelIndexChanged"
          Class="@Class"
          TabPanelsClass="@TabPanelsClass"
-         TabHeaderClass="@TabHeaderClass"
+         TabHeaderClass="@EffectiveTabHeaderClass"
          Style="@Style">
     @ChildContent
 </MudTabs>
@@ -21,6 +55,7 @@
 @code {
     [Parameter] public int ActivePanelIndex { get; set; }
     [Parameter] public EventCallback<int> ActivePanelIndexChanged { get; set; }
+    [Parameter] public bool MobileDropdown { get; set; }
     [Parameter] public Color Color { get; set; } = Color.Default;
     [Parameter] public Color SliderColor { get; set; } = Color.Inherit;
     [Parameter] public bool KeepPanelsAlive { get; set; }
@@ -29,4 +64,93 @@
     [Parameter] public string TabHeaderClass { get; set; } = string.Empty;
     [Parameter] public string Style { get; set; } = string.Empty;
     [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private MudTabs? _tabs;
+    private UserCircuitContext? _circuitContext;
+    private int _activeIndex;
+    private int _lastPanelCount;
+    private bool _hasInitializedIndex;
+
+    private bool ShouldRenderMobileDropdown =>
+        MobileDropdown && (_circuitContext?.IsMobileLayout ?? false);
+
+    private string EffectiveTabHeaderClass => ShouldRenderMobileDropdown
+        ? (string.IsNullOrWhiteSpace(TabHeaderClass) ? "d-none d-sm-flex" : $"{TabHeaderClass} d-none d-sm-flex")
+        : TabHeaderClass;
+
+    protected override void OnInitialized()
+    {
+        _circuitContext = Services.GetService<UserCircuitContext>();
+        if (_circuitContext != null)
+        {
+            _circuitContext.OnDeviceTypeChanged += HandleDeviceTypeChanged;
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (!_hasInitializedIndex || ActivePanelIndexChanged.HasDelegate)
+        {
+            _activeIndex = ActivePanelIndex;
+            _hasInitializedIndex = true;
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (ShouldRenderMobileDropdown && _tabs != null && _tabs.Panels.Count != _lastPanelCount)
+        {
+            _lastPanelCount = _tabs.Panels.Count;
+            if (_activeIndex >= _lastPanelCount && _lastPanelCount > 0)
+            {
+                _activeIndex = 0;
+            }
+            StateHasChanged();
+        }
+    }
+
+    private void HandleDeviceTypeChanged()
+    {
+        _ = SafeInvokeAsync(() =>
+        {
+            if (!ShouldRenderMobileDropdown)
+            {
+                _lastPanelCount = 0;
+            }
+        });
+    }
+
+    private MudTabPanel? GetActivePanel()
+    {
+        if (_tabs == null || _tabs.Panels.Count == 0) return null;
+        if (_activeIndex >= 0 && _activeIndex < _tabs.Panels.Count)
+        {
+            return _tabs.Panels[_activeIndex];
+        }
+        return _tabs.Panels[0];
+    }
+
+    private async Task SelectMobileTabAsync(int index)
+    {
+        if (_tabs == null || index < 0 || index >= _tabs.Panels.Count) return;
+        await _tabs.ActivatePanelAsync(index);
+    }
+
+    private async Task HandleActivePanelIndexChanged(int index)
+    {
+        _activeIndex = index;
+        if (ActivePanelIndexChanged.HasDelegate)
+        {
+            await ActivePanelIndexChanged.InvokeAsync(index);
+        }
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        if (_circuitContext != null)
+        {
+            _circuitContext.OnDeviceTypeChanged -= HandleDeviceTypeChanged;
+        }
+        return base.DisposeAsync();
+    }
 }

@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
@@ -27,6 +28,7 @@ public class FileAuthorizationServiceTests : TestDataTestBase
     private readonly AlbumRepository _albums;
     private readonly ChatChannelRepository _channels;
     private readonly EmployeeRepository _employees;
+    private readonly CompanyProfileRepository _companyProfiles;
     private readonly ScopedKeystoreService _keystore;
     private readonly Mock<ICryptoService> _mockCrypto;
     private readonly AlbumService _albumService;
@@ -45,6 +47,7 @@ public class FileAuthorizationServiceTests : TestDataTestBase
         _albums = new AlbumRepository(writer, config);
         _channels = new ChatChannelRepository(writer, config);
         _employees = new EmployeeRepository(writer, config);
+        _companyProfiles = new CompanyProfileRepository(writer, config);
 
         var dataProtection = new EphemeralDataProtectionProvider();
         _keystore = new ScopedKeystoreService(dataProtection);
@@ -57,7 +60,9 @@ public class FileAuthorizationServiceTests : TestDataTestBase
 
         var testDb = TestDatabaseFactory.Create();
         var escrow = new ServerEscrowService(testDb.CompanyProfile, testDb.ServerConfigs, _mockCrypto.Object);
-        _albumService = new AlbumService(_albums, _channels, _mockCrypto.Object, escrow, _employees, new ChatAuthorizationService(_channels, new Spokes_Server.Core.Data.Repositories.Projects.ProjectRepository(writer, config), new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(writer, config), _employees));
+        var fasComm = new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!);
+        var fasHr = new HrContext(_employees, new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(writer, config), null!);
+        _albumService = new AlbumService(fasComm, fasHr, _mockCrypto.Object, escrow, new ChatAuthorizationService(fasComm, fasHr));
 
         _service = CreateService();
     }
@@ -70,7 +75,7 @@ public class FileAuthorizationServiceTests : TestDataTestBase
             new ChatFileKeyResolver(_channels, ks, _mockCrypto.Object),
             new AlbumFileKeyResolver(_albums, _albumService, ks)
         };
-        return new FileAuthorizationService(providers, resolvers);
+        return new FileAuthorizationService(providers ?? [], resolvers, _companyProfiles);
     }
 
     [Fact]
@@ -297,9 +302,11 @@ public class FileAuthorizationServiceTests : TestDataTestBase
         mockResolver.Setup(r => r.ResolveDownloadKey("ctx_down", It.IsAny<Employee>(), null, null))
             .Returns(FileKeyResolutionResult.Success("custom_download_key"));
 
+        var testDb = TestDatabaseFactory.Create();
         var service = new FileAuthorizationService(
             providers: Enumerable.Empty<IFileAccessProvider>(),
-            keyResolvers: new[] { mockResolver.Object });
+            keyResolvers: new[] { mockResolver.Object },
+            companyProfiles: testDb.CompanyProfile);
 
         var user = new Employee { Id = "test_user" };
 
@@ -320,5 +327,52 @@ public class FileAuthorizationServiceTests : TestDataTestBase
         var requestResult = service.ResolveUploadKey(request);
         Assert.True(requestResult.IsSuccess);
         Assert.Equal("custom_upload_key", requestResult.EncryptionKey);
+    }
+
+    [Fact]
+    public void FamilyEdition_DeniesBusinessOnlyProvidersEvenForAdmin_AndAllowsSharedFamilyCategories()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            { "DataPath", _testDataPath },
+            { "SPOKES_MASTER_PASSWORD", "UnitTest-Master-Password-2026!" }
+        }).Build();
+        using var writer = new DiskPersistenceService(NullLogger<DiskPersistenceService>.Instance);
+        var companyProfiles = new CompanyProfileRepository(writer, config);
+        var profile = companyProfiles.Get();
+        profile.Edition = "Family";
+        companyProfiles.Save(profile);
+
+        var teams = new TeamRepository(writer, config);
+        var chatAuth = new ChatAuthorizationService(
+            new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!),
+            new HrContext(_employees, teams, null!));
+
+        var mockBusinessProvider = new Mock<IFileAccessProvider>();
+        mockBusinessProvider.SetupGet(p => p.Category).Returns("business_only_cat");
+        mockBusinessProvider.SetupGet(p => p.IsBusinessOnly).Returns(true);
+        mockBusinessProvider.Setup(p => p.CanAccess(It.IsAny<Employee>(), It.IsAny<string>())).Returns(true);
+        mockBusinessProvider.Setup(p => p.CanUpload(It.IsAny<Employee>(), It.IsAny<string>())).Returns(true);
+
+        IFileAccessProvider[] providers =
+        [
+            mockBusinessProvider.Object,
+            new Spokes_Server.Core.Services.Communication.ChatFileAccessProvider(chatAuth, _channels),
+            new Spokes_Server.Core.Services.Communication.AlbumFileAccessProvider(_albums, chatAuth, _channels),
+            new AvatarFileAccessProvider(_employees),
+            new TempFileAccessProvider()
+        ];
+
+        var auth = new FileAuthorizationService(providers, [], companyProfiles);
+        var admin = new Employee { Id = "emp-admin", IsAdmin = true, IsActive = true };
+
+        Assert.False(auth.CanAccess("business_only_cat", "ctx-1", admin));
+        Assert.False(auth.CanUpload("business_only_cat", "ctx-1", admin));
+
+        string[] sharedCategories = ["chat", "albums", "avatars", "temp"];
+        foreach (var category in sharedCategories)
+        {
+            Assert.False(providers.Single(p => p.Category == category).IsBusinessOnly, $"Shared category '{category}' must not be marked BusinessOnly.");
+        }
     }
 }

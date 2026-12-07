@@ -19,7 +19,7 @@ using Spokes_Server.Core.Services.Identity;
 [ApiController]
 [AllowAnonymous]
 [Microsoft.AspNetCore.Cors.EnableCors("AllowPublicApi")]
-public class SlideshowMediaController : ControllerBase
+public class SlideshowMediaController : SpokesControllerBase
 {
     private readonly ISlideshowSessionService _sessionService;
     private readonly ILogger<SlideshowMediaController> _logger;
@@ -47,7 +47,7 @@ public class SlideshowMediaController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(mediaId))
         {
-            return BadRequest("Invalid session or media identifier.");
+            return BadRequestError("Invalid session or media identifier.");
         }
 
         // 1. Validate active slideshow session and active user bridge
@@ -55,7 +55,7 @@ public class SlideshowMediaController : ControllerBase
         if (session == null || !session.IsPaired || session.FileBridge == null)
         {
             _logger.LogWarning("Unauthorized slideshow media request: session {SessionId} not active or bridge missing", sessionId);
-            return StatusCode(403, "Slideshow session is not active.");
+            return ForbiddenError("Slideshow session is not active.");
         }
 
         // 2. Verify per-session capability secret (?st=...) or authenticated presenter cookie
@@ -64,19 +64,24 @@ public class SlideshowMediaController : ControllerBase
         if (!hasValidSecret && !isAuthenticatedHost)
         {
             _logger.LogWarning("Rejected slideshow media request for session {SessionId}: invalid or missing capability token", sessionId);
-            return StatusCode(403, "Invalid or missing slideshow capability token.");
+            return ForbiddenError("Invalid or missing slideshow capability token.");
         }
-
-        // Keep session alive while presentation is actively streaming
-        _sessionService.RecordActivity(sessionId);
 
         // 3. Delegate directly to the user-scoped bridge (which invokes FileController)
-        if (session.FileBridge is UserScopedSlideshowBridge userBridge)
+        IActionResult result = session.FileBridge is UserScopedSlideshowBridge userBridge
+            ? await userBridge.GetMediaAsync(mediaId, thumb, ControllerContext, cancellationToken)
+            : await session.FileBridge.GetMediaAsync(mediaId, thumb, cancellationToken);
+
+        bool unauthorizedOrForbidden = result is ForbidResult or UnauthorizedResult or UnauthorizedObjectResult ||
+            (result is StatusCodeResult sc && (sc.StatusCode == 401 || sc.StatusCode == 403)) ||
+            (result is ObjectResult obj && (obj.StatusCode == 401 || obj.StatusCode == 403));
+        if (!unauthorizedOrForbidden)
         {
-            return await userBridge.GetMediaAsync(mediaId, thumb, ControllerContext, cancellationToken);
+            // Keep session alive ONLY after live authorization & media dispatch succeed
+            _sessionService.RecordActivity(sessionId);
         }
 
-        return await session.FileBridge.GetMediaAsync(mediaId, thumb, cancellationToken);
+        return result;
     }
 
     private bool IsAuthenticatedSessionHost(string? hostUserId)
@@ -89,7 +94,7 @@ public class SlideshowMediaController : ControllerBase
         if (_userService != null)
         {
             var employee = _userService.GetEmployee(User);
-            return employee is { IsActive: true, IsBanned: false } &&
+            return employee is { IsActiveUnsuspended: true } &&
                    string.Equals(employee.Id, hostUserId, StringComparison.OrdinalIgnoreCase);
         }
 

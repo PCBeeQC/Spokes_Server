@@ -1,5 +1,7 @@
+using Microsoft.Extensions.Localization;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Resources;
 
 namespace Spokes_Server.Core.Services.Communication.Chat.Formatters;
 
@@ -70,10 +72,18 @@ public static class ChatChannelFormatter
         ChatChannel? channel,
         string? currentUserId,
         Func<string, Employee?> getEmployee,
-        string youSuffix = DefaultYouSuffix)
+        string youSuffix = DefaultYouSuffix,
+        IStringLocalizer? loc = null)
     {
+        var _loc = loc;
+        var unnamedChannel = _loc?["Unnamed Channel"].Value ?? "Unnamed Channel";
+        var unknownUser = _loc?["Unknown User"].Value ?? "Unknown User";
+        var directMessage = _loc?["Direct Message"].Value ?? "Direct Message";
+        var groupChat = _loc?["Group Chat"].Value ?? "Group Chat";
+        var effectiveYouSuffix = _loc != null ? _loc["(you)"].Value : youSuffix;
+
         if (channel == null)
-            return "Unnamed Channel";
+            return unnamedChannel;
 
         if (channel.ChannelType == ChatChannelType.Direct)
         {
@@ -82,8 +92,8 @@ public static class ChatChannelFormatter
                 if (IsSelfDirectMessage(channel, currentUserId))
                 {
                     var currentUser = !string.IsNullOrEmpty(currentUserId) ? getEmployee(currentUserId) : null;
-                    var name = !string.IsNullOrWhiteSpace(currentUser?.FullName) ? currentUser.FullName : "Unknown User";
-                    return $"{name} {youSuffix}".Trim();
+                    var name = !string.IsNullOrWhiteSpace(currentUser?.FullName) ? currentUser.FullName : unknownUser;
+                    return $"{name} {effectiveYouSuffix}".Trim();
                 }
 
                 var otherUserId = GetDirectMessageParticipantId(channel, currentUserId);
@@ -91,12 +101,12 @@ public static class ChatChannelFormatter
                 if (otherUserId != null)
                 {
                     var otherUser = getEmployee(otherUserId);
-                    return !string.IsNullOrWhiteSpace(otherUser?.FullName) ? otherUser.FullName : "Unknown User";
+                    return !string.IsNullOrWhiteSpace(otherUser?.FullName) ? otherUser.FullName : unknownUser;
                 }
 
                 return !string.IsNullOrWhiteSpace(channel.Name) && channel.Name != "Direct Message"
                     ? channel.Name
-                    : "Unknown User";
+                    : unknownUser;
             }
             else
             {
@@ -104,7 +114,7 @@ public static class ChatChannelFormatter
                 if (!string.IsNullOrEmpty(channel.Name) && channel.Name != "Direct Message")
                     return channel.Name;
 
-                return FormatGroupParticipantNames(channel, currentUserId, getEmployee, "Direct Message", showOverflowCount: false);
+                return FormatGroupParticipantNames(channel, currentUserId, getEmployee, directMessage, showOverflowCount: false);
             }
         }
 
@@ -113,10 +123,10 @@ public static class ChatChannelFormatter
             if (!string.IsNullOrEmpty(channel.Name))
                 return channel.Name;
 
-            return FormatGroupParticipantNames(channel, currentUserId, getEmployee, "Group Chat", showOverflowCount: true);
+            return FormatGroupParticipantNames(channel, currentUserId, getEmployee, groupChat, showOverflowCount: true);
         }
 
-        return !string.IsNullOrWhiteSpace(channel.Name) ? channel.Name : "Unnamed Channel";
+        return !string.IsNullOrWhiteSpace(channel.Name) ? channel.Name : unnamedChannel;
     }
 
     private static string FormatGroupParticipantNames(
@@ -149,11 +159,12 @@ public static class ChatChannelFormatter
         ChatChannel? channel,
         string? currentUserId,
         IEnumerable<Employee>? employees,
-        string youSuffix = DefaultYouSuffix)
+        string youSuffix = DefaultYouSuffix,
+        IStringLocalizer? loc = null)
     {
         if (employees == null)
-            return GetDisplayName(channel, currentUserId, _ => null, youSuffix);
+            return GetDisplayName(channel, currentUserId, _ => null, youSuffix, loc);
 
-        return GetDisplayName(channel, currentUserId, id => employees.FirstOrDefault(e => e.Id == id), youSuffix);
+        return GetDisplayName(channel, currentUserId, id => employees.FirstOrDefault(e => e.Id == id), youSuffix, loc);
     }
 }

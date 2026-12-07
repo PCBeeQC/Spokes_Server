@@ -1011,59 +1011,11 @@ public class VoiceUiStateService : IVoiceUiStateService, IDisposable
     /// Prevents MudBlazor from displaying raw Chromium/OS device hash IDs before child items register.
     /// </summary>
     public static string ResolveAudioDeviceLabel(IReadOnlyList<AudioDevice> devices, string? deviceId) =>
-        ResolveDeviceLabelCore(devices, static d => d.DeviceId, static d => d.Label, deviceId);
+        VoiceUiHelper.ResolveDeviceLabel(devices, static d => d.DeviceId, static d => d.Label, deviceId, fallbackToFirstDevice: true);
 
     /// <summary>
     /// Resolves a camera device ID to its human-readable label for MudSelect ToStringFunc rendering.
     /// </summary>
     public static string ResolveCameraDeviceLabel(IReadOnlyList<CameraDevice> devices, string? deviceId) =>
-        ResolveDeviceLabelCore(devices, static d => d.DeviceId, static d => d.Label, deviceId);
-
-    private static string ResolveDeviceLabelCore<T>(
-        IReadOnlyList<T> devices,
-        Func<T, string> getId,
-        Func<T, string> getLabel,
-        string? deviceId)
-    {
-        if (devices.Count > 0)
-        {
-            if (!string.IsNullOrEmpty(deviceId))
-            {
-                for (int i = 0; i < devices.Count; i++)
-                {
-                    if (string.Equals(getId(devices[i]), deviceId, StringComparison.Ordinal))
-                    {
-                        var label = getLabel(devices[i]);
-                        if (!string.IsNullOrWhiteSpace(label))
-                        {
-                            return label;
-                        }
-                    }
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(deviceId) || string.Equals(deviceId, "default", StringComparison.Ordinal))
-            {
-                for (int i = 0; i < devices.Count; i++)
-                {
-                    if (string.Equals(getId(devices[i]), "default", StringComparison.Ordinal))
-                    {
-                        var label = getLabel(devices[i]);
-                        if (!string.IsNullOrWhiteSpace(label))
-                        {
-                            return label;
-                        }
-                    }
-                }
-            }
-
-            var firstLabel = getLabel(devices[0]);
-            if (!string.IsNullOrWhiteSpace(firstLabel))
-            {
-                return firstLabel;
-            }
-        }
-
-        return "System Default";
-    }
+        VoiceUiHelper.ResolveDeviceLabel(devices, static d => d.DeviceId, static d => d.Label, deviceId, fallbackToFirstDevice: true);
 }

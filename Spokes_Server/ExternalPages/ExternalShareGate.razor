@@ -1,0 +1,182 @@
+@page "/s/{Token}"
+@page "/s/expired"
+@layout Spokes_Server.Components.Layout.LoginLayout
+@attribute [AllowAnonymous]
+@using Microsoft.AspNetCore.Http
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Identity
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@using Spokes_Server.Core.Services.UI
+@inject Database Db
+@inject ExternalShareService ShareService
+@inject UserService UserService
+@inject AppLabelService AppLabels
+
+<PageTitle>@PageTitleText</PageTitle>
+
+<div style="min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; background: radial-gradient(circle at top, rgba(126,111,255,0.16), transparent 60%), #13131f;">
+    <div style="width: 100%; max-width: 440px; background: #1e1e2d; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; padding: 32px; box-shadow: 0 20px 60px rgba(0,0,0,0.45); color: #f0f0f5; font-family: Roboto, -apple-system, BlinkMacSystemFont, sans-serif;">
+        <div style="display: flex; flex-direction: column; align-items: center; text-align: center; margin-bottom: 24px;">
+            @if (_profile?.HasCustomLogo == true)
+            {
+                <img src="@($"/spokesapi/Media/Logo?v={_profile.LogoVersion}&h=120")"
+                     alt="@ServerDisplayName"
+                     style="max-height: 64px; max-width: 220px; object-fit: contain; margin-bottom: 12px;" />
+            }
+            else if (_profile?.HasCustomIcon == true)
+            {
+                <img src="@($"/spokesapi/Media/Icon?v={_profile.IconVersion}&h=120")"
+                     alt="@ServerDisplayName"
+                     style="height: 64px; width: 64px; border-radius: 14px; object-fit: contain; margin-bottom: 12px;" />
+            }
+            else if (!string.IsNullOrWhiteSpace(ServerDisplayName))
+            {
+                <div style="height: 56px; width: 56px; border-radius: 14px; background: @AccentColor; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; font-weight: 700; margin-bottom: 12px;">
+                    @ServerDisplayName[..1].ToUpperInvariant()
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(ServerDisplayName))
+            {
+                <div style="font-size: 0.9rem; font-weight: 600; color: rgba(255,255,255,0.72); letter-spacing: 0.02em;">
+                    @ServerDisplayName
+                </div>
+            }
+        </div>
+
+        @if (_landing == null)
+        {
+            <div style="text-align: center;">
+                <h2 style="margin: 0 0 8px 0; font-size: 1.35rem; font-weight: 700;">@Loc["This link is no longer active"]</h2>
+                <p style="margin: 0; color: rgba(255,255,255,0.7); font-size: 0.95rem; line-height: 1.5;">
+                    @Loc["The link may have expired, been revoked by the host, or reached its usage limit."]
+                </p>
+            </div>
+        }
+        else
+        {
+            <div style="text-align: center; margin-bottom: 24px;">
+                <h2 style="margin: 0 0 8px 0; font-size: 1.5rem; font-weight: 700; word-break: break-word;">@_landing.Title</h2>
+                @if (!string.IsNullOrWhiteSpace(_landing.HostDisplayName))
+                {
+                    <p style="margin: 0; color: rgba(255,255,255,0.72); font-size: 0.92rem;">
+                        @string.Format(_landing.IsChannelInvite ? Loc["Invited by {0}"].Value : Loc["Hosted by {0}"].Value, _landing.HostDisplayName)
+                    </p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_landing.Subtitle))
+                {
+                    <p style="margin: 6px 0 0 0; color: rgba(255,255,255,0.58); font-size: 0.85rem;">
+                        @_landing.Subtitle
+                    </p>
+                }
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(_errorMessage))
+            {
+                <div style="background: rgba(244,67,54,0.16); border: 1px solid rgba(244,67,54,0.45); color: #ffb4ab; padding: 10px 14px; border-radius: 10px; font-size: 0.9rem; margin-bottom: 16px;">
+                    @_errorMessage
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(_landing.MemberFastPathUrl) && !string.IsNullOrWhiteSpace(_landing.AuthenticatedMemberName))
+            {
+                <a href="@_landing.MemberFastPathUrl"
+                   style="display: block; width: 100%; box-sizing: border-box; text-align: center; text-decoration: none; background: @AccentColor; color: #fff; font-weight: 600; padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; font-size: 0.98rem;">
+                    @string.Format(Loc["Join as {0} ({1})"].Value, _landing.AuthenticatedMemberName, AppLabels.Employee)
+                </a>
+                <div style="text-align: center; color: rgba(255,255,255,0.45); font-size: 0.8rem; margin-bottom: 16px;">
+                    @Loc["or continue as guest"]
+                </div>
+            }
+
+            <form method="post" action="/s/@Uri.EscapeDataString(Token ?? string.Empty)/redeem" data-enhance-nav="false">
+                @if (_landing.RequiresPasscode)
+                {
+                    <div style="margin-bottom: 16px;">
+                        <label for="spokes-share-passcode" style="display: block; font-size: 0.85rem; color: rgba(255,255,255,0.8); margin-bottom: 6px; font-weight: 500;">
+                            @Loc["Passcode"]
+                        </label>
+                        <input id="spokes-share-passcode"
+                               name="passcode"
+                               type="password"
+                               required
+                               autocomplete="off"
+                               placeholder="@Loc["Enter passcode"]"
+                               style="width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.28); color: #fff; font-size: 1rem;" />
+                    </div>
+                }
+
+                <button type="submit"
+                        style="width: 100%; padding: 12px 16px; border: none; border-radius: 10px; background: @(string.IsNullOrWhiteSpace(_landing.MemberFastPathUrl) ? AccentColor : "rgba(255,255,255,0.12)"); color: #fff; font-size: 1rem; font-weight: 600; cursor: pointer;">
+                    @(_landing.RequiresPasscode ? Loc["Unlock & Continue"].Value : Loc["Continue as Guest"].Value)
+                </button>
+            </form>
+
+            @if (_landing.RequiresLobby)
+            {
+                <p style="margin: 16px 0 0 0; text-align: center; color: rgba(255,255,255,0.55); font-size: 0.82rem;">
+                    @Loc["Waiting room is enabled — the host will admit you once you connect."]
+                </p>
+            }
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public string? Token { get; set; }
+    [CascadingParameter] public HttpContext? HttpContext { get; set; }
+
+    private CompanyProfile? _profile;
+    private PublicShareLandingDto? _landing;
+    private string? _errorMessage;
+
+    private string ServerDisplayName => _profile?.CompanyName?.Trim() ?? string.Empty;
+    private string AccentColor =>
+        !string.IsNullOrWhiteSpace(_profile?.PrimaryColor) && _profile.PrimaryColor.StartsWith('#')
+            ? _profile.PrimaryColor
+            : "#7e6fff";
+
+    private string PageTitleText
+    {
+        get
+        {
+            var baseTitle = _landing?.Title;
+            if (!string.IsNullOrWhiteSpace(baseTitle) && !string.IsNullOrWhiteSpace(ServerDisplayName))
+                return $"{baseTitle} — {ServerDisplayName}";
+            if (!string.IsNullOrWhiteSpace(baseTitle))
+                return baseTitle;
+            return !string.IsNullOrWhiteSpace(ServerDisplayName) ? ServerDisplayName : Loc["Shared Link"].Value;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _profile = Db.CompanyProfile.Get();
+
+        if (string.IsNullOrWhiteSpace(Token))
+        {
+            return;
+        }
+
+        Employee? authenticatedMember = null;
+        if (HttpContext?.User?.Identity?.IsAuthenticated == true &&
+            !string.Equals(HttpContext.User.Identity.AuthenticationType, ExternalShareAuthConstants.SchemeName, StringComparison.Ordinal))
+        {
+            authenticatedMember = UserService.GetEmployee(HttpContext.User);
+        }
+
+        _landing = await ShareService.ResolveLandingAsync(Token, authenticatedMember);
+
+        var err = HttpContext?.Request.Query["err"].ToString();
+        _errorMessage = err switch
+        {
+            "passcode" => Loc["Incorrect passcode. Please try again."].Value,
+            "locked" => Loc["Too many incorrect passcode attempts. Please try again later."].Value,
+            "rate" => Loc["Too many requests. Please wait a moment and try again."].Value,
+            "limit" => Loc["This link has reached its maximum usage limit."].Value,
+            "invalid" => Loc["This link is no longer active."].Value,
+            _ => null
+        };
+    }
+}

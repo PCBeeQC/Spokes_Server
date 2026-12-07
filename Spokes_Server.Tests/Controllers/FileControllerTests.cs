@@ -134,7 +134,7 @@ public class FileControllerTests : TestDataTestBase
         };
 
         var mockAuthState = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
-        var userService = new UserService(mockAuthState.Object, _employeesRepo, _openIdRepo);
+        var userService = new UserService(mockAuthState.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employeesRepo, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(null!, _openIdRepo, null!, null!, null!, null!));
 
         _albumsRepo = new AlbumRepository(writer, config);
         _channelsRepo = new ChatChannelRepository(writer, config);
@@ -164,7 +164,9 @@ public class FileControllerTests : TestDataTestBase
 
         var db = TestDatabaseFactory.Create(deviceSessionsRepo, _employeesRepo);
         var escrowService = new ServerEscrowService(db.CompanyProfile, db.ServerConfigs, _mockCrypto.Object);
-        var albumService = new AlbumService(_albumsRepo, _channelsRepo, _mockCrypto.Object, escrowService, _employeesRepo, new ChatAuthorizationService(_channelsRepo, new Spokes_Server.Core.Data.Repositories.Projects.ProjectRepository(writer, config), new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(writer, config), _employeesRepo));
+        var fcCommCtx = new Spokes_Server.Aggregate.Contexts.CommunicationContext(_channelsRepo, null!, null!, null!, null!, _albumsRepo, null!, null!, null!, null!);
+        var fcHrCtx = new Spokes_Server.Aggregate.Contexts.HrContext(_employeesRepo, new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(writer, config), null!);
+        var albumService = new AlbumService(fcCommCtx, fcHrCtx, _mockCrypto.Object, escrowService, new ChatAuthorizationService(fcCommCtx, fcHrCtx));
         var keyResolvers = new IFileKeyResolver[]
         {
             new ChatFileKeyResolver(_channelsRepo, keystore, _mockCrypto.Object),
@@ -172,7 +174,8 @@ public class FileControllerTests : TestDataTestBase
         };
         var fileAuthService = new FileAuthorizationService(
             providers,
-            keyResolvers);
+            keyResolvers,
+            _companyProfilesRepo);
 
         _fileAuthService = fileAuthService;
         _userService = userService;
@@ -278,12 +281,16 @@ public class FileControllerTests : TestDataTestBase
 
         var filePath = Path.Combine(_testDataPath, "file.pdf");
         Directory.CreateDirectory(_testDataPath);
-        File.WriteAllText(filePath, "dummy");
+        string b64Key = System.Convert.ToBase64String(new byte[32]); // Valid 32-byte AES key
+        await using (var plain = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("dummy")))
+        await using (var encryptedOut = System.IO.File.Create(filePath))
+        {
+            await new Spokes_Server.Core.Services.Security.CryptoService().EncryptStreamAsync(plain, encryptedOut, b64Key);
+        }
 
         _mockFileService.Setup(f => f.GetPhysicalPath("albums", "v1", "file.pdf")).Returns(filePath);
 
         var fileTokenService = _controller.ControllerContext.HttpContext.RequestServices.GetRequiredService<Spokes_Server.Core.Services.Security.FileTokenService>();
-        string b64Key = System.Convert.ToBase64String(new byte[32]); // Valid 32-byte AES key
         string t = fileTokenService.GenerateAccessToken("albums", "v1", "file.pdf", b64Key, "emp1", "valid_session");
 
         var result = await _controller.GetFile("albums", "v1", "file.pdf", t);
@@ -1633,7 +1640,7 @@ public class FileControllerTests : TestDataTestBase
         var devRepo = new DeviceSessionRepository(writer, config);
         var db = TestDatabaseFactory.Create(devRepo, _employeesRepo);
         var mockAuthState = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
-        var userService = new UserService(mockAuthState.Object, _employeesRepo, _openIdRepo);
+        var userService = new UserService(mockAuthState.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employeesRepo, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(null!, _openIdRepo, null!, null!, null!, null!));
         var controller = new FileController(
             _mockFileService.Object,
             Mock.Of<IFileAuthorizationService>(),
@@ -1675,7 +1682,7 @@ public class FileControllerTests : TestDataTestBase
         var devRepo = new DeviceSessionRepository(writer, config);
         var db = TestDatabaseFactory.Create(devRepo, _employeesRepo);
         var mockAuthState = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
-        var userService = new UserService(mockAuthState.Object, _employeesRepo, _openIdRepo);
+        var userService = new UserService(mockAuthState.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employeesRepo, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(null!, _openIdRepo, null!, null!, null!, null!));
         var controller = new FileController(
             _mockFileService.Object,
             Mock.Of<IFileAuthorizationService>(),
@@ -1708,11 +1715,11 @@ public class FileControllerTests : TestDataTestBase
         services.AddSingleton(_companyProfilesRepo);
         services.AddSingleton(Mock.Of<ILogger<FileController>>());
         var mockAuthState = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
-        services.AddSingleton(new UserService(mockAuthState.Object, _employeesRepo, _openIdRepo));
+        services.AddSingleton(new UserService(mockAuthState.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employeesRepo, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(_companyProfilesRepo, _openIdRepo, null!, null!, null!, null!)));
         services.AddSingleton(new ImageProcessingService());
         services.AddSingleton(_channelsRepo);
-        services.AddSingleton(new CoreContext(_companyProfilesRepo, null!, null!, null!, null!, null!, null!, null!));
-        services.AddSingleton(new CommunicationContext(_channelsRepo, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!));
+        services.AddSingleton(new CoreContext(_companyProfilesRepo, null!, null!, null!, null!, null!));
+        services.AddSingleton(new CommunicationContext(_channelsRepo, null!, null!, null!, null!, null!));
 
         var sp = services.BuildServiceProvider();
         var controller = ActivatorUtilities.CreateInstance<FileController>(sp);
@@ -2056,7 +2063,6 @@ public class FileControllerTests : TestDataTestBase
             nameof(FileController.GetFileThumb),
             nameof(FileController.GetLegacyAttachment),
             nameof(FileController.GetLegacyAttachmentThumb),
-            nameof(FileController.GetEmailAttachment),
             nameof(FileController.GetDemoMedia),
             nameof(FileController.GetDemoMediaThumb)
         ];

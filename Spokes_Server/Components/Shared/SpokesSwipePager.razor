@@ -49,8 +49,6 @@
 
     private ElementReference _viewportRef;
     private ElementReference _trackRef;
-    private IJSObjectReference? _module;
-    private IJSObjectReference? _controller;
     private DotNetObjectReference<SpokesSwipePager>? _dotNetRef;
     private bool _isDisposed;
     private bool _initialized;
@@ -80,13 +78,13 @@
             return;
         }
 
-        if (_initialized && _controller != null)
+        if (_initialized)
         {
             if (_lastEdgeGuardPx != EdgeGuardPx || _lastAnimateHeight != AnimateHeight)
             {
                 _lastEdgeGuardPx = EdgeGuardPx;
                 _lastAnimateHeight = AnimateHeight;
-                await InvokeControllerVoidSafeAsync("updateOptions", new
+                await JS.InvokeVoidSafeAsync("spokesSwipePager.updateOptions", _viewportRef, new
                 {
                     edgeGuardPx = EdgeGuardPx,
                     animateHeight = AnimateHeight
@@ -96,7 +94,7 @@
             if (!string.Equals(_lastRenderedPageKey, currentKey, StringComparison.Ordinal))
             {
                 _lastRenderedPageKey = currentKey;
-                await InvokeControllerVoidSafeAsync("notifyCommitFromBlazor", currentKey);
+                await JS.InvokeVoidSafeAsync("spokesSwipePager.notifyCommit", _viewportRef, currentKey);
             }
         }
     }
@@ -105,43 +103,27 @@
     {
         if (_isDisposed || _initialized) return;
 
-        try
-        {
-            var module = await JS.InvokeAsync<IJSObjectReference>(
-                "import",
-                $"./{Assets.Bypassed("Components/Shared/SpokesSwipePager.razor.js")}");
-
-            if (_isDisposed)
+        _dotNetRef = DotNetObjectReference.Create(this);
+        await JS.InvokeVoidSafeAsync(
+            "spokesSwipePager.attach",
+            _viewportRef,
+            _trackRef,
+            _dotNetRef,
+            new
             {
-                await DisposeJsRefSafeAsync(module);
-                return;
-            }
+                edgeGuardPx = EdgeGuardPx,
+                animateHeight = AnimateHeight
+            });
 
-            _module = module;
-            _dotNetRef = DotNetObjectReference.Create(this);
-            _controller = await _module.InvokeAsync<IJSObjectReference>(
-                "createSwipePager",
-                _viewportRef,
-                _trackRef,
-                _dotNetRef,
-                new
-                {
-                    edgeGuardPx = EdgeGuardPx,
-                    animateHeight = AnimateHeight
-                });
-
-            if (_isDisposed)
-            {
-                await DisposeJsResourcesAsync();
-                return;
-            }
-
-            _initialized = true;
-        }
-        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
+        if (_isDisposed)
         {
-            // Expected during circuit teardown or fast route navigation
+            await JS.InvokeVoidSafeAsync("spokesSwipePager.detach", _viewportRef);
+            _dotNetRef?.Dispose();
+            _dotNetRef = null;
+            return;
         }
+
+        _initialized = true;
     }
 
     /// <summary>
@@ -170,7 +152,7 @@
             return;
         }
 
-        if (!_initialized || _controller == null)
+        if (!_initialized)
         {
             if (OnNavigate.HasDelegate)
             {
@@ -180,15 +162,7 @@
         }
 
         _pendingProgrammaticDelta = normalized;
-        bool animated = false;
-        try
-        {
-            animated = await _controller.InvokeAsync<bool>("animateNavigate", normalized);
-        }
-        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
-        {
-            animated = false;
-        }
+        bool animated = await JS.InvokeSafeAsync<bool>("spokesSwipePager.animateNavigate", fallback: false, _viewportRef, normalized);
 
         if (_isDisposed) return;
 
@@ -219,7 +193,10 @@
     public async Task ResetImmediateAsync()
     {
         _pendingProgrammaticDelta = 0;
-        await InvokeControllerVoidSafeAsync("snapToCenterImmediate");
+        if (!_isDisposed && _initialized)
+        {
+            await JS.InvokeVoidSafeAsync("spokesSwipePager.snapToCenter", _viewportRef);
+        }
     }
 
     [JSInvokable]
@@ -236,61 +213,21 @@
         });
     }
 
-    private async Task InvokeControllerVoidSafeAsync(string methodName, params object?[] args)
-    {
-        if (_isDisposed || _controller == null) return;
-        try
-        {
-            await _controller.InvokeVoidAsync(methodName, args);
-        }
-        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
-        {
-            // Ignore during circuit disconnect/teardown
-        }
-    }
-
-    private static async Task DisposeJsRefSafeAsync(IJSObjectReference? reference)
-    {
-        if (reference == null) return;
-        try
-        {
-            await reference.DisposeAsync();
-        }
-        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
-        {
-        }
-    }
-
-    private async Task DisposeJsResourcesAsync()
-    {
-        var controller = _controller;
-        var module = _module;
-        var dotNetRef = _dotNetRef;
-        _controller = null;
-        _module = null;
-        _dotNetRef = null;
-        _initialized = false;
-
-        if (controller != null)
-        {
-            try
-            {
-                await controller.InvokeVoidAsync("destroy");
-            }
-            catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
-            {
-            }
-            await DisposeJsRefSafeAsync(controller);
-        }
-
-        await DisposeJsRefSafeAsync(module);
-        dotNetRef?.Dispose();
-    }
-
     public override async ValueTask DisposeAsync()
     {
         _isDisposed = true;
-        await DisposeJsResourcesAsync();
+        var wasInitialized = _initialized;
+        var dotNetRef = _dotNetRef;
+        _initialized = false;
+        _dotNetRef = null;
+
         await base.DisposeAsync();
+
+        if (wasInitialized || dotNetRef != null)
+        {
+            await JS.InvokeVoidSafeAsync("spokesSwipePager.detach", _viewportRef);
+        }
+
+        dotNetRef?.Dispose();
     }
 }

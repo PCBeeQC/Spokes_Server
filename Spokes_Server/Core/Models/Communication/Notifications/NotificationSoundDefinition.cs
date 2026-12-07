@@ -14,6 +14,8 @@ public class NotificationSoundDefinition
     public string? Description { get; init; }
     public IReadOnlyList<string> SupportedCategories { get; init; } = [];
     public bool IsSpecial { get; init; }
+    public bool IsDefaultForCategory { get; init; }
+    public string? BaseDisplayName { get; init; }
 
     public bool SupportsCategory(string categoryId)
     {

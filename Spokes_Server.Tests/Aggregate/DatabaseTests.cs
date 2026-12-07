@@ -12,12 +12,9 @@ using Spokes_Server.Aggregate;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Models.Accounting;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
-
 namespace Spokes_Server.Tests.Aggregate;
 
 public class DatabaseTests : TestDataTestBase
@@ -68,23 +65,8 @@ public class DatabaseTests : TestDataTestBase
     public void Resolution_Succeeds_AllRepositoryPropertiesAreNotNull()
     {
         Assert.NotNull(_db);
-        Assert.NotNull(_db.Projects);
-        Assert.NotNull(_db.ProjectGroups);
         Assert.NotNull(_db.Employees);
-        Assert.NotNull(_db.Timesheets);
-        Assert.NotNull(_db.WorkTypes);
-        Assert.NotNull(_db.RateCards);
-        Assert.NotNull(_db.Quotes);
-        Assert.NotNull(_db.PurchaseOrders);
-        Assert.NotNull(_db.Suppliers);
-        Assert.NotNull(_db.Invoices);
-        Assert.NotNull(_db.CommissionLedgerRecords);
         Assert.NotNull(_db.CompanyProfile);
-        Assert.NotNull(_db.DocumentTemplates);
-        Assert.NotNull(_db.ExpenseReports);
-        Assert.NotNull(_db.Bills);
-        Assert.NotNull(_db.ProjectNotes);
-        Assert.NotNull(_db.WeeklyPlans);
         Assert.NotNull(_db.Teams);
         Assert.NotNull(_db.CalendarEvents);
         Assert.NotNull(_db.ChatChannels);
@@ -93,27 +75,13 @@ public class DatabaseTests : TestDataTestBase
         Assert.NotNull(_db.ChatReadStates);
         Assert.NotNull(_db.ReportedMessages);
         Assert.NotNull(_db.Albums);
-        Assert.NotNull(_db.Boards);
-        Assert.NotNull(_db.BoardCards);
-        Assert.NotNull(_db.BoardTemplates);
-        Assert.NotNull(_db.StandardDocuments);
-        Assert.NotNull(_db.TermsAndConditions);
-        Assert.NotNull(_db.ProjectDocuments);
         Assert.NotNull(_db.OpenIdAccounts);
         Assert.NotNull(_db.ServerConfigs);
         Assert.NotNull(_db.SystemConfigs);
         Assert.NotNull(_db.DeviceSessions);
         Assert.NotNull(_db.DemoConfigs);
-        Assert.NotNull(_db.EmailFolders);
-        Assert.NotNull(_db.EmailMessages);
-        Assert.NotNull(_db.EmployerContributions);
-        Assert.NotNull(_db.RecurringExpenses);
-        Assert.NotNull(_db.PublicContacts);
-        Assert.NotNull(_db.PrivateContacts);
 
-        Assert.NotNull(_db.ProjectsContext);
         Assert.NotNull(_db.HrContext);
-        Assert.NotNull(_db.AccountingContext);
         Assert.NotNull(_db.CommunicationContext);
         Assert.NotNull(_db.CoreContext);
     }
@@ -121,14 +89,11 @@ public class DatabaseTests : TestDataTestBase
     [Fact]
     public void Resolution_Succeeds_DomainContextsAreDelegatedProperly()
     {
-        Assert.Same(_db.Projects, _db.ProjectsContext.Projects);
         Assert.Same(_db.Employees, _db.HrContext.Employees);
-        Assert.Same(_db.Invoices, _db.AccountingContext.Invoices);
-        Assert.Same(_db.PurchaseOrders, _db.AccountingContext.PurchaseOrders);
+        Assert.Same(_db.Teams, _db.HrContext.Teams);
+        Assert.Same(_db.CalendarEvents, _db.HrContext.CalendarEvents);
         Assert.Same(_db.ChatChannels, _db.CommunicationContext.ChatChannels);
         Assert.Same(_db.CompanyProfile, _db.CoreContext.CompanyProfile);
-        Assert.Same(_db.StandardDocuments, _db.CoreContext.StandardDocuments);
-        Assert.Same(_db.TermsAndConditions, _db.CoreContext.TermsAndConditions);
     }
 
     #endregion
@@ -162,6 +127,7 @@ public class DatabaseTests : TestDataTestBase
             PermissionGroupId = "admin-group"
         };
         _db.Employees.Save(emp);
+        _serviceProvider.GetRequiredService<DiskPersistenceService>().FlushAll();
 
         _db.Initialize();
 
@@ -185,6 +151,7 @@ public class DatabaseTests : TestDataTestBase
         var empNoGroup = new Employee { Id = "emp-nogroup", FirstName = "Charlie", PermissionGroupId = null };
         _db.Employees.Save(empUnknown);
         _db.Employees.Save(empNoGroup);
+        _serviceProvider.GetRequiredService<DiskPersistenceService>().FlushAll();
 
         _db.Initialize();
 
@@ -197,34 +164,15 @@ public class DatabaseTests : TestDataTestBase
     {
         _db.Initialize();
 
-        var proj = new Project { Id = "proj-reload", Name = "Before Reload" };
-        _db.Projects.Save(proj);
+        var team = new Team { Id = "team-reload", Name = "Before Reload" };
+        _db.Teams.Save(team);
+        _serviceProvider.GetRequiredService<DiskPersistenceService>().FlushAll();
 
         _db.ReloadAll();
 
-        var fetched = _db.Projects.GetById("proj-reload");
+        var fetched = _db.Teams.GetById("team-reload");
         Assert.NotNull(fetched);
         Assert.Equal("Before Reload", fetched.Name);
-    }
-
-    #endregion
-
-    #region Event Subscriptions & TriggerProjectUpdate
-
-    [Fact]
-    public void Invoices_OnSaved_WithNullOrEmptyOrNonExistentProjectId_DoesNotThrow()
-    {
-        var invNull = new Invoice { Id = "inv-null", ProjectId = null! };
-        var invEmpty = new Invoice { Id = "inv-empty", ProjectId = string.Empty };
-        var invMissing = new Invoice { Id = "inv-missing", ProjectId = "non-existent-proj" };
-
-        _db.Invoices.Save(invNull);
-        _db.Invoices.Save(invEmpty);
-        _db.Invoices.Save(invMissing);
-
-        Assert.NotNull(_db.Invoices.GetById("inv-null"));
-        Assert.NotNull(_db.Invoices.GetById("inv-empty"));
-        Assert.NotNull(_db.Invoices.GetById("inv-missing"));
     }
 
     #endregion

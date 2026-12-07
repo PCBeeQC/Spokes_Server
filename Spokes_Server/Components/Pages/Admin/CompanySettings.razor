@@ -1,7 +1,7 @@
 @page "/admin/settings"
 @page "/settings"
 @attribute [Authorize(Policy = AppPermissions.Admin.ManageSettings)]
-@implements IDisposable
+@inherits SpokesComponentBase
 <PageTitle>@(string.Format(Loc["{0} Settings"].Value, AppLabels.Company))</PageTitle>
 @using Spokes_Server.Core.Constants
 @using Spokes_Server.Core.Configuration
@@ -28,7 +28,12 @@
 @inject ISpokesClock SpokesClock
 @inject UserService UserService
 @inject Spokes_Server.Core.Services.Security.OAuthStateNonceService OAuthStateNonce
-@inject Spokes_Server.Core.Services.Communication.Email.IEmailInboxService EmailInboxService
+@inject Spokes_Server.Core.Services.Security.ExternalShare.ExternalShareService ExternalShareService
+@inject Spokes_Server.Core.Services.Communication.Voice.MeetingService MeetingService
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IPermissionCatalogService PermissionCatalog
+@inject IEnumerable<ISettingsTabProvider> SettingsTabProviders
+@inject IServiceProvider Services
 @using Spokes_Server.Core.Services.Maintenance
 @using Spokes_Server.Core.Services.Maintenance.Destinations
 @using Spokes_Server.Core.Services.Maintenance.Time
@@ -39,21 +44,29 @@
     <MudText Typo="Typo.h4" GutterBottom="true">@(string.Format(Loc["{0} Settings"].Value, AppLabels.Company))</MudText>
     <div class="mb-6">
         <MudMenu Label="@GetActiveTabName()" StartIcon="@GetActiveTabIcon()" EndIcon="@Icons.Material.Filled.KeyboardArrowDown" Variant="Variant.Outlined" Color="Color.Default" FullWidth="true" AnchorOrigin="Origin.BottomCenter" TransformOrigin="Origin.TopCenter" MaxHeight="800">
+            <MudText Typo="Typo.overline" Color="Color.Secondary" Class="px-4 pt-2 pb-1 d-block" Style="font-weight: 700; letter-spacing: 0.08em;">@Loc["Server Administration"]</MudText>
             <MudMenuItem OnClick="@(() => UpdateActiveTab(0))" Icon="@Icons.Material.Filled.Business">@(string.Format(Loc["{0} Profile"].Value, AppLabels.Company))</MudMenuItem>
-            <MudMenuItem OnClick="@(() => UpdateActiveTab(3))" Icon="@Icons.Material.Filled.Category">@Loc["Default Calendar Categories"]</MudMenuItem>
             @if (IsEffectiveAdmin)
             {
                 <MudMenuItem OnClick="@(() => UpdateActiveTab(4))" Icon="@Icons.Material.Filled.Backup">@Loc["Backups & Restore"]</MudMenuItem>
             }
             <MudMenuItem OnClick="@(() => UpdateActiveTab(5))" Icon="@Icons.Material.Filled.Security">@Loc["Permission Groups"]</MudMenuItem>
-            @if (!IsFriendEdition)
+            @foreach (var mt in GetActiveModuleTabs(SettingsTabGroup.ServerAdministration))
             {
-                <MudMenuItem OnClick="@(() => UpdateActiveTab(6))" Icon="@Icons.Material.Filled.Email">@BizLoc["Email Server"]</MudMenuItem>
+                <MudMenuItem OnClick="@(() => SelectModuleTab(mt))" Icon="@mt.Icon">@mt.Label</MudMenuItem>
             }
-            <MudMenuItem OnClick="@(() => UpdateActiveTab(7))" Icon="@Icons.Material.Filled.Chat">@Loc["Chat Settings"]</MudMenuItem>
-            <MudMenuItem OnClick="@(() => UpdateActiveTab(11))" Icon="@Icons.Material.Filled.PhotoLibrary">@Loc["Album Settings"]</MudMenuItem>
             <MudMenuItem OnClick="@(() => UpdateActiveTab(8))" Icon="@Icons.Material.Filled.SettingsApplications">@Loc["System Setup"]</MudMenuItem>
             <MudMenuItem OnClick="@(() => UpdateActiveTab(9))" Icon="@Icons.Material.Filled.Terminal">@Loc["Server Logs"]</MudMenuItem>
+
+            <MudDivider Class="my-1" />
+
+            <MudText Typo="Typo.overline" Color="Color.Secondary" Class="px-4 pt-2 pb-1 d-block" Style="font-weight: 700; letter-spacing: 0.08em;">@Loc["Apps & Features"]</MudText>
+            <MudMenuItem OnClick="@(() => UpdateActiveTab(10))" Icon="@Icons.Material.Filled.Extension">@Loc["Features"]</MudMenuItem>
+            <MudMenuItem OnClick="@(() => UpdateActiveTab(7))" Icon="@Icons.Material.Filled.Chat">@Loc["Chat Settings"]</MudMenuItem>
+            @foreach (var mt in GetActiveModuleTabs(SettingsTabGroup.AppsAndFeatures))
+            {
+                <MudMenuItem OnClick="@(() => SelectModuleTab(mt))" Icon="@mt.Icon">@mt.Label</MudMenuItem>
+            }
         </MudMenu>
     </div>
 
@@ -62,15 +75,7 @@
         <MudStack Spacing="4">
             @if (ServerUpdateService.IsUpdateAvailable)
             {
-                var valResult = LicenseValidationService.ValidateLicense(Profile.LicensePayload, Db.ServerConfigs.GetOrCreateGlobalConfig());
-                string maxVer = valResult.MaxAllowedVersion ?? "";
-                bool latestExceedsAllowed = false;
-
-                if (Version.TryParse(ServerUpdateService.LatestVersion?.TrimStart('v'), out Version? lv) && 
-                    Version.TryParse(maxVer.TrimStart('v'), out Version? mv))
-                {
-                    latestExceedsAllowed = lv > mv;
-                }
+                bool latestExceedsAllowed = !ServerUpdateService.IsLatestUpdatePermittedByLicense(out string maxVer);
 
                 if (latestExceedsAllowed)
                 {
@@ -78,11 +83,11 @@
                     <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Icon="@Icons.Material.Filled.Warning">
                         @if (isDemo)
                         {
-                            <MudText Typo="Typo.body2">Updating to the latest version will lock up your server. Your demo server does not allow updates pass <b>@maxVer</b>. You can either stay on <b>@maxVer</b> for as long as you like or you can purchase a license at <MudLink Href="https://www.spokes.sh" Target="_blank" Style="color: white; text-decoration: underline;"><b>www.spokes.sh</b></MudLink>.</MudText>
+                            <MudText Typo="Typo.body2">@((MarkupString)string.Format(Loc["Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}."].Value, $"<b>{maxVer}</b>", "<a href=\"https://www.spokes.sh\" target=\"_blank\" style=\"color: white; text-decoration: underline;\"><b>www.spokes.sh</b></a>"))</MudText>
                         }
                         else
                         {
-                            <MudText Typo="Typo.body2">Updating to the latest version will lock up your server. Your current license does not allow updates pass <b>@maxVer</b>. You can either stay on <b>@maxVer</b> for as long as you like or you can purchase a new license at <MudLink Href="https://www.spokes.sh" Target="_blank" Style="color: white; text-decoration: underline;"><b>www.spokes.sh</b></MudLink>.</MudText>
+                            <MudText Typo="Typo.body2">@((MarkupString)string.Format(Loc["Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}."].Value, $"<b>{maxVer}</b>", "<a href=\"https://www.spokes.sh\" target=\"_blank\" style=\"color: white; text-decoration: underline;\"><b>www.spokes.sh</b></a>"))</MudText>
                         }
                     </MudAlert>
                 }
@@ -90,11 +95,30 @@
                 {
                     <MudAlert Severity="Severity.Info" Variant="Variant.Filled">
                         <div class="d-flex flex-column flex-sm-row align-start align-sm-center justify-space-between gap-2 w-100" style="width: 100%;">
-                            <MudText Typo="Typo.body2">@Loc["A new server update is available:"] <b>v@(ServerUpdateService.LatestVersion)</b>. @Loc["Your current version is"] <b>@(ServerUpdateService.CurrentVersion)</b>.</MudText>
-                            @if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN")) && IsEffectiveAdmin)
-                            {
-                                <MudButton Variant="Variant.Filled" Color="Color.Surface" Size="Size.Small" OnClick="TriggerManualUpdate" Class="flex-shrink-0">@Loc["Update Now"]</MudButton>
-                            }
+                            <div>
+                                <MudText Typo="Typo.body2">@Loc["A new server update is available:"] <b>@(ServerUpdateService.LatestVersion)</b>. @Loc["Your current version is"] <b>@(ServerUpdateService.CurrentVersion)</b>.</MudText>
+                                @if (ServerUpdateService.LastCheckedAt.HasValue)
+                                {
+                                    <MudText Typo="Typo.caption" Style="opacity: 0.9;">@string.Format(Loc["Last checked: {0}"].Value, FormatLastUpdateCheck())</MudText>
+                                }
+                            </div>
+                            <div class="d-flex align-center gap-2 flex-shrink-0">
+                                <MudButton Variant="Variant.Outlined" Color="Color.Inherit" Size="Size.Small" Disabled="@_isCheckingUpdates" OnClick="CheckForUpdatesManuallyAsync">
+                                    @if (_isCheckingUpdates)
+                                    {
+                                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                                        @Loc["Checking..."]
+                                    }
+                                    else
+                                    {
+                                        @Loc["Check Again"]
+                                    }
+                                </MudButton>
+                                @if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN")) && IsEffectiveAdmin)
+                                {
+                                    <MudButton Variant="Variant.Filled" Color="Color.Surface" Size="Size.Small" OnClick="TriggerManualUpdate">@Loc["Update Now"]</MudButton>
+                                }
+                            </div>
                         </div>
                     </MudAlert>
                 }
@@ -103,7 +127,7 @@
             @* --- Card 1: Branding & Identity --- *@
             <SettingsCard Title="@(string.Format(Loc["{0} Identity & Branding"].Value, AppLabels.Company))"
                           Icon="@Icons.Material.Filled.Badge"
-                          Description="@Loc["Customize company name, logo, app icon, and brand colors."]">
+                          Description="@string.Format(Loc["Customize {0} name, logo, app icon, and brand colors."].Value, AppLabels.Company.ToLower())">
                 <MudGrid>
                     <MudItem xs="12" sm="6" Class="d-flex flex-column align-center justify-center pa-4">
                         <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-2">@Loc["Header & Desktop Logo"]</MudText>
@@ -176,16 +200,16 @@
                     @if (!IsFriendEdition)
                     {
                         <MudItem xs="12" sm="6">
-                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.Website" Label="Website" />
+                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.Website" Label="@Loc["Website"]" />
                         </MudItem>
                         <MudItem xs="12" sm="6">
-                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.PhoneNumber" Label="Phone" />
+                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.PhoneNumber" Label="@Loc["Phone"]" />
                         </MudItem>
                         <MudItem xs="12" sm="6">
-                            <MudColorPicker Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" Label="Primary Brand Color" @bind-Text="_primaryColor" Style="width: 100%;" />
+                            <MudColorPicker Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" Label="@Loc["Primary Brand Color"]" @bind-Text="_primaryColor" Style="width: 100%;" />
                         </MudItem>
                         <MudItem xs="12" sm="6">
-                            <MudColorPicker Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" Label="Secondary Brand Color" @bind-Text="_secondaryColor" Style="width: 100%;" />
+                            <MudColorPicker Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" Label="@Loc["Secondary Brand Color"]" @bind-Text="_secondaryColor" Style="width: 100%;" />
                         </MudItem>
                     }
                 </MudGrid>
@@ -207,43 +231,29 @@
 
             @if (!IsFriendEdition)
             {
-                @* --- Card 6: Business Address --- *@
-                <SettingsCard Title="@BizLoc["Business Address"]"
+                <SettingsCard Title="@Loc["Organization Address"]"
                               Icon="@Icons.Material.Filled.LocationOn"
-                              Description="@BizLoc["Official postal address printed on invoices and billing documents."]">
+                              Description="@Loc["Official postal address for your organization."]">
                     <MudGrid>
                         <MudItem xs="12" sm="8">
-                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressStreet" Label="Street Address" />
+                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressStreet" Label="@Loc["Street Address"]" />
                         </MudItem>
                         <MudItem xs="12" sm="4">
-                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressZip" Label="Zip/Postal" />
+                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressZip" Label="@Loc["Zip/Postal"]" />
                         </MudItem>
                         <MudItem xs="12" sm="4">
-                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressCity" Label="City" />
+                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressCity" Label="@Loc["City"]" />
                         </MudItem>
                         <MudItem xs="12" sm="4">
-                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressState" Label="State/Province" />
+                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressState" Label="@Loc["State/Province"]" />
                         </MudItem>
                         <MudItem xs="12" sm="4">
-                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressCountry" Label="Country" />
+                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Profile.AddressCountry" Label="@Loc["Country"]" />
                         </MudItem>
                     </MudGrid>
                 </SettingsCard>
             }
 
-        </MudStack>
-    }
-    else if (activeTabIndex == 3)
-    {
-        <MudStack Spacing="4">
-            <SettingsCard Title="@Loc["Default Calendar Categories"]"
-                          Icon="@Icons.Material.Filled.Category"
-                          Description="@Loc["Configure the default calendar categories assigned to new users upon account creation. Each user has full control to customize their own personal categories independently."]">
-                <CalendarCategoryListEditor Categories="@Profile.CalendarCategories"
-                                            OnAdd="AddCategory"
-                                            OnRemove="RemoveCategory" />
-
-            </SettingsCard>
         </MudStack>
     }
     else if (activeTabIndex == 4 && IsEffectiveAdmin)
@@ -263,15 +273,6 @@
                                    Description="@Loc["The encrypted backup key is the server's master password (SPOKES_MASTER_PASSWORD). When restoring, the target server must have the same master password."]"
                                    Value="Profile.EncryptBackupsWithMasterPassword"
                                    ValueChanged="@((bool v) => Profile.EncryptBackupsWithMasterPassword = v)" />
-
-                @if (!IsFriendEdition)
-                {
-                    <MudDivider Class="my-2" />
-                    <SettingsSwitchRow Title="Include Employee Emails in Backup"
-                                       Description="Store mailbox contents and messages inside backup archives."
-                                       Value="Profile.BackupEmployeeEmails"
-                                       ValueChanged="@((bool v) => Profile.BackupEmployeeEmails = v)" />
-                }
 
                 <MudGrid Class="mt-2">
                     <MudItem xs="12" sm="6">
@@ -438,372 +439,9 @@
 
         </MudStack>
     }
-    else if (activeTabIndex == 6 && !IsFriendEdition)
+    else if (activeTabIndex == 6 && GetSelectedModuleTab() is { } selectedModuleTab)
     {
-        <MudStack Spacing="4">
-            @* --- Card 1: User Email Permissions & Policies --- *@
-            <SettingsCard Title="@Loc["User Email Permissions & Policies"]"
-                          Icon="@Icons.Material.Filled.Security"
-                          Description="@Loc["Control which email configuration actions regular users can perform from their personal Email Settings."]">
-                <MudStack Spacing="1">
-                    <SettingsSwitchRow Title="@Loc["Allow Users to Connect Real Inboxes"]"
-                                       Description="@Loc["When enabled, users can connect their own IMAP mailboxes in Email Settings."]"
-                                       Value="Profile.EmailSettings.AllowUsersToConnectRealInboxes"
-                                       ValueChanged="@((bool v) => Profile.EmailSettings.AllowUsersToConnectRealInboxes = v)" />
-                    <MudDivider />
-                    <SettingsSwitchRow Title="@Loc["Allow Users to Create Virtual Inboxes"]"
-                                       Description="@Loc["When enabled, users can create address- or domain-filtered Virtual Inboxes from Real Inboxes they can access."]"
-                                       Value="Profile.EmailSettings.AllowUsersToCreateVirtualInboxes"
-                                       ValueChanged="@((bool v) => Profile.EmailSettings.AllowUsersToCreateVirtualInboxes = v)" />
-                    <MudDivider />
-                    <SettingsSwitchRow Title="@Loc["Allow Users to Create Sending Identities"]"
-                                       Description="@Loc["When enabled, users can create additional Sending Identities from permitted Outgoing Servers."]"
-                                       Value="Profile.EmailSettings.AllowUsersToCreateSendingIdentities"
-                                       ValueChanged="@((bool v) => Profile.EmailSettings.AllowUsersToCreateSendingIdentities = v)" />
-                    <MudDivider />
-                    <SettingsSwitchRow Title="@Loc["Allow Users to Share Inboxes & Identities"]"
-                                       Description="@Loc["When enabled, users can share their Real Inboxes, Virtual Inboxes, and Sending Identities with other users and groups."]"
-                                       Value="Profile.EmailSettings.AllowUsersToShareEmailEntities"
-                                       ValueChanged="@((bool v) => Profile.EmailSettings.AllowUsersToShareEmailEntities = v)" />
-                    <MudDivider />
-                    <SettingsSwitchRow Title="@Loc["Allow Users to Configure Custom IMAP/SMTP Servers"]"
-                                       Description="@Loc["When disabled, users must select from the Incoming and Outgoing Server presets configured below."]"
-                                       Value="Profile.EmailSettings.AllowUsersToManageServers"
-                                       ValueChanged="@((bool v) => Profile.EmailSettings.AllowUsersToManageServers = v)" />
-                </MudStack>
-            </SettingsCard>
-
-            @* --- Card 2: Incoming Mail Servers (IMAP) --- *@
-            <SettingsCard Title="@Loc["Incoming Mail Servers (IMAP)"]"
-                          Icon="@Icons.Material.Filled.MoveToInbox"
-                          Description="@Loc["Configure incoming IMAP server presets and pair each with an Outgoing Server (or create a new Outgoing Server inline)."]">
-                <div class="d-flex justify-end mb-3">
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
-                               StartIcon="@Icons.Material.Filled.Add" OnClick="AddIncomingServerAsync">
-                        @Loc["Add Incoming Server"]
-                    </MudButton>
-                </div>
-
-                @if (Profile.EmailSettings.IncomingServers.Count == 0)
-                {
-                    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
-                        @Loc["No incoming IMAP server presets configured yet. Click 'Add Incoming Server' above to configure an IMAP server and its paired Outgoing Server."]
-                    </MudAlert>
-                }
-                else
-                {
-                    <MudStack Spacing="2">
-                        @foreach (var server in Profile.EmailSettings.IncomingServers.ToList())
-                        {
-                            var pairedOutgoing = Profile.EmailSettings.SendingServers.FirstOrDefault(s => s.Id == server.DefaultOutgoingServerId);
-                            <MudPaper Outlined="true" Class="pa-3 rounded-lg">
-                                <div class="d-flex align-center justify-space-between flex-wrap gap-2">
-                                    <div class="d-flex flex-column gap-1">
-                                        <div class="d-flex align-center gap-2 flex-wrap">
-                                            <MudIcon Icon="@Icons.Material.Filled.MoveToInbox" Size="Size.Small" Color="Color.Primary" />
-                                            <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">
-                                                @(!string.IsNullOrWhiteSpace(server.Name) ? server.Name : server.Host)
-                                            </MudText>
-                                            @if (!string.IsNullOrWhiteSpace(server.Domain))
-                                            {
-                                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">@@@server.Domain</MudChip>
-                                            }
-                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">
-                                                @($"{server.Host}:{server.Port}")
-                                            </MudChip>
-                                            @if (pairedOutgoing != null)
-                                            {
-                                                <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Text" Icon="@Icons.Material.Filled.Send">
-                                                    @string.Format(Loc["Outgoing: {0}"].Value, pairedOutgoing.Name)
-                                                </MudChip>
-                                            }
-                                            <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Text">
-                                                @(server.IsSharedWithAllUsers
-                                                    ? Loc["All Users"].Value
-                                                    : string.Format(Loc["Shared ({0} users, {1} groups)"].Value, server.AllowedUserIds.Count, server.AllowedTeamIds.Count))
-                                            </MudChip>
-                                        </div>
-                                    </div>
-                                    <div class="d-flex align-center gap-1">
-                                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Primary" Size="Size.Small"
-                                                       OnClick="@(() => EditIncomingServerAsync(server))" />
-                                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Color="Color.Error" Size="Size.Small"
-                                                       OnClick="@(() => DeleteIncomingServerAsync(server))" />
-                                    </div>
-                                </div>
-                            </MudPaper>
-                        }
-                    </MudStack>
-                }
-            </SettingsCard>
-
-            @* --- Card 3: Outgoing Mail Servers (SMTP / Relays) --- *@
-            <SettingsCard Title="@Loc["Outgoing Mail Servers (SMTP / Relays)"]"
-                          Icon="@Icons.Material.Filled.Send"
-                          Description="@Loc["Configure standalone outgoing SMTP servers or transactional relays (e.g. Resend, Postmark, Amazon SES, or standard SMTP). Outgoing Servers do not require an Incoming Server."]">
-                <div class="d-flex justify-end mb-3">
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
-                               StartIcon="@Icons.Material.Filled.Add" OnClick="AddSendingServerAsync">
-                        @Loc["Add Outgoing Server"]
-                    </MudButton>
-                </div>
-
-                @if (Profile.EmailSettings.SendingServers.Count == 0)
-                {
-                    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
-                        @Loc["No outgoing SMTP servers configured yet. Add an Outgoing Server above or inside the Incoming Server dialog."]
-                    </MudAlert>
-                }
-                else
-                {
-                    <MudStack Spacing="2">
-                        @foreach (var server in Profile.EmailSettings.SendingServers.ToList())
-                        {
-                            <MudPaper Outlined="true" Class="pa-3 rounded-lg">
-                                <div class="d-flex align-center justify-space-between flex-wrap gap-2">
-                                    <div class="d-flex flex-column gap-1">
-                                        <div class="d-flex align-center gap-2 flex-wrap">
-                                            <MudIcon Icon="@Icons.Material.Filled.Send" Size="Size.Small" Color="Color.Primary" />
-                                            <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">
-                                                @(!string.IsNullOrWhiteSpace(server.Name) ? server.Name : server.Host)
-                                            </MudText>
-                                            @if (!string.IsNullOrWhiteSpace(server.Domain))
-                                            {
-                                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">@@@server.Domain</MudChip>
-                                            }
-                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">
-                                                @($"{server.Host}:{server.Port}")
-                                            </MudChip>
-                                            <MudChip T="string" Size="Size.Small" Color="@(server.UseSharedCredentials ? Color.Secondary : Color.Default)" Variant="Variant.Text">
-                                                @(server.UseSharedCredentials ? Loc["Shared Credentials"].Value : Loc["Per-Inbox Credentials"].Value)
-                                            </MudChip>
-                                            <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Text">
-                                                @(server.IsSharedWithAllUsers
-                                                    ? Loc["All Users"].Value
-                                                    : string.Format(Loc["Shared ({0} users, {1} groups)"].Value, server.AllowedUserIds.Count, server.AllowedTeamIds.Count))
-                                            </MudChip>
-                                        </div>
-                                    </div>
-                                    <div class="d-flex align-center gap-1">
-                                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Primary" Size="Size.Small"
-                                                       OnClick="@(() => EditSendingServerAsync(server))" />
-                                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Color="Color.Error" Size="Size.Small"
-                                                       OnClick="@(() => DeleteSendingServerAsync(server))" />
-                                    </div>
-                                </div>
-                            </MudPaper>
-                        }
-                    </MudStack>
-                }
-            </SettingsCard>
-
-            @* --- Card 4: Provisioned Mailboxes, Virtual Inboxes & Sending Identities --- *@
-            <SettingsCard Title="@Loc["Provisioned Mailboxes, Virtual Inboxes & Identities"]"
-                          Icon="@Icons.Material.Filled.SupervisorAccount"
-                          Description="@Loc["Provision and share Real Inboxes, Virtual Inboxes, and Sending Identities across users and groups from one place."]">
-                <div class="d-flex flex-wrap gap-2 mb-3">
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
-                               StartIcon="@Icons.Material.Filled.AddLink" OnClick="AdminConnectRealInboxAsync">
-                        @Loc["Connect Real Inbox"]
-                    </MudButton>
-                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
-                               StartIcon="@Icons.Material.Filled.AlternateEmail"
-                               Disabled="@(!Db.EmailAccounts.GetAll().Any(a => a.IsServerManaged && !a.IsArchived))"
-                               OnClick="AdminCreateVirtualInboxAsync">
-                        @Loc["New Virtual Inbox"]
-                    </MudButton>
-                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
-                               StartIcon="@Icons.Material.Filled.Badge"
-                               OnClick="AdminCreateSendingIdentityAsync">
-                        @Loc["New Sending Identity"]
-                    </MudButton>
-                </div>
-
-                @{
-                    var allAccounts = Db.EmailAccounts.GetAll().Where(a => a.IsServerManaged && !a.IsArchived).OrderBy(a => a.SortOrder).ThenBy(a => a.Name).ToList();
-                    var allVirtualInboxes = Db.EmailInboxes.GetAll().Where(i => i.IsServerManaged).OrderBy(i => i.SortOrder).ThenBy(i => i.Name).ToList();
-                    var allIdentities = Db.EmailSendingIdentities.GetAll().Where(i => i.IsServerManaged).OrderBy(i => i.DisplayName).ToList();
-                }
-
-                @if (allAccounts.Count == 0 && allVirtualInboxes.Count == 0 && allIdentities.Count == 0)
-                {
-                    <MudAlert Severity="Severity.Normal" Variant="Variant.Outlined" Dense="true">
-                        @Loc["No Real Inboxes, Virtual Inboxes, or Sending Identities have been provisioned yet."]
-                    </MudAlert>
-                }
-                else
-                {
-                    <MudStack Spacing="2">
-                        @foreach (var account in allAccounts)
-                        {
-                            <MudPaper Outlined="true" Class="pa-3 rounded-lg">
-                                <div class="d-flex align-center justify-space-between flex-wrap gap-2">
-                                    <div class="d-flex align-center gap-2 flex-wrap">
-                                        <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled">@Loc["Real Inbox"]</MudChip>
-                                        <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@account.Name</MudText>
-                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@account.EmailAddress</MudChip>
-                                        @if (account.AllowedUserIds.Count == 0 && account.AllowedTeamIds.Count == 0)
-                                        {
-                                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Text">
-                                                @Loc["Unassigned (Share with users or groups to grant access)"]
-                                            </MudChip>
-                                        }
-                                        else
-                                        {
-                                            <MudText Typo="Typo.caption" Color="Color.Info">
-                                                @string.Format(Loc["Shared ({0} users, {1} groups)"].Value, account.AllowedUserIds.Count, account.AllowedTeamIds.Count)
-                                            </MudText>
-                                        }
-                                    </div>
-                                    <div class="d-flex align-center gap-1">
-                                        <MudTooltip Text="@Loc["Edit Real Inbox"]">
-                                            <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Primary" Size="Size.Small"
-                                                           OnClick="@(() => AdminEditRealInboxAsync(account))" />
-                                        </MudTooltip>
-                                        <MudTooltip Text="@Loc["Archive Real Inbox"]">
-                                            <MudIconButton Icon="@Icons.Material.Outlined.Archive" Color="Color.Warning" Size="Size.Small"
-                                                           OnClick="@(() => AdminArchiveRealInbox(account))" />
-                                        </MudTooltip>
-                                        <MudTooltip Text="@Loc["Delete Real Inbox"]">
-                                            <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Color="Color.Error" Size="Size.Small"
-                                                           OnClick="@(() => AdminDeleteRealInboxAsync(account))" />
-                                        </MudTooltip>
-                                    </div>
-                                </div>
-                            </MudPaper>
-                        }
-                        @foreach (var inbox in allVirtualInboxes)
-                        {
-                            <MudPaper Outlined="true" Class="pa-3 rounded-lg">
-                                <div class="d-flex align-center justify-space-between flex-wrap gap-2">
-                                    <div class="d-flex align-center gap-2 flex-wrap">
-                                        <MudChip T="string" Size="Size.Small" Color="Color.Secondary" Variant="Variant.Filled">@Loc["Virtual Inbox"]</MudChip>
-                                        <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@inbox.Name</MudText>
-                                        @foreach (var addr in inbox.TargetAddresses)
-                                        {
-                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">@addr</MudChip>
-                                        }
-                                        @if (inbox.AllowedUserIds.Count == 0 && inbox.AllowedTeamIds.Count == 0)
-                                        {
-                                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Text">
-                                                @Loc["Unassigned (Share with users or groups to grant access)"]
-                                            </MudChip>
-                                        }
-                                        else
-                                        {
-                                            <MudText Typo="Typo.caption" Color="Color.Info">
-                                                @string.Format(Loc["Shared ({0} users, {1} groups)"].Value, inbox.AllowedUserIds.Count, inbox.AllowedTeamIds.Count)
-                                            </MudText>
-                                        }
-                                    </div>
-                                    <div class="d-flex align-center gap-1">
-                                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Primary" Size="Size.Small"
-                                                       OnClick="@(() => AdminEditVirtualInboxAsync(inbox))" />
-                                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Color="Color.Error" Size="Size.Small"
-                                                       OnClick="@(() => AdminDeleteVirtualInboxAsync(inbox))" />
-                                    </div>
-                                </div>
-                            </MudPaper>
-                        }
-                        @foreach (var identity in allIdentities)
-                        {
-                            <MudPaper Outlined="true" Class="pa-3 rounded-lg">
-                                <div class="d-flex align-center justify-space-between flex-wrap gap-2">
-                                    <div class="d-flex align-center gap-2 flex-wrap">
-                                        <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Filled">@Loc["Identity"]</MudChip>
-                                        <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@identity.DisplayName</MudText>
-                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@identity.EmailAddress</MudChip>
-                                        @if (identity.AllowedUserIds.Count == 0 && identity.AllowedTeamIds.Count == 0)
-                                        {
-                                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Text">
-                                                @Loc["Unassigned (Share with users or groups to grant access)"]
-                                            </MudChip>
-                                        }
-                                        else
-                                        {
-                                            <MudText Typo="Typo.caption" Color="Color.Info">
-                                                @string.Format(Loc["Shared ({0} users, {1} groups)"].Value, identity.AllowedUserIds.Count, identity.AllowedTeamIds.Count)
-                                            </MudText>
-                                        }
-                                    </div>
-                                    <div class="d-flex align-center gap-1">
-                                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Primary" Size="Size.Small"
-                                                       OnClick="@(() => AdminEditSendingIdentityAsync(identity))" />
-                                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Color="Color.Error" Size="Size.Small"
-                                                       OnClick="@(() => AdminDeleteSendingIdentityAsync(identity))" />
-                                    </div>
-                                </div>
-                            </MudPaper>
-                        }
-                    </MudStack>
-                }
-            </SettingsCard>
-
-            @{
-                var archivedAccounts = Db.EmailAccounts.GetAll().Where(a => a.IsServerManaged && a.IsArchived).OrderByDescending(a => a.ArchivedAt).ThenBy(a => a.Name).ToList();
-            }
-            @if (archivedAccounts.Count > 0)
-            {
-                <SettingsCard Title="@Loc["Archived Real Inboxes"]"
-                              Icon="@Icons.Material.Filled.Archive"
-                              Description="@Loc["Archived mailboxes remain stored on disk and never sync automatically. You can browse their emails, trigger a manual sync, restore them, or delete them permanently."]">
-                    <MudStack Spacing="2">
-                        @foreach (var account in archivedAccounts)
-                        {
-                            <MudPaper Outlined="true" Class="pa-3 rounded-lg">
-                                <div class="d-flex align-center justify-space-between flex-wrap gap-2">
-                                    <div class="d-flex align-center gap-2 flex-wrap">
-                                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled">@Loc["Archived"]</MudChip>
-                                        <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@account.Name</MudText>
-                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@account.EmailAddress</MudChip>
-                                        @if (account.LastSyncedAt.HasValue)
-                                        {
-                                            <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                                @Loc["Last synced:"] @account.LastSyncedAt.Value.ToLocalTime().ToString("g")
-                                            </MudText>
-                                        }
-                                        @if (account.ArchivedAt.HasValue)
-                                        {
-                                            <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                                • @Loc["Archived:"] @account.ArchivedAt.Value.ToLocalTime().ToString("d")
-                                            </MudText>
-                                        }
-                                    </div>
-                                    <div class="d-flex align-center gap-1">
-                                        <MudButton Variant="Variant.Outlined"
-                                                   Size="Size.Small"
-                                                   Color="Color.Primary"
-                                                   StartIcon="@Icons.Material.Filled.FolderOpen"
-                                                   OnClick="@(() => Nav.NavigateTo($"/email/real-{account.Id}"))">
-                                            @Loc["Browse Inbox"]
-                                        </MudButton>
-                                        <MudTooltip Text="@Loc["Sync Mailbox Now"]">
-                                            <MudIconButton Icon="@Icons.Material.Filled.Sync"
-                                                           Size="Size.Small"
-                                                           Color="Color.Primary"
-                                                           Disabled="@(_adminSyncingAccountId == account.Id)"
-                                                           OnClick="@(() => AdminSyncRealInboxNowAsync(account))" />
-                                        </MudTooltip>
-                                        <MudTooltip Text="@Loc["Edit Real Inbox"]">
-                                            <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Primary" Size="Size.Small"
-                                                           OnClick="@(() => AdminEditRealInboxAsync(account))" />
-                                        </MudTooltip>
-                                        <MudTooltip Text="@Loc["Restore to Active Inboxes"]">
-                                            <MudIconButton Icon="@Icons.Material.Filled.Unarchive" Color="Color.Success" Size="Size.Small"
-                                                           OnClick="@(() => AdminUnarchiveRealInbox(account))" />
-                                        </MudTooltip>
-                                        <MudTooltip Text="@Loc["Delete Real Inbox"]">
-                                            <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Color="Color.Error" Size="Size.Small"
-                                                           OnClick="@(() => AdminDeleteRealInboxAsync(account))" />
-                                        </MudTooltip>
-                                    </div>
-                                </div>
-                            </MudPaper>
-                        }
-                    </MudStack>
-                </SettingsCard>
-            }
-        </MudStack>
+        <DynamicComponent Type="@selectedModuleTab.ComponentType" />
     }
     else if (activeTabIndex == 5)
     {
@@ -817,22 +455,19 @@
                                    ToStringFunc="@(id => string.IsNullOrEmpty(id) ? Loc["-- None (Chat Only) --"].Value : Profile.PermissionGroups.FirstOrDefault(g => g.Id == id)?.Name ?? id)"
                                    Label="@Loc["Default New User Role"]" Variant="Variant.Outlined" Margin="Margin.Dense">
                             <MudSelectItem Value="@string.Empty">@Loc["-- None (Chat Only) --"]</MudSelectItem>
+                            @{
+                                var persistedDefaultGroupId = Db.CompanyProfile.Get().DefaultPermissionGroupId;
+                            }
                             @foreach (var g in Profile.PermissionGroups)
                             {
-                                <MudSelectItem Value="@g.Id">@g.Name</MudSelectItem>
+                                bool canSelectGroup = IsEffectiveAdmin || UserService.CanAssignPermissionGroup(_currentUser, g, persistedDefaultGroupId);
+                                <MudSelectItem Value="@g.Id" Disabled="@(!canSelectGroup)">@g.Name</MudSelectItem>
                             }
                         </MudSelect>
                     </MudItem>
 
                     <MudItem xs="12" sm="5" md="6" Class="d-flex align-center">
-                        @if (!IsFriendEdition)
-                        {
-                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="LoadBusinessDefaults">Load Business Edition Defaults</MudButton>
-                        }
-                        @if (IsFriendEdition)
-                        {
-                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="LoadFriendDefaults">@Loc["Load Defaults"]</MudButton>
-                        }
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="LoadEditionDefaults">@Loc["Load Defaults"]</MudButton>
                     </MudItem>
                 </MudGrid>
 
@@ -1032,7 +667,7 @@
             <SettingsCard Title="@Loc["Licensing & Telemetry"]"
                           Icon="@Icons.Material.Filled.VerifiedUser"
                           Description="@Loc["Manage your Spokes license and usage statistics preferences."]">
-                @if (GetAvailableEditions().Count > 1)
+                @if (IsEffectiveAdmin && GetAvailableEditions().Count > 1)
                 {
                     <div class="mb-4">
                         <MudSelect ShrinkLabel="true" @bind-Value="Profile.Edition" Label="@Loc["Active Edition"]" Variant="Variant.Outlined" Margin="Margin.Dense">
@@ -1121,31 +756,43 @@
                     }
                 }
 
-                <div class="mb-4">
-                    <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Upload Spokes Pass (.spokes-license)"]</MudText>
-                    <div class="d-inline-flex mt-1">
-                        <ApiFileUpload 
-                            Category="temp" 
-                            Accept=".spokes-license"
-                            ContextId="@_licenseTempCtx" 
-                            OnUploadCompleted="HandleLicenseUploaded">
-                            <CustomContent>
-                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.UploadFile">
-                                    @Loc["Upload Spokes Pass"]
-                                </MudButton>
-                            </CustomContent>
-                        </ApiFileUpload>
+                @if (IsEffectiveAdmin)
+                {
+                    <div class="mb-4">
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Upload Spokes Pass (.spokes-license)"]</MudText>
+                        <div class="d-inline-flex mt-1">
+                            <ApiFileUpload 
+                                Category="temp" 
+                                Accept=".spokes-license"
+                                ContextId="@_licenseTempCtx" 
+                                OnUploadCompleted="HandleLicenseUploaded">
+                                <CustomContent>
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.UploadFile">
+                                        @Loc["Upload Spokes Pass"]
+                                    </MudButton>
+                                </CustomContent>
+                            </ApiFileUpload>
+                        </div>
                     </div>
-                </div>
 
-                <MudDivider Class="my-3" />
+                    <MudDivider Class="my-3" />
+                }
 
                 <SettingsSwitchRow Title="@Loc["Send Anonymous Usage Statistics (Soft Ping)"]"
                                    Description="@Loc["We collect a secure hash of your license key along with basic system stats to ensure fair usage and help us improve Spokes. You may disable this at any time."]"
                                    Value="Profile.SendUsageStatistics"
                                    ValueChanged="@(async (bool val) => {
+                                       var liveUser = await UserService.GetEmployeeAsync();
+                                       _currentUser = liveUser;
+                                       if (liveUser is not { IsActiveUnsuspended: true } || (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
+                                       {
+                                           Snackbar.Add(Loc["You do not have permission to save system settings."].Value, Severity.Error);
+                                           return;
+                                       }
+                                       var persistedProfile = Db.CompanyProfile.Get().DeepClone();
+                                       persistedProfile.SendUsageStatistics = val;
+                                       Db.CompanyProfile.Save(persistedProfile);
                                        Profile.SendUsageStatistics = val;
-                                       Db.CompanyProfile.Save(Profile);
                                        Snackbar.Add(val ? Loc["Anonymous usage statistics enabled."].Value : Loc["Anonymous usage statistics disabled."].Value, Severity.Info);
                                    })" />
             </SettingsCard>
@@ -1156,13 +803,50 @@
                           Description="@Loc["Configure core system settings such as public URLs and LiveKit WebRTC routing ports."]">
                 <MudTextField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense" @bind-Value="_systemConfig.ServerPublicUrl" Label="@Loc["Server Public URL"]" HelperText="@Loc["The base URL where this server is accessible (e.g. https://spokes.example.com)"]" Class="mb-3" />
 
-                @if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN")))
+                @if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN")) && IsEffectiveAdmin)
                 {
                     <MudDivider Class="my-3" />
                     <SettingsSwitchRow Title="@Loc["Enable Automatic DigitalOcean Updates"]"
                                        Description="@Loc["When enabled, the server will automatically pull and apply updates via Watchtower when a new version is released."]"
                                        @bind-Value="_systemConfig.EnableAutoUpdate" />
                 }
+
+                <MudDivider Class="my-3" />
+                <div class="d-flex flex-column flex-sm-row align-start align-sm-center justify-space-between gap-2">
+                    <div>
+                        <MudText Typo="Typo.subtitle2">@Loc["Server Updates"]</MudText>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block">
+                            @Loc["Your current version is"] <b>@(ServerUpdateService.CurrentVersion)</b>
+                            @if (ServerUpdateService.IsUpdateAvailable && !string.IsNullOrWhiteSpace(ServerUpdateService.LatestVersion))
+                            {
+                                <span> &middot; @string.Format(Loc["A new server update is available ({0})"].Value, ServerUpdateService.LatestVersion)</span>
+                            }
+                            else if (ServerUpdateService.LastCheckedAt.HasValue)
+                            {
+                                <span> &middot; @Loc["Up to date"]</span>
+                            }
+                        </MudText>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block">
+                            @string.Format(Loc["Last checked: {0}"].Value, FormatLastUpdateCheck())
+                        </MudText>
+                    </div>
+                    <MudButton Variant="Variant.Outlined"
+                               Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.SystemUpdateAlt"
+                               Disabled="@(_isCheckingUpdates || ServerUpdateService.Channel == "unknown")"
+                               OnClick="CheckForUpdatesManuallyAsync"
+                               Class="flex-shrink-0">
+                        @if (_isCheckingUpdates)
+                        {
+                            <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                            @Loc["Checking..."]
+                        }
+                        else
+                        {
+                            @Loc["Check for Updates"]
+                        }
+                    </MudButton>
+                </div>
 
                 @if (Environment.GetEnvironmentVariable("SPOKES_HOSTING_PROVIDER") != "digitalocean")
                 {
@@ -1306,17 +990,19 @@
                         </MudSelect>
                     </MudItem>
                     <MudItem xs="12" sm="6">
-                        <MudSelect ShrinkLabel="true"
-                                   @bind-Value="Profile.TimeZoneId"
-                                   Margin="Margin.Dense"
-                                   Label="@Loc["System Time Zone"]"
-                                   Variant="Variant.Outlined">
-                            <MudSelectItem Value="@string.Empty">@Loc["Server Local Time (Default)"]</MudSelectItem>
-                            @foreach (var tz in TimeZoneInfo.GetSystemTimeZones())
-                            {
-                                <MudSelectItem Value="@tz.Id">@tz.DisplayName</MudSelectItem>
-                            }
-                        </MudSelect>
+                        <SpokesAutocomplete TItem="string"
+                                            Value="@Profile.TimeZoneId"
+                                            ValueChanged="@(tz => Profile.TimeZoneId = tz ?? string.Empty)"
+                                            Items="@SystemTimeZoneIds"
+                                            ToStringFunc="@GetTimeZoneDisplayName"
+                                            SecondarySearchTextSelectors="@(id => string.IsNullOrEmpty(id) ? [] : new[] { id })"
+                                            PreserveInputOrderOnEmptyQuery="true"
+                                            ShrinkLabel="true"
+                                            Margin="Margin.Dense"
+                                            Label="@Loc["System Time Zone"]"
+                                            Placeholder="@Loc["Server Local Time (Default)"]"
+                                            Clearable="true"
+                                            Variant="Variant.Outlined" />
                     </MudItem>
                 </MudGrid>
 
@@ -1546,75 +1232,12 @@
             </SettingsCard>
         </MudStack>
     }
-    else if (activeTabIndex == 11)
+    else if (activeTabIndex == 10)
     {
-        <MudStack Spacing="4">
-            @* --- Card 1: Album Media & Storage Settings --- *@
-            <SettingsCard Title="@Loc["Album Media & Storage Settings"]"
-                          Icon="@Icons.Material.Filled.PhotoLibrary"
-                          Description="@Loc["Configure photo resolution, quality, and video handling for albums."]">
-
-                <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["Mobile Uploads"]</MudText>
-                <MudGrid>
-                    <MudItem xs="12" sm="6">
-                        <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobilePhotoMaxDimension" Label="@Loc["Photo Resolution Limit"]" Variant="Variant.Outlined" Margin="Margin.Dense">
-                            <MudSelectItem Value="0">@Loc["Original (No Resizing)"]</MudSelectItem>
-                            <MudSelectItem Value="3840">@Loc["4K UHD (3840px)"]</MudSelectItem>
-                            <MudSelectItem Value="2560">@Loc["2K QHD (2560px)"]</MudSelectItem>
-                            <MudSelectItem Value="1920">@Loc["Full HD (1080px)"]</MudSelectItem>
-                        </MudSelect>
-                    </MudItem>
-                    <MudItem xs="12" sm="6">
-                        <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobilePhotoQuality" Label="@Loc["Photo Compression Quality"]" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(Profile.Albums.MobilePhotoMaxDimension == 0)" HelperText="@(Profile.Albums.MobilePhotoMaxDimension == 0 ? Loc["Disabled when keeping original resolution."].Value : null)">
-                            <MudSelectItem Value="100">@Loc["Maximum Fidelity (100%)"]</MudSelectItem>
-                            <MudSelectItem Value="90">@Loc["High Quality (90%)"]</MudSelectItem>
-                            <MudSelectItem Value="85">@Loc["Standard Quality (85%)"]</MudSelectItem>
-                            <MudSelectItem Value="80">@Loc["Balanced (80%)"]</MudSelectItem>
-                            <MudSelectItem Value="70">@Loc["Compact (70%)"]</MudSelectItem>
-                        </MudSelect>
-                    </MudItem>
-                    <MudItem xs="12" sm="6">
-                        <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobileVideoMaxDimension" Label="@Loc["Video Transcoding"]" Variant="Variant.Outlined" Margin="Margin.Dense">
-                            <MudSelectItem Value="0">@Loc["Original (No Transcoding / Keep Raw)"]</MudSelectItem>
-                            <MudSelectItem Value="2160">@Loc["4K UHD (2160p)"]</MudSelectItem>
-                            <MudSelectItem Value="1080">@Loc["Full HD (1080p)"]</MudSelectItem>
-                        </MudSelect>
-                    </MudItem>
-                    <MudItem xs="12" sm="6">
-                        <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobileVideoBitrate" Label="@Loc["Video Bitrate Target"]" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(Profile.Albums.MobileVideoMaxDimension == 0)" HelperText="@(Profile.Albums.MobileVideoMaxDimension == 0 ? Loc["Disabled when keeping original video."].Value : null)">
-                            <MudSelectItem Value="0">@Loc["Original Pass-through"]</MudSelectItem>
-                            <MudSelectItem Value="15000000">@Loc["High Bitrate (15 Mbps)"]</MudSelectItem>
-                            <MudSelectItem Value="10000000">@Loc["Standard Bitrate (10 Mbps)"]</MudSelectItem>
-                            <MudSelectItem Value="5000000">@Loc["Balanced (5 Mbps)"]</MudSelectItem>
-                        </MudSelect>
-                    </MudItem>
-                </MudGrid>
-
-                <MudDivider Class="my-4" />
-
-                <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["Desktop & Browser Uploads"]</MudText>
-                <MudGrid>
-                    <MudItem xs="12" sm="6">
-                        <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.DesktopPhotoMaxDimension" Label="@Loc["Photo Resolution Limit"]" Variant="Variant.Outlined" Margin="Margin.Dense">
-                            <MudSelectItem Value="0">@Loc["Original (No Resizing)"]</MudSelectItem>
-                            <MudSelectItem Value="3840">@Loc["4K UHD (3840px)"]</MudSelectItem>
-                            <MudSelectItem Value="2560">@Loc["2K QHD (2560px)"]</MudSelectItem>
-                            <MudSelectItem Value="1920">@Loc["Full HD (1080px)"]</MudSelectItem>
-                        </MudSelect>
-                    </MudItem>
-                    <MudItem xs="12" sm="6">
-                        <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.DesktopPhotoQuality" Label="@Loc["Photo Compression Quality"]" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(Profile.Albums.DesktopPhotoMaxDimension == 0)" HelperText="@(Profile.Albums.DesktopPhotoMaxDimension == 0 ? Loc["Disabled when keeping original resolution."].Value : null)">
-                            <MudSelectItem Value="100">@Loc["Maximum Fidelity (100%)"]</MudSelectItem>
-                            <MudSelectItem Value="90">@Loc["High Quality (90%)"]</MudSelectItem>
-                            <MudSelectItem Value="85">@Loc["Standard Quality (85%)"]</MudSelectItem>
-                            <MudSelectItem Value="80">@Loc["Balanced (80%)"]</MudSelectItem>
-                            <MudSelectItem Value="70">@Loc["Compact (70%)"]</MudSelectItem>
-                        </MudSelect>
-                    </MudItem>
-                </MudGrid>
-            </SettingsCard>
-
-        </MudStack>
+        <FeaturesSettingsSection Profile="@Profile"
+                                 CurrentUser="@_currentUser"
+                                 OnAddCategory="AddCategory"
+                                 OnRemoveCategory="RemoveCategory" />
     }
 
     @if (activeTabIndex != 9)
@@ -1650,7 +1273,7 @@
     private string _primaryColor = string.Empty;
     private string _secondaryColor = string.Empty;
     private string MaskedPrivateKey => string.IsNullOrEmpty(Profile?.VapidPrivateKey) ? "" : new string('*', 20);
-    private bool IsFriendEdition => Db.CompanyProfile.Get()?.Edition == "Family";
+    private bool IsFriendEdition => Db.CompanyProfile.Get()?.IsFamilyEdition == true;
     private bool IsEffectiveAdmin => _currentUser?.IsEffectiveAdmin == true;
     private readonly string _logoTempCtx = Guid.NewGuid().ToString("N");
     private readonly string _iconTempCtx = Guid.NewGuid().ToString("N");
@@ -1682,10 +1305,11 @@
     {
         target.BackupsEnabled = persisted.BackupsEnabled;
         target.EncryptBackupsWithMasterPassword = persisted.EncryptBackupsWithMasterPassword;
-        target.BackupEmployeeEmails = persisted.BackupEmployeeEmails;
         target.BackupRetentionCount = persisted.BackupRetentionCount;
         target.BackupTimeLocal = persisted.BackupTimeLocal;
         target.Backup = persisted.Backup;
+        target.Edition = persisted.Edition;
+        target.LicensePayload = persisted.LicensePayload;
     }
     private int activeTabIndex = 0;
     private int _previousActiveTabIndex = -1;
@@ -1715,14 +1339,13 @@
             var newIndex = tabLower switch
             {
                 "profile" => 0,
-                "categories" => 3,
                 "backups" => 4,
                 "permissions" => 5,
                 "email" => 6,
                 "chat" => 7,
                 "setup" or "licensing" => 8,
                 "logs" => 9,
-                "albums" or "album" => 11,
+                "features" or "categories" or "albums" or "album" or "meetings" or "meeting" or "external-sharing" or "sharing" => 10,
                 _ => 0
             };
 
@@ -1742,55 +1365,49 @@
         }
     }
 
-    private bool _isDisposed;
     private readonly string _backupRestoreInputId = $"spokes-backup-restore-{Guid.NewGuid():N}";
     private DotNetObjectReference<CompanySettings>? _backupPickerDotNetRef;
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
-        _isDisposed = true;
         BackupSvc.OnLocalBackupStateChanged -= HandleLocalBackupStateChanged;
         Db.CompanyProfile.OnSaved -= HandleCompanyProfileUpdated;
         Db.CompanyProfile.OnLoaded -= HandleCompanyProfileLoaded;
         _backupPickerDotNetRef?.Dispose();
+        return base.DisposeAsync();
     }
 
     private void HandleCompanyProfileUpdated(CompanyProfile updated)
     {
-        if (_isDisposed) return;
-        _ = InvokeAsync(() =>
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
         {
-            if (_isDisposed) return;
-            Profile = updated;
+            Profile = updated.DeepClone();
             _primaryColor = Profile.PrimaryColor;
             _secondaryColor = Profile.SecondaryColor;
-            StateHasChanged();
         });
     }
 
     private void HandleCompanyProfileLoaded()
     {
-        if (_isDisposed) return;
-        _ = InvokeAsync(() =>
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
         {
-            if (_isDisposed) return;
-            Profile = Db.CompanyProfile.Get();
+            Profile = Db.CompanyProfile.Get().DeepClone();
             _primaryColor = Profile.PrimaryColor;
             _secondaryColor = Profile.SecondaryColor;
-            StateHasChanged();
         });
     }
 
     private void HandleLocalBackupStateChanged()
     {
-        if (_isDisposed) return;
-        _ = InvokeAsync(() =>
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
         {
             if (!BackupSvc.IsLocalBackupInProgress && IsEffectiveAdmin)
             {
                 RefreshBackups();
             }
-            StateHasChanged();
         });
     }
 
@@ -1807,7 +1424,7 @@
 
     private void UpdateActiveTab(int index)
     {
-        if (_isDisposed) return;
+        if (IsDisposed) return;
         if (index == 4 && !IsEffectiveAdmin) return;
         
         activeTabIndex = index;
@@ -1828,14 +1445,13 @@
         var tabName = index switch
         {
             0 => "profile",
-            3 => "categories",
             4 => "backups",
             5 => "permissions",
             6 => "email",
             7 => "chat",
             8 => "setup",
             9 => "logs",
-            11 => "albums",
+            10 => "features",
             _ => "profile"
         };
         
@@ -1851,7 +1467,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        Profile = Db.CompanyProfile.Get();
+        Profile = Db.CompanyProfile.Get().DeepClone();
         Profile.Time ??= new TimeConfig();
         if (string.IsNullOrWhiteSpace(Profile.Time.NtpServer))
         {
@@ -1861,7 +1477,7 @@
         {
             Profile.Time.TimeSource = TimeConfig.SourceHost;
         }
-        _systemConfig = Db.SystemConfigs.Get();
+        _systemConfig = Db.SystemConfigs.Get().DeepClone();
         _initialSystemConfig = _systemConfig.DeepClone();
         _primaryColor = Profile.PrimaryColor;
         _secondaryColor = Profile.SecondaryColor;
@@ -1962,16 +1578,69 @@
             });
             Nav.NavigateTo(uri, forceLoad: false, replace: true);
         }
-        if (IsEffectiveAdmin)
+        if (IsEffectiveAdmin && activeTabIndex == 4)
         {
-            try
+            _backupPickerDotNetRef ??= DotNetObjectReference.Create(this);
+            await JS.InvokeVoidSafeAsync("window.spokesChunkedUploadInitPicker", _backupRestoreInputId, _backupPickerDotNetRef, new { onSelectedMethod = nameof(OnBackupFileSelected) });
+        }
+    }
+
+    private bool _isCheckingUpdates;
+
+    private string FormatLastUpdateCheck()
+    {
+        if (!ServerUpdateService.LastCheckedAt.HasValue)
+            return Loc["Never"].Value;
+
+        var localTime = Spokes_Server.Core.Helpers.TimeZoneHelper.ConvertOffsetToLocalTime(
+            Profile.TimeZoneId,
+            ServerUpdateService.LastCheckedAt.Value);
+        return localTime.ToString("g");
+    }
+
+    private async Task CheckForUpdatesManuallyAsync()
+    {
+        var liveUser = await UserService.GetEmployeeAsync();
+        _currentUser = liveUser;
+        if (liveUser is not { IsActiveUnsuspended: true } ||
+            (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
+        {
+            Snackbar.Add(Loc["You do not have permission to save system settings."].Value, Severity.Error);
+            return;
+        }
+
+        if (ServerUpdateService.Channel == "unknown")
+        {
+            Snackbar.Add(Loc["Update checks are disabled for development builds."].Value, Severity.Info);
+            return;
+        }
+
+        if (_isCheckingUpdates) return;
+
+        _isCheckingUpdates = true;
+        StateHasChanged();
+
+        try
+        {
+            await ServerUpdateService.CheckForUpdatesAsync();
+            if (ServerUpdateService.IsUpdateAvailable && !string.IsNullOrWhiteSpace(ServerUpdateService.LatestVersion))
             {
-                _backupPickerDotNetRef ??= DotNetObjectReference.Create(this);
-                await JS.InvokeVoidAsync("window.spokesUpload.chunked.initPicker", _backupRestoreInputId, _backupPickerDotNetRef, new { onSelectedMethod = nameof(OnBackupFileSelected) });
+                Snackbar.Add(string.Format(Loc["A new server update is available ({0})"].Value, ServerUpdateService.LatestVersion), Severity.Info);
             }
-            catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
+            else
             {
+                Snackbar.Add(string.Format(Loc["Your server is up to date ({0})."].Value, ServerUpdateService.CurrentVersion), Severity.Success);
             }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Manual server update check failed.");
+            Snackbar.Add(Loc["Failed to check for server updates."].Value, Severity.Error);
+        }
+        finally
+        {
+            _isCheckingUpdates = false;
+            StateHasChanged();
         }
     }
 
@@ -1980,7 +1649,7 @@
         if (!await RequireEffectiveAdminAsync()) return;
         var confirmed = await DialogService.ShowMessageBoxAsync(
             Loc["Update Server?"].Value,
-            string.Format(Loc["Are you sure you want to update Spokes to v{0}?\n\nThe server will be temporarily unavailable for a few minutes while the update is applied."].Value, ServerUpdateService.LatestVersion),
+            string.Format(Loc["Are you sure you want to update Spokes to {0}?\n\nThe server will be temporarily unavailable for a few minutes while the update is applied."].Value, ServerUpdateService.LatestVersion),
             yesText: Loc["Update Now"].Value, cancelText: Loc["Cancel"].Value);
 
         if (confirmed == true)
@@ -2177,7 +1846,7 @@
     {
         if (!await RequireEffectiveAdminAsync()) return;
         var url = $"/spokesapi/backups/{Uri.EscapeDataString(backup.FileName)}";
-        await JS.InvokeVoidAsync("open", url, "_blank");
+        await JS.InvokeVoidSafeAsync("open", url, "_blank");
     }
 
     private async Task DeleteBackup(BackupFileInfo backup)
@@ -2221,9 +1890,9 @@
     [JSInvokable]
     public async Task OnBackupFileSelected(string fileToken, string fileName, long fileSizeBytes)
     {
-        if (_isDisposed || !await RequireEffectiveAdminAsync())
+        if (IsDisposed || !await RequireEffectiveAdminAsync())
         {
-            try { await JS.InvokeVoidAsync("window.spokesUpload.chunked.releaseFile", fileToken); } catch { }
+            await JS.InvokeVoidSafeAsync("window.spokesChunkedUploadRelease", fileToken);
             return;
         }
 
@@ -2333,18 +2002,23 @@
             return;
         }
 
+        var persistedProfile = Db.CompanyProfile.Get();
+        bool wasExternalShareEnabled = persistedProfile.IsExternalSharingEnabled;
+        bool wasMeetingsEnabled = persistedProfile.IsMeetingsEnabled;
+        bool wasGuestMeetingLinksEnabled = persistedProfile.ExternalShare.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting);
+        bool wasVoiceInvitesEnabled = persistedProfile.ExternalShare.AllowGuestVoiceChannelInvites;
+
         if (!liveUser.IsEffectiveAdmin)
         {
-            var persisted = Db.CompanyProfile.Get();
-            PreserveRestrictedProfileFields(Profile, persisted);
+            PreserveRestrictedProfileFields(Profile, persistedProfile);
 
             if (!string.IsNullOrEmpty(Profile.DefaultPermissionGroupId) &&
-                !string.Equals(Profile.DefaultPermissionGroupId, persisted.DefaultPermissionGroupId, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(Profile.DefaultPermissionGroupId, persistedProfile.DefaultPermissionGroupId, StringComparison.OrdinalIgnoreCase))
             {
                 var selectedGroup = Profile.PermissionGroups.FirstOrDefault(g => g.Id == Profile.DefaultPermissionGroupId);
-                if (selectedGroup == null || !UserService.CanAssignPermissionGroup(liveUser, selectedGroup, persisted.DefaultPermissionGroupId))
+                if (selectedGroup == null || !UserService.CanAssignPermissionGroup(liveUser, selectedGroup, persistedProfile.DefaultPermissionGroupId))
                 {
-                    Profile.DefaultPermissionGroupId = persisted.DefaultPermissionGroupId;
+                    Profile.DefaultPermissionGroupId = persistedProfile.DefaultPermissionGroupId;
                     Snackbar.Add(Loc["You cannot set a default permission group containing permissions you do not hold."].Value, Severity.Warning);
                 }
             }
@@ -2353,6 +2027,21 @@
         Profile.PrimaryColor = _primaryColor;
         Profile.SecondaryColor = _secondaryColor;
         BrandingService.SaveWithOptimizedBranding(Profile);
+
+        if (wasExternalShareEnabled && !(Profile.ExternalShare?.Enabled ?? false))
+        {
+            await ExternalShareService.RevokeAllActiveGrantsGloballyAsync("ExternalShareDisabled");
+        }
+        else if ((wasGuestMeetingLinksEnabled && !(Profile.ExternalShare?.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting) ?? false)) ||
+                 (wasVoiceInvitesEnabled && !(Profile.ExternalShare?.AllowGuestVoiceChannelInvites ?? false)))
+        {
+            await ExternalShareService.RevokeIneligibleActiveGrantsAsync("ExternalSharePolicyChanged");
+        }
+
+        if (wasMeetingsEnabled && !Profile.IsMeetingsEnabled)
+        {
+            await MeetingService.EndAllActiveMeetingsAsync();
+        }
         CultureCircuitHandler.ApplyDateFormat(Profile.DateFormat);
         
         // Sync branding to Casdoor
@@ -2492,15 +2181,9 @@
         }
     }
 
-    private Task LoadBusinessDefaults() =>
+    private Task LoadEditionDefaults() =>
         LoadDefaultPermissionGroupsAsync(
-            DefaultPermissionGroups.GetBusinessDefaults(),
-            "Load Business Defaults",
-            "This will append the default Business Edition permission groups to your list. Proceed?");
-
-    private Task LoadFriendDefaults() =>
-        LoadDefaultPermissionGroupsAsync(
-            DefaultPermissionGroups.GetFriendDefaults(),
+            PermissionCatalog.GetDefaultPermissionGroups(Profile?.Edition ?? "Family"),
             Loc["Load Defaults"].Value,
             Loc["This will append the default permission groups to your list. Proceed?"].Value);
 
@@ -2634,8 +2317,14 @@
         StateHasChanged();
     }
 
-    private void HandleLicenseUploaded(List<ApiFileUpload.UploadResult> results)
+    private async Task HandleLicenseUploaded(List<ApiFileUpload.UploadResult> results)
     {
+        if (!await RequireEffectiveAdminAsync())
+        {
+            FileService.CleanTempContext(_licenseTempCtx);
+            return;
+        }
+
         if (results == null || results.Count == 0) return;
 
         var result = results.First();
@@ -2658,15 +2347,19 @@
             {
                 if (validationResult.ParsedLicense != null)
                 {
-                    Profile.LicensePayload = json;
-                    
-                    var newEditions = Spokes_Server.Core.Services.Licensing.LicenseValidationService.GetAvailableEditions(validationResult);
-                    if (!newEditions.Contains(Profile.Edition))
+                    var updatedProfile = Db.CompanyProfile.Get().DeepClone();
+                    updatedProfile.LicensePayload = json;
+
+                    var newEditions = ModuleRegistry.FilterAvailableEditions(
+                        Spokes_Server.Core.Services.Licensing.LicenseValidationService.GetAvailableEditions(validationResult)).ToList();
+                    if (!newEditions.Contains(updatedProfile.Edition))
                     {
-                        Profile.Edition = newEditions.FirstOrDefault() ?? "Family";
+                        updatedProfile.Edition = newEditions.FirstOrDefault() ?? "Family";
                     }
-                    
-                    Db.CompanyProfile.Save(Profile);
+
+                    Db.CompanyProfile.Save(updatedProfile);
+                    Profile.LicensePayload = updatedProfile.LicensePayload;
+                    Profile.Edition = updatedProfile.Edition;
                     
                     // Reset license banner dismissals so admins are alerted if/when this license expires in the future
                     var admins = Db.Employees.GetAll().Where(e => e.IsAdmin || e.Permissions.Contains(Spokes_Server.Core.Constants.AppPermissions.Admin.ManageSettings)).ToList();
@@ -2756,37 +2449,79 @@
 
     private async Task CopyToClipboard(string text)
     {
-        await JS.InvokeVoidAsync("spokesCopyText", text);
+        await JS.InvokeVoidSafeAsync("spokesCopyText", text);
         Snackbar.Add(Loc["Copied to clipboard"].Value, Severity.Info);
     }
 
-    private string GetActiveTabName() => activeTabIndex switch
-    {
-        0 => string.Format(Loc["{0} Profile"].Value, AppLabels.Company),
-        3 => Loc["Default Calendar Categories"].Value,
-        4 => Loc["Backups & Restore"].Value,
-        5 => Loc["Permission Groups"].Value,
-        6 => Loc["Email Server"].Value,
-        7 => Loc["Chat Settings"].Value,
-        8 => Loc["System Setup"].Value,
-        9 => Loc["Server Logs"].Value,
-        11 => Loc["Album Settings"].Value,
-        _ => string.Format(Loc["{0} Profile"].Value, AppLabels.Company)
-    };
+    private string? _activeModuleTabKey;
 
-    private string GetActiveTabIcon() => activeTabIndex switch
+    private List<SettingsTabContribution> GetActiveModuleTabs(SettingsTabGroup? group = null)
     {
-        0 => Icons.Material.Filled.Business,
-        3 => Icons.Material.Filled.Category,
-        4 => Icons.Material.Filled.Backup,
-        5 => Icons.Material.Filled.Security,
-        6 => Icons.Material.Filled.Email,
-        7 => Icons.Material.Filled.Chat,
-        8 => Icons.Material.Filled.SettingsApplications,
-        9 => Icons.Material.Filled.Terminal,
-        11 => Icons.Material.Filled.PhotoLibrary,
-        _ => Icons.Material.Filled.Business
-    };
+        var tabs = SettingsTabProviders
+            .Where(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services))
+            .SelectMany(p => p.GetTabs(Services))
+            .Where(t => !group.HasValue || t.Group == group.Value)
+            .OrderBy(t => t.Order)
+            .ToList();
+        return tabs;
+    }
+
+    private SettingsTabContribution? GetSelectedModuleTab()
+    {
+        if (activeTabIndex == 6)
+        {
+            var key = !string.IsNullOrEmpty(_activeModuleTabKey) ? _activeModuleTabKey : "email";
+            return GetActiveModuleTabs().FirstOrDefault(t => string.Equals(t.TabKey, key, StringComparison.OrdinalIgnoreCase));
+        }
+        return null;
+    }
+
+    private void SelectModuleTab(SettingsTabContribution tab)
+    {
+        if (!string.IsNullOrEmpty(tab.NavigateHref))
+        {
+            Nav.NavigateTo(tab.NavigateHref);
+            return;
+        }
+        _activeModuleTabKey = tab.TabKey;
+        UpdateActiveTab(6);
+    }
+
+    private string GetActiveTabName()
+    {
+        if (activeTabIndex == 6 && GetSelectedModuleTab() is { } mt)
+            return mt.Label;
+
+        return activeTabIndex switch
+        {
+            0 => string.Format(Loc["{0} Profile"].Value, AppLabels.Company),
+            4 => Loc["Backups & Restore"].Value,
+            5 => Loc["Permission Groups"].Value,
+            7 => Loc["Chat Settings"].Value,
+            8 => Loc["System Setup"].Value,
+            9 => Loc["Server Logs"].Value,
+            10 => Loc["Features"].Value,
+            _ => string.Format(Loc["{0} Profile"].Value, AppLabels.Company)
+        };
+    }
+
+    private string GetActiveTabIcon()
+    {
+        if (activeTabIndex == 6 && GetSelectedModuleTab() is { } mt)
+            return mt.Icon;
+
+        return activeTabIndex switch
+        {
+            0 => Icons.Material.Filled.Business,
+            4 => Icons.Material.Filled.Backup,
+            5 => Icons.Material.Filled.Security,
+            7 => Icons.Material.Filled.Chat,
+            8 => Icons.Material.Filled.SettingsApplications,
+            9 => Icons.Material.Filled.Terminal,
+            10 => Icons.Material.Filled.Extension,
+            _ => Icons.Material.Filled.Business
+        };
+    }
 
     private string GetTimeUntilExpiry(DateTime expiry) =>
         Spokes_Server.Core.Services.Licensing.LicenseValidationService.FormatTimeUntilExpiry(expiry, Loc);
@@ -2795,7 +2530,8 @@
     {
         var config = Db.ServerConfigs.GetOrCreateGlobalConfig();
         var validationResult = LicenseValidationService.ValidateLicense(Profile.LicensePayload, config);
-        return Spokes_Server.Core.Services.Licensing.LicenseValidationService.GetAvailableEditions(validationResult);
+        return ModuleRegistry.FilterAvailableEditions(
+            Spokes_Server.Core.Services.Licensing.LicenseValidationService.GetAvailableEditions(validationResult)).ToList();
     }
 
     private async Task OnProviderTypeChanged(IdpType newType)
@@ -2841,6 +2577,7 @@
             _systemConfig.Authority = persistedConfig.Authority;
             _systemConfig.ClientId = persistedConfig.ClientId;
             _systemConfig.ClientSecret = persistedConfig.ClientSecret;
+            _systemConfig.EnableAutoUpdate = persistedConfig.EnableAutoUpdate;
 
             PreserveRestrictedProfileFields(Profile, Db.CompanyProfile.Get());
         }
@@ -2988,422 +2725,16 @@
         }
     }
 
-    [Inject] private IEmailSyncService EmailSyncService { get; set; } = default!;
+    private static readonly IReadOnlyList<TimeZoneInfo> _systemTimeZones = TimeZoneInfo.GetSystemTimeZones();
+    private static readonly IReadOnlyList<string> SystemTimeZoneIds =
+        new[] { string.Empty }.Concat(_systemTimeZones.Select(tz => tz.Id)).ToList();
+    private static readonly Dictionary<string, string> _timeZoneDisplayMap =
+        _systemTimeZones.ToDictionary(tz => tz.Id, tz => tz.DisplayName, StringComparer.OrdinalIgnoreCase);
 
-    private async Task AddIncomingServerAsync()
+    private string GetTimeZoneDisplayName(string? tzId)
     {
-        var server = new IncomingServerConfig
-        {
-            Port = 993,
-            UseSsl = true,
-            IsSharedWithAllUsers = true
-        };
-
-        var dialog = await DialogService.ShowAsync<EmailIncomingServerDialog>(
-            Loc["Add Incoming Server (IMAP)"].Value,
-            new DialogParameters<EmailIncomingServerDialog>
-            {
-                { x => x.Server, server },
-                { x => x.IsNew, true }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false, Data: IncomingServerConfig saved })
-        {
-            Profile = Db.CompanyProfile.Get();
-            Profile.EmailSettings.IncomingServers.Add(saved);
-            Db.CompanyProfile.Save(Profile);
-            Snackbar.Add(Loc["Incoming server saved."].Value, Severity.Success);
-        }
-    }
-
-    private async Task EditIncomingServerAsync(IncomingServerConfig server)
-    {
-        var clone = server.DeepClone();
-
-        var dialog = await DialogService.ShowAsync<EmailIncomingServerDialog>(
-            Loc["Edit Incoming Server (IMAP)"].Value,
-            new DialogParameters<EmailIncomingServerDialog>
-            {
-                { x => x.Server, clone },
-                { x => x.IsNew, false }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false, Data: IncomingServerConfig updated })
-        {
-            Profile = Db.CompanyProfile.Get();
-            var idx = Profile.EmailSettings.IncomingServers.FindIndex(s => s.Id == updated.Id);
-            if (idx >= 0)
-            {
-                Profile.EmailSettings.IncomingServers[idx] = updated;
-            }
-            Db.CompanyProfile.Save(Profile);
-            Snackbar.Add(Loc["Incoming server updated."].Value, Severity.Success);
-        }
-    }
-
-    private async Task DeleteIncomingServerAsync(IncomingServerConfig server)
-    {
-        Profile.EmailSettings.IncomingServers.RemoveAll(s => s.Id == server.Id);
-        await SaveProfile();
-    }
-
-    private async Task AddSendingServerAsync()
-    {
-        var server = new SendingServerConfig
-        {
-            Port = 587,
-            UseSsl = true,
-            UseSharedCredentials = true,
-            IsSharedWithAllUsers = true
-        };
-
-        var dialog = await DialogService.ShowAsync<EmailOutgoingServerDialog>(
-            Loc["Add Outgoing Server (SMTP)"].Value,
-            new DialogParameters<EmailOutgoingServerDialog>
-            {
-                { x => x.Server, server },
-                { x => x.IsNew, true }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false, Data: SendingServerConfig saved })
-        {
-            Profile.EmailSettings.SendingServers.Add(saved);
-            await SaveProfile();
-        }
-    }
-
-    private async Task EditSendingServerAsync(SendingServerConfig server)
-    {
-        var clone = server.DeepClone();
-
-        var dialog = await DialogService.ShowAsync<EmailOutgoingServerDialog>(
-            Loc["Edit Outgoing Server (SMTP)"].Value,
-            new DialogParameters<EmailOutgoingServerDialog>
-            {
-                { x => x.Server, clone },
-                { x => x.IsNew, false }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false, Data: SendingServerConfig updated })
-        {
-            var idx = Profile.EmailSettings.SendingServers.FindIndex(s => s.Id == updated.Id);
-            if (idx >= 0)
-            {
-                Profile.EmailSettings.SendingServers[idx] = updated;
-            }
-            await SaveProfile();
-        }
-    }
-
-    private async Task DeleteSendingServerAsync(SendingServerConfig server)
-    {
-        Profile.EmailSettings.SendingServers.RemoveAll(s => s.Id == server.Id);
-        await SaveProfile();
-    }
-
-    private Employee? ResolveAuthorizedEmailAdmin()
-    {
-        if (string.IsNullOrWhiteSpace(_currentUser?.Id)) return null;
-        var liveUser = Db.Employees.GetById(_currentUser.Id);
-        if (liveUser != null) _currentUser = liveUser;
-        if (liveUser is not { IsActiveUnsuspended: true }) return null;
-        return liveUser.IsAdmin || liveUser.HasPermission(AppPermissions.Admin.ManageSettings) ? liveUser : null;
-    }
-
-    private async Task AdminConnectRealInboxAsync()
-    {
-        if (ResolveAuthorizedEmailAdmin() == null) return;
-        var adminOwnerId = _activeAdmins.FirstOrDefault()?.Id ?? string.Empty;
-        var newAccount = new EmailAccount
-        {
-            OwnerEmployeeId = adminOwnerId,
-            IsServerManaged = true,
-            SortOrder = Db.EmailAccounts.GetAll().Count
-        };
-
-        var dialog = await DialogService.ShowAsync<EmailAccountDialog>(
-            Loc["Connect Real Inbox (IMAP)"].Value,
-            new DialogParameters<EmailAccountDialog>
-            {
-                { x => x.Account, newAccount },
-                { x => x.IsNew, true },
-                { x => x.AllowSharing, true }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false, Data: EmailAccount savedAccount })
-        {
-            if (EmailInboxService.HasWebmailConsumers(savedAccount))
-            {
-                Snackbar.Add(Loc["Real Inbox connected! Starting initial sync..."].Value, Severity.Success);
-                _ = EmailSyncService.SyncAccountAsync(savedAccount.Id);
-            }
-            else
-            {
-                Snackbar.Add(Loc["Real Inbox connected."].Value, Severity.Success);
-            }
-            StateHasChanged();
-        }
-    }
-
-    private async Task AdminEditRealInboxAsync(EmailAccount account)
-    {
-        if (ResolveAuthorizedEmailAdmin() == null) return;
-        bool hadWebmailConsumers = EmailInboxService.HasWebmailConsumers(account);
-        var clone = account.DeepClone();
-
-        var dialog = await DialogService.ShowAsync<EmailAccountDialog>(
-            Loc["Edit Real Inbox"].Value,
-            new DialogParameters<EmailAccountDialog>
-            {
-                { x => x.Account, clone },
-                { x => x.IsNew, false },
-                { x => x.AllowSharing, true }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false })
-        {
-            var refreshed = Db.EmailAccounts.GetById(account.Id);
-            if (!hadWebmailConsumers && refreshed != null && EmailInboxService.HasWebmailConsumers(refreshed))
-            {
-                Snackbar.Add(Loc["Real Inbox updated! Starting initial sync..."].Value, Severity.Success);
-                _ = EmailSyncService.SyncAccountAsync(refreshed.Id);
-            }
-            else
-            {
-                Snackbar.Add(Loc["Real Inbox updated."].Value, Severity.Success);
-            }
-            StateHasChanged();
-        }
-    }
-
-    private string? _adminSyncingAccountId;
-
-    private void AdminArchiveRealInbox(EmailAccount account)
-    {
-        if (ResolveAuthorizedEmailAdmin() is not { } actor) return;
-        EmailInboxService.SetRealInboxArchived(account.Id, true, actor.Id);
-        Snackbar.Add(Loc["Real Inbox archived. Emails remain on disk and automatic syncing is disabled."].Value, Severity.Info);
-        StateHasChanged();
-    }
-
-    private void AdminUnarchiveRealInbox(EmailAccount account)
-    {
-        if (ResolveAuthorizedEmailAdmin() is not { } actor) return;
-        EmailInboxService.SetRealInboxArchived(account.Id, false, actor.Id);
-        Snackbar.Add(Loc["Real Inbox restored to active inboxes."].Value, Severity.Success);
-        StateHasChanged();
-    }
-
-    private async Task AdminSyncRealInboxNowAsync(EmailAccount account)
-    {
-        if (ResolveAuthorizedEmailAdmin() == null) return;
-        _adminSyncingAccountId = account.Id;
-        StateHasChanged();
-        try
-        {
-            await EmailSyncService.SyncAccountAsync(account.Id);
-            Snackbar.Add(Loc["Mailbox sync completed."].Value, Severity.Success);
-        }
-        finally
-        {
-            _adminSyncingAccountId = null;
-            StateHasChanged();
-        }
-    }
-
-    private async Task AdminDeleteRealInboxAsync(EmailAccount account)
-    {
-        if (ResolveAuthorizedEmailAdmin() is not { } actor) return;
-        var callerId = actor.Id;
-        var dialog = await DialogService.ShowAsync<ConfirmDialog>(
-            Loc["Delete Real Inbox"].Value,
-            new DialogParameters<ConfirmDialog>
-            {
-                { x => x.ContentText, string.Format(Loc["Are you sure you want to permanently delete Real Inbox '{0}', all of its downloaded emails and attachments on disk, and any Virtual Inboxes attached to it?"].Value, account.Name) },
-                { x => x.ButtonText, Loc["Delete"].Value },
-                { x => x.CancelText, Loc["Cancel"].Value },
-                { x => x.Color, Color.Error },
-                { x => x.OnConfirmAsync, () => Task.Run(() => EmailInboxService.DeleteRealInbox(account.Id, callerId)) }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false })
-        {
-            Snackbar.Add(Loc["Real Inbox and all local emails removed."].Value, Severity.Success);
-            StateHasChanged();
-        }
-    }
-
-    private async Task AdminCreateVirtualInboxAsync()
-    {
-        if (ResolveAuthorizedEmailAdmin() == null) return;
-        var allAccounts = Db.EmailAccounts.GetAll().Where(a => a.IsServerManaged && !a.IsArchived).ToList();
-        var adminOwnerId = _activeAdmins.FirstOrDefault()?.Id ?? string.Empty;
-        var newInbox = new EmailInbox
-        {
-            OwnerEmployeeId = adminOwnerId,
-            IsServerManaged = true,
-            AccountId = allAccounts.FirstOrDefault()?.Id ?? string.Empty,
-            SortOrder = Db.EmailInboxes.GetAll().Count
-        };
-
-        var dialog = await DialogService.ShowAsync<EmailInboxDialog>(
-            Loc["Create Virtual Inbox"].Value,
-            new DialogParameters<EmailInboxDialog>
-            {
-                { x => x.Inbox, newInbox },
-                { x => x.AvailableAccounts, allAccounts },
-                { x => x.AvailableIdentities, Db.EmailSendingIdentities.GetAll().Where(i => i.IsServerManaged).ToList() },
-                { x => x.IsNew, true },
-                { x => x.AllowSharing, true }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false, Data: EmailInbox saved })
-        {
-            if (ResolveAuthorizedEmailAdmin() == null) return;
-            saved.IsServerManaged = true;
-            Db.EmailInboxes.Save(saved);
-            Snackbar.Add(Loc["Virtual Inbox created."].Value, Severity.Success);
-            StateHasChanged();
-        }
-    }
-
-    private async Task AdminEditVirtualInboxAsync(EmailInbox inbox)
-    {
-        if (ResolveAuthorizedEmailAdmin() == null) return;
-        var clone = inbox.DeepClone();
-
-        var dialog = await DialogService.ShowAsync<EmailInboxDialog>(
-            Loc["Edit Virtual Inbox"].Value,
-            new DialogParameters<EmailInboxDialog>
-            {
-                { x => x.Inbox, clone },
-                { x => x.AvailableAccounts, Db.EmailAccounts.GetAll().Where(a => a.IsServerManaged).ToList() },
-                { x => x.AvailableIdentities, Db.EmailSendingIdentities.GetAll().Where(i => i.IsServerManaged).ToList() },
-                { x => x.IsNew, false },
-                { x => x.AllowSharing, true }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false, Data: EmailInbox updated })
-        {
-            if (ResolveAuthorizedEmailAdmin() == null) return;
-            updated.IsServerManaged = true;
-            Db.EmailInboxes.Save(updated);
-            Snackbar.Add(Loc["Virtual Inbox updated."].Value, Severity.Success);
-            StateHasChanged();
-        }
-    }
-
-    private async Task AdminDeleteVirtualInboxAsync(EmailInbox inbox)
-    {
-        if (ResolveAuthorizedEmailAdmin() == null) return;
-        var confirmed = await DialogService.ShowMessageBoxAsync(
-            Loc["Delete Virtual Inbox"].Value,
-            string.Format(Loc["Are you sure you want to delete Virtual Inbox '{0}'?"].Value, inbox.Name),
-            yesText: Loc["Delete"].Value,
-            cancelText: Loc["Cancel"].Value);
-
-        if (confirmed == true)
-        {
-            if (ResolveAuthorizedEmailAdmin() is not { } actor) return;
-            EmailInboxService.DeleteVirtualInbox(inbox.Id, actor.Id);
-            Snackbar.Add(Loc["Virtual Inbox deleted."].Value, Severity.Success);
-            StateHasChanged();
-        }
-    }
-
-    private async Task AdminCreateSendingIdentityAsync()
-    {
-        if (ResolveAuthorizedEmailAdmin() == null) return;
-        var adminOwnerId = _activeAdmins.FirstOrDefault()?.Id ?? string.Empty;
-        var newIdentity = new EmailSendingIdentity
-        {
-            OwnerEmployeeId = adminOwnerId,
-            IsServerManaged = true,
-            DisplayName = Profile.CompanyName,
-            SourceType = EmailIdentitySourceType.OutgoingServer
-        };
-
-        var dialog = await DialogService.ShowAsync<EmailSendingIdentityDialog>(
-            Loc["Create Sending Identity"].Value,
-            new DialogParameters<EmailSendingIdentityDialog>
-            {
-                { x => x.Identity, newIdentity },
-                { x => x.IsNew, true },
-                { x => x.AllowSharing, true }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false, Data: EmailSendingIdentity saved })
-        {
-            if (ResolveAuthorizedEmailAdmin() == null) return;
-            saved.IsServerManaged = true;
-            Db.EmailSendingIdentities.Save(saved);
-            Snackbar.Add(Loc["Sending Identity created."].Value, Severity.Success);
-            StateHasChanged();
-        }
-    }
-
-    private async Task AdminEditSendingIdentityAsync(EmailSendingIdentity identity)
-    {
-        if (ResolveAuthorizedEmailAdmin() == null) return;
-        var clone = identity.DeepClone();
-
-        var dialog = await DialogService.ShowAsync<EmailSendingIdentityDialog>(
-            Loc["Edit Sending Identity"].Value,
-            new DialogParameters<EmailSendingIdentityDialog>
-            {
-                { x => x.Identity, clone },
-                { x => x.IsNew, false },
-                { x => x.AllowSharing, true }
-            },
-            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
-
-        var result = await dialog.Result;
-        if (result is { Canceled: false, Data: EmailSendingIdentity updated })
-        {
-            if (ResolveAuthorizedEmailAdmin() == null) return;
-            updated.IsServerManaged = true;
-            Db.EmailSendingIdentities.Save(updated);
-            Snackbar.Add(Loc["Sending Identity updated."].Value, Severity.Success);
-            StateHasChanged();
-        }
-    }
-
-    private async Task AdminDeleteSendingIdentityAsync(EmailSendingIdentity identity)
-    {
-        if (ResolveAuthorizedEmailAdmin() == null) return;
-        var confirmed = await DialogService.ShowMessageBoxAsync(
-            Loc["Delete Sending Identity"].Value,
-            string.Format(Loc["Are you sure you want to delete sending identity '{0}'?"].Value, identity.FormattedFrom),
-            yesText: Loc["Delete"].Value,
-            cancelText: Loc["Cancel"].Value);
-
-        if (confirmed == true)
-        {
-            if (ResolveAuthorizedEmailAdmin() is not { } actor) return;
-            EmailInboxService.DeleteSendingIdentity(identity.Id, actor.Id);
-            Snackbar.Add(Loc["Sending Identity deleted."].Value, Severity.Success);
-            StateHasChanged();
-        }
+        if (string.IsNullOrWhiteSpace(tzId)) return Loc["Server Local Time (Default)"].Value;
+        return _timeZoneDisplayMap.TryGetValue(tzId, out var display) ? display : tzId;
     }
 
     private List<Employee> _activeAdmins = [];

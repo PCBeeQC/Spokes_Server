@@ -1,0 +1,379 @@
+@using Microsoft.JSInterop
+@using Spokes_Server.Core.Models.Core
+@inject IJSRuntime JS
+@inherits SpokesComponentBase
+
+<MudPaper Class="pa-4 pa-sm-6 mx-auto" Elevation="2" Style="max-width: 720px; width: 100%; border-radius: 16px;">
+    <MudStack Spacing="4">
+        <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+            <div>
+                <MudText Typo="Typo.h5" Style="font-weight: 700;">@Title</MudText>
+                @if (!string.IsNullOrWhiteSpace(HostDisplayName))
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary">
+                        @string.Format(IsChannelInvite ? Loc["Invited by {0}"].Value : Loc["Hosted by {0}"].Value, HostDisplayName)
+                    </MudText>
+                }
+            </div>
+            @if (ServerProfile != null)
+            {
+                <div class="d-flex align-center gap-2">
+                    @if (ServerProfile.HasCustomLogo)
+                    {
+                        <img src="@($"/spokesapi/Media/Logo?v={ServerProfile.LogoVersion}&h=64")" alt="@ServerProfile.CompanyName" style="max-height: 28px; max-width: 120px; object-fit: contain;" />
+                    }
+                    else if (ServerProfile.HasCustomIcon)
+                    {
+                        <img src="@($"/spokesapi/Media/Icon?v={ServerProfile.IconVersion}&h=64")" alt="@ServerProfile.CompanyName" style="height: 28px; width: 28px; border-radius: 6px; object-fit: contain;" />
+                    }
+                    @if (!string.IsNullOrWhiteSpace(ServerProfile.CompanyName))
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600;">@ServerProfile.CompanyName</MudText>
+                    }
+                </div>
+            }
+        </div>
+
+        @* Live Camera Preview *@
+        <div style="position: relative; width: 100%; aspect-ratio: 16 / 9; background: #0f0f1a; border-radius: 12px; overflow: hidden; display: flex; align-items: center; justify-content: center; border: 1px solid rgba(255,255,255,0.08);">
+            <video id="meeting-prejoin-video"
+                   autoplay playsinline muted
+                   style="width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); display: @(_startCameraOn && _previewHasVideo ? "block" : "none");">
+            </video>
+            @if (!_startCameraOn || !_previewHasVideo)
+            {
+                <MudStack AlignItems="AlignItems.Center" Spacing="1">
+                    <MudAvatar Size="Size.Large" Color="Color.Primary" Style="width: 72px; height: 72px; font-size: 1.8rem;">
+                        @VoiceUiHelper.GetInitials(_displayName)
+                    </MudAvatar>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        @(_startCameraOn ? Loc["Camera unavailable"].Value : Loc["Camera is off"].Value)
+                    </MudText>
+                </MudStack>
+            }
+
+            <div style="position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px;">
+                <MudIconButton Icon="@(_startMuted ? Icons.Material.Filled.MicOff : Icons.Material.Filled.Mic)"
+                               Color="@(_startMuted ? Color.Error : Color.Success)"
+                               Variant="Variant.Filled"
+                               OnClick="ToggleInitialMic"
+                               title="@(_startMuted ? Loc["Unmute Microphone"].Value : Loc["Mute Microphone"].Value)" />
+                @if (AllowCamera)
+                {
+                    <MudIconButton Icon="@(_startCameraOn ? Icons.Material.Filled.Videocam : Icons.Material.Filled.VideocamOff)"
+                                   Color="@(_startCameraOn ? Color.Primary : Color.Dark)"
+                                   Variant="Variant.Filled"
+                                   OnClick="ToggleInitialCamera"
+                                   title="@(_startCameraOn ? Loc["Turn Camera Off"].Value : Loc["Turn Camera On"].Value)" />
+                }
+            </div>
+        </div>
+
+        @* Mic Level Meter *@
+        <div>
+            <div class="d-flex align-center justify-space-between mb-1">
+                <MudText Typo="Typo.caption" Color="Color.Secondary">@Loc["Microphone Test"]</MudText>
+                <MudText Typo="Typo.caption" Color="@(_startMuted ? Color.Error : Color.Success)">
+                    @(_startMuted ? Loc["Muted"].Value : Loc["Live"].Value)
+                </MudText>
+            </div>
+            <MudProgressLinear Color="@(_startMuted ? Color.Default : Color.Success)" Value="@(_startMuted ? 0 : _micLevel)" Rounded="true" Size="Size.Small" />
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_mediaError))
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">@_mediaError</MudAlert>
+        }
+
+        <MudGrid Spacing="2">
+            @if (ShowDisplayNameInput)
+            {
+                <MudItem xs="12">
+                    <MudTextField @bind-Value="_displayName"
+                                  Label="@Loc["Your Name"]"
+                                  Variant="Variant.Outlined"
+                                  Required="true"
+                                  MaxLength="48"
+                                  Immediate="true"
+                                  Placeholder="@Loc["Enter your display name"]" />
+                </MudItem>
+            }
+            <MudItem xs="12" sm="@(AllowCamera ? 6 : 12)">
+                <MudSelect T="string"
+                           Label="@Loc["Microphone"]"
+                           Value="@_selectedAudioId"
+                           ValueChanged="OnAudioDeviceChanged"
+                           Variant="Variant.Outlined"
+                           Dense="true">
+                    <MudSelectItem Value="@("")">@Loc["Default Microphone"]</MudSelectItem>
+                    @foreach (var dev in _audioDevices)
+                    {
+                        <MudSelectItem Value="@dev.DeviceId">@dev.Label</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            @if (AllowCamera)
+            {
+                <MudItem xs="12" sm="6">
+                    <MudSelect T="string"
+                               Label="@Loc["Video Camera"]"
+                               Value="@_selectedVideoId"
+                               ValueChanged="OnVideoDeviceChanged"
+                               Variant="Variant.Outlined"
+                               Dense="true">
+                        <MudSelectItem Value="@("")">@Loc["Default Camera"]</MudSelectItem>
+                        @foreach (var dev in _videoDevices)
+                        {
+                            <MudSelectItem Value="@dev.DeviceId">@dev.Label</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+            }
+        </MudGrid>
+
+        @if (IsLocked)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Icon="@Icons.Material.Filled.Lock">
+                @Loc["This meeting is currently locked by the host. You can join as soon as it is unlocked."]
+            </MudAlert>
+        }
+
+        <div class="d-flex justify-end align-center gap-3 mt-2">
+            @if (RequireLobby && !IsLocked)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mr-auto">
+                    @Loc["The host will admit you from the waiting room."]
+                </MudText>
+            }
+            <MudButton Variant="Variant.Filled"
+                       Color="Color.Primary"
+                       Size="Size.Large"
+                       StartIcon="@Icons.Material.Filled.Call"
+                       Disabled="@(IsConnecting || IsLocked || (ShowDisplayNameInput && string.IsNullOrWhiteSpace(_displayName)))"
+                       OnClick="HandleConnectClick">
+                @if (IsConnecting)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                    @Loc["Connecting..."]
+                }
+                else
+                {
+                    @(RequireLobby ? Loc["Ask to Join"].Value : Loc["Connect"].Value)
+                }
+            </MudButton>
+        </div>
+    </MudStack>
+</MudPaper>
+
+@code {
+    public sealed record PreJoinSelection(
+        string DisplayName,
+        string AudioDeviceId,
+        string VideoDeviceId,
+        bool StartMuted,
+        bool StartCameraOn);
+
+    private sealed class MediaDeviceItem
+    {
+        public string DeviceId { get; set; } = string.Empty;
+        public string Label { get; set; } = string.Empty;
+    }
+
+    private sealed class MediaDeviceListResult
+    {
+        public List<MediaDeviceItem> AudioInputs { get; set; } = [];
+        public List<MediaDeviceItem> VideoInputs { get; set; } = [];
+    }
+
+    private sealed class GuestPrefsDto
+    {
+        public string DisplayName { get; set; } = string.Empty;
+        public string AudioDeviceId { get; set; } = string.Empty;
+        public string VideoDeviceId { get; set; } = string.Empty;
+        public bool StartMuted { get; set; }
+        public bool StartCameraOn { get; set; }
+    }
+
+    private sealed class PreviewResult
+    {
+        public bool Ok { get; set; }
+        public bool HasVideo { get; set; }
+        public string? Error { get; set; }
+    }
+
+    [Parameter] public string Title { get; set; } = string.Empty;
+    [Parameter] public string HostDisplayName { get; set; } = string.Empty;
+    [Parameter] public bool IsChannelInvite { get; set; }
+    [Parameter] public CompanyProfile? ServerProfile { get; set; }
+    [Parameter] public string InitialDisplayName { get; set; } = string.Empty;
+    [Parameter] public bool ShowDisplayNameInput { get; set; } = true;
+    [Parameter] public bool AllowCamera { get; set; } = true;
+    [Parameter] public bool RequireLobby { get; set; }
+    [Parameter] public bool IsLocked { get; set; }
+    [Parameter] public bool IsConnecting { get; set; }
+    [Parameter] public EventCallback<PreJoinSelection> OnConnect { get; set; }
+
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<MeetingPreJoinPanel>? _dotNetRef;
+    private List<MediaDeviceItem> _audioDevices = [];
+    private List<MediaDeviceItem> _videoDevices = [];
+    private string _displayName = string.Empty;
+    private string _selectedAudioId = string.Empty;
+    private string _selectedVideoId = string.Empty;
+    private bool _startMuted;
+    private bool _startCameraOn;
+    private bool _previewHasVideo;
+    private int _micLevel;
+    private string? _mediaError;
+
+    protected override void OnInitialized()
+    {
+        _displayName = InitialDisplayName;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            var modulePath = await JS.InvokeSafeAsync<string>("spokesResolveAssetUrl", "/js/meetingRoom.js", "/js/meetingRoom.js");
+            _module = await JS.InvokeSafeAsync<IJSObjectReference?>("import", null, modulePath);
+            if (_module == null || IsDisposed) return;
+            _dotNetRef = DotNetObjectReference.Create(this);
+
+            var prefs = await _module.InvokeSafeAsync<GuestPrefsDto?>("loadGuestPrefs", null);
+            if (prefs != null)
+            {
+                if (string.IsNullOrWhiteSpace(_displayName) && !string.IsNullOrWhiteSpace(prefs.DisplayName))
+                {
+                    _displayName = prefs.DisplayName;
+                }
+                _selectedAudioId = prefs.AudioDeviceId ?? string.Empty;
+                _selectedVideoId = prefs.VideoDeviceId ?? string.Empty;
+                _startMuted = prefs.StartMuted;
+                _startCameraOn = AllowCamera && prefs.StartCameraOn;
+            }
+            StateHasChanged();
+
+            // Start preview first (single getUserMedia call unlocks device labels without opening hardware twice).
+            bool previewOk = await RefreshPreviewAsync();
+            StateHasChanged();
+
+            var devs = await _module.InvokeSafeAsync<MediaDeviceListResult?>("enumerateMediaDevices", null, !previewOk);
+            _audioDevices = devs?.AudioInputs ?? [];
+            _videoDevices = devs?.VideoInputs ?? [];
+
+            if (!string.IsNullOrEmpty(_selectedAudioId) && !_audioDevices.Any(d => string.Equals(d.DeviceId, _selectedAudioId, StringComparison.Ordinal)))
+            {
+                _selectedAudioId = string.Empty;
+            }
+            if (!string.IsNullOrEmpty(_selectedVideoId) && !_videoDevices.Any(d => string.Equals(d.DeviceId, _selectedVideoId, StringComparison.Ordinal)))
+            {
+                _selectedVideoId = string.Empty;
+            }
+
+            StateHasChanged();
+        }
+        catch
+        {
+            // Ignore transient JS errors on disconnect
+        }
+    }
+
+    private async Task<bool> RefreshPreviewAsync()
+    {
+        if (_module == null) return false;
+        try
+        {
+            var res = await _module.InvokeAsync<PreviewResult>(
+                "startPreJoinPreview",
+                "meeting-prejoin-video",
+                _selectedAudioId,
+                _selectedVideoId,
+                AllowCamera && _startCameraOn,
+                _dotNetRef);
+            _previewHasVideo = res.HasVideo;
+            _mediaError = res.Ok ? null : res.Error;
+            return res.Ok;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task ToggleInitialMic()
+    {
+        _startMuted = !_startMuted;
+        await SavePrefsAsync();
+    }
+
+    private async Task ToggleInitialCamera()
+    {
+        _startCameraOn = !_startCameraOn;
+        await SavePrefsAsync();
+        await RefreshPreviewAsync();
+    }
+
+    private async Task OnAudioDeviceChanged(string id)
+    {
+        _selectedAudioId = id;
+        await SavePrefsAsync();
+        await RefreshPreviewAsync();
+    }
+
+    private async Task OnVideoDeviceChanged(string id)
+    {
+        _selectedVideoId = id;
+        await SavePrefsAsync();
+        await RefreshPreviewAsync();
+    }
+
+    private async Task SavePrefsAsync()
+    {
+        if (_module == null) return;
+        await _module.InvokeVoidSafeAsync("saveGuestPrefs", new
+        {
+            displayName = _displayName,
+            audioDeviceId = _selectedAudioId,
+            videoDeviceId = _selectedVideoId,
+            startMuted = _startMuted,
+            startCameraOn = _startCameraOn
+        });
+    }
+
+    [JSInvokable]
+    public void OnPreviewMicLevel(int level)
+    {
+        _micLevel = level;
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    private async Task HandleConnectClick()
+    {
+        await SavePrefsAsync();
+        if (_module != null)
+        {
+            await _module.InvokeVoidSafeAsync("stopPreJoinPreview");
+        }
+
+        await OnConnect.InvokeAsync(new PreJoinSelection(
+            _displayName.Trim(),
+            _selectedAudioId,
+            _selectedVideoId,
+            _startMuted,
+            AllowCamera && _startCameraOn));
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_module != null)
+        {
+            await _module.InvokeVoidSafeAsync("stopPreJoinPreview");
+            await _module.DisposeSafeAsync();
+        }
+        _dotNetRef?.Dispose();
+        await base.DisposeAsync();
+    }
+}

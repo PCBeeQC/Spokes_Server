@@ -1,0 +1,197 @@
+@using Spokes_Server.Components.Shared.ExternalShare
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+
+<MudStack Spacing="4">
+    @* --- Feature 1: External Sharing & Guest Links --- *@
+    <FeatureSettingsCard Title="@Loc["External Sharing & Guest Links"]"
+                         Icon="@Icons.Material.Filled.Share"
+                         Description="@Loc["Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests."]"
+                         @bind-IsEnabled="Profile.ExternalShare.Enabled">
+        <MudStack Spacing="3">
+            <SettingsSwitchRow Title="@Loc["Allow Guest Meeting Links"]"
+                               Description="@(Profile.Meetings.Enabled ? Loc["Allow members with permission to generate external guest links for standalone meetings."].Value : Loc["Enable the Meetings feature below to allow guest meeting links."].Value)"
+                               Disabled="@(!Profile.Meetings.Enabled)"
+                               Value="@GuestMeetingLinksEnabled"
+                               ValueChanged="@(v => Profile.ExternalShare.EnabledResourceTypes[ExternalShareCapabilities.ResourceTypeMeeting] = v)" />
+
+            <SettingsSwitchRow Title="@Loc["Allow Voice Channel Guest Invites"]"
+                               Description="@Loc["Allow members to generate guest drop-in links for existing voice channels (guests only join audio/video and never see channel text history)."]"
+                               @bind-Value="Profile.ExternalShare.AllowGuestVoiceChannelInvites" />
+
+            <MudDivider />
+
+            <MudGrid Spacing="2" Class="align-start">
+                <MudItem xs="12" sm="6">
+                    <LinkLifetimePicker Duration="@Profile.ExternalShare.MaxLinkLifetime"
+                                        Label="@Loc["Max Link Lifetime"]"
+                                        HelperText="@Loc["Upper limit enforced when members create new external links. Choose Never for no server limit."]"
+                                        AllowNever="true" />
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudText Typo="Typo.body2" Style="font-weight: 500;" Class="mb-1">@Loc["Max Concurrent Guest Sessions"]</MudText>
+                    <MudNumericField @bind-Value="Profile.ExternalShare.MaxConcurrentExternalCircuits"
+                                     Variant="Variant.Outlined"
+                                     Margin="Margin.Dense"
+                                     Min="1"
+                                     Max="500"
+                                     HelperText="@Loc["Protects server memory on small self-hosted instances."]" />
+                </MudItem>
+            </MudGrid>
+
+            <MudDivider />
+
+            <ActiveSharedLinksPanel CurrentUser="@CurrentUser" ShowAllUsers="true" />
+        </MudStack>
+    </FeatureSettingsCard>
+
+    @* --- Feature 2: Calendar --- *@
+    <FeatureSettingsCard Title="@Loc["Calendar"]"
+                         Icon="@Icons.Material.Filled.CalendarMonth"
+                         Description="@Loc["Enable the shared calendar and configure default calendar categories assigned to new users. Disabling hides Calendar from navigation and disables Calendar permissions without deleting existing events."]"
+                         @bind-IsEnabled="Profile.Calendar.Enabled">
+        <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Default Calendar Categories"]</MudText>
+        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-3 d-block">
+            @Loc["Configure the default calendar categories assigned to new users upon account creation. Each user has full control to customize their own personal categories independently."]
+        </MudText>
+        <CalendarCategoryListEditor Categories="@Profile.CalendarCategories"
+                                    OnAdd="OnAddCategory"
+                                    OnRemove="OnRemoveCategory" />
+    </FeatureSettingsCard>
+
+    @* --- Feature 3: Albums --- *@
+    <FeatureSettingsCard Title="@Loc["Albums"]"
+                         Icon="@Icons.Material.Filled.PhotoLibrary"
+                         Description="@Loc["Enable shared photo and video albums and configure media upload compression. Disabling hides Albums from navigation and disables Album permissions without deleting stored media."]"
+                         @bind-IsEnabled="Profile.Albums.Enabled">
+        <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["Mobile Uploads"]</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobilePhotoMaxDimension" Label="@Loc["Photo Resolution Limit"]" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem Value="0">@Loc["Original (No Resizing)"]</MudSelectItem>
+                    <MudSelectItem Value="3840">@Loc["4K UHD (3840px)"]</MudSelectItem>
+                    <MudSelectItem Value="2560">@Loc["2K QHD (2560px)"]</MudSelectItem>
+                    <MudSelectItem Value="1920">@Loc["Full HD (1080px)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobilePhotoQuality" Label="@Loc["Photo Compression Quality"]" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(Profile.Albums.MobilePhotoMaxDimension == 0)" HelperText="@(Profile.Albums.MobilePhotoMaxDimension == 0 ? Loc["Disabled when keeping original resolution."].Value : null)">
+                    <MudSelectItem Value="100">@Loc["Maximum Fidelity (100%)"]</MudSelectItem>
+                    <MudSelectItem Value="90">@Loc["High Quality (90%)"]</MudSelectItem>
+                    <MudSelectItem Value="85">@Loc["Standard Quality (85%)"]</MudSelectItem>
+                    <MudSelectItem Value="80">@Loc["Balanced (80%)"]</MudSelectItem>
+                    <MudSelectItem Value="70">@Loc["Compact (70%)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobileVideoMaxDimension" Label="@Loc["Video Transcoding"]" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem Value="0">@Loc["Original (No Transcoding / Keep Raw)"]</MudSelectItem>
+                    <MudSelectItem Value="2160">@Loc["4K UHD (2160p)"]</MudSelectItem>
+                    <MudSelectItem Value="1080">@Loc["Full HD (1080p)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobileVideoBitrate" Label="@Loc["Video Bitrate Target"]" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(Profile.Albums.MobileVideoMaxDimension == 0)" HelperText="@(Profile.Albums.MobileVideoMaxDimension == 0 ? Loc["Disabled when keeping original video."].Value : null)">
+                    <MudSelectItem Value="0">@Loc["Original Pass-through"]</MudSelectItem>
+                    <MudSelectItem Value="15000000">@Loc["High Bitrate (15 Mbps)"]</MudSelectItem>
+                    <MudSelectItem Value="10000000">@Loc["Standard Bitrate (10 Mbps)"]</MudSelectItem>
+                    <MudSelectItem Value="5000000">@Loc["Balanced (5 Mbps)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+
+        <MudDivider Class="my-4" />
+
+        <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["Desktop & Browser Uploads"]</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.DesktopPhotoMaxDimension" Label="@Loc["Photo Resolution Limit"]" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem Value="0">@Loc["Original (No Resizing)"]</MudSelectItem>
+                    <MudSelectItem Value="3840">@Loc["4K UHD (3840px)"]</MudSelectItem>
+                    <MudSelectItem Value="2560">@Loc["2K QHD (2560px)"]</MudSelectItem>
+                    <MudSelectItem Value="1920">@Loc["Full HD (1080px)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.DesktopPhotoQuality" Label="@Loc["Photo Compression Quality"]" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(Profile.Albums.DesktopPhotoMaxDimension == 0)" HelperText="@(Profile.Albums.DesktopPhotoMaxDimension == 0 ? Loc["Disabled when keeping original resolution."].Value : null)">
+                    <MudSelectItem Value="100">@Loc["Maximum Fidelity (100%)"]</MudSelectItem>
+                    <MudSelectItem Value="90">@Loc["High Quality (90%)"]</MudSelectItem>
+                    <MudSelectItem Value="85">@Loc["Standard Quality (85%)"]</MudSelectItem>
+                    <MudSelectItem Value="80">@Loc["Balanced (80%)"]</MudSelectItem>
+                    <MudSelectItem Value="70">@Loc["Compact (70%)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+    </FeatureSettingsCard>
+
+    @* --- Feature 4: Meetings --- *@
+    <FeatureSettingsCard Title="@Loc["Meetings"]"
+                         Icon="@Icons.Material.Filled.VideoCall"
+                         Description="@Loc["Enable standalone video and voice meetings. Disabling hides Meetings from navigation, ends active meetings, and disables Meetings permissions without affecting voice channels."]"
+                         @bind-IsEnabled="Profile.Meetings.Enabled">
+        <MudStack Spacing="3">
+            <SettingsSwitchRow Title="@Loc["Auto-Close Empty Meetings by Default"]"
+                               Description="@Loc["Pre-selects empty-room auto-close when members create a new standalone meeting."]"
+                               Value="@AutoCloseEmptyMeetingsEnabled"
+                               ValueChanged="OnAutoCloseEnabledChanged" />
+
+            <MudGrid Spacing="2">
+                <MudItem xs="12" sm="6">
+                    <MudNumericField T="int"
+                                     Value="@DefaultAutoCloseMinutes"
+                                     ValueChanged="OnAutoCloseMinutesChanged"
+                                     Label="@Loc["Default Idle Timeout (Minutes)"]"
+                                     Variant="Variant.Outlined"
+                                     Margin="Margin.Dense"
+                                     Min="1"
+                                     Max="1440"
+                                     Disabled="@(!AutoCloseEmptyMeetingsEnabled)"
+                                     HelperText="@Loc["Minutes to wait after the last participant leaves before ending an empty meeting."]" />
+                </MudItem>
+            </MudGrid>
+        </MudStack>
+    </FeatureSettingsCard>
+</MudStack>
+
+@code {
+    [Parameter] public CompanyProfile Profile { get; set; } = new();
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public EventCallback OnAddCategory { get; set; }
+    [Parameter] public EventCallback<CalendarCategory> OnRemoveCategory { get; set; }
+
+    private int _lastAutoCloseMinutes = 30;
+
+    private bool GuestMeetingLinksEnabled =>
+        Profile.ExternalShare.EnabledResourceTypes.TryGetValue(ExternalShareCapabilities.ResourceTypeMeeting, out var enabled) &&
+        enabled;
+
+    private bool AutoCloseEmptyMeetingsEnabled => Profile.Meetings.DefaultAutoCloseWhenEmptyMinutes is > 0;
+
+    private int DefaultAutoCloseMinutes =>
+        Profile.Meetings.DefaultAutoCloseWhenEmptyMinutes is > 0
+            ? Profile.Meetings.DefaultAutoCloseWhenEmptyMinutes.Value
+            : _lastAutoCloseMinutes;
+
+    private void OnAutoCloseEnabledChanged(bool enabled)
+    {
+        if (enabled)
+        {
+            Profile.Meetings.DefaultAutoCloseWhenEmptyMinutes = Math.Clamp(_lastAutoCloseMinutes, 1, 1440);
+        }
+        else
+        {
+            if (Profile.Meetings.DefaultAutoCloseWhenEmptyMinutes is > 0)
+            {
+                _lastAutoCloseMinutes = Profile.Meetings.DefaultAutoCloseWhenEmptyMinutes.Value;
+            }
+            Profile.Meetings.DefaultAutoCloseWhenEmptyMinutes = null;
+        }
+    }
+
+    private void OnAutoCloseMinutesChanged(int minutes)
+    {
+        var clamped = Math.Clamp(minutes, 1, 1440);
+        _lastAutoCloseMinutes = clamped;
+        Profile.Meetings.DefaultAutoCloseWhenEmptyMinutes = clamped;
+    }
+}

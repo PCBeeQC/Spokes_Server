@@ -7,12 +7,9 @@ using Moq;
 using Spokes_Server.Aggregate;
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Data;
-using Spokes_Server.Core.Data.Repositories.Accounting;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
-using Spokes_Server.Core.Data.Repositories.Documents;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Services.Logging;
 using Spokes_Server.Core.Models.Core;
 
@@ -40,61 +37,30 @@ public class BackupServiceTests : IDisposable
             // SequenceService requires IConfiguration
             var sequenceService = new SequenceService(_config);
 
-            // Instantiate real repositories pointed at the test directory
-            var projects = new ProjectRepository(_persistence, _config);
-            var projectGroups = new ProjectGroupRepository(_persistence, _config);
+            // Instantiate real Family repositories pointed at the test directory
             var employees = new EmployeeRepository(_persistence, _config);
-            var timesheets = new TimesheetRepository(_persistence, _config);
-            var workTypes = new WorkTypeRepository(_persistence, _config);
-            var rateCards = new RateCardRepository(_persistence, _config);
-
-            // Repositories requiring SequenceService or specific loggers
-            var quotes = new QuoteRepository(_persistence, _config, sequenceService, new Mock<ILogger<QuoteRepository>>().Object);
-            var purchases = new PurchaseOrderRepository(_persistence, _config, sequenceService);
-            var suppliers = new SupplierRepository(_persistence, _config);
-            var invoices = new InvoiceRepository(_persistence, _config, sequenceService);
-            var profile = new CompanyProfileRepository(_persistence, _config);
-            var templates = new DocumentTemplateRepository(_persistence, _config);
-            var expenses = new ExpenseReportRepository(_persistence, _config, sequenceService);
-            var bills = new BillRepository(_persistence, _config);
-            var notes = new ProjectNoteRepository(_persistence, _config);
-            var plans = new WeeklyPlanRepository(_persistence, _config);
             var teams = new TeamRepository(_persistence, _config);
+            var events = new CalendarEventRepository(_persistence, _config);
+
+            var profile = new CompanyProfileRepository(_persistence, _config);
             var channels = new ChatChannelRepository(_persistence, _config);
             var categories = new ChatCategoryRepository(_persistence, _config);
-            var companyProfiles = new CompanyProfileRepository(_persistence, _config);
-            var messages = new ChatMessageRepository(_persistence, _config, companyProfiles);
+            var messages = new ChatMessageRepository(_persistence, _config, profile);
             var reportedMessages = new ReportedMessageRepository(_persistence, _config);
             var readStates = new ChatReadStateRepository(_persistence, _config, profile);
-            var boards = new BoardRepository(_persistence, _config);
-            var boardCards = new BoardCardRepository(_persistence, _config);
-            var boardTemplates = new BoardTemplateRepository(_persistence, _config);
-            var events = new CalendarEventRepository(_persistence, _config);
+            var albums = new AlbumRepository(_persistence, _config);
+
             var oidc = new OpenIdAccountRepository(_persistence, _config);
-            var contrib = new EmployerContributionRepository(_persistence, _config);
-            var recExpenses = new RecurringExpenseRepository(_persistence, _config);
-            var mailFolders = new EmailFolderRepository(_persistence, _config);
-            var mailMsgs = new EmailMessageRepository(_persistence, _config);
-            var pubContacts = new PublicContactRepository(_persistence, _config);
-            var privContacts = new PrivateContactRepository(_persistence, _config, new Mock<ILogger<PrivateContactRepository>>().Object);
-            var standardDocs = new StandardDocumentRepository(_persistence, _config);
-            var projectDocs = new ProjectDocumentRepository(_persistence, _config, new Mock<ILogger<ProjectDocumentRepository>>().Object);
-            var commissionLedgers = new CommissionLedgerRecordRepository(_persistence, _config);
             var systemConfigs = new SystemConfigRepository(_persistence, _config);
-            var encService = new EncryptionService(_config);
             var serverConfigs = new ServerConfigRepository(_persistence, _config);
             var deviceSessions = new DeviceSessionRepository(_persistence, _config);
-            var albums = new AlbumRepository(_persistence, _config);
             var demoConfigs = new DemoConfigRepository(_persistence, _config);
-            var hourBankAdjustments = new HourBankAdjustmentRepository(_persistence, _config);
 
-            var projectsContext = new ProjectsContext(projects, projectGroups, workTypes, rateCards, quotes, notes, boards, boardCards, boardTemplates, projectDocs, profile);
-            var hrContext = new HrContext(employees, timesheets, hourBankAdjustments, plans, teams, events, profile);
-            var accountingContext = new AccountingContext(invoices, purchases, suppliers, commissionLedgers, expenses, bills, contrib, recExpenses, profile);
-            var communicationContext = new CommunicationContext(channels, categories, messages, readStates, reportedMessages, albums, mailFolders, mailMsgs, pubContacts, privContacts, profile);
-            var coreContext = new CoreContext(profile, templates, oidc, serverConfigs, systemConfigs, deviceSessions, demoConfigs, standardDocs);
+            var hrContext = new HrContext(employees, teams, events);
+            var communicationContext = new CommunicationContext(channels, categories, messages, readStates, reportedMessages, albums, profile);
+            var coreContext = new CoreContext(profile, oidc, serverConfigs, systemConfigs, deviceSessions, demoConfigs);
 
-            _db = new Database(projectsContext, hrContext, accountingContext, communicationContext, coreContext);
+            _db = new Database(hrContext, communicationContext, coreContext, sequenceService);
         }
 
         public void Dispose()
@@ -161,34 +127,32 @@ public class BackupServiceTests : IDisposable
         }
 
         [Fact]
-        public async Task RunBackupNow_WhenBackupEmployeeEmailsIsFalse_ExcludesEmailFiles()
+        public async Task RunBackupNow_WhenContributorExcludesPaths_RespectsCreatePathExclusionFilter()
         {
-            var emailDir = Path.Combine(_testDataDir, "Employees", "emp1", "Email");
-            Directory.CreateDirectory(emailDir);
-            File.WriteAllText(Path.Combine(emailDir, "msg.eml"), "Subject: Test employee email");
-
-            var accountRoot = Path.Combine(_testDataDir, "EmailAccounts", "acc-1");
-            Directory.CreateDirectory(Path.Combine(accountRoot, "Messages"));
-            Directory.CreateDirectory(Path.Combine(accountRoot, "Bodies"));
-            Directory.CreateDirectory(Path.Combine(accountRoot, "Mime"));
-            Directory.CreateDirectory(Path.Combine(accountRoot, "Folders"));
-            Directory.CreateDirectory(Path.Combine(accountRoot, "Attachments", "msg-1"));
-            File.WriteAllText(Path.Combine(accountRoot, "Account.json"), "{\"id\":\"acc-1\"}");
-            File.WriteAllText(Path.Combine(accountRoot, "index.json"), "{}");
-            File.WriteAllText(Path.Combine(accountRoot, "Messages", "msg-1.json"), "{\"id\":\"msg-1\"}");
-            File.WriteAllText(Path.Combine(accountRoot, "Bodies", "msg-1.html"), "<p>Hello</p>");
-            File.WriteAllText(Path.Combine(accountRoot, "Mime", "msg-1.eml"), "Subject: Hello");
-            File.WriteAllText(Path.Combine(accountRoot, "Folders", "inbox.json"), "{\"id\":\"inbox\"}");
-            File.WriteAllText(Path.Combine(accountRoot, "Attachments", "msg-1", "att.pdf"), "PDF");
+            var excludedDir = Path.Combine(_testDataDir, "ModuleCache", "acc-1", "Messages");
+            Directory.CreateDirectory(excludedDir);
+            File.WriteAllText(Path.Combine(_testDataDir, "ModuleCache", "acc-1", "Account.json"), "{\"id\":\"acc-1\"}");
+            File.WriteAllText(Path.Combine(excludedDir, "msg-1.json"), "{\"id\":\"msg-1\"}");
 
             var otherDir = Path.Combine(_testDataDir, "Employees", "emp1");
+            Directory.CreateDirectory(otherDir);
             File.WriteAllText(Path.Combine(otherDir, "profile.json"), "{\"name\":\"emp1\"}");
 
-            var profile = _db.CompanyProfile.Get();
-            profile.BackupEmployeeEmails = false;
-            _db.CompanyProfile.Save(profile);
+            var contributor = new Mock<Spokes_Server.Core.Modules.IBackupScopeContributor>();
+            contributor.Setup(c => c.ShouldBackupEmployeeEmails()).Returns(false);
+            contributor.Setup(c => c.CreatePathExclusionFilter(false))
+                .Returns(path => path.StartsWith("ModuleCache/acc-1/Messages/", StringComparison.OrdinalIgnoreCase));
 
-            var service = new BackupService(_mockLogger.Object, _db.CompanyProfile, _config);
+            var service = new BackupService(
+                _mockLogger.Object,
+                _db.CompanyProfile,
+                _config,
+                persistence: null,
+                db: null,
+                encryption: null,
+                destinationCoordinator: null,
+                systemLog: null,
+                backupScopeContributors: [contributor.Object]);
 
             var result = await service.RunBackupNowAsync();
 
@@ -198,34 +162,34 @@ public class BackupServiceTests : IDisposable
             using (var zip = ZipFile.OpenRead(backupPath))
             {
                 Assert.Contains(zip.Entries, e => e.FullName == "Employees/emp1/profile.json");
-                Assert.Contains(zip.Entries, e => e.FullName == "EmailAccounts/acc-1/Account.json");
-                Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("msg.eml", StringComparison.OrdinalIgnoreCase));
-                Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("EmailAccounts/acc-1/Messages/", StringComparison.OrdinalIgnoreCase));
-                Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("EmailAccounts/acc-1/Bodies/", StringComparison.OrdinalIgnoreCase));
-                Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("EmailAccounts/acc-1/Mime/", StringComparison.OrdinalIgnoreCase));
-                Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("EmailAccounts/acc-1/Folders/", StringComparison.OrdinalIgnoreCase));
-                Assert.DoesNotContain(zip.Entries, e => e.FullName.Contains("EmailAccounts/acc-1/Attachments/", StringComparison.OrdinalIgnoreCase));
-                Assert.DoesNotContain(zip.Entries, e => e.FullName.Equals("EmailAccounts/acc-1/index.json", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(zip.Entries, e => e.FullName == "ModuleCache/acc-1/Account.json");
+                Assert.DoesNotContain(zip.Entries, e => e.FullName == "ModuleCache/acc-1/Messages/msg-1.json");
             }
         }
 
         [Fact]
-        public async Task RunBackupNow_WhenBackupEmployeeEmailsIsTrue_IncludesEmailFiles()
+        public async Task RunBackupNow_WhenContributorAllowsPaths_IncludesFilteredFiles()
         {
-            var emailDir = Path.Combine(_testDataDir, "Employees", "emp1", "Email");
-            Directory.CreateDirectory(emailDir);
-            File.WriteAllText(Path.Combine(emailDir, "msg.eml"), "Subject: Test employee email");
+            var cacheDir = Path.Combine(_testDataDir, "ModuleCache", "acc-1", "Messages");
+            Directory.CreateDirectory(cacheDir);
+            File.WriteAllText(Path.Combine(_testDataDir, "ModuleCache", "acc-1", "Account.json"), "{\"id\":\"acc-1\"}");
+            File.WriteAllText(Path.Combine(cacheDir, "msg-1.json"), "{\"id\":\"msg-1\"}");
 
-            var accountRoot = Path.Combine(_testDataDir, "EmailAccounts", "acc-1");
-            Directory.CreateDirectory(Path.Combine(accountRoot, "Messages"));
-            File.WriteAllText(Path.Combine(accountRoot, "Account.json"), "{\"id\":\"acc-1\"}");
-            File.WriteAllText(Path.Combine(accountRoot, "Messages", "msg-1.json"), "{\"id\":\"msg-1\"}");
+            var contributor = new Mock<Spokes_Server.Core.Modules.IBackupScopeContributor>();
+            contributor.Setup(c => c.ShouldBackupEmployeeEmails()).Returns(true);
+            contributor.Setup(c => c.CreatePathExclusionFilter(true))
+                .Returns(static _ => false);
 
-            var profile = _db.CompanyProfile.Get();
-            profile.BackupEmployeeEmails = true;
-            _db.CompanyProfile.Save(profile);
-
-            var service = new BackupService(_mockLogger.Object, _db.CompanyProfile, _config);
+            var service = new BackupService(
+                _mockLogger.Object,
+                _db.CompanyProfile,
+                _config,
+                persistence: null,
+                db: null,
+                encryption: null,
+                destinationCoordinator: null,
+                systemLog: null,
+                backupScopeContributors: [contributor.Object]);
 
             var result = await service.RunBackupNowAsync();
 
@@ -234,9 +198,8 @@ public class BackupServiceTests : IDisposable
             Assert.True(File.Exists(backupPath));
             using (var zip = ZipFile.OpenRead(backupPath))
             {
-                Assert.Contains(zip.Entries, e => e.FullName == "Employees/emp1/Email/msg.eml");
-                Assert.Contains(zip.Entries, e => e.FullName == "EmailAccounts/acc-1/Account.json");
-                Assert.Contains(zip.Entries, e => e.FullName == "EmailAccounts/acc-1/Messages/msg-1.json");
+                Assert.Contains(zip.Entries, e => e.FullName == "ModuleCache/acc-1/Account.json");
+                Assert.Contains(zip.Entries, e => e.FullName == "ModuleCache/acc-1/Messages/msg-1.json");
             }
         }
 
@@ -720,6 +683,36 @@ public class BackupServiceTests : IDisposable
         }
 
         [Fact]
+        public async Task RestoreBackupAsync_WhenEncryptedArchiveIsTampered_ReturnsGenericInvalidFormatError()
+        {
+            var configWithPass = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                { "DataPath", _testDataDir },
+                { "SPOKES_MASTER_PASSWORD", "OriginalMasterPass123!" }
+            }).Build();
+
+            var profile = _db.CompanyProfile.Get();
+            profile.EncryptBackupsWithMasterPassword = true;
+            _db.CompanyProfile.Save(profile);
+
+            var service = new BackupService(_mockLogger.Object, _db.CompanyProfile, configWithPass, _persistence, _db);
+            var backupResult = await service.RunBackupNowAsync();
+            Assert.True(backupResult.Success);
+            Assert.NotNull(backupResult.ZipPath);
+
+            // Flip a byte inside the authenticated payload/tag tail while preserving the SPKENC02 header HMAC
+            var bytes = await File.ReadAllBytesAsync(backupResult.ZipPath);
+            bytes[^5] ^= 0xFF;
+            var tamperedPath = Path.Combine(Path.GetDirectoryName(backupResult.ZipPath)!, "tampered.spkbackup");
+            await File.WriteAllBytesAsync(tamperedPath, bytes);
+
+            var restoreResult = await service.RestoreBackupAsync(tamperedPath, _mockLogger.Object);
+
+            Assert.False(restoreResult.Success);
+            Assert.Equal("Invalid backup file format.", restoreResult.ErrorMessage);
+        }
+
+        [Fact]
         public async Task RunBackupNowAsync_TracksIsLocalBackupInProgress_AndFiresEvent()
         {
             var service = new BackupService(_mockLogger.Object, _db.CompanyProfile, _config, _persistence, _db);
@@ -813,6 +806,8 @@ public class BackupServiceTests : IDisposable
             Assert.Contains(LocalBackupStage.Encrypting, stagesSeen);
             Assert.Contains(LocalBackupStage.Finalizing, stagesSeen);
             Assert.Contains(LocalBackupStage.Completed, stagesSeen);
+            Assert.Equal(LocalBackupStage.Completed, service.CurrentProgress.Stage);
+            Assert.Equal(LocalBackupStage.Completed, progressReports[^1].Stage);
 
             var finalArchiveLength = new FileInfo(result.ZipPath!).Length;
             var completedReport = progressReports.Last(p => p.Stage == LocalBackupStage.Completed);

@@ -59,6 +59,17 @@ public class SlideshowSession
     public string HostUserId { get; set; } = string.Empty;
 
     /// <summary>
+    /// Authenticated <c>DeviceSession.Id</c> of the host session that paired this presentation.
+    /// </summary>
+    public string? HostDeviceSessionId { get; set; }
+
+    /// <summary>
+    /// Whether presenting this album requires the host's personal Secure Vault to remain unlocked
+    /// (true for personal-vault-backed albums; false for server-escrow-backed or unencrypted albums).
+    /// </summary>
+    public bool RequiresUnlockedVault { get; set; }
+
+    /// <summary>
     /// SignalR Connection ID of the host phone remote.
     /// </summary>
     public string HostConnectionId { get; set; } = string.Empty;
@@ -72,6 +83,11 @@ public class SlideshowSession
     /// Current slide index on the TV stage.
     /// </summary>
     public int CurrentIndex { get; set; } = 0;
+
+    /// <summary>
+    /// Whether photo captions are currently displayed on the TV stage (on by default).
+    /// </summary>
+    public bool ShowCaptionsOnTv { get; set; } = true;
 
     /// <summary>
     /// Whether the session has been successfully paired with an authorized host.
@@ -131,6 +147,7 @@ public class SlideshowStagePayload
     public string AlbumId { get; set; } = string.Empty;
     public string AlbumTitle { get; set; } = string.Empty;
     public int InitialIndex { get; set; }
+    public bool ShowCaptions { get; set; } = true;
     public List<SlideshowMediaItem> Items { get; set; } = [];
 
     /// <summary>
@@ -141,7 +158,9 @@ public class SlideshowStagePayload
         string tvSecret,
         Album album,
         int initialIndex = 0,
-        Func<string, string, string>? tokenizeUrl = null)
+        Func<string, string, string>? tokenizeUrl = null,
+        IReadOnlyDictionary<string, AlbumMediaMetadata>? decryptedMetadata = null,
+        bool showCaptions = true)
     {
         var items = new List<SlideshowMediaItem>(album.Media.Count);
         foreach (var media in album.Media)
@@ -152,6 +171,16 @@ public class SlideshowStagePayload
             string thumbUrl = isVideoWithoutThumb
                 ? string.Empty
                 : (tokenizeUrl != null ? tokenizeUrl($"{baseUrl}/thumb", tvSecret) : $"{baseUrl}/thumb");
+
+            AlbumMediaMetadata? meta = null;
+            if (decryptedMetadata != null)
+            {
+                decryptedMetadata.TryGetValue(media.Id, out meta);
+            }
+            else if (!album.IsEncrypted)
+            {
+                meta = media.Metadata;
+            }
 
             items.Add(new SlideshowMediaItem
             {
@@ -165,7 +194,9 @@ public class SlideshowStagePayload
                 DurationSeconds = media.DurationSeconds,
                 AddedAt = media.AddedAt,
                 AddedByUserName = string.Empty,
-                FileSizeBytes = media.FileSizeBytes
+                FileSizeBytes = media.FileSizeBytes,
+                Title = meta?.Title,
+                Caption = meta?.Caption
             });
         }
 
@@ -175,6 +206,7 @@ public class SlideshowStagePayload
             AlbumId = album.Id,
             AlbumTitle = album.Title,
             InitialIndex = Math.Clamp(initialIndex, 0, Math.Max(0, items.Count - 1)),
+            ShowCaptions = showCaptions,
             Items = items
         };
     }
@@ -205,4 +237,9 @@ public class SlideshowMediaItem
     public DateTime? AddedAt { get; set; }
     public string AddedByUserName { get; set; } = string.Empty;
     public long FileSizeBytes { get; set; }
+    public string? Title { get; set; }
+    public string? Caption { get; set; }
+
+    [JsonIgnore]
+    public bool HasTitleOrCaption => !string.IsNullOrWhiteSpace(Title) || !string.IsNullOrWhiteSpace(Caption);
 }

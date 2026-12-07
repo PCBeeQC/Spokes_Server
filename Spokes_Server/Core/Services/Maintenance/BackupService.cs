@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Services.Logging;
@@ -61,6 +62,7 @@ public class BackupService : BackgroundService
     private readonly IBackupEncryptionService _encryption;
     private readonly BackupDestinationCoordinator? _destinationCoordinator;
     private readonly ISystemLogService? _systemLog;
+    private readonly IEnumerable<Spokes_Server.Core.Modules.IBackupScopeContributor> _backupScopeContributors;
 
     private int _isRunningState;
 
@@ -141,7 +143,8 @@ public class BackupService : BackgroundService
         Database? db,
         IBackupEncryptionService? encryption,
         BackupDestinationCoordinator? destinationCoordinator,
-        ISystemLogService? systemLog = null)
+        ISystemLogService? systemLog = null,
+        IEnumerable<Spokes_Server.Core.Modules.IBackupScopeContributor>? backupScopeContributors = null)
     {
         _logger = logger;
         _companyProfiles = companyProfiles;
@@ -152,6 +155,7 @@ public class BackupService : BackgroundService
         _encryption = encryption ?? new BackupEncryptionService();
         _destinationCoordinator = destinationCoordinator;
         _systemLog = systemLog;
+        _backupScopeContributors = backupScopeContributors ?? [];
 
         PurgeLeftoverStaging();
     }
@@ -197,14 +201,8 @@ public class BackupService : BackgroundService
             ?? profile?.PublicChannelMasterPassword;
     }
 
-    private static bool IsCompletedBackupArchive(FileInfo f)
-    {
-        if (f.Name.StartsWith(".", StringComparison.Ordinal)) return false;
-        if (f.Name.EndsWith(".tmp.zip", StringComparison.OrdinalIgnoreCase)) return false;
-        if (f.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return false;
-        return f.Extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
-               f.Extension.Equals(".spkbackup", StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsCompletedBackupArchive(FileInfo f) =>
+        BackupFileScanner.IsCompletedBackupArchiveFileName(f.Name);
 
     private static void CreateRestrictedStagingDirectory(string dirPath, ILogger logger)
     {
@@ -297,9 +295,11 @@ public class BackupService : BackgroundService
             var tempZipPath = Path.Combine(backupDir, $"{prefix}{timestamp}.tmp.zip");
 
             // Scan candidate files to determine total bytes and file count
+            var includeEmployeeEmails = _backupScopeContributors.Any(c => c.ShouldBackupEmployeeEmails());
             var (candidateFiles, totalUncompressedBytes) = BackupFileScanner.ScanCandidateFiles(
                 _dataPath,
-                profile?.BackupEmployeeEmails ?? false);
+                includeEmployeeEmails,
+                _backupScopeContributors);
 
             int totalFiles = candidateFiles.Count;
             ReportProgress(LocalBackupStage.Archiving, 0, totalUncompressedBytes, 0, totalFiles);
@@ -345,7 +345,7 @@ public class BackupService : BackgroundService
                     long totalZipBytes = zipFileInfo.Length;
                     ReportProgress(LocalBackupStage.Encrypting, 0, totalZipBytes, 0, 0);
 
-                    var encProgress = new Progress<long>(bytesEncrypted =>
+                    var encProgress = new SynchronousProgress<long>(bytesEncrypted =>
                     {
                         ReportProgress(LocalBackupStage.Encrypting, bytesEncrypted, totalZipBytes, 0, 0);
                     });
@@ -393,7 +393,7 @@ public class BackupService : BackgroundService
             ReportProgress(LocalBackupStage.Completed, finalArchiveBytes, finalArchiveBytes, totalFiles, totalFiles);
             _logger.LogInformation("Backup created successfully: {Path}", finalBackupPath);
 
-            var sizeFormatted = BackupFormatHelper.FormatKilobyteOrMegabyteSize(finalArchiveBytes);
+            var sizeFormatted = FileHelper.FormatBytes(finalArchiveBytes);
 
             _systemLog?.LogInfo("Backup",
                 $"Backup created successfully: {Path.GetFileName(finalBackupPath)}",
@@ -769,6 +769,11 @@ public class BackupService : BackgroundService
             targetLogger.LogError(ex, "RestoreBackupAsync failed: master password mismatch");
             return BackupRestoreResult.Failed("Backup decryption failed: The server's SPOKES_MASTER_PASSWORD does not match the password used to encrypt this backup.", exception: ex);
         }
+        catch (CryptographicException ex)
+        {
+            targetLogger.LogError(ex, "RestoreBackupAsync failed: backup decryption or integrity verification failed");
+            return BackupRestoreResult.Failed("Invalid backup file format.", exception: ex);
+        }
         catch (Exception ex)
         {
             targetLogger.LogError(ex, "Failed during backup restoration execution");
@@ -1072,9 +1077,7 @@ public class BackupService : BackgroundService
                 try
                 {
                     File.SetUnixFileMode(destSubDir,
-                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-                        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
-                        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
                 }
                 catch (Exception ex)
                 {
@@ -1100,9 +1103,7 @@ public class BackupService : BackgroundService
                 try
                 {
                     File.SetUnixFileMode(destFile,
-                        UnixFileMode.UserRead | UnixFileMode.UserWrite |
-                        UnixFileMode.GroupRead | UnixFileMode.GroupWrite |
-                        UnixFileMode.OtherRead | UnixFileMode.OtherWrite);
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 }
                 catch (Exception ex)
                 {
@@ -1124,7 +1125,7 @@ public class BackupFileInfo
     public string BackupType => IsManual ? "Manual" : "Auto";
     public bool IsEncrypted => FileName.EndsWith(".spkbackup", StringComparison.OrdinalIgnoreCase);
 
-    public string FormattedSize => BackupFormatHelper.FormatBackupSize(SizeBytes);
+    public string FormattedSize => FileHelper.FormatBytes(SizeBytes);
 }
 
 public record BackupResult(bool Success, string? ZipPath, string? ErrorMessage, bool IsBusy = false)

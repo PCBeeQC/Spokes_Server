@@ -289,5 +289,47 @@ public class JsonRepositoryTests : IDisposable
         // Every single concurrent thread should observe exactly 20 items, never 0 or partial
         Assert.All(readCounts, c => Assert.Equal(20, c));
     }
+
+    [Fact]
+    public async Task ConcurrentSaveAndDelete_CacheAndDiskStayConsistent_AndDeleteThenRecreateSucceeds()
+    {
+        var id = "recreate-1";
+        var path = Path.Combine(_testDataDir, $"{id}.json");
+        _repo.Save(new TestEntity { Id = id, Name = "Initial" });
+        await _writer.FlushAllAsync();
+        Assert.NotNull(_repo.GetById(id));
+        Assert.True(File.Exists(path));
+
+        // Legitimate delete followed by recreate with same deterministic ID must succeed
+        _repo.Delete(id);
+        Assert.Null(_repo.GetById(id));
+        _repo.Save(new TestEntity { Id = id, Name = "Recreated" });
+        await _writer.FlushAllAsync();
+
+        Assert.Equal("Recreated", _repo.GetById(id)?.Name);
+        Assert.True(File.Exists(path));
+
+        // Parallel Save and Delete operations on the same ID must leave cache and disk state synchronized
+        var raceId = "race-sync-1";
+        var racePath = Path.Combine(_testDataDir, $"{raceId}.json");
+        var tasks = Enumerable.Range(0, 60).Select(i => Task.Run(() =>
+        {
+            if (i % 2 == 0)
+            {
+                _repo.Save(new TestEntity { Id = raceId, Name = $"V{i}" });
+            }
+            else
+            {
+                _repo.Delete(raceId);
+            }
+        }));
+
+        await Task.WhenAll(tasks);
+        await _writer.FlushAllAsync();
+
+        bool existsInCache = _repo.GetById(raceId) != null;
+        bool existsOnDisk = File.Exists(racePath);
+        Assert.Equal(existsInCache, existsOnDisk);
+    }
 }
 

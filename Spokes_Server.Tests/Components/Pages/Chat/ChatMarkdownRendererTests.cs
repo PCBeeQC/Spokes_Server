@@ -280,4 +280,25 @@ public class ChatMarkdownRendererTests : BunitContext
         Assert.Null(container.GetAttribute("style"));
         Assert.NotNull(cut.Find(".chat-markdown .klipy-gif-container > img.klipy-watermark"));
     }
+
+    [Theory]
+    [InlineData("<img src=\"https://example.test/a.gif#ar=1.0\" alt=\"><img src=x onerror=alert(1)>\">")]
+    [InlineData("<img src=\"https://media.klipy.com/a.gif\" alt=\"><img src=x onerror=alert(1)>\">")]
+    [InlineData("<img src=\"https://media.klipy.com/a.gif\" alt=\"></pre><img src=x onerror=alert(1)>\">")]
+    [InlineData("![><img src=x onerror=alert(1)>](https://example.test/a.gif#ar=1.0)")]
+    public void Render_ImageWithGreaterThanInAltAttribute_NeverBreaksOutIntoInjectedElements(string payload)
+    {
+        var cut = Render<ChatMarkdownRenderer>(parameters => parameters
+            .Add(p => p.Content, payload)
+            .Add(p => p.ChannelId, "chan-1")
+            .Add(p => p.CurrentUserId, "emp-1"));
+
+        var imgs = cut.FindAll("img");
+        Assert.All(imgs, img =>
+        {
+            Assert.NotEqual("x", img.GetAttribute("src"));
+            Assert.Null(img.GetAttribute("onerror"));
+        });
+        Assert.Empty(cut.FindAll(".code-block-wrapper"));
+    }
 }

@@ -86,7 +86,7 @@ public class PhysicalVoiceRoomsSectionTests : BunitContext
             .Setup(p => p.GetAuthenticationStateAsync())
             .ReturnsAsync(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity())));
         Services.AddSingleton<AuthenticationStateProvider>(authProviderMock.Object);
-        Services.AddScoped<UserService>();
+        Spokes_Server.Tests.TestHelpers.TestIdentityServiceExtensions.AddTestUserService(Services);
 
         var jsMock = new Mock<IJSRuntime>();
         var voiceModuleMock = new Mock<IJSObjectReference>();

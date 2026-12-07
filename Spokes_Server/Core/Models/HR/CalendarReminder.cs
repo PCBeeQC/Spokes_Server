@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using Microsoft.Extensions.Localization;
+using Spokes_Server.Resources;
 
 namespace Spokes_Server.Core.Models.HR;
 
@@ -36,26 +39,36 @@ public class CalendarReminder
     /// <summary>
     /// Formats human-readable duration (e.g., "10 minutes", "1 hour", "1 day").
     /// </summary>
-    public string ToDurationString()
+    public string ToDurationString() => ToDurationString(null);
+
+    /// <summary>
+    /// Formats localized human-readable duration.
+    /// </summary>
+    public string ToDurationString(IStringLocalizer<AppResources>? _loc)
     {
-        return $"{Value} {FormatUnitDisplay(Unit, Value, includeBefore: false)}";
+        return $"{Value} {FormatUnitDisplay(Unit, Value, includeBefore: false, _loc: _loc)}";
     }
 
     /// <summary>
     /// Formats human-readable summary of reminder (e.g., "10 minutes before").
     /// </summary>
-    public string ToDisplayString()
+    public string ToDisplayString() => ToDisplayString(null);
+
+    /// <summary>
+    /// Formats localized human-readable summary of reminder.
+    /// </summary>
+    public string ToDisplayString(IStringLocalizer<AppResources>? _loc)
     {
-        return $"{Value} {FormatUnitDisplay(Unit, Value, includeBefore: true)}";
+        return $"{Value} {FormatUnitDisplay(Unit, Value, includeBefore: true, _loc: _loc)}";
     }
 
     /// <summary>
     /// Formats the reminder unit with proper singular/plural grammar, optionally including the "before" preposition.
     /// E.g. "Minutes before", "Hour before", "minutes", "day".
     /// </summary>
-    public static string FormatUnitDisplay(CalendarReminderUnit unit, int value, bool includeBefore = true, bool capitalize = false)
+    public static string FormatUnitDisplay(CalendarReminderUnit unit, int value, bool includeBefore = true, bool capitalize = false, IStringLocalizer<AppResources>? _loc = null)
     {
-        var unitStr = unit switch
+        var unitKey = unit switch
         {
             CalendarReminderUnit.Minutes => value == 1 ? (capitalize ? "Minute" : "minute") : (capitalize ? "Minutes" : "minutes"),
             CalendarReminderUnit.Hours => value == 1 ? (capitalize ? "Hour" : "hour") : (capitalize ? "Hours" : "hours"),
@@ -63,7 +76,29 @@ public class CalendarReminder
             CalendarReminderUnit.Weeks => value == 1 ? (capitalize ? "Week" : "week") : (capitalize ? "Weeks" : "weeks"),
             _ => capitalize ? "Minutes" : "minutes"
         };
-        return includeBefore ? $"{unitStr} before" : unitStr;
+        var localizedUnit = unit switch
+        {
+            CalendarReminderUnit.Minutes => value == 1
+                ? _loc?["Minute"].Value ?? unitKey
+                : _loc?["Minutes"].Value ?? unitKey,
+            CalendarReminderUnit.Hours => value == 1
+                ? _loc?["Hour"].Value ?? unitKey
+                : _loc?["Hours"].Value ?? unitKey,
+            CalendarReminderUnit.Days => value == 1
+                ? _loc?["Day"].Value ?? unitKey
+                : _loc?["Days"].Value ?? unitKey,
+            CalendarReminderUnit.Weeks => value == 1
+                ? _loc?["Week"].Value ?? unitKey
+                : _loc?["Weeks"].Value ?? unitKey,
+            _ => unitKey
+        };
+        if (_loc != null && !capitalize)
+        {
+            localizedUnit = localizedUnit.ToLower(CultureInfo.CurrentUICulture);
+        }
+        return includeBefore
+            ? string.Format(_loc?["{0} before"].Value ?? "{0} before", localizedUnit)
+            : localizedUnit;
     }
 
     public CalendarReminder Clone()

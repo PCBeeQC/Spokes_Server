@@ -3,6 +3,7 @@ using System.IO;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Spokes_Server.Core.Helpers;
 
 namespace Spokes_Server.Core.Services.Maintenance.Destinations;
 
@@ -47,7 +48,7 @@ public record BackupUploadResult(bool Success, string? DestinationId, string? Er
 
 public record RemoteBackupItem(string Id, string FileName, long SizeBytes, DateTime CreatedAtUtc, string DestinationType)
 {
-    public string FormattedSize => BackupFormatHelper.FormatKilobyteOrMegabyteSize(SizeBytes);
+    public string FormattedSize => FileHelper.FormatBytes(SizeBytes);
 }
 
 public record TestConnectionResult(bool Success, string Message)
@@ -77,14 +78,6 @@ internal static class BackupFormatHelper
         var suffix = string.IsNullOrWhiteSpace(unitSuffix) ? string.Empty : $" {unitSuffix}";
         return $"{transferredMb:F1} MB / {totalMb:F1} MB{suffix} ({percent:F0}%)";
     }
-
-    public static string FormatKilobyteOrMegabyteSize(long sizeBytes) => sizeBytes < 1024 * 1024
-        ? $"{sizeBytes / 1024.0:F1} KB"
-        : $"{sizeBytes / (1024.0 * 1024.0):F1} MB";
-
-    public static string FormatBackupSize(long sizeBytes) => sizeBytes < 1024
-        ? $"{sizeBytes} B"
-        : FormatKilobyteOrMegabyteSize(sizeBytes);
 }
 
 internal static class BackupDestinationPruneHelper

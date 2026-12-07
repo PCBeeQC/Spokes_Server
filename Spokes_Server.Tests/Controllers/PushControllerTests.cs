@@ -18,7 +18,6 @@ using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
@@ -73,8 +72,8 @@ public class PushControllerTests : TestDataTestBase
         var sp = services.BuildServiceProvider();
         _dataProtection = sp.GetRequiredService<IDataProtectionProvider>();
 
-        var coreContext = new CoreContext(_companyRepo, null!, null!, _serverConfigRepo, systemConfigRepo, _sessionRepo, null!, null!);
-        var hrContext = new HrContext(_empRepo, null!, null!, null!, null!, null!, _companyRepo);
+        var coreContext = new CoreContext(_companyRepo, _openIdRepo, _serverConfigRepo, systemConfigRepo, _sessionRepo, null!);
+        var hrContext = new HrContext(_empRepo, null!, null!);
         _webPushService = new WebPushService(
             coreContext,
             hrContext,
@@ -88,7 +87,7 @@ public class PushControllerTests : TestDataTestBase
 
         var mockAuthState = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
 
-        _userService = new UserService(mockAuthState.Object, _empRepo, _openIdRepo);
+        _userService = new UserService(mockAuthState.Object, hrContext, coreContext);
 
         _controller = new PushController(
             _sessionRepo,
@@ -179,15 +178,10 @@ public class PushControllerTests : TestDataTestBase
         commContext.Setup(c => c.ChatChannels).Returns(new ChatChannelRepository(_writer, _mockConfig.Object));
         commContext.Setup(c => c.ChatMessages).Returns(new ChatMessageRepository(_writer, _mockConfig.Object, _companyRepo));
         commContext.Setup(c => c.ChatReadStates).Returns(new ChatReadStateRepository(_writer, _mockConfig.Object, _companyRepo));
-        commContext.Setup(c => c.EmailFolders).Returns(new EmailFolderRepository(_writer, _mockConfig.Object));
-        commContext.Setup(c => c.EmailMessages).Returns(new EmailMessageRepository(_writer, _mockConfig.Object));
 
         var hrContext = new Mock<HrContext>();
         hrContext.Setup(h => h.Employees).Returns(_empRepo);
         hrContext.Setup(h => h.Teams).Returns(new TeamRepository(_writer, _mockConfig.Object));
-
-        var projectsContext = new Mock<ProjectsContext>();
-        projectsContext.Setup(p => p.Projects).Returns(new ProjectRepository(_writer, _mockConfig.Object));
 
         var coreContext = new Mock<CoreContext>();
         coreContext.Setup(c => c.CompanyProfile).Returns(_companyRepo);
@@ -699,7 +693,7 @@ public class PushControllerTests : TestDataTestBase
             .Returns(new Employee { Id = "emp_ghost", IsActive = true })
             .Returns((Employee?)null);
         var mockAuthState = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
-        var userService = new UserService(mockAuthState.Object, mockEmpRepo.Object, _openIdRepo);
+        var userService = new UserService(mockAuthState.Object, new HrContext(mockEmpRepo.Object, null!, null!), new CoreContext(_companyRepo, _openIdRepo, _serverConfigRepo, null!, _sessionRepo, null!));
         var controller = new PushController(
             _sessionRepo,
             mockEmpRepo.Object,
@@ -1350,5 +1344,106 @@ public class PushControllerTests : TestDataTestBase
         var afterEnable = _sessionRepo.GetById("sess_toggle");
         Assert.True(afterEnable!.PushEnabled);
         Assert.False(afterEnable.PushExplicitlyDisabled);
+    }
+
+    [Fact]
+    public void Subscribe_UnifiedPush_SucceedsWithoutLicenseOrRsaKey_AndPersistsMobileCapacitorSession()
+    {
+        _empRepo.Save(new Employee { Id = "emp_up", FirstName = "Alex" });
+        _openIdRepo.Save(new OpenIdAccount { Sub = "sub_up", LinkedEmployeeId = "emp_up" });
+        _sessionRepo.Save(new DeviceSession
+        {
+            Id = "sess_up",
+            EmployeeId = "emp_up",
+            DeviceId = "android_demo_1"
+        });
+        SetUserWithSession("sub_up", "sess_up");
+
+        // Explicitly block paid NativeRelay license to verify UnifiedPush stays free
+        var mockEligibility = new Mock<IPushLicenseEligibilityService>();
+        mockEligibility.Setup(e => e.IsNativePushAllowed()).Returns(false);
+
+        var controller = new PushController(
+            _sessionRepo,
+            _empRepo,
+            _webPushService,
+            _userService,
+            mockEligibility.Object,
+            dataProtection: _dataProtection)
+        {
+            ControllerContext = _controller.ControllerContext
+        };
+
+        var req = new SubscribeRequest
+        {
+            Endpoint = "https://ntfy.example.test/up_token_123",
+            P256dh = "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM",
+            Auth = "tBHItJI5svbpez7KI4CCXg",
+            SubscriptionType = PushSubscriptionType.UnifiedPush,
+            DeviceType = DeviceType.Mobile,
+            DeviceName = "Pixel Demo",
+            IsCapacitor = true
+        };
+
+        var result = controller.Subscribe(req);
+        Assert.IsType<OkObjectResult>(result);
+
+        var saved = _sessionRepo.GetById("sess_up");
+        Assert.NotNull(saved);
+        Assert.Equal(PushSubscriptionType.UnifiedPush, saved!.PushSubscriptionType);
+        Assert.Equal(req.Endpoint, saved.PushEndpoint);
+        Assert.Equal(req.P256dh, saved.PushP256dh);
+        Assert.Equal(req.Auth, saved.PushAuth);
+        Assert.Equal(string.Empty, saved.PushPublicKey);
+        Assert.True(saved.PushEnabled);
+        Assert.True(saved.IsCapacitor);
+        Assert.Equal(DeviceType.Mobile, saved.DeviceType);
+        Assert.False(saved.UsesPushRelay);
+    }
+
+    [Theory]
+    [InlineData("http://ntfy.example.test/up_1", "p256", "auth")]
+    [InlineData("https://192.168.1.50/up_1", "p256", "auth")]
+    [InlineData("https://127.0.0.1/up_1", "p256", "auth")]
+    [InlineData("not-a-url-token", "p256", "auth")]
+    [InlineData("https://ntfy.example.test/up_1", "", "auth")]
+    [InlineData("https://ntfy.example.test/up_1", "p256", "")]
+    public void Subscribe_UnifiedPush_RejectsUnsafeEndpointOrMissingKeys(string endpoint, string p256dh, string auth)
+    {
+        _empRepo.Save(new Employee { Id = "emp_up_bad" });
+        _openIdRepo.Save(new OpenIdAccount { Sub = "sub_up_bad", LinkedEmployeeId = "emp_up_bad" });
+        _sessionRepo.Save(new DeviceSession { Id = "sess_up_bad", EmployeeId = "emp_up_bad" });
+        SetUserWithSession("sub_up_bad", "sess_up_bad");
+
+        var result = _controller.Subscribe(new SubscribeRequest
+        {
+            Endpoint = endpoint,
+            P256dh = p256dh,
+            Auth = auth,
+            SubscriptionType = PushSubscriptionType.UnifiedPush,
+            IsCapacitor = true
+        });
+
+        Assert.IsType<BadRequestObjectResult>(result);
+    }
+
+    [Fact]
+    public void Subscribe_RejectsUnknownSubscriptionType()
+    {
+        _empRepo.Save(new Employee { Id = "emp_unknown_type" });
+        _openIdRepo.Save(new OpenIdAccount { Sub = "sub_unknown_type", LinkedEmployeeId = "emp_unknown_type" });
+        _sessionRepo.Save(new DeviceSession { Id = "sess_unknown_type", EmployeeId = "emp_unknown_type" });
+        SetUserWithSession("sub_unknown_type", "sess_unknown_type");
+
+        var result = _controller.Subscribe(new SubscribeRequest
+        {
+            Endpoint = "https://push.example.test/abc",
+            P256dh = "p256",
+            Auth = "auth",
+            SubscriptionType = "LegacyBogusType"
+        });
+
+        var badReq = Assert.IsType<BadRequestObjectResult>(result);
+        Assert.Contains("INVALID_SUBSCRIPTION_TYPE", badReq.Value?.ToString());
     }
 }

@@ -1,0 +1,51 @@
+@namespace Spokes_Server.Components.Shared
+@*
+    Zero-round-trip icon button. Renders MudBlazor icon-button markup WITHOUT a Blazor @onclick handler,
+    so clicking it never dispatches an event over the circuit. Use it for controls whose effect is purely
+    client-side and is handled by JS through data-* attributes (formatting toolbar, emoji picker triggers).
+    MudIconButton always attaches @onclick (even with no OnClick handler), so every click costs a
+    WebSocket round trip — see AGENTS.md "Interaction Latency Budget" / .agent/lore/round-trip-tax.md.
+*@
+<button type="button"
+        class="@CssClass"
+        title="@Title"
+        aria-label="@(AriaLabel ?? Title)"
+        disabled="@Disabled"
+        @attributes="AdditionalAttributes">
+    <span class="mud-icon-button-label">
+        @if (ChildContent != null)
+        {
+            @ChildContent
+        }
+        else
+        {
+            <MudIcon Icon="@Icon" Size="@Size" Color="@IconColor" />
+        }
+    </span>
+</button>
+
+@code {
+    [Parameter] public string Icon { get; set; } = string.Empty;
+    [Parameter] public Size Size { get; set; } = Size.Medium;
+    [Parameter] public Color IconColor { get; set; } = Color.Inherit;
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+
+    private string CssClass => BuildIconButtonClass(Size, Disabled, Class);
+
+    internal static string BuildIconButtonClass(Size size, bool disabled, string? extraClass)
+    {
+        var sizeClass = size switch
+        {
+            Size.Small => " mud-icon-button-size-small",
+            Size.Large => " mud-icon-button-size-large",
+            _ => string.Empty
+        };
+        var disabledClass = disabled ? " mud-disabled" : string.Empty;
+        return $"mud-button-root mud-icon-button mud-default-text hover:mud-default-hover mud-ripple mud-ripple-icon{sizeClass}{disabledClass} {extraClass}".TrimEnd();
+    }
+}

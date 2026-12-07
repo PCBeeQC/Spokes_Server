@@ -6,13 +6,14 @@
 @using Spokes_Server.Core.Services.Identity
 @using Spokes_Server.Core.Services.Security
 @using Spokes_Server.Core.Configuration
-@implements IDisposable
+@inherits SpokesComponentBase
 
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject UserService UserService
 @inject IUserPrivacyService PrivacyService
 @inject PresenceStateService PresenceState
+@inject EmployeeDisplayService EmployeeDisplay
 
 <div class="d-flex flex-wrap gap-4 align-center mb-6">
     <MudTextField @bind-Value="_searchString" Placeholder="@Loc["Search Contacts..."]" Variant="Variant.Outlined" Margin="Margin.Dense"
@@ -60,7 +61,7 @@ else
         <MudGrid Spacing="3">
             @foreach (var contact in filtered)
             {
-                <MudItem xs="12" sm="6" md="4" lg="3">
+                <MudItem @key="contact.Id" xs="12" sm="6" md="4" lg="3">
                     <UserDirectoryCard Employee="@contact"
                                        CurrentUser="@_currentUser"
                                        OnRemoveContact="@(_canMutateContacts ? EventCallback.Factory.Create<Employee>(this, ConfirmRemoveContact) : default)" />
@@ -131,15 +132,16 @@ else
 
     private void HandlePresenceChanged(string userId)
     {
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         if (PresenceState != null)
         {
             PresenceState.OnUserPresenceChanged -= HandlePresenceChanged;
         }
+        return base.DisposeAsync();
     }
 
     private void RefreshContacts()
@@ -155,7 +157,7 @@ else
         if (string.IsNullOrWhiteSpace(_searchString)) return true;
         return (e.FullName?.Contains(_searchString, StringComparison.OrdinalIgnoreCase) ?? false) ||
                (PrivacyService.CanViewUserEmail(_currentUser, e) && (e.Email?.Contains(_searchString, StringComparison.OrdinalIgnoreCase) ?? false)) ||
-               (e.Position?.Contains(_searchString, StringComparison.OrdinalIgnoreCase) ?? false);
+               (EmployeeDisplay.GetSubtitle(e)?.Contains(_searchString, StringComparison.OrdinalIgnoreCase) ?? false);
     }
 
     private async Task OpenAddContactDialog()

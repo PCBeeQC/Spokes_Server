@@ -132,7 +132,6 @@ public class Wave3ComponentTests : BunitContext
             .Add(x => x.CurrentUserId, "u1")
             .Add(x => x.IsOwnMessage, true)
             .Add(x => x.IsMobile, false)
-            .Add(x => x.ShowEmojiPicker, false)
             .Add(x => x.ShowMoreMenu, false));
 
         // Idle desktop row: empty .message-actions-stack slot, zero per-row toolbar buttons serialized
@@ -147,7 +146,6 @@ public class Wave3ComponentTests : BunitContext
             .Add(x => x.CurrentUserId, "u1")
             .Add(x => x.IsOwnMessage, true)
             .Add(x => x.IsMobile, false)
-            .Add(x => x.ShowEmojiPicker, false)
             .Add(x => x.ShowMoreMenu, true));
 
         Assert.NotNull(cut.Find(".message-actions-stack .message-actions.force-visible"));
@@ -204,12 +202,13 @@ public class Wave3ComponentTests : BunitContext
             Services.AddSingleton<IVoiceDeviceService>(Mock.Of<IVoiceDeviceService>());
             Services.AddSingleton<IDemoVoiceAdapter>(Mock.Of<IDemoVoiceAdapter>());
             Services.AddSingleton(voiceUiStateMock.Object);
+            Services.AddScoped<Spokes_Server.Core.Services.Communication.Presence.UserCircuitContext>();
             Services.AddScoped<StartupTimingService>();
             Services.AddScoped<AuthenticationStateProvider>(_ => Mock.Of<AuthenticationStateProvider>());
             Services.AddScoped<UserService>(sp =>
             {
                 var db = sp.GetRequiredService<Database>();
-                return new UserService(sp.GetRequiredService<AuthenticationStateProvider>(), db.Employees, db.OpenIdAccounts);
+                return new UserService(sp.GetRequiredService<AuthenticationStateProvider>(), db.HrContext, db.CoreContext);
             });
 
             // 1. Initial idle render -> zero inline <style>, zero syncVoiceBarPullDrawer invocations

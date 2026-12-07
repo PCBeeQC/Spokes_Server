@@ -1,9 +1,11 @@
+using System.Linq;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Spokes_Server.Components;
 using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Security;
 using Spokes_Server.Hubs;
 
@@ -11,7 +13,7 @@ namespace Spokes_Server.Core.Extensions;
 
 public static class SpokesEndpointExtensions
 {
-    public static IEndpointRouteBuilder MapSpokesEndpoints(this IEndpointRouteBuilder app)
+    public static IEndpointRouteBuilder MapSpokesEndpoints(this IEndpointRouteBuilder app, ISpokesModuleRegistry? moduleRegistry = null)
     {
         // Disallow search engine crawlers from indexing private Spokes instances and demo servers
         app.MapGet("/robots.txt", [AllowAnonymous, AllowDuringSetup] () =>
@@ -43,8 +45,22 @@ public static class SpokesEndpointExtensions
         app.MapControllers();
         app.MapReverseProxy().AllowAnonymous();
         app.MapHub<SlideshowHub>("/hubs/slideshow").RequireCors("AllowPublicApi");
-        app.MapRazorComponents<App>()
+
+        var razorBuilder = app.MapRazorComponents<App>()
             .AddInteractiveServerRenderMode();
+
+        if (moduleRegistry != null)
+        {
+            if (moduleRegistry.AdditionalComponentAssemblies.Count > 0)
+            {
+                razorBuilder.AddAdditionalAssemblies(moduleRegistry.AdditionalComponentAssemblies.ToArray());
+            }
+
+            foreach (var module in moduleRegistry.Modules)
+            {
+                module.ConfigureEndpoints(app);
+            }
+        }
 
         return app;
     }

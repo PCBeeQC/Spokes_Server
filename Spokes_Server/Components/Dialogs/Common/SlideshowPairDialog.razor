@@ -7,7 +7,7 @@
 @using Spokes_Server.Core.Services.Licensing
 @using Spokes_Server.Core.Services.Security
 @using Spokes_Server.Hubs
-@implements IAsyncDisposable
+@inherits SpokesComponentBase
 @inject ISlideshowSessionService SessionService
 @inject ISlideshowCastService CastService
 @inject LicenseValidationService LicenseValidation
@@ -131,8 +131,8 @@
     private bool _isConnecting;
     private bool _isCastConnecting;
     private bool _hasPaired;
-    private bool _isDisposed;
     private bool _isPassActive = true;
+    private readonly string _castCallbackOwnerId = Guid.NewGuid().ToString("N");
     private DotNetObjectReference<SlideshowPairDialog>? _dotNetRef;
 
     protected override void OnInitialized()
@@ -144,6 +144,15 @@
         _isPassActive = CastService.IsDemoMode() || LicenseValidationService.IsLicenseActive(licenseResult.Status);
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && _isPassActive)
+        {
+            await JS.InvokeVoidSafeAsync("window.ensureCastScriptsLoaded");
+            await JS.InvokeVoidSafeAsync("spokesCast.warmDiscovery");
+        }
+    }
+
     private string GetTvPairUrl()
     {
         return $"{Nav.BaseUri.TrimEnd('/')}/slideshow/pair";
@@ -151,12 +160,8 @@
 
     private async Task CopyPairUrl()
     {
-        try
-        {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", GetTvPairUrl());
-            Snackbar.Add(Loc["Pairing URL copied to clipboard."].Value, Severity.Info);
-        }
-        catch { }
+        await JS.InvokeVoidSafeAsync("navigator.clipboard.writeText", GetTvPairUrl());
+        Snackbar.Add(Loc["Pairing URL copied to clipboard."].Value, Severity.Info);
     }
 
     private async Task HandleKeyDown(KeyboardEventArgs e)
@@ -207,8 +212,8 @@
                 return;
             }
 
-            await JS.InvokeVoidAsync("window.ensureCastScriptsLoaded");
-            bool launched = await JS.InvokeAsync<bool>("spokesCast.requestCastSession", initPayload, _dotNetRef);
+            await JS.InvokeVoidSafeAsync("window.ensureCastScriptsLoaded");
+            bool launched = await JS.InvokeSafeAsync<bool>("spokesCast.requestCastSession", false, initPayload, _dotNetRef, _castCallbackOwnerId);
             if (!launched)
             {
                 _isCastConnecting = false;
@@ -227,16 +232,16 @@
     [JSInvokable]
     public async Task OnCastTvReady(string sessionId, string pairingPin)
     {
-        if (_hasPaired || _isConnecting || _isDisposed || !_isPassActive)
+        if (_hasPaired || _isConnecting || IsDisposed || !_isPassActive)
         {
             Logger.LogInformation("Ignoring duplicate or unauthorized OnCastTvReady callback for session {SessionId}", sessionId);
             return;
         }
 
         _isCastConnecting = false;
-        await InvokeAsync(async () =>
+        await SafeInvokeAsync(async () =>
         {
-            if (!_hasPaired && !_isConnecting && !_isDisposed)
+            if (!_hasPaired && !_isConnecting && !IsDisposed)
             {
                 await PairWithPin(pairingPin);
             }
@@ -248,7 +253,7 @@
     {
         _isCastConnecting = false;
         _errorMessage = ResolveCastErrorMessage(error, detail);
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private string ResolveCastErrorMessage(string? errorCode, string? detail)
@@ -274,7 +279,7 @@
 
     private async Task PairWithPin(string pin)
     {
-        if (Album == null || _hasPaired || _isDisposed) return;
+        if (Album == null || _hasPaired || IsDisposed) return;
         _errorMessage = null;
         _isConnecting = true;
         StateHasChanged();
@@ -300,10 +305,13 @@
 
             // Derive plain album key if encrypted
             string? plainAlbumKey = null;
+            bool requiresUnlockedVault = false;
             if (liveAlbum.IsEncrypted)
             {
                 string? privateKey = KeystoreService.IsUnlocked ? KeystoreService.GetPrivateKey() : null;
-                plainAlbumKey = AlbumService.GetPlainAlbumKey(liveAlbum, currentUser.Id, privateKey);
+                var keyResolution = AlbumService.ResolveAlbumKey(liveAlbum, currentUser.Id, privateKey);
+                plainAlbumKey = keyResolution.PlainAlbumKey;
+                requiresUnlockedVault = keyResolution.RequiresPersonalVault;
                 if (string.IsNullOrEmpty(plainAlbumKey))
                 {
                     _errorMessage = Loc["Unlock your security vault to present encrypted albums."].Value;
@@ -312,23 +320,43 @@
             }
 
             string hostConnectionId = $"blazor_host_{currentUser.Id}_{Guid.NewGuid():N}";
+            string? hostDeviceSessionId = await UserService.GetSessionIdAsync();
 
-            var allowedMedia = liveAlbum.Media.ToDictionary(m => m.Id, m => System.IO.Path.GetFileName(m.FilePath));
-            var bridge = new UserScopedSlideshowBridge(ServiceProvider, currentUser, liveAlbum.Id, plainAlbumKey, allowedMedia);
-
-            if (!SessionService.TryPair(pin, currentUser.Id, hostConnectionId, liveAlbum.Id, out var session, out var error, bridge))
+            if (!SessionService.TryPair(
+                pin,
+                currentUser.Id,
+                hostConnectionId,
+                liveAlbum.Id,
+                out var session,
+                out var error,
+                fileBridge: null,
+                hostDeviceSessionId: hostDeviceSessionId,
+                requiresUnlockedVault: requiresUnlockedVault))
             {
                 _errorMessage = error ?? Loc["Invalid or expired PIN."].Value;
                 return;
             }
 
+            UserScopedSlideshowBridge.AttachToSession(
+                ServiceProvider,
+                SessionService,
+                currentUser,
+                liveAlbum,
+                plainAlbumKey,
+                session!.SessionId,
+                hostDeviceSessionId,
+                requiresUnlockedVault);
+
             // Prepare slideshow media items routed to dedicated SlideshowMediaController
+            var decryptedMetadata = AlbumService.DecryptAllMediaMetadata(liveAlbum, plainAlbumKey);
             var stagePayload = SlideshowStagePayload.Create(
                 session!.SessionId,
                 session.TvSecret,
                 liveAlbum,
                 InitialIndex,
-                SlideshowSessionService.AppendSecretQuery);
+                SlideshowSessionService.AppendSecretQuery,
+                decryptedMetadata,
+                showCaptions: session.ShowCaptionsOnTv);
 
             // Notify in-memory TV Stage (Blazor Server) AND SignalR clients
             SessionService.NotifySessionStarted(session.SessionId, stagePayload);
@@ -350,7 +378,7 @@
         finally
         {
             _isConnecting = false;
-            if (!_isDisposed && !_hasPaired)
+            if (!IsDisposed && !_hasPaired)
             {
                 StateHasChanged();
             }
@@ -359,10 +387,10 @@
 
     private void Cancel() => MudDialog.Cancel();
 
-    public ValueTask DisposeAsync()
+    public override ValueTask DisposeAsync()
     {
-        _isDisposed = true;
+        _ = JS.InvokeVoidSafeAsync("SpokesBridge.cast.cleanupDialog", _castCallbackOwnerId, !_hasPaired && !_isCastConnecting);
         _dotNetRef?.Dispose();
-        return ValueTask.CompletedTask;
+        return base.DisposeAsync();
     }
 }

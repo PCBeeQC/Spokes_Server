@@ -91,6 +91,9 @@ internal static class AcousticDspMath
         return sumSq / pcm.Length;
     }
 
+    public static float ComputePcmRms(ReadOnlySpan<short> pcm) =>
+        (float)Math.Sqrt(ComputePcmMeanSquare(pcm));
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double CenterAndSumSquares(ReadOnlySpan<float> values, float mean, Span<float> centered)
     {

@@ -49,7 +49,7 @@ public class ModerationPageTests : BunitContext
         Services.AddSingleton<IChatAuthorizationService>(sp =>
         {
             var db = sp.GetRequiredService<Database>();
-            return new ChatAuthorizationService(db.ChatChannels, db.Projects, db.Teams, db.Employees);
+            return new ChatAuthorizationService(db.CommunicationContext, db.HrContext);
         });
         Services.AddSingleton<ChatStateService>();
         Services.AddSingleton<VoiceStateService>();
@@ -82,7 +82,7 @@ public class ModerationPageTests : BunitContext
         Services.AddSingleton<FileTokenService>();
         Services.AddScoped<UserCircuitContext>();
         Services.AddScoped<FileUrlSigner>();
-        Services.AddScoped<UserService>();
+        Spokes_Server.Tests.TestHelpers.TestIdentityServiceExtensions.AddTestUserService(Services);
 
         _db = Services.GetRequiredService<Database>();
         _db.Employees.Save(new Employee

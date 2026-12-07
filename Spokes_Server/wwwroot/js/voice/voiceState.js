@@ -147,17 +147,28 @@ export function getParticipantTrackPublications(participant) {
 
 export function isScreenShareTrackOrPub(track, publication) {
     const source = publication?.source || track?.source;
-    const screenSrc = window.LivekitClient?.Track?.Source?.ScreenShare;
-    return source === screenSrc || source === 'screen_share';
+    const screenSrc = typeof window !== 'undefined' ? window.LivekitClient?.Track?.Source?.ScreenShare : undefined;
+    return (screenSrc !== undefined && source === screenSrc) || source === 'screen_share';
+}
+
+export function isScreenShareAudioTrackOrPub(track, publication) {
+    const source = publication?.source || track?.source;
+    const screenAudioSrc = typeof window !== 'undefined' ? window.LivekitClient?.Track?.Source?.ScreenShareAudio : undefined;
+    if (screenAudioSrc !== undefined && source === screenAudioSrc) {
+        return true;
+    }
+    const normalized = typeof source === 'string' ? source.toLowerCase() : '';
+    return normalized === 'screen_share_audio' || normalized === 'screenshareaudio';
 }
 
 export function isHumanMicrophonePublication(publication, participant) {
     if (!participant || !participant.identity || isBotIdentity(participant.identity)) {
         return false;
     }
-    const Kind = window.LivekitClient?.Track?.Kind;
-    const Source = window.LivekitClient?.Track?.Source;
-    const isAudio = publication?.kind === Kind?.Audio || publication?.track?.kind === Kind?.Audio;
+    const Kind = typeof window !== 'undefined' ? window.LivekitClient?.Track?.Kind : undefined;
+    const Source = typeof window !== 'undefined' ? window.LivekitClient?.Track?.Source : undefined;
+    const isAudio = publication?.kind === Kind?.Audio || publication?.track?.kind === Kind?.Audio
+        || publication?.kind === 'audio' || publication?.track?.kind === 'audio';
     if (!isAudio) return false;
 
     const trackName = publication?.trackName || publication?.name || publication?.track?.name || '';
@@ -165,10 +176,10 @@ export function isHumanMicrophonePublication(publication, participant) {
         return false;
     }
 
-    const src = publication?.source || publication?.track?.source;
-    if (Source && src === Source.ScreenShareAudio) {
+    if (isScreenShareAudioTrackOrPub(publication?.track, publication)) {
         return false;
     }
+    const src = publication?.source || publication?.track?.source;
     return !Source || !src || src === Source.Microphone || src === Source.Unknown || src === 'unknown';
 }
 
@@ -392,7 +403,7 @@ function getParticipantMediaStateFromLiveKit(participant) {
             if (fps > videoFps) {
                 videoFps = Math.round(fps);
             }
-        } else if (isAudio && (source === Source?.ScreenShareAudio || source === 'screen_share_audio')) {
+        } else if (isAudio && isScreenShareAudioTrackOrPub(pub.track, pub)) {
             hasScreenAudio = true;
         }
     }
@@ -584,5 +595,66 @@ export async function applyTrackSenderParameters(track, degradationPref, configu
         } catch (e) {
             console.warn(`[VoiceInterop] Failed to update ${logContext} RTCRtpSender parameters:`, e);
         }
+    }
+}
+
+export const MEETING_CHAT_TOPIC = 'spokes-meeting-chat';
+
+export async function disconnectRoomBounded(room, timeoutMs = 2000) {
+    if (!room) return;
+    let timerId = null;
+    try {
+        if (typeof room.removeAllListeners === 'function') {
+            room.removeAllListeners();
+        }
+        await Promise.race([
+            Promise.resolve(room.disconnect(true)).catch(() => { }),
+            new Promise((resolve) => { timerId = setTimeout(resolve, timeoutMs); })
+        ]);
+    } catch (e) {
+        console.warn('[Voice] Error during bounded room.disconnect():', e);
+    } finally {
+        if (timerId !== null) clearTimeout(timerId);
+    }
+}
+
+export async function sendMeetingChatMessage(room, text, senderName, defaultSenderName = 'Member') {
+    if (!room?.localParticipant || !text || !String(text).trim()) {
+        return false;
+    }
+    const clean = String(text).trim().slice(0, 2000);
+    const msg = {
+        id: crypto.randomUUID?.() || String(Date.now()),
+        senderName: senderName || room.localParticipant.name || defaultSenderName,
+        text: clean,
+        sentAtUtc: new Date().toISOString()
+    };
+    const encoded = new TextEncoder().encode(JSON.stringify(msg));
+    await room.localParticipant.publishData(encoded, { reliable: true, topic: MEETING_CHAT_TOPIC });
+    return true;
+}
+
+export function parseMeetingChatPayload(payload, participant, topic, requireExplicitTopic = true) {
+    if (requireExplicitTopic ? topic !== MEETING_CHAT_TOPIC : (topic && topic !== MEETING_CHAT_TOPIC)) {
+        return null;
+    }
+    try {
+        const text = new TextDecoder().decode(payload);
+        const msg = JSON.parse(text);
+        if (!msg || typeof msg.text !== 'string' || msg.text.trim().length === 0) {
+            return null;
+        }
+        const senderIdentity = participant?.identity || 'unknown';
+        const senderName = participant?.name || msg.senderName || 'Participant';
+        return {
+            id: msg.id || crypto.randomUUID?.() || String(Date.now()),
+            senderIdentity,
+            senderName,
+            isGuest: senderIdentity.startsWith('guest-'),
+            text: msg.text.slice(0, 2000),
+            sentAtUtc: msg.sentAtUtc || new Date().toISOString()
+        };
+    } catch {
+        return null;
     }
 }

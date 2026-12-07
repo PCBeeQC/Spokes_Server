@@ -13,11 +13,9 @@ using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
 using Spokes_Server.Core.Services.Communication;
 using Spokes_Server.Core.Services.Communication.Chat.Formatters;
 using Spokes_Server.Core.Services.Security;
@@ -38,7 +36,6 @@ public class ChatServiceTests : IDisposable
         private readonly TeamRepository _teams;
         private readonly ChatReadStateRepository _readStates;
         private readonly CompanyProfileRepository _companyProfile;
-        private readonly ProjectRepository _projects;
         private readonly AlbumRepository _albums;
         private readonly ServerEscrowService _escrowService;
 
@@ -52,7 +49,6 @@ public class ChatServiceTests : IDisposable
         private readonly Mock<IContentModerationService> _mockModeration;
         private readonly Mock<CommunicationContext> _commContext;
         private readonly Mock<HrContext> _hrContext;
-        private readonly Mock<ProjectsContext> _projectsContext;
 
         public ChatServiceTests()
         {
@@ -76,7 +72,6 @@ public class ChatServiceTests : IDisposable
             _companyProfile.Save(profile);
             
             _readStates = new ChatReadStateRepository(_persistence, _config, _companyProfile);
-            _projects = new ProjectRepository(_persistence, _config);
 
             _chatState = new ChatStateService();
             _voiceState = new VoiceStateService();
@@ -100,15 +95,11 @@ public class ChatServiceTests : IDisposable
             _commContext.Setup(c => c.ChatCategories).Returns(_categories);
             _commContext.Setup(c => c.ChatMessages).Returns(_messages);
             _commContext.Setup(c => c.ChatReadStates).Returns(_readStates);
-            _commContext.Setup(c => c.EmailFolders).Returns(new EmailFolderRepository(_persistence, _config));
-            _commContext.Setup(c => c.EmailMessages).Returns(new EmailMessageRepository(_persistence, _config));
+            _commContext.Setup(c => c.Albums).Returns(_albums);
 
             _hrContext = new Mock<HrContext>();
             _hrContext.Setup(h => h.Employees).Returns(_employees);
             _hrContext.Setup(h => h.Teams).Returns(_teams);
-
-            _projectsContext = new Mock<ProjectsContext>();
-            _projectsContext.Setup(p => p.Projects).Returns(_projects);
 
             var coreContext = new Mock<CoreContext>();
             coreContext.Setup(c => c.CompanyProfile).Returns(_companyProfile);
@@ -136,13 +127,12 @@ public class ChatServiceTests : IDisposable
             _service = new ChatService(
                 _commContext.Object,
                 _hrContext.Object,
-                _projectsContext.Object,
                 _chatState,
                 _notificationRouting,
                 _mockPresence.Object,
                 _mockFileService.Object,
                 _mockModeration.Object,
-                new AlbumService(_albums, _channels, new Mock<ICryptoService>().Object, _escrowService, _employees, new ChatAuthorizationService(_channels, _projects, _teams, _employees)),
+                new AlbumService(_commContext.Object, _hrContext.Object, new Mock<ICryptoService>().Object, _escrowService, new ChatAuthorizationService(_commContext.Object, _hrContext.Object)),
                 new Mock<ILogger<ChatService>>().Object);
         }
 
@@ -912,7 +902,12 @@ public class ChatServiceTests : IDisposable
             var m2 = r2.Value!;
             Assert.NotNull(m2);
 
-            // Prior message m1 should now be marked as read by user-2
+            // Prior message m1 should be marked as read by user-2 via background backfill
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && !(_messages.GetById(m1.Id)?.ReadBy.Contains("user-2") ?? false))
+            {
+                await Task.Delay(15);
+            }
             var updatedM1 = _messages.GetById(m1.Id);
             Assert.NotNull(updatedM1);
             Assert.Contains("user-2", updatedM1.ReadBy);
@@ -984,6 +979,84 @@ public class ChatServiceTests : IDisposable
         }
 
         [Fact]
+        public async Task MarkMessagesAsReadAsync_EmitsSingleBatchedMessagesReadEvent()
+        {
+            var sender = new Employee { Id = "user-batch-1", FirstName = "Alex", LastName = "Tremblay", Permissions = [AppPermissions.Chat.Use] };
+            var reader = new Employee { Id = "user-batch-2", FirstName = "Sophie", LastName = "Martin", Permissions = [AppPermissions.Chat.Use] };
+            _employees.Save(sender);
+            _employees.Save(reader);
+
+            var channel = new ChatChannel
+            {
+                Id = "dm_batch_read",
+                Name = "Batch Read DM",
+                ChannelType = ChatChannelType.Direct,
+                ParticipantIds = new List<string> { sender.Id, reader.Id }
+            };
+            _channels.Save(channel);
+
+            var m1 = (await _service.SendMessageAsync(sender.Id, channel.Id, "First")).Value!;
+            var m2 = (await _service.SendMessageAsync(sender.Id, channel.Id, "Second")).Value!;
+            var m3 = (await _service.SendMessageAsync(sender.Id, channel.Id, "Third")).Value!;
+
+            int batchEventCount = 0;
+            List<string> notifiedIds = [];
+            _chatState.MessagesRead += (cid, updates) =>
+            {
+                if (cid == channel.Id)
+                {
+                    batchEventCount++;
+                    notifiedIds.AddRange(updates.Select(u => u.MessageId));
+                }
+            };
+
+            await _service.MarkMessagesAsReadAsync(reader.Id, channel.Id, new[] { m1.Id, m2.Id, m3.Id });
+
+            Assert.Equal(1, batchEventCount);
+            Assert.Equal(3, notifiedIds.Count);
+            Assert.Contains(m1.Id, notifiedIds);
+            Assert.Contains(m2.Id, notifiedIds);
+            Assert.Contains(m3.Id, notifiedIds);
+        }
+
+        [Fact]
+        public async Task SendMessageAsync_PersistsSynchronouslyAndBackfillsPriorUnreadMessagesInBackground()
+        {
+            var userA = new Employee { Id = "user-sync-a", FirstName = "Alex", LastName = "Tremblay", Permissions = [AppPermissions.Chat.Use] };
+            var userB = new Employee { Id = "user-sync-b", FirstName = "Sophie", LastName = "Martin", Permissions = [AppPermissions.Chat.Use] };
+            _employees.Save(userA);
+            _employees.Save(userB);
+
+            var channel = new ChatChannel
+            {
+                Id = "dm_sync_send",
+                Name = "Sync Send DM",
+                ChannelType = ChatChannelType.Direct,
+                ParticipantIds = new List<string> { userA.Id, userB.Id }
+            };
+            _channels.Save(channel);
+
+            var priorMsg = (await _service.SendMessageAsync(userA.Id, channel.Id, "Unread prior message")).Value!;
+            Assert.DoesNotContain(userB.Id, _messages.GetById(priorMsg.Id)!.ReadBy);
+
+            var replyRes = await _service.SendMessageAsync(userB.Id, channel.Id, "Quick reply");
+            Assert.True(replyRes.IsSuccess);
+
+            // Primary message must be durably persisted synchronously before SendMessageAsync returns
+            var savedReply = _messages.GetById(replyRes.Value!.Id);
+            Assert.NotNull(savedReply);
+            Assert.Equal("Quick reply", savedReply!.Content);
+
+            // Background read-state backfill marks prior unread messages as read for the sender
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && !(_messages.GetById(priorMsg.Id)?.ReadBy.Contains(userB.Id) ?? false))
+            {
+                await Task.Delay(20);
+            }
+            Assert.Contains(userB.Id, _messages.GetById(priorMsg.Id)!.ReadBy);
+        }
+
+        [Fact]
         public void ExtractMessageTokens_PureParsing_ExtractsMentionsEventsAlbumsAndEveryone()
         {
             var content = "Hello @[Alice Smith] and @[Dev Team], please check #[Sprint Planning](event:evt-42), #[Photos](album:alb-99) and note @everyone!";
@@ -1034,13 +1107,12 @@ public class ChatServiceTests : IDisposable
             var service = new ChatService(
                 _commContext.Object,
                 _hrContext.Object,
-                _projectsContext.Object,
                 _chatState,
                 _notificationRouting,
                 _mockPresence.Object,
                 _mockFileService.Object,
                 _mockModeration.Object,
-                new AlbumService(_albums, _channels, new Mock<ICryptoService>().Object, _escrowService, _employees, new ChatAuthorizationService(_channels, _projects, _teams, _employees)),
+                new AlbumService(_commContext.Object, _hrContext.Object, new Mock<ICryptoService>().Object, _escrowService, new ChatAuthorizationService(_commContext.Object, _hrContext.Object)),
                 mockLogger.Object);
 
             var expectedEx = new InvalidOperationException("Notification gateway network down");
@@ -1082,6 +1154,12 @@ public class ChatServiceTests : IDisposable
             Assert.True(newMsgRes.IsSuccess);
             var newMsg = newMsgRes.Value!;
             Assert.NotNull(newMsg);
+
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && prevMessages.Any(p => !(_messages.GetById(p.Id)?.ReadBy.Contains("user-1") ?? false)))
+            {
+                await Task.Delay(15);
+            }
 
             foreach (var prev in prevMessages)
             {
@@ -1524,13 +1602,12 @@ public class ChatServiceTests : IDisposable
             var serviceWithFileTokens = new ChatService(
                 _commContext.Object,
                 _hrContext.Object,
-                _projectsContext.Object,
                 _chatState,
                 _notificationRouting,
                 _mockPresence.Object,
                 _mockFileService.Object,
                 _mockModeration.Object,
-                new AlbumService(_albums, _channels, new Mock<ICryptoService>().Object, _escrowService, _employees, new ChatAuthorizationService(_channels, _projects, _teams, _employees)),
+                new AlbumService(_commContext.Object, _hrContext.Object, new Mock<ICryptoService>().Object, _escrowService, new ChatAuthorizationService(_commContext.Object, _hrContext.Object)),
                 new Mock<ILogger<ChatService>>().Object,
                 fileTokenService: fileTokens);
 
@@ -1778,18 +1855,17 @@ public class ChatServiceTests : IDisposable
         }
 
         [Fact]
-        public async Task ConvertMessageImagesToAlbumAsync_EncryptedChannel_MovesOnlyImagesToAlbumPreservesNonImageAndReEncryptsMessage()
+        public async Task ConvertMessageMediaToAlbumAsync_EncryptedChannel_MovesPhotosAndVideosToAlbumPreservesNonMediaAndReEncryptsMessage()
         {
             var realCrypto = new CryptoService();
             var realFileService = new FileService(_config, new Mock<ILogger<FileService>>().Object, realCrypto);
             var serverConfigRepo = new ServerConfigRepository(_persistence, _config);
             var realEscrow = new ServerEscrowService(_companyProfile, serverConfigRepo, realCrypto);
-            var realAlbumService = new AlbumService(_albums, _channels, realCrypto, realEscrow, _employees, new ChatAuthorizationService(_channels, _projects, _teams, _employees), fileService: realFileService);
+            var realAlbumService = new AlbumService(_commContext.Object, _hrContext.Object, realCrypto, realEscrow, new ChatAuthorizationService(_commContext.Object, _hrContext.Object), fileService: realFileService);
 
             var chatService = new ChatService(
                 _commContext.Object,
                 _hrContext.Object,
-                _projectsContext.Object,
                 _chatState,
                 _notificationRouting,
                 _mockPresence.Object,
@@ -1817,7 +1893,7 @@ public class ChatServiceTests : IDisposable
             var channel = new ChatChannel
             {
                 Id = "chan-convert-enc",
-                Name = "Secure Photos",
+                Name = "Secure Media",
                 ChannelType = ChatChannelType.General,
                 IsDefaultGeneral = true,
                 IsEncrypted = true,
@@ -1829,7 +1905,7 @@ public class ChatServiceTests : IDisposable
             _channels.Save(channel);
 
             var attachments = new List<ChatAttachment>();
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < 2; i++)
             {
                 using var imgStream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes($"img-bytes-{i}-0123456789abcdef"));
                 var path = await realFileService.UploadStreamAsync("chat", channel.Id, imgStream, $"pic{i}.png", plainChannelKey);
@@ -1843,6 +1919,21 @@ public class ChatServiceTests : IDisposable
                 });
             }
 
+            for (int i = 0; i < 2; i++)
+            {
+                using var vidStream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes($"vid-bytes-{i}-0123456789abcdef"));
+                var path = await realFileService.UploadStreamAsync("chat", channel.Id, vidStream, $"clip{i}.mp4", plainChannelKey);
+                attachments.Add(new ChatAttachment
+                {
+                    Id = $"vid-{i}",
+                    FileName = $"clip{i}.mp4",
+                    FilePath = path,
+                    ContentType = "video/mp4",
+                    FileSizeBytes = 28,
+                    DurationSeconds = 9.25 + i
+                });
+            }
+
             attachments.Add(new ChatAttachment
             {
                 Id = "doc-keep",
@@ -1850,6 +1941,15 @@ public class ChatServiceTests : IDisposable
                 FilePath = "/spokesapi/files/chat/chan-convert-enc/notes.pdf",
                 ContentType = "application/pdf",
                 FileSizeBytes = 1024
+            });
+
+            attachments.Add(new ChatAttachment
+            {
+                Id = "voice-keep",
+                FileName = "VoiceMessage_2026-01-01.ogg",
+                FilePath = "/spokesapi/files/chat/chan-convert-enc/voice.ogg",
+                ContentType = "audio/ogg",
+                FileSizeBytes = 512
             });
 
             var msg = new ChatMessage
@@ -1863,7 +1963,7 @@ public class ChatServiceTests : IDisposable
             };
             _messages.Save(msg);
 
-            var result = await chatService.ConvertMessageImagesToAlbumAsync(
+            var result = await chatService.ConvertMessageMediaToAlbumAsync(
                 poster.Id,
                 msg.Id,
                 targetAlbumId: null,
@@ -1872,8 +1972,9 @@ public class ChatServiceTests : IDisposable
 
             Assert.True(result.IsSuccess);
             var updatedMsg = _messages.GetById(msg.Id)!;
-            Assert.Single(updatedMsg.Attachments);
-            Assert.Equal("notes.pdf", updatedMsg.Attachments[0].FileName);
+            Assert.Equal(2, updatedMsg.Attachments.Count);
+            Assert.Contains(updatedMsg.Attachments, a => a.FileName == "notes.pdf");
+            Assert.Contains(updatedMsg.Attachments, a => a.FileName == "VoiceMessage_2026-01-01.ogg");
             Assert.Single(updatedMsg.MentionedAlbumIds);
 
             var createdAlbumId = updatedMsg.MentionedAlbumIds[0];
@@ -1883,11 +1984,15 @@ public class ChatServiceTests : IDisposable
 
             var createdAlbum = _albums.GetById(createdAlbumId)!;
             Assert.Equal(4, createdAlbum.Media.Count);
+            Assert.Equal(2, createdAlbum.Media.Count(m => m.ContentType == "image/png"));
+            Assert.Equal(2, createdAlbum.Media.Count(m => m.ContentType == "video/mp4"));
+            Assert.Contains(createdAlbum.Media, m => m.FileName == "clip0.mp4" && m.DurationSeconds == 9.25);
+            Assert.Contains(createdAlbum.Media, m => m.FileName == "clip1.mp4" && m.DurationSeconds == 10.25);
             Assert.Contains(channel.Id, createdAlbum.SharedWithChannelIds);
         }
 
         [Fact]
-        public async Task ConvertMessageImagesToAlbumAsync_NonSender_ReturnsForbidden()
+        public async Task ConvertMessageMediaToAlbumAsync_NonSender_ReturnsForbidden()
         {
             var sender = new Employee { Id = "orig-sender", FirstName = "Orig", LastName = "Sender", IsActive = true };
             var otherUser = new Employee { Id = "other-caller", FirstName = "Other", LastName = "Caller", IsActive = true, IsAdmin = true };
@@ -1910,7 +2015,7 @@ public class ChatServiceTests : IDisposable
             };
             _messages.Save(msg);
 
-            var res = await _service.ConvertMessageImagesToAlbumAsync(otherUser.Id, msg.Id, null, "Stolen Album");
+            var res = await _service.ConvertMessageMediaToAlbumAsync(otherUser.Id, msg.Id, null, "Stolen Album");
             Assert.False(res.IsSuccess);
             Assert.Equal("FORBIDDEN", res.Code);
         }
@@ -1934,15 +2039,14 @@ public class ChatServiceTests : IDisposable
             services.AddDataProtection().UseEphemeralDataProtectionProvider();
             var dataProtection = services.BuildServiceProvider().GetRequiredService<IDataProtectionProvider>();
             var fileTokenService = new FileTokenService(dataProtection, new MemoryCache(new MemoryCacheOptions()));
-            var chatAuth = new ChatAuthorizationService(_channels, _projects, _teams, _employees);
-            var albumService = new AlbumService(_albums, _channels, realCrypto, _escrowService, _employees, chatAuth);
+            var chatAuth = new ChatAuthorizationService(_commContext.Object, _hrContext.Object);
+            var albumService = new AlbumService(_commContext.Object, _hrContext.Object, realCrypto, _escrowService, chatAuth);
             var securityService = new ChatSecurityService(
                 _employees, _channels, _messages, _escrowService, realCrypto, albumService, _chatState, chatAuth, _mockFileService.Object, new Mock<ILogger<ChatSecurityService>>().Object);
 
             var service = new ChatService(
                 _commContext.Object,
                 _hrContext.Object,
-                _projectsContext.Object,
                 _chatState,
                 _notificationRouting,
                 _mockPresence.Object,
@@ -2013,5 +2117,267 @@ public class ChatServiceTests : IDisposable
             Assert.True(sendResult.IsSuccess);
             Assert.Equal(1, sendResult.Value!.KeyEpoch);
             Assert.Equal("Post-rotation secret", realCrypto.DecryptAes(sendResult.Value.Content, decOwner1));
+        }
+
+        [Fact]
+        public async Task SendGuestVoiceChannelMessageAsync_PersistsGuestMessageSkipsMentionsAndBlocksEncryptedChannels()
+        {
+            var voiceChannel = new ChatChannel
+            {
+                Id = "vc-guest-chat-1",
+                Name = "Team Voice",
+                ChannelType = ChatChannelType.General,
+                IsVoiceChannel = true,
+                IsEncrypted = false
+            };
+            _channels.Save(voiceChannel);
+
+            ChatMessage? receivedEvent = null;
+            _chatState.MessageReceived += msg => receivedEvent = msg;
+
+            var res = await _service.SendGuestVoiceChannelMessageAsync(
+                voiceChannel.Id,
+                "guest-sess-99",
+                "Alex Tremblay",
+                "Hello @everyone from voice call!");
+
+            Assert.True(res.IsSuccess);
+            Assert.NotNull(res.Value);
+            Assert.Equal("Alex Tremblay", res.Value!.GuestSenderName);
+            Assert.True(res.Value.IsGuestMessage);
+            Assert.False(res.Value.MentionsEveryone);
+            Assert.Empty(res.Value.MentionedUserIds);
+            Assert.NotNull(receivedEvent);
+            Assert.Equal(res.Value.Id, receivedEvent!.Id);
+
+            // Survives real repository reload from disk (stays in chat after guest disconnects)
+            await _persistence.FlushAllAsync();
+            var reloadedRepo = new ChatMessageRepository(_persistence, _config, _companyProfile);
+            var persisted = reloadedRepo.GetByIdOrLoad(voiceChannel.Id, res.Value.Id);
+            Assert.NotNull(persisted);
+            Assert.Equal("Alex Tremblay", persisted!.GuestSenderName);
+            Assert.True(persisted.IsGuestMessage);
+            Assert.Equal("Hello @everyone from voice call!", persisted.Content);
+
+            // Rejects non-guest identity
+            var invalidSender = await _service.SendGuestVoiceChannelMessageAsync(voiceChannel.Id, "emp-1", "Alex", "Hi");
+            Assert.False(invalidSender.IsSuccess);
+            Assert.Equal("INVALID_GUEST", invalidSender.Code);
+
+            // Rejects encrypted voice channels
+            voiceChannel.IsEncrypted = true;
+            _channels.Save(voiceChannel);
+            var encRes = await _service.SendGuestVoiceChannelMessageAsync(voiceChannel.Id, "guest-sess-99", "Alex Tremblay", "Secret?");
+            Assert.False(encRes.IsSuccess);
+            Assert.Equal("ENCRYPTED_CHANNEL", encRes.Code);
+        }
+
+        [Fact]
+        public async Task UpdateChannel_ArchiveChannel_AdminDeleteGuest_And_ArchivedMutations_EnforceAclAndPrivacy()
+        {
+            var profile = _companyProfile.Get();
+            profile.Privacy = new PrivacyConfig
+            {
+                BaseScope = NetworkScope.SameTeam,
+                PublicChannels = PublicChannelPolicy.AnnouncementOnly
+            };
+            _companyProfile.Save(profile);
+
+            var teamA = new Team { Id = "team-chat-a", Name = "Team A" };
+            var teamB = new Team { Id = "team-chat-b", Name = "Team B" };
+            _teams.Save(teamA);
+            _teams.Save(teamB);
+
+            var admin = new Employee { Id = "emp-chat-admin", FirstName = "Admin", IsActive = true, IsAdmin = true };
+            var editor = new Employee { Id = "emp-chat-editor", FirstName = "Editor", IsActive = true, TeamId = teamA.Id, Permissions = [AppPermissions.Chat.Use, AppPermissions.Chat.EditAllPublicChannels, AppPermissions.Chat.CreateChannels] };
+            var mod = new Employee { Id = "emp-chat-mod", FirstName = "Mod", IsActive = true, TeamId = teamA.Id, Permissions = [AppPermissions.Chat.Use, AppPermissions.Chat.Moderator] };
+            var archivist = new Employee { Id = "emp-chat-arch", FirstName = "Arch", IsActive = true, TeamId = teamA.Id, Permissions = [AppPermissions.Chat.Use, AppPermissions.Chat.ViewArchive] };
+            _employees.Save(admin);
+            _employees.Save(editor);
+            _employees.Save(mod);
+            _employees.Save(archivist);
+
+            var privacySvc = new UserPrivacyService(_companyProfile, _employees, _teams);
+            var realChatAuth = new Spokes_Server.Core.Services.Communication.Chat.ChatAuthorizationService(_commContext.Object, _hrContext.Object, privacySvc);
+            var chatSvc = new ChatService(
+                _commContext.Object, _hrContext.Object,
+                _chatState, _notificationRouting, _mockPresence.Object,
+                _mockFileService.Object, _mockModeration.Object,
+                new AlbumService(_commContext.Object, _hrContext.Object, new Mock<ICryptoService>().Object, _escrowService, realChatAuth),
+                new Mock<ILogger<ChatService>>().Object,
+                chatAuth: realChatAuth,
+                privacyService: privacySvc);
+
+            var defaultGeneral = new ChatChannel { Id = "general", Name = "general", ChannelType = ChatChannelType.General, IsDefaultGeneral = true };
+            var publicChan = new ChatChannel { Id = "pub-1", Name = "watercooler", ChannelType = ChatChannelType.General, CreatedById = admin.Id, IsAnnouncementOnly = true };
+            var restrictedByEditor = new ChatChannel { Id = "priv-ed", Name = "private-ed", ChannelType = ChatChannelType.General, CreatedById = editor.Id, ParticipantIds = [editor.Id], IsAnnouncementOnly = true };
+            _channels.Save(defaultGeneral);
+            _channels.Save(publicChan);
+            _channels.Save(restrictedByEditor);
+
+            // #11: EditAllPublicChannels cannot restrict public channels or archive #general
+            var restrictClone = publicChan.Clone();
+            restrictClone.ParticipantIds = [editor.Id];
+            Assert.False(chatSvc.UpdateChannel(restrictClone, editor.Id).IsSuccess);
+            Assert.False(chatSvc.ArchiveChannel(defaultGeneral.Id, true, editor.Id).IsSuccess);
+            Assert.False(chatSvc.ArchiveChannel(defaultGeneral.Id, true, admin.Id).IsSuccess);
+
+            // #12: Restricted creator cannot make channel public under AnnouncementOnly policy or add out-of-team Team B or change ChannelType
+            var makePubClone = restrictedByEditor.Clone();
+            makePubClone.ParticipantIds.Clear();
+            Assert.False(chatSvc.UpdateChannel(makePubClone, editor.Id).IsSuccess);
+
+            var addOtherTeamClone = restrictedByEditor.Clone();
+            addOtherTeamClone.AllowedTeamIds = [teamB.Id];
+            Assert.False(chatSvc.UpdateChannel(addOtherTeamClone, editor.Id).IsSuccess);
+
+            var changeTypeClone = restrictedByEditor.Clone();
+            changeTypeClone.ChannelType = ChatChannelType.Team;
+            Assert.False(chatSvc.UpdateChannel(changeTypeClone, editor.Id).IsSuccess);
+
+            // #22: Non-admin Chat.Moderator can delete persisted guest messages in accessible voice channels
+            var voiceChan = new ChatChannel { Id = "voice-mod-1", Name = "Voice", ChannelType = ChatChannelType.General, IsVoiceChannel = true, AllowedTeamIds = [teamA.Id] };
+            _channels.Save(voiceChan);
+            var guestRes = await chatSvc.SendGuestVoiceChannelMessageAsync(voiceChan.Id, "guest-abc", "Guest User", "Hello");
+            Assert.True(guestRes.IsSuccess);
+            Assert.True(realChatAuth.CanUserDeleteMessage(guestRes.Value, voiceChan, mod));
+            Assert.True((await chatSvc.AdminDeleteMessageAsync(guestRes.Value!.Id, mod.Id)).IsSuccess);
+
+            // #36: Archived channels stay read-only even for ViewArchive holders and Admins
+            var archChan = new ChatChannel { Id = "arch-ro-1", Name = "Archived", ChannelType = ChatChannelType.General, IsArchived = true };
+            _channels.Save(archChan);
+            var histMsg = new ChatMessage { Id = "hist-1", ChannelId = archChan.Id, SenderId = archivist.Id, Content = "Original" };
+            _messages.Save(histMsg);
+
+            Assert.False(realChatAuth.CanUserPostToChannel(archChan, archivist));
+            Assert.False(realChatAuth.CanUserPostToChannel(archChan, admin));
+            Assert.False(realChatAuth.CanUserModifyMessage(histMsg, archChan, archivist));
+            Assert.False(realChatAuth.CanUserDeleteMessage(histMsg, archChan, archivist));
+            Assert.False((await chatSvc.ToggleReactionAsync(archivist.Id, histMsg.Id, "👍")).IsSuccess);
+            Assert.False(privacySvc.CanReactInChannel(archChan, admin));
+        }
+
+        [Fact]
+        public async Task EditMessageAsync_WhenEncryptedKeyMissing_DoesNotMutateCachedMessage()
+        {
+            var sender = new Employee { Id = "emp_edit_iso", FirstName = "Edit", LastName = "User", Permissions = [AppPermissions.Chat.Use] };
+            _employees.Save(sender);
+            var channel = new ChatChannel
+            {
+                Id = "chan_edit_iso",
+                Name = "Encrypted",
+                IsEncrypted = true,
+                CurrentKeyEpoch = 1
+            };
+            _channels.Save(channel);
+            var msg = new ChatMessage
+            {
+                Id = "msg_edit_iso",
+                ChannelId = channel.Id,
+                SenderId = sender.Id,
+                Content = "ciphertext",
+                IsEncrypted = true,
+                EditedAt = null
+            };
+            _messages.Save(msg);
+
+            var result = await _service.EditMessageAsync(sender.Id, msg.Id, "new content", requestingUserPrivateKey: null);
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("KEY_REQUIRED", result.Code);
+            var cached = _messages.GetById(msg.Id);
+            Assert.NotNull(cached);
+            Assert.Null(cached.EditedAt);
+            Assert.Equal("ciphertext", cached.Content);
+        }
+
+        [Fact]
+        public async Task SendEditDeleteAndChannelPurge_SynchronizesCrossPostedPollSharesAndStripsUnauthorizedCrossPost()
+        {
+            var creator = new Employee { Id = "emp_cp_creator", FirstName = "Alex", LastName = "Author", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+            var regular = new Employee { Id = "emp_cp_regular", FirstName = "Sam", LastName = "Member", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+            var admin = new Employee { Id = "emp_cp_admin", FirstName = "Taylor", LastName = "Admin", IsActive = true, IsAdmin = true };
+            _employees.Save(creator);
+            _employees.Save(regular);
+            _employees.Save(admin);
+
+            var originChan = new ChatChannel { Id = "chan_cp_origin", Name = "Origin", ChannelType = ChatChannelType.General, IsDefaultGeneral = true };
+            var targetChan = new ChatChannel { Id = "chan_cp_target", Name = "Target", ChannelType = ChatChannelType.General };
+            var otherChan = new ChatChannel { Id = "chan_cp_other", Name = "Other", ChannelType = ChatChannelType.General };
+            _channels.Save(originChan);
+            _channels.Save(targetChan);
+            _channels.Save(otherChan);
+
+            var pollsRepo = new ChatPollRepository(_persistence, _config);
+            _commContext.Setup(c => c.ChatPolls).Returns(pollsRepo);
+            var realChatAuth = new ChatAuthorizationService(_commContext.Object, _hrContext.Object);
+            var pollService = new PollService(_commContext.Object, _hrContext.Object, chatAuth: realChatAuth, chatState: _chatState);
+            var chatSvc = new ChatService(
+                _commContext.Object,
+                _hrContext.Object,
+                _chatState,
+                _notificationRouting,
+                _mockPresence.Object,
+                _mockFileService.Object,
+                _mockModeration.Object,
+                new AlbumService(_commContext.Object, _hrContext.Object, new Mock<ICryptoService>().Object, _escrowService, realChatAuth),
+                new Mock<ILogger<ChatService>>().Object,
+                chatAuth: realChatAuth,
+                pollService: pollService);
+
+            var poll = pollService.CreatePoll(new ChatPoll
+            {
+                ChannelId = originChan.Id,
+                Question = "[Q1] Favorite Snack?",
+                Options = [new() { Text = "Apples" }, new() { Text = "Pretzels" }]
+            }, creator.Id).Value!;
+
+            var pollTag = ChatEntityTagHelper.FormatTag("poll", poll.Id, "[Q1] Favorite Snack?");
+
+            // 1. Creator cross-posts to targetChan -> shares poll and preserves MentionedPollIds
+            var sendRes = await chatSvc.SendMessageAsync(new SendMessageOptions
+            {
+                SenderId = creator.Id,
+                ChannelId = targetChan.Id,
+                Content = pollTag
+            });
+            Assert.True(sendRes.IsSuccess);
+            Assert.Contains(poll.Id, sendRes.Value!.MentionedPollIds);
+            Assert.Contains(targetChan.Id, pollsRepo.GetById(poll.Id)!.SharedWithChannelIds);
+
+            // 2. Unauthorized regular member trying to cross-post to otherChan has MentionedPollIds stripped and poll NOT shared
+            var unauthRes = await chatSvc.SendMessageAsync(new SendMessageOptions
+            {
+                SenderId = regular.Id,
+                ChannelId = otherChan.Id,
+                Content = $"Sneaky {pollTag}"
+            });
+            Assert.True(unauthRes.IsSuccess);
+            Assert.Empty(unauthRes.Value!.MentionedPollIds);
+            Assert.DoesNotContain(otherChan.Id, pollsRepo.GetById(poll.Id)!.SharedWithChannelIds);
+
+            // 3. Editing the only message in targetChan to remove the poll tag unshares targetChan
+            var editRes = await chatSvc.EditMessageAsync(creator.Id, sendRes.Value.Id, "Never mind");
+            Assert.True(editRes.IsSuccess);
+            Assert.DoesNotContain(targetChan.Id, pollsRepo.GetById(poll.Id)!.SharedWithChannelIds);
+
+            // 4. Two messages in targetChan: deleting first keeps share; deleting second unshares
+            var msg1 = (await chatSvc.SendMessageAsync(new SendMessageOptions { SenderId = creator.Id, ChannelId = targetChan.Id, Content = pollTag })).Value!;
+            var msg2 = (await chatSvc.SendMessageAsync(new SendMessageOptions { SenderId = regular.Id, ChannelId = targetChan.Id, Content = pollTag })).Value!;
+            Assert.Contains(targetChan.Id, pollsRepo.GetById(poll.Id)!.SharedWithChannelIds);
+
+            Assert.True((await chatSvc.DeleteMessageAsync(creator.Id, msg1.Id)).IsSuccess);
+            Assert.Contains(targetChan.Id, pollsRepo.GetById(poll.Id)!.SharedWithChannelIds);
+
+            Assert.True((await chatSvc.DeleteMessageAsync(regular.Id, msg2.Id)).IsSuccess);
+            Assert.DoesNotContain(targetChan.Id, pollsRepo.GetById(poll.Id)!.SharedWithChannelIds);
+
+            // 5. Deleting a shared channel removes it from SharedWithChannelIds without deleting the poll
+            await chatSvc.SendMessageAsync(new SendMessageOptions { SenderId = creator.Id, ChannelId = targetChan.Id, Content = pollTag });
+            Assert.Contains(targetChan.Id, pollsRepo.GetById(poll.Id)!.SharedWithChannelIds);
+            Assert.True(chatSvc.DeleteChannel(targetChan.Id, admin.Id).IsSuccess);
+            var afterTargetDelete = pollsRepo.GetById(poll.Id);
+            Assert.NotNull(afterTargetDelete);
+            Assert.DoesNotContain(targetChan.Id, afterTargetDelete!.SharedWithChannelIds);
         }
 }

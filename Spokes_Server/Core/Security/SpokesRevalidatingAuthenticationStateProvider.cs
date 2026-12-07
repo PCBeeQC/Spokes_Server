@@ -36,9 +36,16 @@ public sealed class SpokesRevalidatingAuthenticationStateProvider : Revalidating
             return Task.FromResult(false);
         }
 
+        if (string.Equals(user.Identity.AuthenticationType, ExternalShareAuthConstants.SchemeName, StringComparison.Ordinal))
+        {
+            using var shareScope = _scopeFactory.CreateScope();
+            var externalShareService = shareScope.ServiceProvider.GetService<Spokes_Server.Core.Services.Security.ExternalShare.ExternalShareService>();
+            return Task.FromResult(externalShareService?.IsGuestPrincipalValid(user) == true);
+        }
+
         var employeeId = user.FindFirst("EmployeeId")?.Value;
         if (string.IsNullOrWhiteSpace(employeeId) ||
-            string.Equals(employeeId, Spokes_Server.Core.Middleware.RenderTokenMiddleware.SystemRendererId, StringComparison.OrdinalIgnoreCase))
+            string.Equals(employeeId, SpokesInternalAuthConstants.SystemRendererId, StringComparison.OrdinalIgnoreCase))
         {
             return Task.FromResult(false);
         }

@@ -248,8 +248,6 @@ public class BlazorStartupTransportTests : IClassFixture<SpokesTestWebApplicatio
             foreach (var assetPath in new[]
             {
                 "/js/upload.js",
-                "/lib/quill/quill.js",
-                "/lib/quill/quill.snow.css",
                 "/lib/cropperjs/cropper.min.js",
                 "/lib/cropperjs/cropper.min.css",
                 "/lib/livekit/livekit-client.umd.min.js"
@@ -273,12 +271,6 @@ public class BlazorStartupTransportTests : IClassFixture<SpokesTestWebApplicatio
             var fingerprintedUploadRes = await client.GetAsync("/" + fingerprintedUploadMatch.Groups[1].Value.TrimStart('/'));
             Assert.Equal(HttpStatusCode.OK, fingerprintedUploadRes.StatusCode);
             Assert.Contains("javascript", fingerprintedUploadRes.Content.Headers.ContentType?.MediaType ?? "", StringComparison.OrdinalIgnoreCase);
-
-            var fingerprintedQuillMatch = Regex.Match(setupHtml, @"""quillJs"":""([^""]*lib/quill/quill[^""]*\.js)""");
-            Assert.True(fingerprintedQuillMatch.Success, "Expected fingerprinted quill.js path in window.__spokesBootConfig.");
-            var fingerprintedQuillRes = await client.GetAsync("/" + fingerprintedQuillMatch.Groups[1].Value.TrimStart('/'));
-            Assert.Equal(HttpStatusCode.OK, fingerprintedQuillRes.StatusCode);
-            Assert.Contains("javascript", fingerprintedQuillRes.Content.Headers.ContentType?.MediaType ?? "", StringComparison.OrdinalIgnoreCase);
 
             // 3. Blazor SignalR negotiate POST (used for IBrowserFile logo/icon/license uploads over HTTP fallback) works during setup
             var negotiateRes = await client.PostAsync("/_blazor/negotiate?negotiateVersion=1", null);

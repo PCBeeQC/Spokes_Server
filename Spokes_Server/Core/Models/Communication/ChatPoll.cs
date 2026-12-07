@@ -13,6 +13,7 @@ public class ChatPoll : IDataEntity
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string ChannelId { get; set; } = string.Empty;
+    public List<string> SharedWithChannelIds { get; set; } = [];
     public string CreatorId { get; set; } = string.Empty;
     public string Question { get; set; } = string.Empty;
     public List<ChatPollOption> Options { get; set; } = new();
@@ -21,11 +22,17 @@ public class ChatPoll : IDataEntity
     public bool IsAnonymous { get; set; }
     public bool IsClosed { get; set; }
     public bool IsEncrypted { get; set; }
+    public Dictionary<string, string> EncryptedPollKeys { get; set; } = [];
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? ExpiresAt { get; set; }
 
     public bool IsExpired(DateTime utcNow) =>
         IsClosed || (ExpiresAt.HasValue && ExpiresAt.Value <= utcNow);
+
+    public bool IsInChannel(string? channelId) =>
+        !string.IsNullOrEmpty(channelId) &&
+        (string.Equals(ChannelId, channelId, StringComparison.Ordinal) ||
+         (SharedWithChannelIds != null && SharedWithChannelIds.Contains(channelId, StringComparer.Ordinal)));
 
     [JsonIgnore]
     public int TotalVotes => Options?.Sum(o => o.VoteCount) ?? 0;

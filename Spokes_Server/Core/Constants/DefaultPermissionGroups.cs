@@ -1,89 +1,10 @@
+using System.Collections.Generic;
 using Spokes_Server.Core.Models.Core;
 
 namespace Spokes_Server.Core.Constants;
 
 public static class DefaultPermissionGroups
 {
-    public static List<PermissionGroup> GetBusinessDefaults() =>
-    [
-        new PermissionGroup
-        {
-            Id = "business_employee",
-            Name = "Employee",
-            Permissions =
-            [
-                AppPermissions.Chat.Use,
-                AppPermissions.Email.Use,
-                AppPermissions.AddressBook.View,
-                AppPermissions.Timesheets.AccessTimesheet,
-                AppPermissions.Finance.AccessExpenses,
-                AppPermissions.Calendar.View,
-                AppPermissions.Albums.View
-            ]
-        },
-        new PermissionGroup
-        {
-            Id = "business_manager",
-            Name = "Manager",
-            Permissions =
-            [
-                AppPermissions.Chat.Use,
-                AppPermissions.Email.Use,
-                AppPermissions.AddressBook.View,
-                AppPermissions.Timesheets.AccessTimesheet,
-                AppPermissions.Finance.AccessExpenses,
-                AppPermissions.Calendar.View,
-                AppPermissions.AddressBook.Manage,
-                AppPermissions.Projects.View,
-                AppPermissions.Projects.Create,
-                AppPermissions.Projects.Edit,
-                AppPermissions.Chat.CreateChannels,
-                AppPermissions.Purchases.ViewPOs,
-                AppPermissions.Purchases.ManagePOs,
-                AppPermissions.MyWeek.Edit,
-                AppPermissions.BusinessDocuments.View,
-                AppPermissions.Chat.Moderator,
-                AppPermissions.Albums.View
-            ]
-        },
-        new PermissionGroup
-        {
-            Id = "business_director",
-            Name = "Director",
-            Permissions =
-            [
-                AppPermissions.Chat.Use,
-                AppPermissions.Email.Use,
-                AppPermissions.AddressBook.View,
-                AppPermissions.Timesheets.AccessTimesheet,
-                AppPermissions.Finance.AccessExpenses,
-                AppPermissions.Calendar.View,
-                AppPermissions.AddressBook.Manage,
-                AppPermissions.Projects.View,
-                AppPermissions.Projects.Create,
-                AppPermissions.Projects.Edit,
-                AppPermissions.Projects.ApproveQuotes,
-                AppPermissions.Chat.CreateChannels,
-                AppPermissions.Purchases.ViewPOs,
-                AppPermissions.Purchases.ManagePOs,
-                AppPermissions.MyWeek.Edit,
-                AppPermissions.BusinessDocuments.View,
-                AppPermissions.Chat.ViewArchive,
-                AppPermissions.Finance.AccessAccounting,
-                AppPermissions.Finance.ApproveInvoices,
-                AppPermissions.Purchases.ViewBills,
-                AppPermissions.Purchases.ManageBills,
-                AppPermissions.Timesheets.ViewReport,
-                AppPermissions.Hr.ManageEmployees,
-                AppPermissions.Business.ManageSettings,
-                AppPermissions.Admin.ManageUsers,
-                AppPermissions.Chat.EditAllPublicChannels,
-                AppPermissions.Chat.Moderator,
-                AppPermissions.Albums.View
-            ]
-        }
-    ];
-
     public static List<PermissionGroup> GetFriendDefaults() =>
     [
         new PermissionGroup
@@ -93,8 +14,12 @@ public static class DefaultPermissionGroups
             Permissions =
             [
                 AppPermissions.Chat.Use,
+                AppPermissions.Chat.ViewInviteLinks,
+                AppPermissions.Chat.CreateInviteLinks,
                 AppPermissions.Calendar.View,
-                AppPermissions.Albums.View
+                AppPermissions.Albums.View,
+                AppPermissions.Meetings.View,
+                AppPermissions.Meetings.Create
             ]
         },
         new PermissionGroup
@@ -106,10 +31,15 @@ public static class DefaultPermissionGroups
                 AppPermissions.Chat.Use,
                 AppPermissions.Calendar.View,
                 AppPermissions.Albums.View,
+                AppPermissions.Meetings.View,
+                AppPermissions.Meetings.Create,
+                AppPermissions.Meetings.Manage,
                 AppPermissions.Chat.CreateChannels,
                 AppPermissions.Chat.ViewArchive,
                 AppPermissions.Chat.EditAllPublicChannels,
-                AppPermissions.Chat.Moderator
+                AppPermissions.Chat.Moderator,
+                AppPermissions.Chat.ViewInviteLinks,
+                AppPermissions.Chat.CreateInviteLinks
             ]
         }
     ];

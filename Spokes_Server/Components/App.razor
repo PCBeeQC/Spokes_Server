@@ -1,4 +1,8 @@
 @inject Database Db
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IEnumerable<IHomePageOverride> HomePageOverrides
+@inject IEnumerable<IModuleAssetProvider> ModuleAssetProviders
+@inject IServiceProvider Services
 @{
     // Note: InteractiveServerRenderMode(prerender: false) unlocks ScopedKeystore & GlobalKeystore once on the
     // circuit handshake inside MainLayout.OnInitializedAsync, avoiding 100k-iteration PBKDF2 blocking HTML <head> TTFB.
@@ -22,11 +26,39 @@
         && !string.IsNullOrEmpty(currentSessionIdClaim)
         && Db.DeviceSessions.GetById(currentSessionIdClaim)?.HasVaultCookie == true;
     var isStaticLoginRoute = HttpContext != null &&
-        Spokes_Server.Core.Extensions.SpokesRequestClassifier.IsStaticLoginRoute(HttpContext.Request.Path);
-    var companyEdition = Db.CompanyProfile.Get()?.Edition;
+        Spokes_Server.Core.Extensions.SpokesRequestClassifier.IsStaticSsrRoute(HttpContext.Request.Path);
+    var isExternalShareAppRoute = HttpContext != null &&
+        Spokes_Server.Core.Extensions.SpokesRequestClassifier.IsExternalShareAppRoute(HttpContext.Request.Path);
+    var blazorHubPath = isExternalShareAppRoute ? "/_blazor?extshare=1" : "/_blazor";
+    var hasActiveHomeOverride = HomePageOverrides.Any(o => ModuleRegistry.IsModuleActive(o.ModuleId, Services));
     var isInitialChatRoute = HttpContext != null && (
         HttpContext.Request.Path.StartsWithSegments("/chat") ||
-        (HttpContext.Request.Path == "/" && string.Equals(companyEdition, "Family", StringComparison.OrdinalIgnoreCase)));
+        HttpContext.Request.Path.StartsWithSegments("/meetings") ||
+        isExternalShareAppRoute ||
+        (HttpContext.Request.Path == "/" && !hasActiveHomeOverride));
+
+    var assetMap = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["chatProfiler"] = Assets["js/spokes-chat-profiler.js"],
+        ["upload"] = Assets["js/upload.js"],
+        ["exifMetadata"] = Assets["js/exifMetadata.js"],
+        ["download"] = Assets["js/download.js"],
+        ["voiceRecorder"] = Assets["js/voice-recorder.js"],
+        ["livekit"] = Assets["lib/livekit/livekit-client.umd.min.js"],
+        ["cropperCss"] = Assets["lib/cropperjs/cropper.min.css"],
+        ["cropperJs"] = Assets["lib/cropperjs/cropper.min.js"],
+        ["cropperInterop"] = Assets["js/cropper-interop.js"],
+        ["googleCast"] = Assets["js/google-cast-sender.js"],
+        ["shareTarget"] = Assets["js/share-target.js"],
+        ["emojiData"] = Assets["data/emoji.json"]
+    };
+    foreach (var provider in ModuleAssetProviders)
+    {
+        if (ModuleRegistry.IsModuleActive(provider.ModuleId, Services))
+        {
+            provider.ContributeAssets(assetMap, Assets);
+        }
+    }
 
     var bootConfigJson = System.Text.Json.JsonSerializer.Serialize(new
     {
@@ -34,6 +66,7 @@
         clientTimings = clientTimings ?? string.Empty,
         signalRLogLevel = signalRLogLevel ?? string.Empty,
         isStaticLoginRoute,
+        isExternalShareAppRoute,
         bootId = Spokes_Server.Controllers.ManifestController.BootId,
         session = new
         {
@@ -42,23 +75,10 @@
             userScope = string.IsNullOrEmpty(userMediaScope) ? null : userMediaScope,
             hasVaultKey
         },
-        assets = new
-        {
-            chatProfiler = Assets["js/spokes-chat-profiler.js"],
-            upload = Assets["js/upload.js"],
-            download = Assets["js/download.js"],
-            voiceRecorder = Assets["js/voice-recorder.js"],
-            livekit = Assets["lib/livekit/livekit-client.umd.min.js"],
-            quillCss = Assets["lib/quill/quill.snow.css"],
-            quillJs = Assets["lib/quill/quill.js"],
-            quillMagicUrl = Assets["lib/quill-magic-url/quill-magic-url.min.js"],
-            spokesQuill = Assets["js/spokes-quill.js"],
-            cropperCss = Assets["lib/cropperjs/cropper.min.css"],
-            cropperJs = Assets["lib/cropperjs/cropper.min.js"],
-            cropperInterop = Assets["js/cropper-interop.js"],
-            googleCast = Assets["js/google-cast-sender.js"],
-            shareTarget = Assets["js/share-target.js"]
-        }
+        assets = assetMap,
+        emojiPicker = isAuthenticated && !isStaticLoginRoute
+            ? Spokes_Server.Components.Pages.Chat.EmojiPickerClientConfig.Build(Loc, Db.CompanyProfile.Get())
+            : null
     });
 }
 <!DOCTYPE html>
@@ -77,7 +97,7 @@
                 try {
                     if (!window.WebSocket || document.visibilityState === 'hidden') return;
                     if (sessionStorage.getItem('spokes_force_negotiate') === '1') return;
-                    var wsUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/_blazor';
+                    var wsUrl = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '@blazorHubPath';
                     window.startupTimings = window.startupTimings || {};
                     window.startupTimings.ws_open_start = Date.now();
                     var ws = new window.WebSocket(wsUrl);
@@ -134,6 +154,10 @@
     {
         <link rel="icon" href="@favicon" />
     }
+    else
+    {
+        <link rel="icon" href="data:," />
+    }
     @if (isStaticLoginRoute)
     {
         <HeadOutlet />
@@ -173,6 +197,7 @@
     <script src="@Assets["js/spokes-vault.js"]" defer></script>
     <script src="@Assets["js/mediaLoader.js"]" defer></script>
     <script src="@Assets["js/voiceSpeakingDom.js"]" defer></script>
+    <script src="@Assets["js/spokes-pane-resizer.js"]" defer></script>
 </head>
 
 <body>

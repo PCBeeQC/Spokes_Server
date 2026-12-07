@@ -165,6 +165,7 @@ public class ChatChannelRepositoryTests : RepositoryTestFixture<ChatChannelRepos
             AllowedPostTeamIds = ["team1"]
         };
         _repo.Save(corrupted);
+        _writer.FlushAll();
 
         // Reload from disk to trigger auto-healing
         _repo.LoadFromDisk();

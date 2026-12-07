@@ -1,6 +1,223 @@
 // Spokes Application Helpers & Utilities
 // Extracted from App.razor for cacheability and reduced initial HTML payload size
 
+// Global visualViewport manager strictly for iOS Safari / WKWebView keyboard overlap.
+// Android uses native `interactive-widget=resizes-content` + `100dvh` without JS viewport fights.
+window.spokesIosViewport = (() => {
+    const maxHeightsByOrientation = {};
+    let focusPollTimer = null;
+    let watchedMainContent = null;
+    let mainContentObserver = null;
+    let wasChannelOpen = false;
+
+    function isIosDevice() {
+        if (typeof navigator === 'undefined') return false;
+        return /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+            (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+    }
+
+    function isEditableElement(el) {
+        if (!el) return false;
+        const tag = el.tagName;
+        return tag === 'INPUT' || tag === 'TEXTAREA' || Boolean(el.isContentEditable);
+    }
+
+    function isHiddenElement(el) {
+        if (!el) return false;
+        if (el.closest?.('.d-none')) return true;
+        if (el.offsetParent === null) {
+            if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+                try {
+                    const style = window.getComputedStyle(el);
+                    if (style && (style.display === 'none' || style.visibility === 'hidden')) return true;
+                    if (style && style.position === 'fixed') return false;
+                } catch { }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    function handleMainContentClassChange(mainContentEl) {
+        const isNowOpen = Boolean(mainContentEl?.classList?.contains('chat-channel-open'));
+        const exitedChannel = wasChannelOpen && !isNowOpen;
+        wasChannelOpen = isNowOpen;
+
+        if (!exitedChannel) return;
+
+        // When leaving a chat channel, ChatComposer stays mounted inside a d-none container.
+        // Explicitly blur it if still focused so iOS dismisses the keyboard cleanly.
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
+        if (isEditableElement(active) && isHiddenElement(active) && typeof active.blur === 'function') {
+            try { active.blur(); } catch { }
+        }
+
+        syncAfterDismiss();
+    }
+
+    function ensureMainContentObserver() {
+        if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
+        const mainContentEl = document.querySelector?.('.mud-main-content') || null;
+        if (mainContentEl === watchedMainContent) return;
+
+        if (mainContentObserver) {
+            try { mainContentObserver.disconnect(); } catch { }
+            mainContentObserver = null;
+        }
+
+        watchedMainContent = mainContentEl;
+        if (!mainContentEl) {
+            wasChannelOpen = false;
+            return;
+        }
+
+        wasChannelOpen = Boolean(mainContentEl.classList?.contains('chat-channel-open'));
+        mainContentObserver = new MutationObserver(() => handleMainContentClassChange(mainContentEl));
+        mainContentObserver.observe(mainContentEl, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    function update() {
+        if (typeof window === 'undefined' || !window.visualViewport || !isIosDevice()) return;
+
+        ensureMainContentObserver();
+
+        const vvHeight = window.visualViewport.height;
+        const isLandscape = window.innerWidth > window.innerHeight;
+        const orientationKey = isLandscape ? 'landscape' : 'portrait';
+
+        if (!maxHeightsByOrientation[orientationKey] || vvHeight > maxHeightsByOrientation[orientationKey]) {
+            maxHeightsByOrientation[orientationKey] = vvHeight;
+        }
+
+        const maxVp = maxHeightsByOrientation[orientationKey];
+        const isKeyboardOpen = vvHeight < maxVp - 100;
+
+        document.documentElement.classList.toggle('keyboard-open-ios', isKeyboardOpen);
+        document.documentElement.style.setProperty('--viewport-height', `${vvHeight}px`);
+
+        // CSS (app.css) is the single source of truth for .mud-main-content height so leaving a channel
+        // can never leave an orphaned inline pixel height behind. Trigger a non-destructive layout flush
+        // while a chat channel is open so WebKit repaints immediately on --viewport-height changes.
+        const mainContentEl = document.querySelector?.('.mud-main-content');
+        const isChannelOpen = Boolean(mainContentEl?.classList?.contains('chat-channel-open'));
+        if (isChannelOpen) {
+            void mainContentEl.offsetHeight;
+        }
+
+        const isCompactViewport = window.innerWidth < 960;
+        const lightboxDialog = document.querySelector?.('.album-media-dialog-container');
+        const lightboxContainer = lightboxDialog?.closest?.('.mud-dialog-container');
+        if (lightboxContainer && isCompactViewport) {
+            lightboxContainer.style.height = `${vvHeight}px`;
+            lightboxDialog.style.height = `${vvHeight}px`;
+        } else if (lightboxContainer) {
+            lightboxContainer.style.removeProperty('height');
+            lightboxDialog.style.removeProperty('height');
+        }
+
+        // Prevent iOS Safari / WKWebView from pushing the layout viewport out of bounds on fixed
+        // full-height screens, and snap any stray scroll offset back to 0 once the keyboard closes
+        // on MainLayout pages (never touching document-scrolling LoginLayout pages).
+        const hasStrayWindowScroll = Boolean(
+            mainContentEl &&
+            !isKeyboardOpen &&
+            ((window.scrollY || 0) !== 0 ||
+                (document.documentElement?.scrollTop || 0) !== 0 ||
+                (document.body?.scrollTop || 0) !== 0)
+        );
+        if (isChannelOpen || (lightboxDialog && isCompactViewport) || hasStrayWindowScroll) {
+            window.scrollTo(0, 0);
+            if (document.body) document.body.scrollTop = 0;
+            if (document.documentElement) document.documentElement.scrollTop = 0;
+        }
+    }
+
+    function scrollTargetIntoDrawer(targetEl) {
+        if (!targetEl || typeof targetEl.scrollIntoView !== 'function') return;
+        if (!targetEl.closest?.('.lightbox-info-drawer')) return;
+        try {
+            targetEl.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+        } catch {
+            try { targetEl.scrollIntoView(false); } catch { }
+        }
+    }
+
+    function startFocusSync(targetEl = null) {
+        if (typeof window === 'undefined' || !window.visualViewport || !isIosDevice()) return;
+
+        ensureMainContentObserver();
+
+        if (focusPollTimer) {
+            clearInterval(focusPollTimer);
+            focusPollTimer = null;
+        }
+
+        let checkCount = 0;
+        let lastHeight = window.visualViewport.height;
+        update();
+
+        focusPollTimer = setInterval(() => {
+            if (!window.visualViewport) {
+                clearInterval(focusPollTimer);
+                focusPollTimer = null;
+                return;
+            }
+
+            if (window.visualViewport.height !== lastHeight) {
+                lastHeight = window.visualViewport.height;
+                update();
+                scrollTargetIntoDrawer(targetEl);
+            }
+
+            checkCount++;
+            // Stop polling after ~1000ms (iOS keyboard animation takes ~300-400ms)
+            if (checkCount > 50) {
+                clearInterval(focusPollTimer);
+                focusPollTimer = null;
+                update();
+                scrollTargetIntoDrawer(targetEl);
+            }
+        }, 20);
+    }
+
+    function syncAfterDismiss() {
+        startFocusSync(null);
+    }
+
+    if (typeof window !== 'undefined' && window.visualViewport && isIosDevice()) {
+        window.visualViewport.addEventListener('resize', update);
+        window.visualViewport.addEventListener('scroll', update);
+        document.addEventListener?.('focusout', (e) => {
+            if (isEditableElement(e?.target)) {
+                syncAfterDismiss();
+            }
+        });
+        document.addEventListener?.('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                syncAfterDismiss();
+            }
+        });
+        window.addEventListener?.('pageshow', () => syncAfterDismiss());
+        window.addEventListener?.('spokes:host-view-active-changed', (e) => {
+            if (e?.detail?.active !== false) {
+                syncAfterDismiss();
+            }
+        });
+        window.addEventListener?.('orientationchange', () => syncAfterDismiss());
+        if (typeof document !== 'undefined' && document.readyState === 'loading') {
+            document.addEventListener?.('DOMContentLoaded', ensureMainContentObserver, { once: true });
+        }
+        update();
+    }
+
+    return {
+        isIosDevice,
+        update,
+        startFocusSync,
+        syncAfterDismiss
+    };
+})();
+
 window.openBase64InNewTab = (base64, filename) => {
     // Convert Base64 Data URL to Blob
     var arr = base64.split(','), mime = arr[0].match(/:(.*?);/)[1],
@@ -1270,9 +1487,11 @@ window.spokesSlideshowVideo = {
         const v = document.getElementById('stage-video');
         if (!v) return;
         v._desiredPlaying = Boolean(isPlaying);
+        v._desiredLooping = Boolean(isLooping);
         v.muted = Boolean(isMuted);
-        v.loop = Boolean(isLooping);
-        if (typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime >= 0 && Math.abs(v.currentTime - currentTime) > 0.35) {
+        // Never use native HTML loop: WebKit stops dispatching timeupdate after the first native loop.
+        v.loop = false;
+        if (typeof currentTime === 'number' && Number.isFinite(currentTime) && currentTime >= 0 && (v.ended || Math.abs(v.currentTime - currentTime) > 0.35)) {
             v.currentTime = currentTime;
         }
         if (isPlaying) {
@@ -1298,12 +1517,41 @@ window.spokesSlideshowVideo = {
         }
 
         v._desiredPlaying = true;
+        v._desiredLooping = isLooping !== undefined ? Boolean(isLooping) : true;
         v.muted = isMuted !== undefined ? Boolean(isMuted) : true;
         v.defaultMuted = true;
         v.playsInline = true;
-        v.loop = isLooping !== undefined ? Boolean(isLooping) : true;
+        v.loop = false;
 
-        let lastBroadcastTime = 0;
+        let lastBroadcastTime = -Infinity;
+        let progressTickerId = null;
+
+        const emitTimeUpdate = (force) => {
+            const now = performance.now();
+            if (!force && now - lastBroadcastTime <= 400) return;
+            lastBroadcastTime = now;
+            if (dotNetRef && Number.isFinite(v.currentTime)) {
+                dotNetRef.invokeMethodAsync('OnTvTimeUpdate', v.currentTime, !v.paused, Number.isFinite(v.duration) ? v.duration : 0).catch(() => {});
+            }
+        };
+
+        const startProgressTicker = () => {
+            if (progressTickerId !== null) return;
+            progressTickerId = setInterval(() => {
+                if (v.paused || v.ended) {
+                    stopProgressTicker();
+                    return;
+                }
+                emitTimeUpdate(false);
+            }, 500);
+        };
+
+        const stopProgressTicker = () => {
+            if (progressTickerId !== null) {
+                clearInterval(progressTickerId);
+                progressTickerId = null;
+            }
+        };
 
         const onLoaded = () => {
             if (dotNetRef && Number.isFinite(v.duration) && v.duration > 0) {
@@ -1312,56 +1560,94 @@ window.spokesSlideshowVideo = {
         };
 
         const onTime = () => {
-            const now = performance.now();
-            if (now - lastBroadcastTime > 400) {
-                lastBroadcastTime = now;
-                if (dotNetRef && Number.isFinite(v.currentTime)) {
-                    dotNetRef.invokeMethodAsync('OnTvTimeUpdate', v.currentTime, !v.paused, v.duration || 0).catch(() => {});
-                }
-            }
+            emitTimeUpdate(false);
         };
 
-        const onPlayPause = () => {
+        const onPlay = () => {
+            startProgressTicker();
             if (dotNetRef) {
                 dotNetRef.invokeMethodAsync('OnTvPlayStateChanged', !v.paused, v.currentTime || 0).catch(() => {});
             }
         };
-        v._notifyPlayStateChanged = onPlayPause;
 
-        const onEnded = () => {
-            if (!v.loop && dotNetRef) {
-                dotNetRef.invokeMethodAsync('OnTvVideoEnded').catch(() => {});
+        const onPause = () => {
+            stopProgressTicker();
+            if (dotNetRef) {
+                dotNetRef.invokeMethodAsync('OnTvPlayStateChanged', !v.paused, v.currentTime || 0).catch(() => {});
+            }
+        };
+        v._notifyPlayStateChanged = () => {
+            if (v.paused || v.ended) {
+                stopProgressTicker();
+            } else {
+                startProgressTicker();
+            }
+            if (dotNetRef) {
+                dotNetRef.invokeMethodAsync('OnTvPlayStateChanged', !v.paused, v.currentTime || 0).catch(() => {});
             }
         };
 
-        v.addEventListener('loadedmetadata', onLoaded);
-        v.addEventListener('timeupdate', onTime);
-        v.addEventListener('play', onPlayPause);
-        v.addEventListener('pause', onPlayPause);
-        v.addEventListener('ended', onEnded);
-
-        if (Number.isFinite(v.duration) && v.duration > 0) {
-            onLoaded();
-        }
-
-        // Robust autoplay handling with muted fallback
         const attemptPlay = () => {
             if (!v._desiredPlaying || !v.paused) return;
             const p = v.play();
             if (p !== undefined) {
-                p.catch(e => {
+                p.then(() => {
+                    startProgressTicker();
+                }).catch(e => {
                     if (!v._desiredPlaying) return;
                     console.warn('[spokesSlideshowVideo] Autoplay blocked, attempting muted fallback', e);
                     v.muted = true;
                     const p2 = v.play();
                     if (p2 !== undefined) {
-                        p2.catch(e2 => {
+                        p2.then(() => {
+                            startProgressTicker();
+                        }).catch(e2 => {
                             console.warn('[spokesSlideshowVideo] Muted autoplay also blocked', e2);
                         });
                     }
                 });
             }
         };
+
+        const onEnded = () => {
+            stopProgressTicker();
+            if (v._desiredLooping) {
+                v._desiredPlaying = true;
+                v.currentTime = 0;
+                emitTimeUpdate(true);
+                const p = v.play();
+                if (p !== undefined) {
+                    p.then(() => {
+                        startProgressTicker();
+                    }).catch(e => {
+                        if (!v._desiredPlaying) return;
+                        console.warn('[spokesSlideshowVideo] Loop replay blocked, attempting muted fallback', e);
+                        v.muted = true;
+                        const p2 = v.play();
+                        if (p2 !== undefined) {
+                            p2.then(() => startProgressTicker()).catch(() => {});
+                        }
+                    });
+                } else {
+                    startProgressTicker();
+                }
+                return;
+            }
+            if (dotNetRef) {
+                dotNetRef.invokeMethodAsync('OnTvVideoEnded').catch(() => {});
+            }
+        };
+
+        v.addEventListener('loadedmetadata', onLoaded);
+        v.addEventListener('timeupdate', onTime);
+        v.addEventListener('play', onPlay);
+        v.addEventListener('playing', startProgressTicker);
+        v.addEventListener('pause', onPause);
+        v.addEventListener('ended', onEnded);
+
+        if (Number.isFinite(v.duration) && v.duration > 0) {
+            onLoaded();
+        }
 
         if (v.readyState >= 2) {
             attemptPlay();
@@ -1371,16 +1657,23 @@ window.spokesSlideshowVideo = {
             attemptPlay();
         }
 
+        if (!v.paused && !v.ended) {
+            startProgressTicker();
+        }
+
         v._cleanupTvVideo = () => {
+            stopProgressTicker();
             v.removeEventListener('loadedmetadata', onLoaded);
             v.removeEventListener('timeupdate', onTime);
-            v.removeEventListener('play', onPlayPause);
-            v.removeEventListener('pause', onPlayPause);
+            v.removeEventListener('play', onPlay);
+            v.removeEventListener('playing', startProgressTicker);
+            v.removeEventListener('pause', onPause);
             v.removeEventListener('ended', onEnded);
             v.removeEventListener('canplay', attemptPlay);
             v.removeEventListener('loadeddata', attemptPlay);
             delete v._notifyPlayStateChanged;
             delete v._desiredPlaying;
+            delete v._desiredLooping;
         };
     },
     cleanupTvVideo: function (elementId) {
@@ -1967,5 +2260,258 @@ window.spokesSlideshowVideo = {
         install();
     }
 })();
+
+window.spokesScrollToBottom = (el) => {
+    if (el) {
+        try { el.scrollTop = el.scrollHeight; } catch { }
+    }
+};
+
+window.spokesPreloadImage = (url) => {
+    if (!url) return;
+    try {
+        const img = new Image();
+        img.src = url;
+        if (img.decode) {
+            img.decode().catch(function () { });
+        }
+    } catch { }
+};
+
+window.spokesScrollElementToTop = (elementId) => {
+    const el = document.getElementById(elementId);
+    if (el) {
+        el.scrollTop = 0;
+    }
+};
+
+// Canonical scroll helper for #spokes-main-scroll (navigation reset, 0-RTT client-owned scroll restore, sticky header title).
+window.spokesMainScroll = (() => {
+    const savedPositions = new Map();
+    let stickyObserver = null;
+    let observedHeaderEl = null;
+
+    function getContainer() {
+        return document.getElementById('spokes-main-scroll');
+    }
+
+    function readScrollTop() {
+        const el = getContainer();
+        if (el) return el.scrollTop || 0;
+        return window.scrollY || document.documentElement?.scrollTop || 0;
+    }
+
+    function saveScrollPosition(key) {
+        if (!key) return 0;
+        const top = readScrollTop();
+        if (typeof top === 'number' && Number.isFinite(top) && top > 0) {
+            savedPositions.set(key, top);
+            return top;
+        }
+        savedPositions.delete(key);
+        return 0;
+    }
+
+    function clearScrollPosition(key) {
+        if (key) {
+            savedPositions.delete(key);
+        }
+    }
+
+    function scrollToTop(smooth) {
+        const el = getContainer();
+        if (el) {
+            if (smooth && typeof el.scrollTo === 'function') {
+                el.scrollTo({ top: 0, behavior: 'smooth' });
+            } else {
+                el.scrollTop = 0;
+            }
+            return;
+        }
+        if (typeof window.scrollTo === 'function') {
+            window.scrollTo(smooth ? { top: 0, behavior: 'smooth' } : 0, 0);
+        }
+    }
+
+    function restoreScrollPosition(key) {
+        if (!key || !savedPositions.has(key)) return false;
+        const target = savedPositions.get(key);
+        savedPositions.delete(key);
+        if (typeof target !== 'number' || !Number.isFinite(target) || target <= 0) {
+            return false;
+        }
+        const apply = () => {
+            const el = getContainer();
+            if (el) {
+                el.scrollTop = target;
+            } else if (typeof window.scrollTo === 'function') {
+                window.scrollTo(0, target);
+            }
+        };
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(apply);
+        } else {
+            apply();
+        }
+        return true;
+    }
+
+    function disconnectStickyTitle() {
+        if (stickyObserver) {
+            try { stickyObserver.disconnect(); } catch { }
+            stickyObserver = null;
+        }
+        if (observedHeaderEl) {
+            observedHeaderEl.classList.remove('is-scrolled');
+            observedHeaderEl = null;
+        }
+    }
+
+    function observeStickyTitle(headerId, sentinelId) {
+        disconnectStickyTitle();
+        const header = document.getElementById(headerId);
+        const sentinel = document.getElementById(sentinelId);
+        if (!header || !sentinel) return false;
+
+        const root = getContainer();
+        observedHeaderEl = header;
+        header.classList.remove('is-scrolled');
+
+        if (typeof IntersectionObserver !== 'function') {
+            return false;
+        }
+
+        stickyObserver = new IntersectionObserver((entries) => {
+            const entry = entries && entries[entries.length - 1];
+            if (!entry || !observedHeaderEl) return;
+            const scrolledDown = root ? (root.scrollTop > 0) : ((window.scrollY || 0) > 0);
+            observedHeaderEl.classList.toggle('is-scrolled', !entry.isIntersecting && scrolledDown);
+        }, {
+            root: root || null,
+            threshold: 0
+        });
+
+        stickyObserver.observe(sentinel);
+        return true;
+    }
+
+    function enterStickyView(headerId, sentinelId, resetScroll = true) {
+        if (resetScroll !== false) {
+            scrollToTop(false);
+        }
+        return observeStickyTitle(headerId, sentinelId);
+    }
+
+    function exitStickyView(restoreKey = null, clearKey = null) {
+        disconnectStickyTitle();
+        if (clearKey) {
+            clearScrollPosition(clearKey);
+        }
+        if (restoreKey) {
+            return restoreScrollPosition(restoreKey);
+        }
+        return false;
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('click', (e) => {
+            const target = e?.target;
+            const trigger = target && typeof target.closest === 'function'
+                ? target.closest('[data-spokes-save-scroll]')
+                : null;
+            if (!trigger || typeof trigger.getAttribute !== 'function') return;
+            const key = trigger.getAttribute('data-spokes-save-scroll');
+            if (key) {
+                saveScrollPosition(key);
+            }
+        }, true);
+    }
+
+    return {
+        saveScrollPosition,
+        clearScrollPosition,
+        restoreScrollPosition,
+        scrollToTop,
+        observeStickyTitle,
+        disconnectStickyTitle,
+        enterStickyView,
+        exitStickyView
+    };
+})();
+
+window.spokesScrollElementIntoViewSmooth = (elementId) => {
+    const el = document.getElementById(elementId);
+    if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+};
+
+// Single-hop cached facade for SpokesSwipePager.razor.js (avoids 2-RTT mount and 3-RTT IJSObjectReference teardown).
+window.spokesSwipePager = (() => {
+    let modulePromise = null;
+    let loadedModule = null;
+    const pendingDetaches = new WeakSet();
+
+    function getModule() {
+        if (loadedModule) return Promise.resolve(loadedModule);
+        if (!modulePromise) {
+            const logicalPath = '/Components/Shared/SpokesSwipePager.razor.js';
+            const resolved = typeof window.spokesResolveAssetUrl === 'function'
+                ? window.spokesResolveAssetUrl(logicalPath)
+                : logicalPath;
+            modulePromise = import(resolved)
+                .then((mod) => {
+                    loadedModule = mod;
+                    return mod;
+                })
+                .catch((err) => {
+                    modulePromise = null;
+                    throw err;
+                });
+        }
+        return modulePromise;
+    }
+
+    return {
+        attach: async (viewportEl, trackEl, dotNetRef, options) => {
+            if (!viewportEl || !trackEl) return;
+            pendingDetaches.delete(viewportEl);
+            const mod = await getModule();
+            if (pendingDetaches.has(viewportEl) || !viewportEl.isConnected) {
+                pendingDetaches.delete(viewportEl);
+                return;
+            }
+            mod.attachSwipePager(viewportEl, trackEl, dotNetRef, options);
+        },
+        updateOptions: (viewportEl, options) => {
+            if (loadedModule && viewportEl) {
+                loadedModule.updateSwipePagerOptions(viewportEl, options);
+            }
+        },
+        notifyCommit: (viewportEl, pageKey) => {
+            if (loadedModule && viewportEl) {
+                loadedModule.notifySwipePagerCommit(viewportEl, pageKey);
+            }
+        },
+        animateNavigate: async (viewportEl, delta) => {
+            if (!viewportEl) return false;
+            const mod = loadedModule || await getModule();
+            return await mod.animateSwipePagerNavigate(viewportEl, delta);
+        },
+        snapToCenter: (viewportEl) => {
+            if (loadedModule && viewportEl) {
+                loadedModule.snapSwipePagerToCenter(viewportEl);
+            }
+        },
+        detach: (viewportEl) => {
+            if (!viewportEl) return;
+            pendingDetaches.add(viewportEl);
+            if (loadedModule) {
+                loadedModule.detachSwipePager(viewportEl);
+            }
+        }
+    };
+})();
+
 
 

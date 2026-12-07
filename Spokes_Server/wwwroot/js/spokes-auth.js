@@ -368,3 +368,35 @@ window.spokesAuth.getSafeRedirectUrl = function(returnUrl, fallbackUrl) {
     } catch (e) {}
     return fallback;
 };
+
+window.spokesAuth.isCapacitorNative = function() {
+    return Boolean(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+};
+
+window.spokesAuth.isRedirectingToLogin = function() {
+    return Boolean(window._spokesRedirectingToLogin);
+};
+
+window.spokesAuth.hasOpenSsoAuth = function() {
+    return typeof window.openSsoAuth === 'function';
+};
+
+window.spokesAuth.completeDemoAccountDeletionLogout = function(isCapacitor) {
+    document.cookie = 'Spokes_Session_v3=; Max-Age=0; path=/';
+    document.cookie = 'Spokes_Refresh=; Max-Age=0; path=/';
+    var suffix = isCapacitor ? '&client=mobile' : '';
+    window.location.href = '/sso/login?admin_login=1' + suffix;
+};
+
+window.spokesAuth.submitDeleteAccountLogoutForm = function(isCapacitor) {
+    var form = document.getElementById('delete-account-logout-form');
+    if (form) {
+        if (isCapacitor) {
+            var clientInput = document.getElementById('delete-account-client-input');
+            if (clientInput) {
+                clientInput.value = 'mobile';
+            }
+        }
+        form.submit();
+    }
+};

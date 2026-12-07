@@ -148,15 +148,7 @@ public class SsoController : SpokesControllerBase
 
                 await _sessionService.SignInAndExtendAsync(HttpContext, session, employee, reqDeviceId);
 
-                var refreshCookieOptions = new CookieOptions
-                {
-                    HttpOnly = true,
-                    Secure = Request.IsHttps,
-                    SameSite = SameSiteMode.Lax,
-                    Path = "/",
-                    Expires = DateTimeOffset.UtcNow.AddDays(90)
-                };
-                Response.Cookies.Append("Spokes_Refresh", refreshToken, refreshCookieOptions);
+                VaultCookieProtector.AppendRefreshCookie(HttpContext, refreshToken);
                 Response.Cookies.Delete("Spokes_SSO_Attempt");
                 return Redirect(ResolveTargetWithLandingPage(target, employee));
             }
@@ -346,18 +338,6 @@ public class SsoController : SpokesControllerBase
         return eligible[Random.Shared.Next(eligible.Count)];
     }
 
-    private string ResolveTargetWithLandingPage(string target, Employee? employee)
-    {
-        if ((target == "/" || string.IsNullOrEmpty(target)) && employee != null)
-        {
-            if (_coreContext.CompanyProfile.Get()?.Edition != "Family"
-                && !string.IsNullOrWhiteSpace(employee.LandingPage)
-                && employee.LandingPage != ""
-                && employee.LandingPage != "/")
-            {
-                return employee.LandingPage.StartsWith('/') ? employee.LandingPage : "/" + employee.LandingPage;
-            }
-        }
-        return target;
-    }
+    private string ResolveTargetWithLandingPage(string target, Employee? employee) =>
+        RedirectHelper.ResolveTargetWithLandingPage(target, employee, _coreContext.CompanyProfile.Get()?.Edition);
 }

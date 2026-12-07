@@ -20,12 +20,14 @@
                     }
                     else
                     {
-                        <MudSelect Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" T="string" @bind-Value="Team.LeaderId" Label="@string.Format(Loc["{0} Leader"].Value, AppLabels.Team)" Clearable="true">
-                            @foreach (var emp in Employees)
-                            {
-                                <MudSelectItem Value="@emp.Id">@emp.FullName</MudSelectItem>
-                            }
-                        </MudSelect>
+                        <EmployeeAutocomplete Employees="@Employees"
+                                              ValueId="@Team.LeaderId"
+                                              ValueIdChanged="@(id => Team.LeaderId = id ?? string.Empty)"
+                                              Label="@string.Format(Loc["{0} Leader"].Value, AppLabels.Team)"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense"
+                                              ShrinkLabel="true"
+                                              Clearable="true" />
                     }
                 </MudItem>
 

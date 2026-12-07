@@ -23,7 +23,6 @@ public class LocalizationTests : TestDataTestBase
     private readonly ServiceProvider _serviceProvider;
     private readonly Database _db;
     private readonly IStringLocalizer<AppResources> _loc;
-    private readonly IStringLocalizer<BusinessResources> _bizLoc;
 
     public LocalizationTests()
     {
@@ -39,12 +38,10 @@ public class LocalizationTests : TestDataTestBase
         services.AddSpokesDatabase();
 
         services.AddLocalization();
-        services.AddTransient<IStringLocalizer<BusinessResources>, Spokes_Server.Core.Services.UI.CompositeBusinessLocalizer>();
 
         _serviceProvider = services.BuildServiceProvider();
         _db = _serviceProvider.GetRequiredService<Database>();
         _loc = _serviceProvider.GetRequiredService<IStringLocalizer<AppResources>>();
-        _bizLoc = _serviceProvider.GetRequiredService<IStringLocalizer<BusinessResources>>();
     }
 
     public override void Dispose()
@@ -143,28 +140,35 @@ public class LocalizationTests : TestDataTestBase
     }
 
     [Fact]
-    public void AppLabelService_WithLocalizer_TranslatesBusinessLabels_InGerman()
+    public void AppLabelService_WithActiveEditionLabelProvider_UsesProviderOverrides()
     {
-        var originalCulture = CultureInfo.CurrentUICulture;
-        try
-        {
-            CultureInfo.CurrentUICulture = new CultureInfo("de-DE");
-            SetEdition("Business");
+        var mockRegistry = new Mock<Spokes_Server.Core.Modules.ISpokesModuleRegistry>();
+        mockRegistry.Setup(r => r.IsModuleActive("business", It.IsAny<IServiceProvider>())).Returns(true);
 
-            var service = new AppLabelService(_db.CoreContext, _loc);
+        var mockProvider = new Mock<Spokes_Server.Core.Modules.IEditionLabelProvider>();
+        mockProvider.SetupGet(p => p.ModuleId).Returns("business");
+        mockProvider.SetupGet(p => p.Team).Returns("Team");
+        mockProvider.SetupGet(p => p.Teams).Returns("Teams");
+        mockProvider.SetupGet(p => p.Employee).Returns("Mitarbeiter");
+        mockProvider.SetupGet(p => p.Employees).Returns("Mitarbeiter");
+        mockProvider.SetupGet(p => p.Favorites).Returns("Favoriten");
+        mockProvider.SetupGet(p => p.Company).Returns("Firma");
+        mockProvider.SetupGet(p => p.Email).Returns("Geschäfts-E-Mail");
 
-            Assert.Equal("Team", service.Team);
-            Assert.Equal("Teams", service.Teams);
-            Assert.Equal("Mitarbeiter", service.Employee);
-            Assert.Equal("Mitarbeiter", service.Employees);
-            Assert.Equal("Favoriten", service.Favorites);
-            Assert.Equal("Firma", service.Company);
-            Assert.Equal("Geschäfts-E-Mail", service.Email);
-        }
-        finally
-        {
-            CultureInfo.CurrentUICulture = originalCulture;
-        }
+        var service = new AppLabelService(
+            _db.CoreContext,
+            _loc,
+            [mockProvider.Object],
+            mockRegistry.Object,
+            _serviceProvider);
+
+        Assert.Equal("Team", service.Team);
+        Assert.Equal("Teams", service.Teams);
+        Assert.Equal("Mitarbeiter", service.Employee);
+        Assert.Equal("Mitarbeiter", service.Employees);
+        Assert.Equal("Favoriten", service.Favorites);
+        Assert.Equal("Firma", service.Company);
+        Assert.Equal("Geschäfts-E-Mail", service.Email);
     }
 
     [Fact]
@@ -259,77 +263,123 @@ public class LocalizationTests : TestDataTestBase
         }
     }
 
-    [Fact]
-    public void BizLoc_ResolvesBusinessStrings_WhenCultureIsEnUS()
-    {
-        var originalCulture = CultureInfo.CurrentUICulture;
-        try
-        {
-            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+    private static string GetServerProjectDir() =>
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Spokes_Server"));
 
-            Assert.Equal("HR Details", _bizLoc["HR Details"]);
-            Assert.Equal("Document Signature", _bizLoc["Document Signature"]);
-            Assert.Equal("New Project", _bizLoc["New Project"]);
-        }
-        finally
+    private static HashSet<string> ScanServerLocalizationKeys(string serverProjectDir)
+    {
+        var pattern = new System.Text.RegularExpressions.Regex(
+            @"(?<![\w])(?:@?Loc|_loc|loc)\??\[""([^""]+)""\]",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var ext in new[] { "*.razor", "*.cs" })
         {
-            CultureInfo.CurrentUICulture = originalCulture;
+            foreach (var file in Directory.EnumerateFiles(serverProjectDir, ext, SearchOption.AllDirectories))
+            {
+                var normalized = file.Replace('\\', '/');
+                if (normalized.Contains("/bin/") || normalized.Contains("/obj/") || normalized.Contains("/Resources/"))
+                {
+                    continue;
+                }
+
+                var content = File.ReadAllText(file);
+                foreach (System.Text.RegularExpressions.Match match in pattern.Matches(content))
+                {
+                    var key = match.Groups[1].Value;
+                    if (!string.IsNullOrWhiteSpace(key))
+                    {
+                        keys.Add(key);
+                    }
+                }
+            }
         }
+
+        return keys;
+    }
+
+    private static HashSet<string> LoadResxKeys(string resxPath)
+    {
+        var doc = System.Xml.Linq.XDocument.Load(resxPath);
+        return doc.Root?
+            .Elements("data")
+            .Select(e => e.Attribute("name")?.Value)
+            .Where(name => !string.IsNullOrEmpty(name))
+            .Select(name => name!)
+            .ToHashSet(StringComparer.Ordinal) ?? [];
     }
 
     [Fact]
-    public void BizLoc_FallsBackToAppResources_ForSharedActions()
+    public void AppResources_EveryKeyIsReferencedInSpokesServer()
     {
-        var originalCulture = CultureInfo.CurrentUICulture;
-        try
-        {
-            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+        var serverDir = GetServerProjectDir();
+        var masterResx = Path.Combine(serverDir, "Resources", "AppResources.resx");
+        Assert.True(File.Exists(masterResx), $"AppResources.resx not found at {masterResx}");
 
-            Assert.Equal("Save", _bizLoc["Save"]);
-            Assert.Equal("Cancel", _bizLoc["Cancel"]);
-            Assert.Equal("Delete", _bizLoc["Delete"]);
-        }
-        finally
-        {
-            CultureInfo.CurrentUICulture = originalCulture;
-        }
+        var resxKeys = LoadResxKeys(masterResx);
+        var codeKeys = ScanServerLocalizationKeys(serverDir);
+
+        var orphanedKeys = resxKeys.Except(codeKeys, StringComparer.Ordinal).OrderBy(k => k).ToList();
+        Assert.True(orphanedKeys.Count == 0,
+            $"AppResources.resx contains {orphanedKeys.Count} key(s) not referenced in Spokes_Server (possible leak or orphan — run Extract-LocalizationKeys.ps1 -Prune):\n" +
+            string.Join("\n", orphanedKeys.Take(30)));
     }
 
     [Fact]
-    public void BizLoc_ResolvesGermanStrings_WhenCultureIsDeDE()
+    public void AppResources_EveryServerKeyExistsInMasterResx()
     {
-        var originalCulture = CultureInfo.CurrentUICulture;
-        try
-        {
-            CultureInfo.CurrentUICulture = new CultureInfo("de-DE");
+        var serverDir = GetServerProjectDir();
+        var masterResx = Path.Combine(serverDir, "Resources", "AppResources.resx");
+        Assert.True(File.Exists(masterResx), $"AppResources.resx not found at {masterResx}");
 
-            Assert.Equal("HR-Details", _bizLoc["HR Details"]);
-            Assert.Equal("Dokumentsignatur", _bizLoc["Document Signature"]);
-            Assert.Equal("Neues Projekt", _bizLoc["New Project"]);
+        var resxKeys = LoadResxKeys(masterResx);
+        var codeKeys = ScanServerLocalizationKeys(serverDir);
 
-            // Shared fallback translates in German too
-            Assert.Equal("Speichern", _bizLoc["Save"]);
-            Assert.Equal("Abbrechen", _bizLoc["Cancel"]);
-        }
-        finally
-        {
-            CultureInfo.CurrentUICulture = originalCulture;
-        }
+        var missingKeys = codeKeys.Except(resxKeys, StringComparer.Ordinal).OrderBy(k => k).ToList();
+        Assert.True(missingKeys.Count == 0,
+            $"Spokes_Server references {missingKeys.Count} key(s) missing from AppResources.resx (run Extract-LocalizationKeys.ps1):\n" +
+            string.Join("\n", missingKeys.Take(30)));
     }
 
     [Fact]
-    public void AppResources_DoesNotContainBusinessKeys()
+    public void AppResources_SatellitesContainNoOrphanedKeys()
     {
-        // Crowdin resource (AppResources) must not contain business-only keys
-        Assert.True(_loc["HR Details"].ResourceNotFound);
-        Assert.True(_loc["Document Signature"].ResourceNotFound);
-        Assert.True(_loc["New Project"].ResourceNotFound);
+        var resourcesDir = Path.Combine(GetServerProjectDir(), "Resources");
+        var masterKeys = LoadResxKeys(Path.Combine(resourcesDir, "AppResources.resx"));
+        var satellites = Directory.GetFiles(resourcesDir, "AppResources.*.resx");
+        Assert.NotEmpty(satellites);
+
+        var orphans = new List<string>();
+        foreach (var satFile in satellites)
+        {
+            var satKeys = LoadResxKeys(satFile);
+            var extra = satKeys.Except(masterKeys, StringComparer.Ordinal).OrderBy(k => k).ToList();
+            if (extra.Count > 0)
+            {
+                orphans.Add($"{Path.GetFileName(satFile)} ({extra.Count}): {string.Join(", ", extra.Take(10))}");
+            }
+        }
+
+        Assert.True(orphans.Count == 0,
+            "Satellite AppResources files contain keys missing from AppResources.resx (run Extract-LocalizationKeys.ps1 -PruneSatellitesOnly):\n" +
+            string.Join("\n", orphans));
+    }
+
+    [Fact]
+    public void AppResources_RetainsDynamicPermissionAndNotificationKeys()
+    {
+        // Defends against extractor regex regressions that would prune lowercase loc["..."] keys
+        Assert.False(_loc["Full admin access to manage user access permissions, roles, and account activation."].ResourceNotFound);
+        Assert.False(_loc["Allows using the {0} chat."].ResourceNotFound);
+        Assert.False(_loc["Incoming Calls"].ResourceNotFound);
+        Assert.False(_loc["Calendar Alerts"].ResourceNotFound);
+        Assert.False(_loc["Upcoming event reminders and calendar notifications."].ResourceNotFound);
     }
 
     [Fact]
     public void ResourceFiles_HaveNoCaseInsensitiveDuplicateKeys()
     {
-        var serverDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Spokes_Server", "Resources"));
+        var serverDir = Path.Combine(GetServerProjectDir(), "Resources");
         Assert.True(Directory.Exists(serverDir), $"Resources directory not found at {serverDir}");
 
         var resxFiles = Directory.GetFiles(serverDir, "*.resx");
@@ -357,5 +407,157 @@ public class LocalizationTests : TestDataTestBase
         Assert.True(collisions.Count == 0,
             "Found case-insensitive duplicate .resx keys (MSBuild ResGen MSB3568 silently drops duplicate keys at compile time):\n" +
             string.Join("\n", collisions));
+    }
+
+    [Fact]
+    public void SpokesLanguages_AllConfiguredLanguagesHaveValidUniqueCultures()
+    {
+        Assert.Equal(18, SpokesLanguages.All.Count);
+        Assert.Equal(
+            SpokesLanguages.All.Count,
+            SpokesLanguages.All.Select(l => l.CultureCode).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+        var resourceCodes = SpokesLanguages.All
+            .Where(l => !string.IsNullOrEmpty(l.ResourceCode))
+            .Select(l => l.ResourceCode!)
+            .ToList();
+        Assert.Equal(17, resourceCodes.Count);
+        Assert.Equal(resourceCodes.Count, resourceCodes.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+        foreach (var lang in SpokesLanguages.All)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(lang.DisplayName));
+            foreach (var code in lang.SupportedCultureCodes)
+            {
+                var ci = CultureInfo.GetCultureInfo(code);
+                Assert.NotNull(ci);
+            }
+        }
+    }
+
+    [Fact]
+    public void SpokesLanguages_GetAvailableOnlyExposesCompiledSatelliteLanguages()
+    {
+        var available = SpokesLanguages.GetAvailable();
+        var availableCodes = available.Select(l => l.CultureCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // English, French, and German are compiled in-repo and must always be exposed
+        Assert.Contains("en-US", availableCodes);
+        Assert.Contains("fr-FR", availableCodes);
+        Assert.Contains("de-DE", availableCodes);
+
+        // SupportedUICultures must include both specific and neutral codes for available languages
+        var uiCodes = SpokesLanguages.GetSupportedUICultures()
+            .Select(c => c.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("en-US", uiCodes);
+        Assert.Contains("en", uiCodes);
+        Assert.Contains("fr-FR", uiCodes);
+        Assert.Contains("fr", uiCodes);
+        Assert.Contains("de-DE", uiCodes);
+        Assert.Contains("de", uiCodes);
+    }
+
+    [Theory]
+    [InlineData("en-US", "en-US")]
+    [InlineData("fr", "fr-FR")]
+    [InlineData("fr-CA", "fr-FR")]
+    [InlineData("de-AT", "de-DE")]
+    [InlineData("zh-Hans", "zh-CN")]
+    [InlineData("zh-CN", "zh-CN")]
+    [InlineData("zh", "zh-CN")]
+    [InlineData("no", "nb-NO")]
+    [InlineData("nb", "nb-NO")]
+    [InlineData("pt-BR", "pt-PT")]
+    [InlineData("es-MX", "es-ES")]
+    [InlineData("sv", "sv-SE")]
+    [InlineData("unknown-XX", "en-US")]
+    [InlineData("", "en-US")]
+    public void SpokesLanguages_NormalizeSelection_MapsRegionalAndNeutralAliases(string input, string expected)
+    {
+        var actual = SpokesLanguages.NormalizeSelection(input, SpokesLanguages.All);
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void BaseResxFiles_DoNotContainRawPascalCaseIdentifierValues()
+    {
+        var allowedProductNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "WebDAV", "GitHub", "UnifiedPush", "LiveKit", "MudBlazor", "QuickBooks",
+            "PayPal", "Casdoor", "OpenID", "WhatsApp", "YouTube", "OneDrive",
+            "Nextcloud", "SharePoint", "JavaScript", "TypeScript"
+        };
+        var pascalIdentifier = new System.Text.RegularExpressions.Regex(@"^[A-Z][a-z]+[A-Z][a-zA-Z]+$");
+
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+        DirectoryInfo? repoRoot = null;
+        while (current != null)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "Spokes_Server", "Resources", "AppResources.resx")))
+            {
+                repoRoot = current.Parent;
+                break;
+            }
+            if (File.Exists(Path.Combine(current.FullName, "Spokes_Server", "Spokes_Server", "Resources", "AppResources.resx")))
+            {
+                repoRoot = current;
+                break;
+            }
+            current = current.Parent;
+        }
+        Assert.NotNull(repoRoot);
+
+        var resxFiles = new List<string>
+        {
+            Path.Combine(repoRoot!.FullName, "Spokes_Server", "Spokes_Server", "Resources", "AppResources.resx")
+        };
+        var bizResx = Path.Combine(repoRoot.FullName, "Spokes_Business", "Spokes_Business", "Resources", "BusinessResources.resx");
+        if (File.Exists(bizResx))
+        {
+            resxFiles.Add(bizResx);
+        }
+
+        var offending = new List<string>();
+        foreach (var path in resxFiles)
+        {
+            var doc = System.Xml.Linq.XDocument.Load(path);
+            foreach (var data in doc.Root!.Elements("data"))
+            {
+                var name = data.Attribute("name")?.Value ?? string.Empty;
+                var value = data.Element("value")?.Value ?? string.Empty;
+                if (string.Equals(name, value, StringComparison.Ordinal) &&
+                    pascalIdentifier.IsMatch(name) &&
+                    !allowedProductNames.Contains(name))
+                {
+                    offending.Add($"{Path.GetFileName(path)}: {name}");
+                }
+            }
+        }
+
+        Assert.Empty(offending);
+    }
+
+    [Fact]
+    public void MigratedSystemAndMediaStrings_ResolveInEnglishAndSatelliteCultures()
+    {
+        var originalCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            Assert.Equal("An unhandled error has occurred.", _loc["An unhandled error has occurred."].Value);
+            Assert.Equal("Critical Storage Full", _loc["Critical Storage Full"].Value);
+            Assert.Equal("Storage Warning", _loc["Storage Warning"].Value);
+            Assert.Equal("Your browser does not support video playback.", _loc["Your browser does not support video playback."].Value);
+
+            CultureInfo.CurrentUICulture = new CultureInfo("fr-FR");
+            Assert.False(_loc["An unhandled error has occurred."].ResourceNotFound);
+            Assert.NotEqual("An unhandled error has occurred.", _loc["An unhandled error has occurred."].Value);
+            Assert.False(_loc["Your browser does not support video playback."].ResourceNotFound);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = originalCulture;
+        }
     }
 }

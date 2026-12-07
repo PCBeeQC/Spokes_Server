@@ -26,19 +26,59 @@ public class UserScopedSlideshowBridge : ISlideshowFileBridge
     private readonly string _albumId;
     private readonly string? _plainAlbumKey;
     private readonly Dictionary<string, string> _allowedMedia; // mediaId -> fileName
+    private readonly string? _sessionId;
+    private readonly string? _hostDeviceSessionId;
+    private readonly bool _requiresUnlockedVault;
 
     public UserScopedSlideshowBridge(
         IServiceProvider serviceProvider,
         Employee user,
         string albumId,
         string? plainAlbumKey,
-        Dictionary<string, string> allowedMedia)
+        Dictionary<string, string> allowedMedia,
+        string? sessionId = null,
+        string? hostDeviceSessionId = null,
+        bool requiresUnlockedVault = false)
     {
         _serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
         _user = user ?? throw new ArgumentNullException(nameof(user));
         _albumId = albumId ?? throw new ArgumentNullException(nameof(albumId));
         _plainAlbumKey = plainAlbumKey;
         _allowedMedia = allowedMedia ?? throw new ArgumentNullException(nameof(allowedMedia));
+        _sessionId = sessionId;
+        _hostDeviceSessionId = hostDeviceSessionId;
+        _requiresUnlockedVault = requiresUnlockedVault;
+    }
+
+    /// <summary>
+    /// Creates a <see cref="UserScopedSlideshowBridge"/> for <paramref name="album"/> and attaches it
+    /// to the active slideshow session identified by <paramref name="sessionId"/>.
+    /// </summary>
+    public static UserScopedSlideshowBridge AttachToSession(
+        IServiceProvider serviceProvider,
+        ISlideshowSessionService sessionService,
+        Employee user,
+        Spokes_Server.Core.Models.Communication.Album album,
+        string? plainAlbumKey,
+        string sessionId,
+        string? hostDeviceSessionId,
+        bool requiresUnlockedVault = false)
+    {
+        ArgumentNullException.ThrowIfNull(sessionService);
+        ArgumentNullException.ThrowIfNull(album);
+
+        var allowedMedia = album.Media.ToDictionary(m => m.Id, m => System.IO.Path.GetFileName(m.FilePath));
+        var bridge = new UserScopedSlideshowBridge(
+            serviceProvider,
+            user,
+            album.Id,
+            plainAlbumKey,
+            allowedMedia,
+            sessionId,
+            hostDeviceSessionId,
+            requiresUnlockedVault);
+        sessionService.AttachBridge(sessionId, bridge);
+        return bridge;
     }
 
     public Task<IActionResult> GetMediaAsync(string mediaId, bool thumb, CancellationToken cancellationToken = default)
@@ -51,15 +91,17 @@ public class UserScopedSlideshowBridge : ISlideshowFileBridge
             return new NotFoundObjectResult("Media item not found in slideshow album.");
         }
 
-        var employeeRepo = _serviceProvider.GetService<EmployeeRepository>()
-            ?? _serviceProvider.GetService<Database>()?.Employees;
-        var liveUser = employeeRepo != null ? employeeRepo.GetById(_user.Id) : _user;
-
-        if (liveUser == null ||
-            !liveUser.IsActive ||
-            liveUser.IsBanned ||
-            !FileAccessPermissionHelper.HasAssignedPermission(liveUser, AppPermissions.Albums.View))
+        if (!SlideshowSessionService.ValidateLiveHostSessionAccess(
+                _serviceProvider,
+                _user.Id,
+                _albumId,
+                _hostDeviceSessionId,
+                requiresUnlockedVault: _requiresUnlockedVault,
+                out var liveUser,
+                fallbackUser: _user) ||
+            liveUser == null)
         {
+            EndOwningSessionIfPresent();
             return new ForbidResult();
         }
 
@@ -69,28 +111,6 @@ public class UserScopedSlideshowBridge : ISlideshowFileBridge
         if (actionContext != null)
         {
             fileController.ControllerContext = new ControllerContext(actionContext);
-        }
-
-        var albumRepo = _serviceProvider.GetService<AlbumRepository>()
-            ?? _serviceProvider.GetService<Database>()?.Albums;
-        var albumService = _serviceProvider.GetService<AlbumService>();
-        if (albumRepo != null)
-        {
-            var album = albumRepo.GetById(_albumId);
-            if (album == null)
-            {
-                var demoResult = fileController.GetDemoMedia(fileName);
-                if (demoResult is not NotFoundResult && demoResult is not NotFoundObjectResult && demoResult is not ForbidResult)
-                {
-                    return demoResult;
-                }
-                return new ForbidResult();
-            }
-
-            if (albumService != null && !albumService.CanUserViewAlbum(album, liveUser.Id))
-            {
-                return new ForbidResult();
-            }
         }
 
         var result = await fileController.ServeFileForUserAsync(
@@ -112,5 +132,13 @@ public class UserScopedSlideshowBridge : ISlideshowFileBridge
         }
 
         return result;
+    }
+
+    private void EndOwningSessionIfPresent()
+    {
+        if (!string.IsNullOrWhiteSpace(_sessionId))
+        {
+            _serviceProvider.GetService<ISlideshowSessionService>()?.EndSession(_sessionId);
+        }
     }
 }

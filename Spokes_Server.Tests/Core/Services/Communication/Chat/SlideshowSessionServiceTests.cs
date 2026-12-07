@@ -409,5 +409,49 @@ public class SlideshowSessionServiceTests
         Assert.Equal(expectedIsPortrait, item.IsPortrait);
         Assert.Equal(expectedIsPortraitPhoto, item.IsPortraitPhoto);
     }
+
+    [Fact]
+    public void CreateSession_AndStagePayload_DefaultCaptionsEnabled_AndPreserveMetadata()
+    {
+        var pinSession = _service.CreateSession("tv-conn-cap");
+        var directSession = _service.CreateDirectSession("user-1", "host-conn-cap", "album-cap");
+
+        Assert.True(pinSession.ShowCaptionsOnTv);
+        Assert.True(directSession.ShowCaptionsOnTv);
+
+        var album = new Album
+        {
+            Id = "album-cap",
+            Title = "Demo Trip",
+            OwnerId = "user-1",
+            IsEncrypted = false,
+            Media =
+            [
+                new AlbumMedia
+                {
+                    Id = "m-1",
+                    FileName = "portrait-a.jpg",
+                    ContentType = "image/jpeg",
+                    ImageWidth = 1080,
+                    ImageHeight = 1920,
+                    Metadata = new AlbumMediaMetadata { Title = "Sunrise", Caption = "Morning view" }
+                }
+            ]
+        };
+
+        var payload = SlideshowStagePayload.Create(
+            directSession.SessionId,
+            directSession.TvSecret,
+            album,
+            0,
+            SlideshowSessionService.AppendSecretQuery,
+            showCaptions: directSession.ShowCaptionsOnTv);
+
+        Assert.True(payload.ShowCaptions);
+        Assert.Single(payload.Items);
+        Assert.Equal("Sunrise", payload.Items[0].Title);
+        Assert.Equal("Morning view", payload.Items[0].Caption);
+        Assert.True(payload.Items[0].HasTitleOrCaption);
+    }
 }
 

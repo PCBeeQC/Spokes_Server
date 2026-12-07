@@ -7,10 +7,15 @@
 @using Spokes_Server.Core.Services.Security
 @using Spokes_Server.Core.Services.Communication.Notifications
 @using Spokes_Server.Components.Dialogs
+@using Spokes_Server.Components.Dialogs.Communication.Voice
+@using Spokes_Server.Components.Shared.Voice
 @using Spokes_Server.Components.Layout
 @using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Core.Services.Communication.Presence
 @inject Database Db
+@inject IEnumerable<IChatProjectAccessProvider> ProjectAccessProviders
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IServiceProvider Services
 @inject ChatService ChatService
 @inject AlbumService AlbumService
 @inject IChatAuthorizationService ChatAuth
@@ -33,6 +38,8 @@
 @inject IVoiceUiStateService VoiceUiState
 @inject PhysicalVoiceRoomService PhysicalRoomService
 @inject IDemoVoiceAdapter DemoVoiceAdapter
+@inject Spokes_Server.Core.Services.Security.ExternalShare.ExternalShareService ExternalShareService
+@inject MeetingService MeetingService
 @inject ICryptoService Crypto
 @inject ScopedKeystoreService ScopedKeystore
 @inject IModerationReportService ModerationReports
@@ -43,7 +50,7 @@
 @inject IHttpContextAccessor HttpContextAccessor
 @inject ISoundService SoundService
 @inject ILogger<Chat> Logger
-@implements IAsyncDisposable
+@inherits SpokesComponentBase
 @implements IHandleEvent
 
 <PageTitle>@Loc["Chat"]</PageTitle>
@@ -54,9 +61,9 @@
 }
 <MudContainer MaxWidth="MaxWidth.False" Class="pa-0 flex-grow-1 d-flex flex-column chat-page-container">
 @* Chat page styles live in wwwroot/css/chat.css so they are HTTP-cached rather than streamed over SignalR. *@
-    <MudGrid Style="height: 100%;" Spacing="0">
+    <div class="chat-layout-shell">
         <!-- Channel Sidebar -->
-        <MudItem xs="12" md="3" Class="@(ChannelId != null ? "d-none d-md-block" : "")" Style="height: 100%; border-right: 1px solid var(--mud-palette-divider);">
+        <div class="chat-sidebar-pane @(ChannelId != null ? "d-none d-md-block" : "")">
             <ChatSidebar Channels="_channels" 
                          SelectedChannelId="@ChannelId" 
                          IsMobile="@CircuitContext.IsMobileLayout"
@@ -66,10 +73,28 @@
                          CanViewArchive="@CanViewArchivedChannels()"
                          OnUnarchiveChannel="UnarchiveChannel"
                          OnChannelOrdersChanged="HandleChannelOrdersChanged" />
-        </MudItem>
-        
+        </div>
+
+        <!-- Desktop Drag Resizer (0-RTT, reusable primitive) -->
+        <div class="spokes-pane-resizer d-none d-md-block"
+             role="separator"
+             tabindex="0"
+             aria-orientation="vertical"
+             aria-label="@Loc["Resize channel sidebar"]"
+             aria-valuemin="180"
+             aria-valuenow="260"
+             title="@Loc["Drag to resize · Double-click to reset"]"
+             data-spokes-pane-resizer
+             data-resize-var="--chat-sidebar-width"
+             data-resize-storage-key="chat-sidebar-width"
+             data-resize-default="260"
+             data-resize-min="180"
+             data-resize-min-remaining="64"
+             data-resize-side="start">
+        </div>
+
         <!-- Chat Area -->
-        <MudItem xs="12" md="9" Class="@(ChannelId == null ? "d-none d-md-block" : "")" Style="height: 100%;">
+        <div class="chat-main-pane @(ChannelId == null ? "d-none d-md-block" : "")">
             @if (_selectedChannel == null && !string.IsNullOrEmpty(ChannelId) && !_channelNotFound)
             {
                 <div style="height: 100%; display: flex; flex-direction: column;">
@@ -109,6 +134,7 @@
                         <symbol id="spokes-icon-more-vert" viewBox="0 0 24 24">@((MarkupString)Icons.Material.Filled.MoreVert)</symbol>
                         <symbol id="spokes-icon-copy" viewBox="0 0 24 24">@((MarkupString)Icons.Material.Filled.ContentCopy)</symbol>
                         <symbol id="spokes-icon-check" viewBox="0 0 24 24">@((MarkupString)Icons.Material.Filled.Check)</symbol>
+                        <symbol id="spokes-icon-broken-image" viewBox="0 0 24 24">@((MarkupString)Icons.Material.Filled.BrokenImage)</symbol>
                     </defs>
                 </svg>
                 @if (!CircuitContext.IsMobileLayout && _selectedChannel != null)
@@ -157,513 +183,284 @@
                             </MudOverlay>
                         }
 
-                    @if (_selectedChannel != null)
-                {
-                    <!-- Channel Header -->
-                    <ChatHeader Channel="_selectedChannel"
-                                DisplayName="@GetChannelDisplayName(_selectedChannel)"
-                                CurrentUserId="@_currentUser?.Id"
-                                OnGoBack="GoBack"
-                                NotificationLevel="@_notificationLevel"
-                                OnNotificationLevelChanged="HandleNotificationLevelChanged"
-                                Employees="_discoverableEmployees"
-                                SuggestionEmployees="@(PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser) ? new List<Employee>() : _channelEmployees)"
-                                OnSearchResultSelected="ScrollToMessage"
-                                OnToggleInfo="ToggleInfoPanel"
-                                ShowInfoPanel="_showInfoPanel"
-                                CanJoinVoice="@(_currentUser?.IsActiveUnsuspended == true && _currentUser.HasPermission(AppPermissions.Chat.Use))"
-                                OnJoinVoice="JoinVoiceChannel"
-                                IsMobile="@CircuitContext.IsMobileLayout" />
-                    
-                    <!-- Global Voice Bar is now rendered in MainLayout -->
-
-                    <div class="d-flex flex-grow-1 @((((_selectedChannel?.IsVoiceChannel == true) || (VoiceService.IsInVoiceCall && VoiceService.CurrentChannelId == _selectedChannel?.Id)) && _showSecondaryChat) ? "voice-chat-open" : "")" style="min-height: 0; position: relative;">
-                        @{
-                            bool showVideoGrid = (_selectedChannel?.IsVoiceChannel == true) || (VoiceService.IsInVoiceCall && VoiceService.CurrentChannelId == _selectedChannel?.Id);
-                        }
-                        <!-- VOICE VIDEO GRID -->
-                        @if (showVideoGrid)
+                    @{
+                        if (_selectedChannel != null)
                         {
-                            <div class="flex-grow-1 d-flex flex-column voice-video-area" style="background: #1e1e1e; position: relative; min-height: 0; overflow: hidden;">
-                                @{
-                                    bool isConnectingStage = _selectedChannel?.IsVoiceChannel == true && VoiceService.IsConnecting;
-                                    bool isDisconnectedVoiceChannel = _selectedChannel?.IsVoiceChannel == true && (!VoiceService.IsInVoiceCall || VoiceService.CurrentChannelId != _selectedChannel?.Id);
-                                    var activeVoiceChannelId = !string.IsNullOrEmpty(VoiceService.CurrentChannelId) ? VoiceService.CurrentChannelId : _selectedChannel?.Id ?? string.Empty;
-                                    var verifiedVoiceParticipants = !string.IsNullOrEmpty(activeVoiceChannelId)
-                                        ? VoiceState.GetVoiceParticipants(activeVoiceChannelId).ToHashSet(StringComparer.Ordinal)
-                                        : new HashSet<string>(StringComparer.Ordinal);
-                                    var ringingCallee = (!isConnectingStage && !isDisconnectedVoiceChannel)
-                                        ? GetRingingCalleeEmployee(verifiedVoiceParticipants)
-                                        : null;
-                                    var stagePresentation = VoiceUiState.ComputeStagePresentationState(verifiedVoiceParticipants, ringingCallee?.Id);
-                                    var focusedParticipantId = stagePresentation.FocusedParticipantId;
-                                    bool isFaceTimeLayoutGlobal = !isConnectingStage && !isDisconnectedVoiceChannel && !VoiceUiState.IsOsPipActive && stagePresentation.IsFaceTimeLayout;
-                                    bool isGridFocusedGlobal = !isConnectingStage && !isDisconnectedVoiceChannel && !VoiceUiState.IsOsPipActive && !isFaceTimeLayoutGlobal && !string.IsNullOrEmpty(focusedParticipantId);
-                                }
-                                <div id="voice-video-container" class="voice-stage-grid flex-grow-1 @(isFaceTimeLayoutGlobal ? "is-facetime-layout" : (isGridFocusedGlobal ? "has-grid-focus" : ""))">
-                                    @if (isConnectingStage)
-                                    {
-                                        <div class="d-flex flex-column align-center justify-center w-100 h-100" style="min-height: 300px;">
-                                            <MudProgressCircular Color="Color.Primary" Indeterminate="true" Size="Size.Large" Class="mb-4" />
-                                            <MudText Typo="Typo.h6" Style="color: white;">@Loc["Connecting to voice..."]</MudText>
-                                            <MudText Typo="Typo.body2" Style="color: rgba(255,255,255,0.68);" Class="mt-1">@VoiceService.ConnectingStage.GetLocalizedStageText(Loc)</MudText>
-                                        </div>
-                                    }
-                                    else if (isDisconnectedVoiceChannel)
-                                    {
-                                        <div class="d-flex flex-column align-center justify-center w-100 h-100" style="min-height: 300px;">
-                                            <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Large" OnClick="JoinVoiceChannel"
-                                                       Disabled="@(_currentUser?.IsActiveUnsuspended != true)"
-                                                       StartIcon="@Icons.Material.Filled.Call">
-                                                @Loc["Connect to Voice"]
-                                            </MudButton>
-                                        </div>
-                                    }
-                                    else
-                                    {
-                                        @if (VoiceUiState.IsOsPipActive)
-                                        {
-                                            <div class="d-flex flex-column align-center justify-center w-100 h-100 pa-6 text-center" style="min-height: 300px; max-width: 420px;">
-                                                <MudAvatar Style="width: 64px; height: 64px; background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.85);" Class="mb-4">
-                                                    <MudIcon Icon="@Icons.Material.Filled.PictureInPictureAlt" Size="Size.Large" />
-                                                </MudAvatar>
-                                                <MudText Typo="Typo.h6" Style="color: white; font-weight: 600;" Class="mb-1">
-                                                    @Loc["Call is in Picture in Picture"]
-                                                </MudText>
-                                                <MudText Typo="Typo.body2" Style="color: rgba(255,255,255,0.65);" Class="mb-5">
-                                                    @Loc["Video playback is active in the floating window."]
-                                                </MudText>
-                                                <MudButton Variant="Variant.Outlined"
-                                                           Color="Color.Primary"
-                                                           StartIcon="@Icons.Material.Filled.CallReceived"
-                                                           OnClick="@(() => VoiceUiState.ToggleOsPipAsync())">
-                                                    @Loc["Bring back to stage"]
-                                                </MudButton>
-                                            </div>
-                                        }
-
-                                        var channelRoomEnrollments = _selectedChannel != null
-                                            ? PhysicalRoomService.GetParticipantRoomMap(_selectedChannel.Id)
-                                            : new Dictionary<string, (PhysicalVoiceRoom Room, PhysicalRoomDeviceEnrollment Enrollment)>();
-                                        string? viewerPhysicalRoomId = !string.IsNullOrEmpty(VoiceService.CurrentUserId) &&
-                                                                       channelRoomEnrollments.TryGetValue(VoiceService.CurrentUserId, out var viewerRoomEntry)
-                                            ? viewerRoomEntry.Room?.Id
-                                            : null;
-                                        bool canManageAllPhysicalRooms = PhysicalRoomService.CanUserManagePhysicalRooms(VoiceService.CurrentUserId);
-
-                                        foreach (var pId in VoiceService.CallParticipants)
-                                        {
-                                            if (pId != VoiceService.CurrentUserId && !verifiedVoiceParticipants.Contains(pId)) continue;
-                                            var emp = GetVoiceParticipantEmployee(pId);
-                                            if (emp == null) continue;
-                                            bool isSelf = pId == VoiceService.CurrentUserId;
-                                            bool isMuted = VoiceService.IsParticipantMuted(pId);
-                                            bool isFocused = focusedParticipantId == pId;
-                                            bool isFullscreenStage = !isSelf && VoiceUiState.FullscreenParticipantId == pId;
-                                            bool hasActiveRemoteStream = !isSelf && (VoiceService.ActiveScreenShareParticipants.Contains(pId) || VoiceService.ActiveCameraParticipants.Contains(pId));
-                                            channelRoomEnrollments.TryGetValue(pId, out var physicalRoomEntry);
-
-                                            string focusLayoutClass = isFaceTimeLayoutGlobal
-                                                ? (isFocused ? "is-facetime-focused" : "is-facetime-corner")
-                                                : (focusedParticipantId == null
-                                                    ? ""
-                                                    : (isFocused ? "is-grid-focused" : "is-grid-unfocused"));
-
-                                            bool showPhysicalRoomBadge = physicalRoomEntry.Room != null && (
-                                                isSelf ||
-                                                canManageAllPhysicalRooms ||
-                                                (!string.IsNullOrEmpty(viewerPhysicalRoomId) &&
-                                                 string.Equals(viewerPhysicalRoomId, physicalRoomEntry.Room.Id, StringComparison.Ordinal)) ||
-                                                (_currentUser != null &&
-                                                 PrivacyService.CanDiscoverUser(_currentUser, emp) &&
-                                                 PhysicalRoomService.CanUserDiscoverPhysicalRoom(physicalRoomEntry.Room, _currentUser)));
-
-                                            <MudPaper Elevation="4" @key="pId"
-                                                      id="@($"participant-rect-{pId}")"
-                                                      data-voice-speaker-channel="@_selectedChannel?.Id"
-                                                      data-voice-speaker-user="@pId"
-                                                      data-voice-muted="@(isMuted ? "true" : null)"
-                                                      @onclick="@(() => OnParticipantTileClickedAsync(pId, isFullscreenStage))"
-                                                      Class="@($"participant-rect {focusLayoutClass} {(isFullscreenStage ? "is-fullscreen-stage" : "")} {(isFullscreenStage && _fullscreenRotationDeg == 90 ? "is-rotated-90" : "")} {(VoiceUiState.IsOsPipActive ? "d-none" : "")}")">
-                                                
-                                                <div class="participant-large-avatar">
-                                                     <div class="participant-avatar-wrap">
-                                                         <EmployeeAvatar Employee="@emp" Class="participant-tile-avatar" />
-                                                         @if (isMuted)
-                                                         {
-                                                             <div class="participant-mute-badge">
-                                                                 <MudIcon Icon="@Icons.Material.Filled.MicOff" Class="participant-mute-badge-icon" />
-                                                             </div>
-                                                         }
-                                                     </div>
-                                                     <div class="participant-name-row">
-                                                         <MudText Typo="@(isFocused ? Typo.h6 : Typo.subtitle2)" Class="participant-name-text">@emp.FullName</MudText>
-                                                         @if (pId != VoiceService.CurrentUserId && VoiceService.RemoteScreenAudioParticipants.Contains(pId))
-                                                         {
-                                                             var isScreenAudioMuted = VoiceService.MutedRemoteScreenAudioParticipants.Contains(pId);
-                                                             var streamAudioTitle = isScreenAudioMuted ? Loc["Unmute Stream Audio"].Value : Loc["Mute Stream Audio"].Value;
-                                                             <span @onclick:stopPropagation="true" style="display: inline-flex; flex-shrink: 0;">
-                                                                 <MudIconButton Icon="@(isScreenAudioMuted ? Icons.Material.Filled.VolumeOff : Icons.Material.Filled.VolumeUp)"
-                                                                                Color="@(isScreenAudioMuted ? Color.Error : Color.Inherit)"
-                                                                                Size="Size.Small"
-                                                                                Style="padding: 2px; color: white;"
-                                                                                title="@streamAudioTitle"
-                                                                                aria-label="@streamAudioTitle"
-                                                                                OnClick="@(() => VoiceService.ToggleRemoteScreenAudioMuteAsync(pId))" />
-                                                             </span>
-                                                         }
-                                                     </div>
-                                                </div>
-
-                                                @if (showPhysicalRoomBadge)
-                                                {
-                                                    <div class="participant-room-chip" title="@physicalRoomEntry.Room!.Name">
-                                                        <MudIcon Icon="@Icons.Material.Filled.MeetingRoom" Class="participant-room-chip-icon" />
-                                                        <span class="participant-room-chip-label">@physicalRoomEntry.Room!.Name</span>
-                                                    </div>
-                                                }
-
-                                                <ParticipantVideoSlot ParticipantId="@pId" />
-                                                
-                                                <div class="participant-small-overlay">
-                                                    <div class="participant-overlay-avatar-wrap">
-                                                        <EmployeeAvatar Employee="@emp" Size="Size.Small" Class="participant-overlay-avatar" />
-                                                        @if (isMuted)
-                                                        {
-                                                            <div class="participant-overlay-mute-badge">
-                                                                <MudIcon Icon="@Icons.Material.Filled.MicOff" Color="Color.Error" Class="participant-overlay-mute-icon" />
-                                                            </div>
-                                                        }
-                                                    </div>
-                                                    <MudText Typo="Typo.caption" Class="participant-overlay-name">@emp.FullName</MudText>
-                                                    @if (pId != VoiceService.CurrentUserId && VoiceService.RemoteScreenAudioParticipants.Contains(pId))
-                                                    {
-                                                        var isScreenAudioMuted = VoiceService.MutedRemoteScreenAudioParticipants.Contains(pId);
-                                                        var streamAudioTitle = isScreenAudioMuted ? Loc["Unmute Stream Audio"].Value : Loc["Mute Stream Audio"].Value;
-                                                        <span @onclick:stopPropagation="true" style="display: inline-flex; flex-shrink: 0;">
-                                                            <MudIconButton Icon="@(isScreenAudioMuted ? Icons.Material.Filled.VolumeOff : Icons.Material.Filled.VolumeUp)"
-                                                                           Color="@(isScreenAudioMuted ? Color.Error : Color.Inherit)"
-                                                                           Size="Size.Small"
-                                                                           Style="padding: 2px; color: white;"
-                                                                           title="@streamAudioTitle"
-                                                                           aria-label="@streamAudioTitle"
-                                                                           OnClick="@(() => VoiceService.ToggleRemoteScreenAudioMuteAsync(pId))" />
-                                                        </span>
-                                                    }
-                                                </div>
-
-                                                @if (!isSelf)
-                                                {
-                                                    <button type="button"
-                                                            class="participant-fullscreen-btn @(hasActiveRemoteStream ? "has-active-stream" : "")"
-                                                            title="@Loc["Fullscreen"]"
-                                                            aria-label="@Loc["Fullscreen"]"
-                                                            @onclick:stopPropagation="true"
-                                                            @onclick="@(() => EnterParticipantFullscreenAsync(pId))">
-                                                        <MudIcon Icon="@Icons.Material.Filled.Fullscreen" Size="Size.Small" Style="color: white;" />
-                                                    </button>
-                                                }
-
-                                                @if (isFullscreenStage)
-                                                {
-                                                    <div class="participant-fullscreen-hud @(_isFullscreenHudHidden ? "is-hud-hidden" : "")"
-                                                         @onclick:stopPropagation="true">
-                                                        <div class="participant-fullscreen-hud-pill">
-                                                            <div style="position: relative; display: inline-flex;">
-                                                                <EmployeeAvatar Employee="@emp" Style="height: 26px; width: 26px;" />
-                                                                @if (isMuted)
-                                                                {
-                                                                    <div style="position: absolute; bottom: -2px; right: -2px; background: rgba(0,0,0,0.85); border-radius: 50%; padding: 1px; display: flex; align-items: center; justify-content: center;">
-                                                                        <MudIcon Icon="@Icons.Material.Filled.MicOff" Color="Color.Error" Style="font-size: 10px;" />
-                                                                    </div>
-                                                                }
-                                                            </div>
-                                                            <MudText Typo="Typo.caption" Style="color: white; font-weight: 700;">@emp.FullName</MudText>
-                                                            @if (VoiceService.RemoteScreenAudioParticipants.Contains(pId))
-                                                            {
-                                                                var isScreenAudioMuted = VoiceService.MutedRemoteScreenAudioParticipants.Contains(pId);
-                                                                <MudIconButton Icon="@(isScreenAudioMuted ? Icons.Material.Filled.VolumeOff : Icons.Material.Filled.VolumeUp)"
-                                                                               Color="@(isScreenAudioMuted ? Color.Error : Color.Inherit)"
-                                                                               Size="Size.Small"
-                                                                               Style="padding: 4px; color: white;"
-                                                                               title="@(isScreenAudioMuted ? Loc["Unmute Stream Audio"] : Loc["Mute Stream Audio"])"
-                                                                               OnClick="@(() => VoiceService.ToggleRemoteScreenAudioMuteAsync(pId))" />
-                                                            }
-                                                        </div>
-
-                                                        <div class="participant-fullscreen-hud-actions">
-                                                            @if (_fullscreenZoomPercent > 100)
-                                                            {
-                                                                <MudButton Variant="Variant.Text"
-                                                                           Size="Size.Small"
-                                                                           StartIcon="@Icons.Material.Filled.RestartAlt"
-                                                                           OnClick="ResetParticipantFullscreenZoomAsync"
-                                                                           Style="color: white; font-weight: 600; min-width: 0; padding: 2px 8px; font-size: 0.78rem;">
-                                                                    @($"{_fullscreenZoomPercent}%")
-                                                                </MudButton>
-                                                            }
-                                                            <MudIconButton Icon="@Icons.Material.Filled.ScreenRotation"
-                                                                           Color="@(_fullscreenRotationDeg == 90 ? Color.Primary : Color.Inherit)"
-                                                                           Size="Size.Small"
-                                                                           Style="padding: 6px; color: white;"
-                                                                           title="@Loc["Rotate 90°"]"
-                                                                           aria-label="@Loc["Rotate 90°"]"
-                                                                           OnClick="ToggleParticipantFullscreenRotationAsync" />
-                                                            <MudIconButton Icon="@Icons.Material.Filled.FullscreenExit"
-                                                                           Color="Color.Inherit"
-                                                                           Size="Size.Small"
-                                                                           Style="padding: 6px; color: white;"
-                                                                           title="@Loc["Exit fullscreen"]"
-                                                                           aria-label="@Loc["Exit fullscreen"]"
-                                                                           OnClick="@(() => ExitParticipantFullscreenAsync(true))" />
-                                                        </div>
-                                                    </div>
-                                                }
-
-
-                                            </MudPaper>
-                                        }
-
-                                        if (ringingCallee != null)
-                                        {
-                                            bool isRingingFocused = focusedParticipantId == ringingCallee.Id;
-                                            string ringingLayoutClass = isFaceTimeLayoutGlobal
-                                                ? (isRingingFocused ? "is-facetime-focused" : "is-facetime-corner")
-                                                : (focusedParticipantId != null ? "is-grid-unfocused" : "");
-                                            <MudPaper Elevation="4" @key="@($"ringing-{ringingCallee.Id}")"
-                                                      id="@($"participant-rect-{ringingCallee.Id}")"
-                                                      Class="@($"participant-rect is-ringing {ringingLayoutClass} {(VoiceUiState.IsOsPipActive ? "d-none" : "")}")">
-                                                <div class="participant-large-avatar">
-                                                    <div class="participant-avatar-wrap ringing-avatar-wrapper">
-                                                        <EmployeeAvatar Employee="@ringingCallee" Class="participant-tile-avatar" />
-                                                        <div class="ringing-phone-badge">
-                                                            <MudIcon Icon="@Icons.Material.Filled.RingVolume" Class="ringing-phone-badge-icon" />
-                                                        </div>
-                                                    </div>
-                                                    <div class="participant-name-row">
-                                                        <MudText Typo="@(isRingingFocused ? Typo.h6 : Typo.subtitle2)" Class="participant-name-text">@ringingCallee.FullName</MudText>
-                                                    </div>
-                                                    <div class="ringing-status-pill">
-                                                        <span>@Loc["Ringing..."]</span>
-                                                    </div>
-                                                </div>
-                                            </MudPaper>
-                                        }
-                                    }
-                                </div>
-
-                                <div class="d-flex align-center gap-2 voice-stage-fab-actions">
-                                    @if (VoiceService.IsInVoiceCall && VoiceService.CurrentChannelId == _selectedChannel?.Id && !CircuitContext.IsCapacitorApp && !CircuitContext.IsMobile && !VoiceService.IsNativePlatform)
-                                    {
-                                        var pipLabel = VoiceUiState.IsOsPipActive ? Loc["Exit Picture in Picture"].Value : Loc["Picture in Picture"].Value;
-                                        <MudFab Color="@(VoiceUiState.IsOsPipActive ? Color.Success : Color.Dark)"
-                                                Size="Size.Small"
-                                                StartIcon="@Icons.Material.Filled.PictureInPictureAlt"
-                                                title="@pipLabel"
-                                                aria-label="@pipLabel"
-                                                OnClick="@(() => VoiceUiState.ToggleOsPipAsync())" />
-                                    }
-                                    @if (!_showSecondaryChat)
-                                    {
-                                        <MudFab Color="Color.Primary" StartIcon="@Icons.Material.Filled.Chat"
-                                                OnClick="@(() => SetSecondaryChatVisible(true))" />
-                                    }
-                                </div>
-                            </div>
+                            _hasRenderedChannelShell = true;
                         }
-                    
-                        <div class="flex-column voice-chat-area @((showVideoGrid && !_showSecondaryChat) ? "d-none" : "d-flex")">
-                            
-                            @if (showVideoGrid && _showSecondaryChat)
-                            {
-                                <div class="pa-2 d-flex d-md-none justify-space-between align-center border-b" style="background: var(--mud-palette-surface);">
-                                    <MudIconButton Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" OnClick="@(() => SetSecondaryChatVisible(false))" />
-                                    <MudText Typo="Typo.subtitle2">@Loc["Text Chat"]</MudText>
-                                    <div style="width: 36px;"></div> <!-- Spacer -->
-                                </div>
-                                <div class="pa-2 d-none d-md-flex justify-space-between align-center border-b" style="background: var(--mud-palette-surface);">
-                                    <MudText Typo="Typo.subtitle2">@Loc["Text Chat"]</MudText>
-                                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="@(() => SetSecondaryChatVisible(false))" />
-                                </div>
-                            }
-
-                            <!-- Messages Area -->
-                        @if (_selectedChannel is { IsEncrypted: true } && (!ScopedKeystore.IsUnlocked || !_selectedChannel.HasAnyEpochKey(_currentUser?.Id ?? "")))
+                        bool hasChannel = _selectedChannel != null;
+                        bool isInCurrentChannelVoiceCall = hasChannel && (
+                            (VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, _selectedChannel!.Id, StringComparison.Ordinal))
+                            || (VoiceService.IsConnecting && string.Equals(VoiceService.ConnectingChannelId, _selectedChannel!.Id, StringComparison.Ordinal)));
+                        bool showVideoGrid = hasChannel && (_selectedChannel!.IsVoiceChannel || isInCurrentChannelVoiceCall);
+                    }
+                    @if (_hasRenderedChannelShell)
+                    {
+                        <div class="chat-channel-shell @(hasChannel ? "d-flex flex-column flex-grow-1" : "d-none")" style="min-height: 0; height: 100%;">
+                        @if (hasChannel)
                         {
-                            <VaultLockView Title="@Loc["Secure Channel"]"
-                                           Description="@Loc["This channel uses channel Encryption. Enter your vault password to unlock your vault and read messages."]"
-                                           ButtonText="@Loc["Unlock Channel"]"
-                                           SetupText="@Loc["This channel is encrypted. You must set up your secure Chat Vault password before you can view these messages."]"
-                                           IsNotOnAccessList="@(!_selectedChannel.HasAnyEpochKey(_currentUser?.Id ?? ""))"
-                                           NotOnAccessListText="@Loc["This channel is encrypted and you are not on the access list to view its contents."]"
-                                           IsCheckingKeystoreCookie="@_isCheckingKeystoreCookie"
-                                           CheckingText="@Loc["Unlocking Secure Channel..."]"
-                                           CurrentUser="@_currentUser"
-                                           OnUnlocked="HandleVaultUnlockedInChat"
-                                           OnSetupCompleted="HandleVaultUnlockedInChat" />
+                            <!-- Channel Header -->
+                            <ChatHeader Channel="_selectedChannel"
+                                        DisplayName="@GetChannelDisplayName(_selectedChannel!)"
+                                        CurrentUserId="@_currentUser?.Id"
+                                        OnGoBack="GoBack"
+                                        NotificationLevel="@_notificationLevel"
+                                        OnNotificationLevelChanged="HandleNotificationLevelChanged"
+                                        Employees="_discoverableEmployees"
+                                        SuggestionEmployees="@(PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser) ? new List<Employee>() : _channelEmployees)"
+                                        OnSearchResultSelected="ScrollToMessage"
+                                        OnToggleInfo="ToggleInfoPanel"
+                                        ShowInfoPanel="_showInfoPanel"
+                                        CanJoinVoice="@(_currentUser?.IsActiveUnsuspended == true && _currentUser.HasPermission(AppPermissions.Chat.Use))"
+                                        IsInCurrentChannelVoiceCall="@isInCurrentChannelVoiceCall"
+                                        OnJoinVoice="JoinVoiceChannel"
+                                        CanInviteGuest="@CanAccessVoiceGuestLinks"
+                                        CanSearchMessages="@(!_selectedChannel!.IsEncrypted || !string.IsNullOrEmpty(_decryptedChannelKey))"
+                                        OnInviteGuest="OpenVoiceGuestInviteDialogAsync"
+                                        IsMobile="@CircuitContext.IsMobileLayout" />
                         }
-                        else
-                        {
-                            <div id="chat-messages-container" data-channel-id="@(_selectedChannel?.Id ?? "")" @key="@("chat-messages-" + (_selectedChannel?.Id ?? ""))" @ref="_messagesContainer" class="flex-grow-1 overflow-auto pa-4 d-flex flex-column" style="background: var(--mud-palette-background-grey); will-change: transform; min-height: 0; overflow-anchor: none; -webkit-overflow-scrolling: touch;">
                         
-                        @if (_typingUsers.Any())
-                        {
-                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-2">
-                                <em>@GetTypingText()</em>
-                            </MudText>
-                        }
-
-                        @if (_isLoadingMessages)
-                        {
-                            <div class="d-flex justify-center pa-4">
-                                <MudProgressCircular Indeterminate="true" />
-                            </div>
-                        }
-                        else if (_messages.Count == 0)
-                        {
-                            <div class="d-flex flex-column align-center justify-center pa-4" style="height: 100%;">
-                                <MudIcon Icon="@Icons.Material.Filled.ChatBubbleOutline" Size="Size.Large" Color="Color.Surface" Style="font-size: 64px; opacity: 0.5;" />
-                                <MudText Typo="Typo.h6" Color="Color.Surface" Class="mt-2" Style="opacity: 0.7;">@Loc["No messages yet"]</MudText>
-                                <MudText Typo="Typo.body2" Color="Color.Surface" Style="opacity: 0.7;">@Loc["Be the first to say hello!"]</MudText>
-                            </div>
-                        }
-                        else
-                        {
-                                var sorted = _sortedMessages;
-                                var desktopQuickReactEmojis = GetDesktopQuickReactEmojis();
-                                for (int i = 0; i < sorted.Count; i++)
-                                {
-                                    var message = sorted[i];
-                                    var nextOlderMessage = (i + 1 < sorted.Count) ? sorted[i + 1] : null;
-
-                                    // Grouping: same sender within 5 minutes
-                                    // Reset grouping if this message is a reply (show full header for replies)
-                                    var isGrouped = nextOlderMessage != null
-                                        && nextOlderMessage.SenderId == message.SenderId
-                                        && (message.SentAt - nextOlderMessage.SentAt).TotalMinutes <= 5
-                                        && message.SentAt.ToLocalTime().Date == nextOlderMessage.SentAt.ToLocalTime().Date
-                                        && string.IsNullOrEmpty(message.ReplyToId);
-
-                                    var replyToMsg = !string.IsNullOrEmpty(message.ReplyToId) 
-                                        ? _messages.FirstOrDefault(m => m.Id == message.ReplyToId) : null;
-
-                                     var decContent = _decryptedContents.GetValueOrDefault(message.Id);
-
-                                     <MessageBubble @key="@message.Id"
-                                                   Message="@message"
-                                                   DataVersionHash="@ComputeMessageDataVersionHash(message, decContent)"
-                                                   DecryptedContents="_decryptedContents"
-                                                   Sender="@GetEmployee(message.SenderId)"
-                                                   IsOwnMessage="@(message.SenderId == (_currentUser?.Id))"
-                                                   IsGrouped="@isGrouped"
-                                                   CurrentUserId="@_currentUser?.Id"
-                                                   SessionId="@_sessionId"
-                                                   Employees="_discoverableEmployees"
-                                                   Teams="_channelTeams"
-                                                   ReplyToMessage="replyToMsg"
-                                                   ReplyToSender="@(replyToMsg != null ? GetEmployee(replyToMsg.SenderId) : null)"
-                                                   IsEditing="@(_editingMessageId == message.Id)"
-                                                   OnEdit="EditMessage"
-                                                   OnSaveEdit="SaveEditMessage"
-                                                   OnCancelEdit="CancelEditMessage"
-                                                   OnDelete="DeleteMessage"
-                                                   OnReply="StartReply"
-                                                   OnViewReactions="OpenReactionsDialog"
-                                                   OnViewReadReceipts="OpenReadReceiptsDialog"
-                                                   OnScrollToMessage="ScrollToMessage"
-                                                   OnReact="AddReaction"
-                                                   OnOpenLightbox="@(OpenLightbox)"
-                                                   OnJoinCall="JoinCallFromInvite"
-                                                   OnDeclineCall="DeclineCallInvite"
-                                                   OnAvatarClicked="OpenMemberProfile"
-                                                   OnBlockUser="BlockUserForMessage"
-                                                   OnReportMessage="ReportMessageAsync"
-                                                   OnDownloadMedia="DownloadMedia"
-                                                   OnShareMedia="ShareAttachment"
-                                                   CanCreateAlbum="@(_currentUser is { IsActive: true, IsSuspended: false, IsBanned: false } && _currentUser.HasPermission(AppPermissions.Albums.View) && _selectedChannel is { IsArchived: false } && ChatAuth.CanUserPostToChannel(_selectedChannel, _currentUser))"
-                                                   OnCreateAlbumFromMessage="CreateAlbumFromMessage"
-                                                   ReadReceiptUserIds="@(!PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser) && _latestReadReceipts.TryGetValue(message.Id, out var readers) ? readers : _emptyReaders)"
-                                                   CumulativeReadReceiptUserIds="@(!PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser) && _cumulativeReadReceipts.TryGetValue(message.Id, out var cumulativeReaders) ? cumulativeReaders : _emptyReaders)"
-                                                   ChannelKey="@GetDecryptedKeyForMessage(message)"
-                                                   CanReact="@(PrivacyService.CanReactInChannel(_selectedChannel, _currentUser))"
-                                                   AnonymizeReactions="@(PrivacyService.ShouldAnonymizeReactions(_selectedChannel, _currentUser))"
-                                                   ChannelEmployees="_channelEmployees"
-                                                   HideReadReceipts="@(PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser))"
-                                                   IsMobile="@CircuitContext.IsMobileLayout"
-                                                   MessageIndex="@i"
-                                                   ShowEmojiPicker="@(_activeEmojiPickerMessageId == message.Id)"
-                                                   ShowMoreMenu="@(_activeMoreMenuMessageId == message.Id)"
-                                                   IsActionSheetTarget="@(_actionSheetMessage?.Id == message.Id)"
-                                                   OnCloseActionPopups="CloseDesktopMessagePopups"
-                                                   QuickReactEmojis="desktopQuickReactEmojis" />
-
-                                    // Date separator: insert when the date changes
-                                    // Rendered AFTER the message in DOM, meaning it sits visually ABOVE the message
-                                    if (nextOlderMessage == null || message.SentAt.ToLocalTime().Date != nextOlderMessage.SentAt.ToLocalTime().Date)
-                                    {
-                                        <DateSeparator @key="@($"date-{message.SentAt.ToLocalTime().Date:yyyyMMdd}")" Date="message.SentAt" />
-                                    }
-                                 }
-                                 
-                            @* Load older messages sentinel (now at the bottom of DOM = visual top) *@
-                            @if (_hasMoreMessages)
+                        <div class="d-flex flex-grow-1 @(showVideoGrid && _showSecondaryChat ? "voice-chat-open" : "")" style="min-height: 0; position: relative;">
+                            <!-- VOICE VIDEO GRID -->
+                            @if (showVideoGrid)
                             {
-                                <div id="chat-top-sentinel" @key="@("chat-top-sentinel")" @ref="_topSentinel" style="height: 1px; width: 100%;"></div>
-                                
-                                @if (_isLoadingOlder)
+                                bool isConnectingStage = VoiceService.IsConnecting && string.Equals(VoiceService.ConnectingChannelId, _selectedChannel?.Id, StringComparison.Ordinal);
+                                bool isDisconnectedVoiceChannel = _selectedChannel?.IsVoiceChannel == true && (!VoiceService.IsInVoiceCall || !string.Equals(VoiceService.CurrentChannelId, _selectedChannel?.Id, StringComparison.Ordinal));
+                                var activeVoiceChannelId = !string.IsNullOrEmpty(VoiceService.CurrentChannelId) ? VoiceService.CurrentChannelId : _selectedChannel?.Id ?? string.Empty;
+                                var verifiedVoiceParticipants = !string.IsNullOrEmpty(activeVoiceChannelId)
+                                    ? VoiceState.GetVoiceParticipants(activeVoiceChannelId).ToHashSet(StringComparer.Ordinal)
+                                    : new HashSet<string>(StringComparer.Ordinal);
+                                var ringingCallee = (!isConnectingStage && !isDisconnectedVoiceChannel)
+                                    ? GetRingingCalleeEmployee(verifiedVoiceParticipants)
+                                    : null;
+
+                                <VoiceStageView RoomKey="@_selectedChannel?.Id"
+                                                CurrentUser="@_currentUser"
+                                                IsConnecting="@isConnectingStage"
+                                                IsDisconnected="@isDisconnectedVoiceChannel"
+                                                CanConnect="@(_currentUser?.IsActiveUnsuspended == true)"
+                                                OnConnectClicked="JoinVoiceChannel"
+                                                RingingCallee="@ringingCallee"
+                                                ResolveParticipant="@GetVoiceParticipantEmployee"
+                                                ShowPhysicalRoomBadges="true"
+                                                CanKickGuests="@CanModerateActiveVoiceChannel"
+                                                OnKickGuest="HandleKickVoiceChannelGuestAsync"
+                                                OnParticipantClicked="@(args => OnParticipantTileClickedAsync(args.ParticipantId, args.IsFullscreen))">
+                                    <LobbyContent>
+                                        @if (_selectedChannel?.IsVoiceChannel == true && _currentUser != null)
+                                        {
+                                            <MeetingLobbyPanel RoomKey="@_selectedChannel.Id" CurrentUser="@_currentUser" />
+                                        }
+                                    </LobbyContent>
+                                    <ExtraFabActions>
+                                        @if (!_showSecondaryChat)
+                                        {
+                                            <MudFab Color="Color.Primary" StartIcon="@Icons.Material.Filled.Chat"
+                                                    OnClick="@(() => SetSecondaryChatVisible(true))" />
+                                        }
+                                    </ExtraFabActions>
+                                </VoiceStageView>
+                            }
+                        
+                            <div class="flex-column voice-chat-area @((!hasChannel || (showVideoGrid && !_showSecondaryChat)) ? "d-none" : "d-flex")">
+                                @if (hasChannel)
                                 {
-                                    <div class="d-flex justify-center my-2">
-                                        <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                                    @if (showVideoGrid && _showSecondaryChat)
+                                    {
+                                        <div class="pa-2 d-flex d-md-none justify-space-between align-center border-b" style="background: var(--mud-palette-surface);">
+                                            <MudIconButton Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" OnClick="@(() => SetSecondaryChatVisible(false))" />
+                                            <MudText Typo="Typo.subtitle2">@Loc["Text Chat"]</MudText>
+                                            <div style="width: 36px;"></div> <!-- Spacer -->
+                                        </div>
+                                        <div class="pa-2 d-none d-md-flex justify-space-between align-center border-b" style="background: var(--mud-palette-surface);">
+                                            <MudText Typo="Typo.subtitle2">@Loc["Text Chat"]</MudText>
+                                            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="@(() => SetSecondaryChatVisible(false))" />
+                                        </div>
+                                    }
+
+                                    <!-- Messages Area -->
+                                @if (_selectedChannel is { IsEncrypted: true } && (!ScopedKeystore.IsUnlocked || !_selectedChannel.HasAnyEpochKey(_currentUser?.Id ?? "")))
+                                {
+                                    <VaultLockView Title="@Loc["Secure Channel"]"
+                                                   Description="@Loc["This channel uses channel Encryption. Enter your vault password to unlock your vault and read messages."]"
+                                                   ButtonText="@Loc["Unlock Channel"]"
+                                                   SetupText="@Loc["This channel is encrypted. You must set up your secure Chat Vault password before you can view these messages."]"
+                                                   IsNotOnAccessList="@(!_selectedChannel.HasAnyEpochKey(_currentUser?.Id ?? ""))"
+                                                   NotOnAccessListText="@Loc["This channel is encrypted and you are not on the access list to view its contents."]"
+                                                   IsCheckingKeystoreCookie="@_isCheckingKeystoreCookie"
+                                                   CheckingText="@Loc["Unlocking Secure Channel..."]"
+                                                   CurrentUser="@_currentUser"
+                                                   OnUnlocked="HandleVaultUnlockedInChat"
+                                                   OnSetupCompleted="HandleVaultUnlockedInChat" />
+                                }
+                                else
+                                {
+                                    <div id="chat-messages-container" data-channel-id="@(_selectedChannel?.Id ?? "")" @key="@("chat-messages-" + (_selectedChannel?.Id ?? ""))" @ref="_messagesContainer" class="flex-grow-1 overflow-auto pa-4 d-flex flex-column" style="background: var(--mud-palette-background-grey); will-change: transform; min-height: 0; overflow-anchor: none; -webkit-overflow-scrolling: touch;">
+                                
+                                @if (_typingUsers.Any())
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-2">
+                                        <em>@GetTypingText()</em>
+                                    </MudText>
+                                }
+
+                                @if (_isLoadingMessages)
+                                {
+                                    <div class="d-flex justify-center pa-4">
+                                        <MudProgressCircular Indeterminate="true" />
                                     </div>
                                 }
-                            }
-                        }
-                            </div>
+                                else if (_messages.Count == 0)
+                                {
+                                    <div class="d-flex flex-column align-center justify-center pa-4" style="height: 100%;">
+                                        <MudIcon Icon="@Icons.Material.Filled.ChatBubbleOutline" Size="Size.Large" Color="Color.Surface" Style="font-size: 64px; opacity: 0.5;" />
+                                        <MudText Typo="Typo.h6" Color="Color.Surface" Class="mt-2" Style="opacity: 0.7;">@Loc["No messages yet"]</MudText>
+                                        <MudText Typo="Typo.body2" Color="Color.Surface" Style="opacity: 0.7;">@Loc["Be the first to say hello!"]</MudText>
+                                    </div>
+                                }
+                                else
+                                {
+                                        var sorted = _sortedMessages;
+                                        var desktopQuickReactEmojis = GetDesktopQuickReactEmojis();
+                                        for (int i = 0; i < sorted.Count; i++)
+                                        {
+                                            var message = sorted[i];
+                                            var nextOlderMessage = (i + 1 < sorted.Count) ? sorted[i + 1] : null;
 
-                            <ChatScrollToBottomButton Visible="_isScrolledUp" OnClick="ScrollToBottom" />
-                        }
-                    
-                            <!-- Message Composer -->
-                            <ChatComposer @ref="_composer"
-                                          ChannelId="@ChannelId"
-                                          CurrentUserId="@_currentUser?.Id"
-                                          IsMobile="@CircuitContext.IsMobileLayout"
-                                          IsArchived="@(_selectedChannel?.IsArchived == true)"
-                                          IsAnnouncementOnly="@(_selectedChannel?.IsAnnouncementOnly == true)"
-                                          CanPost="@CanCurrentUserPostToChannel()"
-                                          Employees="_channelEmployees"
-                                          Teams="_channelTeams"
-                                          ReplyingTo="_replyingTo"
-                                          DecryptedReplyContent="@(_replyingTo != null ? _decryptedContents.GetValueOrDefault(_replyingTo.Id) : null)"
-                                          ReplyToSenderName="@(_replyingTo != null ? GetEmployee(_replyingTo.SenderId)?.FullName : null)"
-                                          OnSendMessage="HandleSendMessage"
-                                          OnCancelReply="CancelReply"
-                                          Disabled="@((_selectedChannel?.IsEncrypted == true && (!ScopedKeystore.IsUnlocked || string.IsNullOrEmpty(_decryptedChannelKey))) || _currentUser?.IsSuspended == true)"
-                                          OnEditLastMessage="HandleEditLastMessage"
-                                          ChannelKey="@_decryptedChannelKey"
-                                          ChannelDisplayName="@(_selectedChannel != null ? GetChannelDisplayName(_selectedChannel) : null)"
-                                          UploadUrl="@GetUploadUrl()"
-                                          PreloadedJsModuleTask="@_composerModuleLoadTask" />
-                        </div> @* Close flex-column wrapping text chat *@
-                    </div> @* Close d-flex flex-grow-1 row container *@
-                }
-                else
-                {
-                    <div class="d-flex flex-column align-center justify-center flex-grow-1" style="height: 100%; background: var(--mud-palette-background-grey);">
-                        @if (_channelNotFound)
-                        {
-                            <MudIcon Icon="@Icons.Material.Filled.SearchOff" Size="Size.Large" Color="Color.Surface" Style="font-size: 80px; opacity: 0.3;" />
-                            <MudText Typo="Typo.h5" Color="Color.Surface" Class="mt-4" Style="opacity: 0.5;">@Loc["Channel Not Found"]</MudText>
-                            <MudText Typo="Typo.body1" Color="Color.Surface" Class="mt-1" Style="opacity: 0.5;">@Loc["This channel does not exist or you do not have permission to view it."]</MudText>
-                        }
-                        else
-                        {
-                            <MudIcon Icon="@Icons.Material.Filled.Forum" Size="Size.Large" Color="Color.Surface" Style="font-size: 80px; opacity: 0.3;" />
-                            <MudText Typo="Typo.h5" Color="Color.Surface" Class="mt-4" Style="opacity: 0.5;">@Loc["Select a Channel"]</MudText>
-                            <MudText Typo="Typo.body1" Color="Color.Surface" Class="mt-1" Style="opacity: 0.5;">@Loc["Choose a channel from the sidebar to start chatting."]</MudText>
-                        }
-                    </div>
-                }
+                                            // Grouping: same sender within 5 minutes
+                                            // Reset grouping if this message is a reply (show full header for replies)
+                                            var isGrouped = nextOlderMessage != null
+                                                && nextOlderMessage.SenderId == message.SenderId
+                                                && (message.SentAt - nextOlderMessage.SentAt).TotalMinutes <= 5
+                                                && message.SentAt.ToLocalTime().Date == nextOlderMessage.SentAt.ToLocalTime().Date
+                                                && string.IsNullOrEmpty(message.ReplyToId);
+
+                                            var replyToMsg = !string.IsNullOrEmpty(message.ReplyToId) 
+                                                ? _messages.FirstOrDefault(m => m.Id == message.ReplyToId) : null;
+
+                                             var decContent = _decryptedContents.GetValueOrDefault(message.Id);
+
+                                             <MessageBubble @key="@message.Id"
+                                                           Message="@message"
+                                                           DataVersionHash="@ComputeMessageDataVersionHash(message, decContent)"
+                                                           DecryptedContents="_decryptedContents"
+                                                           Sender="@GetMessageSender(message)"
+                                                           IsOwnMessage="@(message.SenderId == (_currentUser?.Id))"
+                                                           IsGrouped="@isGrouped"
+                                                           CurrentUserId="@_currentUser?.Id"
+                                                           SessionId="@_sessionId"
+                                                           Employees="_discoverableEmployees"
+                                                           Teams="_channelTeams"
+                                                           ReplyToMessage="replyToMsg"
+                                                           ReplyToSender="@(replyToMsg != null ? GetMessageSender(replyToMsg) : null)"
+                                                           IsEditing="@(_editingMessageId == message.Id)"
+                                                           OnEdit="EditMessage"
+                                                           OnSaveEdit="SaveEditMessage"
+                                                           OnCancelEdit="CancelEditMessage"
+                                                           OnDelete="DeleteMessage"
+                                                           OnReply="StartReply"
+                                                           OnViewReactions="@(msg => OpenReactionsDialog(msg))"
+                                                           OnViewReadReceipts="OpenReadReceiptsDialog"
+                                                           OnScrollToMessage="ScrollToMessage"
+                                                           OnReact="AddReaction"
+                                                           OnOpenLightbox="@(OpenLightbox)"
+                                                           OnJoinCall="JoinCallFromInvite"
+                                                           OnDeclineCall="DeclineCallInvite"
+                                                           OnAvatarClicked="OpenMemberProfile"
+                                                           OnBlockUser="BlockUserForMessage"
+                                                           OnReportMessage="ReportMessageAsync"
+                                                           OnDownloadMedia="DownloadMedia"
+                                                           OnShareMedia="ShareAttachment"
+                                                           CanCreateAlbum="@(Db.CompanyProfile.Get().IsAlbumsEnabled && _currentUser is { IsActive: true, IsSuspended: false, IsBanned: false } && _currentUser.HasPermission(AppPermissions.Albums.View) && _selectedChannel is { IsArchived: false } && ChatAuth.CanUserPostToChannel(_selectedChannel, _currentUser))"
+                                                           SuggestedSameDayAlbum="@(GetSuggestedSameDayAlbumForMessage(message))"
+                                                           OnCreateAlbumFromMessage="@(msg => CreateAlbumFromMessage(msg, forceCreateNew: false))"
+                                                           OnCreateNewAlbumFromMessage="@(msg => CreateAlbumFromMessage(msg, forceCreateNew: true))"
+                                                           OnQuickAddMessageToAlbum="QuickAddMessageToAlbumAsync"
+                                                           ReadReceiptUserIds="@(!PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser) && _latestReadReceipts.TryGetValue(message.Id, out var readers) ? readers : _emptyReaders)"
+                                                           CumulativeReadReceiptUserIds="@(!PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser) && _cumulativeReadReceipts.TryGetValue(message.Id, out var cumulativeReaders) ? cumulativeReaders : _emptyReaders)"
+                                                           ChannelKey="@GetDecryptedKeyForMessage(message)"
+                                                           CanReact="@(_selectedChannel is { IsArchived: false } && PrivacyService.CanReactInChannel(_selectedChannel, _currentUser))"
+                                                           IsArchivedChannel="@(_selectedChannel?.IsArchived == true)"
+                                                           AnonymizeReactions="@(PrivacyService.ShouldAnonymizeReactions(_selectedChannel, _currentUser))"
+                                                           ChannelEmployees="_channelEmployees"
+                                                           HideReadReceipts="@(PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser))"
+                                                           IsMobile="@CircuitContext.IsMobileLayout"
+                                                           MessageIndex="@i"
+                                                           ShowMoreMenu="@(_activeMoreMenuMessageId == message.Id)"
+                                                           IsActionSheetTarget="@(_actionSheetMessage?.Id == message.Id)"
+                                                           OnCloseActionPopups="CloseDesktopMessagePopups"
+                                                           QuickReactEmojis="desktopQuickReactEmojis" />
+
+                                            // Date separator: insert when the date changes
+                                            // Rendered AFTER the message in DOM, meaning it sits visually ABOVE the message
+                                            if (nextOlderMessage == null || message.SentAt.ToLocalTime().Date != nextOlderMessage.SentAt.ToLocalTime().Date)
+                                            {
+                                                <DateSeparator @key="@($"date-{message.SentAt.ToLocalTime().Date:yyyyMMdd}")" Date="message.SentAt" />
+                                            }
+                                         }
+                                         
+                                    @* Load older messages sentinel (now at the bottom of DOM = visual top) *@
+                                    @if (_hasMoreMessages)
+                                    {
+                                        <div id="chat-top-sentinel" @key="@("chat-top-sentinel")" @ref="_topSentinel" style="height: 1px; width: 100%;"></div>
+                                        
+                                        @if (_isLoadingOlder)
+                                        {
+                                            <div class="d-flex justify-center my-2">
+                                                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                                            </div>
+                                        }
+                                    }
+                                }
+                                    </div>
+
+                                    <ChatScrollToBottomButton Visible="_isScrolledUp" OnClick="ScrollToBottom" />
+                                }
+                                }
+                            
+                                <!-- Message Composer (kept warm once mounted to avoid full remount + 5 JS init calls on GoBack/SelectChannel) -->
+                                <ChatComposer @ref="_composer"
+                                              ChannelId="@ChannelId"
+                                              CurrentUserId="@_currentUser?.Id"
+                                              IsMobile="@CircuitContext.IsMobileLayout"
+                                              IsArchived="@(_selectedChannel?.IsArchived == true)"
+                                              IsAnnouncementOnly="@(_selectedChannel?.IsAnnouncementOnly == true)"
+                                              CanPost="@CanCurrentUserPostToChannel()"
+                                              Employees="_channelEmployees"
+                                              Teams="_channelTeams"
+                                              ReplyingTo="_replyingTo"
+                                              DecryptedReplyContent="@(_replyingTo != null ? _decryptedContents.GetValueOrDefault(_replyingTo.Id) : null)"
+                                              ReplyToSenderName="@(_replyingTo != null ? GetMessageSender(_replyingTo)?.FullName : null)"
+                                              OnSendMessage="HandleSendMessage"
+                                              OnCancelReply="CancelReply"
+                                              Disabled="@((_selectedChannel?.IsEncrypted == true && (!ScopedKeystore.IsUnlocked || string.IsNullOrEmpty(_decryptedChannelKey))) || _currentUser?.IsSuspended == true)"
+                                              OnEditLastMessage="HandleEditLastMessage"
+                                              ChannelKey="@_decryptedChannelKey"
+                                              ChannelDisplayName="@(_selectedChannel != null ? GetChannelDisplayName(_selectedChannel) : null)"
+                                              SuggestedSameDayAlbum="_suggestedSameDayAlbum"
+                                              UploadUrl="@GetUploadUrl()"
+                                              PreloadedJsModuleTask="@_composerModuleLoadTask" />
+                            </div> @* Close flex-column wrapping text chat *@
+                        </div> @* Close d-flex flex-grow-1 row container *@
+                        </div> @* Close chat-channel-shell *@
+                    }
+                    @if (!hasChannel)
+                    {
+                        <div class="d-flex flex-column align-center justify-center flex-grow-1" style="height: 100%; background: var(--mud-palette-background-grey);">
+                            @if (_channelNotFound)
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.SearchOff" Size="Size.Large" Color="Color.Surface" Style="font-size: 80px; opacity: 0.3;" />
+                                <MudText Typo="Typo.h5" Color="Color.Surface" Class="mt-4" Style="opacity: 0.5;">@Loc["Channel Not Found"]</MudText>
+                                <MudText Typo="Typo.body1" Color="Color.Surface" Class="mt-1" Style="opacity: 0.5;">@Loc["This channel does not exist or you do not have permission to view it."]</MudText>
+                            }
+                            else
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.Forum" Size="Size.Large" Color="Color.Surface" Style="font-size: 80px; opacity: 0.3;" />
+                                <MudText Typo="Typo.h5" Color="Color.Surface" Class="mt-4" Style="opacity: 0.5;">@Loc["Select a Channel"]</MudText>
+                                <MudText Typo="Typo.body1" Color="Color.Surface" Class="mt-1" Style="opacity: 0.5;">@Loc["Choose a channel from the sidebar to start chatting."]</MudText>
+                            }
+                        </div>
+                    }
                 </div> @* Close chat-drop-zone div *@
 
                 @* Channel Info Panel *@
@@ -688,8 +485,8 @@
                 }
             </div> @* Close flex row *@
             }
-        </MudItem>
-    </MudGrid>
+        </div>
+    </div>
 
 @* ═══════════════════════════════════════════════════════════════
    MOBILE ACTION SHEET — shown on long-press of a message
@@ -698,22 +495,24 @@
 {
 <MobileActionSheet IsOpen="@(_actionSheetMessage != null)" OnClose="CloseActionSheet">
     @* Quick-react emoji row *@
-    <div class="action-sheet-emoji-row">
-        @{
-            var recentReacts = (_currentUser?.RecentEmojis?.Any() == true) 
-                ? _currentUser.RecentEmojis.Take(6).ToList() 
-                : _quickReactEmojis.ToList();
-        }
-        @foreach (var emoji in recentReacts)
-        {
-            <button class="action-sheet-emoji" @onclick="@(() => ActionSheetReact(emoji))">@emoji</button>
-        }
-        <div style="position: relative;">
-            <button class="action-sheet-emoji" @onclick="ToggleMobileEmojiPickerAsync">
+    @if (_selectedChannel is { IsArchived: false } && PrivacyService.CanReactInChannel(_selectedChannel, _currentUser))
+    {
+        <div class="action-sheet-emoji-row">
+            @{
+                var recentReacts = ChatUiHelper.GetQuickReactEmojis(_currentUser?.RecentEmojis, 6);
+            }
+            @foreach (var emoji in recentReacts)
+            {
+                <button class="action-sheet-emoji" @onclick="@(() => ActionSheetReact(emoji))">@emoji</button>
+            }
+            <EmojiPickerButton Class="action-sheet-emoji"
+                               Presentation="EmojiPickerPresentation.Sheet"
+                               Title="@Loc["Add Reaction"]"
+                               OnEmojiSelected="ActionSheetReactPickedAsync">
                 <MudIcon Icon="@Icons.Material.Filled.AddReaction" Size="Size.Medium" />
-            </button>
+            </EmojiPickerButton>
         </div>
-    </div>
+    }
 
     @if (_actionSheetMessage != null)
     {
@@ -760,12 +559,12 @@
                         <MudText Typo="Typo.body1" >@Loc["Download"]</MudText>
                     </MudListItem>
                 }
-                @if (_actionSheetMessage.SenderId == _currentUser?.Id)
+                @if (_actionSheetMessage.SenderId == _currentUser?.Id && _selectedChannel is { IsArchived: false })
                 {
                     @if (CanConvertMessageToAlbum(_actionSheetMessage))
                     {
                         <MudListItem OnClick="ActionSheetCreateAlbum" Icon="@Icons.Material.Filled.PhotoLibrary" IconColor="Color.Primary">
-                            <MudText Typo="Typo.body1">@Loc["Create Album from Photos"]</MudText>
+                            <MudText Typo="Typo.body1">@Loc["Create Album from Media"]</MudText>
                         </MudListItem>
                     }
                     <MudListItem OnClick="ActionSheetEdit" Icon="@Icons.Material.Filled.Edit">
@@ -778,7 +577,7 @@
         @* Group 3: Moderation/Danger *@
         <MudPaper Elevation="0" Class="mb-4 overflow-hidden" Style="border-radius: 16px;">
                 <MudList T="string" Dense="false" Padding="false" ReadOnly="false">
-                    @if (_actionSheetMessage.SenderId == _currentUser?.Id || _currentUser?.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Chat.Moderator) == true)
+                    @if (_selectedChannel is { IsArchived: false } && (_actionSheetMessage.SenderId == _currentUser?.Id || _currentUser?.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Chat.Moderator) == true))
                     {
                         <MudListItem OnClick="ActionSheetDelete" Icon="@Icons.Material.Filled.Delete" IconColor="Color.Error">
                             <MudText Typo="Typo.body1" Color="Color.Error" >@Loc["Delete"]</MudText>
@@ -800,19 +599,6 @@
         </MudPaper>
     }
 </MobileActionSheet>
-}
-
-@if (_showMobileEmojiPicker)
-{
-    <div style="position: fixed; top: 0; left: 0; right: 0; height: var(--viewport-height, 100dvh); padding-top: var(--safe-area-top); padding-bottom: var(--safe-area-bottom); box-sizing: border-box; z-index: 10004; display: flex; align-items: center; justify-content: center;" @onclick="@(() => CloseMobileEmojiPickerAsync())" @onclick:stopPropagation="true">
-        <div @onclick:stopPropagation="true" style="max-height: 100%; display: flex; flex-direction: column; min-height: 0;">
-            <EmojiPicker IsOpen="true" 
-                         OnEmojiSelected="ActionSheetReact" 
-                         OnClose="@(() => CloseMobileEmojiPickerAsync())" 
-                         DisableGifs="true"
-                         ContainerStyle="position: relative; z-index: 10005 !important; max-height: 100% !important;" />
-        </div>
-    </div>
 }
 </MudContainer>
 @{
@@ -840,6 +626,7 @@
         }
     }
     private bool _channelNotFound;
+    private bool _hasRenderedChannelShell;
 
     [Parameter]
     public string? ChannelId { get; set; }
@@ -905,7 +692,7 @@
         if (_isScrolledUp != isScrolledUp)
         {
             _isScrolledUp = isScrolledUp;
-            InvokeAsync(StateHasChanged);
+            _ = SafeInvokeAsync(() => { });
         }
     }
     private bool _isDraggingFiles;
@@ -922,9 +709,6 @@
     private bool _isSyncingVoiceStageVisibility;
     private bool _pendingVoiceTrackReattach;
     private int? _lastVoiceStageRenderFingerprint;
-    private int _fullscreenZoomPercent = 100;
-    private int _fullscreenRotationDeg = 0;
-    private bool _isFullscreenHudHidden = false;
 
     private bool IsVoiceStageRelevantToCurrentChannel =>
         _selectedChannel != null &&
@@ -934,8 +718,12 @@
 
     private void SyncVoiceStageVisibility()
     {
-        bool isCurrentVoiceChannelSelected = !string.IsNullOrEmpty(VoiceService.CurrentChannelId)
-            && _selectedChannel?.Id == VoiceService.CurrentChannelId
+        var activeVoiceChannelId = VoiceService.IsInVoiceCall
+            ? VoiceService.CurrentChannelId
+            : (VoiceService.IsConnecting ? VoiceService.ConnectingChannelId : null);
+
+        bool isCurrentVoiceChannelSelected = !string.IsNullOrEmpty(activeVoiceChannelId)
+            && string.Equals(_selectedChannel?.Id, activeVoiceChannelId, StringComparison.Ordinal)
             && !(_showSecondaryChat && CircuitContext.IsMobileLayout);
 
         bool isActiveStage = VoiceService.IsInVoiceCall
@@ -944,9 +732,6 @@
 
         if (!isActiveStage && !string.IsNullOrEmpty(VoiceUiState.FullscreenParticipantId))
         {
-            _fullscreenZoomPercent = 100;
-            _fullscreenRotationDeg = 0;
-            _isFullscreenHudHidden = false;
             _ = VoiceUiState.ExitParticipantFullscreenAsync(goBack: false);
         }
 
@@ -980,16 +765,12 @@
     }
 
 
-    // Desktop message action popups (single active instance across all visible bubbles)
-    private string? _activeEmojiPickerMessageId;
+    // Desktop message action popups (single active instance across all visible bubbles).
+    // The reaction emoji picker is client-side (spokes-emoji-picker.js) and holds no server state.
     private string? _activeMoreMenuMessageId;
-    private static readonly string[] _defaultDesktopQuickReactEmojis = ["👍", "❤️", "😂"];
 
     // Mobile action sheet state
     private ChatMessage? _actionSheetMessage;
-    private static readonly string[] _quickReactEmojis = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
-    private bool _showMobileEmojiPicker;
-    private bool _mobileEmojiPickerRegistered;
     
     // JS Interop reference
     private IJSObjectReference? _module;
@@ -1135,13 +916,12 @@
                 var staleUsers = _typingUsers.Where(kvp => (now - kvp.Value.LastPing).TotalSeconds > 5).Select(kvp => kvp.Key).ToList();
                 if (staleUsers.Any())
                 {
-                    InvokeAsync(() =>
+                    _ = SafeInvokeAsync(() =>
                     {
                         foreach (var userId in staleUsers)
                         {
                             _typingUsers.Remove(userId);
                         }
-                        StateHasChanged();
                     });
                 }
             };
@@ -1177,11 +957,12 @@
     private void HandleDeviceTypeChanged()
     {
         SyncVoiceStageVisibility();
-        _ = InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private void HandleLocationChanged(object? sender, LocationChangedEventArgs e)
     {
+        if (IsDisposed) return;
         bool isFriendEdition = Db.CompanyProfile.Get()?.Edition == "Family";
         if (!MainLayout.IsChatPageUrl(e.Location, isFriendEdition))
         {
@@ -1215,7 +996,7 @@
             _pendingReadConfirmationChannelId = null;
             CircuitContext.NotifyChatChannelOpenChanged(false);
             SyncVoiceStageVisibility();
-            _ = InvokeAsync(StateHasChanged);
+            _ = SafeInvokeAsync(() => { });
         }
     }
 
@@ -1354,7 +1135,9 @@
 
     private async Task OpenMemberProfile(Employee? employee)
     {
-        if (employee == null || (_currentUser != null && !PrivacyService.CanDiscoverUser(_currentUser, employee))) return;
+        if (employee == null ||
+            LiveKitService.IsGuestParticipantIdentity(employee.Id) ||
+            (_currentUser != null && !PrivacyService.CanDiscoverUser(_currentUser, employee))) return;
         var parameters = new DialogParameters { ["Employee"] = employee };
         var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true };
         var dialog = await DialogService.ShowAsync<MemberProfileDialog>(null, parameters, options);
@@ -1543,9 +1326,8 @@
                 {
                     var maxAllowedSize = Db.CompanyProfile.Get()?.MaxFileUploadSizeBytes ?? WebUiExtensions.DefaultMaxFileUploadSizeBytes;
                     bool attachScrollObserver = _hasMoreMessages && _messages.Count > 0;
-                    await module.InvokeVoidAsync("initChatChannelView", _messagesContainer, _topSentinel, _objRef, maxAllowedSize, attachScrollObserver, openedChannelId);
+                    await module.InvokeVoidSafeAsync("initChatChannelView", _messagesContainer, _topSentinel, _objRef, maxAllowedSize, attachScrollObserver, openedChannelId);
                 }
-                catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException) { }
                 catch (Exception ex)
                 {
                     Logger.LogWarning(ex, "Failed to init chat channel view: {Message}", ex.Message);
@@ -1590,14 +1372,7 @@
             _reportedPerfSettled = true;
             var chatRouteKey = string.IsNullOrEmpty(ChannelId) ? "ChatList" : "ChatChannel";
             StartupTimings.TryMarkRouteSettled(chatRouteKey);
-            try
-            {
-                await JS.InvokeVoidAsync("startupDiagnostics.reportRouteSettled", chatRouteKey);
-            }
-            catch
-            {
-                // Ignore disconnected circuit during teardown
-            }
+            await JS.InvokeVoidSafeAsync("startupDiagnostics.reportRouteSettled", chatRouteKey);
         }
         StartupTimings.AddChatTransition($"Server: Chat[{_diagTag}] OnAfterRenderAsync End (firstRender={firstRender}, ChannelId={ChannelId ?? "null"}, selected={_selectedChannel?.Id ?? "null"})"); // DIAG-TEMP
     }
@@ -1615,13 +1390,18 @@
         ChatState.ReactionRemoved += OnReactionRemoved;
         ChatState.ChannelCreated += OnChannelCreated;
         ChatState.ChannelUpdated += OnChannelCreated;
-        ChatState.MessageRead += OnMessageRead;
-        ChatState.EmployeeProfileUpdated += OnEmployeeProfileUpdated;
+        ChatState.MessagesRead += OnMessagesRead;
+        ChatState.RecentEmojisChanged += OnRecentEmojisChanged;
         VoiceState.VoiceUserMutedChanged += OnVoiceUserMutedChanged;
         ScopedKeystore.OnUnlocked += HandleKeystoreUnlocked;
         ScopedKeystore.OnLocked += HandleKeystoreLocked;
         SessionService.OnSessionRevoked += HandleChatSessionRevoked;
         SessionService.OnSessionBanned += HandleChatSessionBanned;
+        Db.Employees.OnSaved += HandleRepositoryEmployeeSaved;
+        Db.Teams.OnSaved += HandleRepositoryTeamChanged;
+        Db.Teams.OnDeleted += HandleRepositoryTeamChanged;
+        Db.CompanyProfile.OnSaved += HandleRepositoryCompanyProfileSaved;
+        AlbumService.OnAlbumUpdated += HandleAlbumUpdated;
     }
 
     private void UnsubscribeFromLocalEvents()
@@ -1635,13 +1415,55 @@
         ChatState.ReactionRemoved -= OnReactionRemoved;
         ChatState.ChannelCreated -= OnChannelCreated;
         ChatState.ChannelUpdated -= OnChannelCreated;
-        ChatState.MessageRead -= OnMessageRead;
-        ChatState.EmployeeProfileUpdated -= OnEmployeeProfileUpdated;
+        ChatState.MessagesRead -= OnMessagesRead;
+        ChatState.RecentEmojisChanged -= OnRecentEmojisChanged;
         VoiceState.VoiceUserMutedChanged -= OnVoiceUserMutedChanged;
         ScopedKeystore.OnUnlocked -= HandleKeystoreUnlocked;
         ScopedKeystore.OnLocked -= HandleKeystoreLocked;
         SessionService.OnSessionRevoked -= HandleChatSessionRevoked;
         SessionService.OnSessionBanned -= HandleChatSessionBanned;
+        Db.Employees.OnSaved -= HandleRepositoryEmployeeSaved;
+        Db.Teams.OnSaved -= HandleRepositoryTeamChanged;
+        Db.Teams.OnDeleted -= HandleRepositoryTeamChanged;
+        Db.CompanyProfile.OnSaved -= HandleRepositoryCompanyProfileSaved;
+        AlbumService.OnAlbumUpdated -= HandleAlbumUpdated;
+    }
+
+    private void HandleRepositoryEmployeeSaved(Employee emp)
+    {
+        if (_currentUser != null && string.Equals(emp.Id, _currentUser.Id, StringComparison.Ordinal))
+        {
+            HandleAccessTopologyChanged();
+        }
+    }
+
+    private void HandleRepositoryTeamChanged(Team _) => HandleAccessTopologyChanged();
+
+    private void HandleRepositoryCompanyProfileSaved(CompanyProfile _) => HandleAccessTopologyChanged();
+
+    private void HandleAccessTopologyChanged()
+    {
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(async () =>
+        {
+            if (IsDisposed) return;
+            var liveChannel = _selectedChannel != null ? Db.ChatChannels.GetById(_selectedChannel.Id) : null;
+            if (!await RevalidateCurrentSessionAndChannelAccessAsync(liveChannel, requireTargetChannel: _selectedChannel != null))
+            {
+                return;
+            }
+            LoadChannels();
+            if (_selectedChannel != null)
+            {
+                _channelEmployees = GetChannelEmployees();
+            }
+        });
+    }
+
+    private async Task<bool> TryAuthorizeSelectedLiveChannelEventAsync()
+    {
+        var liveChannel = _selectedChannel != null ? Db.ChatChannels.GetById(_selectedChannel.Id) : null;
+        return await RevalidateCurrentSessionAndChannelAccessAsync(liveChannel);
     }
 
     private void HandleChatSessionRevoked(string sessionId) => HandleChatSessionTerminated(sessionId, isBanned: false);
@@ -1661,38 +1483,69 @@
             ScopedKeystore.Lock(_currentUser.Id);
         }
         UserService.ClearCache();
-        _ = InvokeAsync(() => EvictCurrentChannelView(navigateToBanned: isBanned));
+        _ = SafeInvokeAsync(() => EvictCurrentChannelView(navigateToBanned: isBanned));
     }
 
     // --- Local Event Handlers ---
 
-    private async void HandleKeystoreUnlocked()
+    private void HandleKeystoreUnlocked()
     {
-        try
+        _ = SafeInvokeAsync(() =>
         {
-            await InvokeAsync(() =>
-            {
-                _isCheckingKeystoreCookie = false;
-                if (_currentUser == null) return;
-                TryDecryptMessages();
-                StateHasChanged();
-            });
-        }
-        catch (ObjectDisposedException) { }
+            _isCheckingKeystoreCookie = false;
+            if (_currentUser == null) return;
+            TryDecryptMessages();
+            RefreshSameDayAlbumSuggestion();
+        });
     }
 
-    private async void HandleKeystoreLocked()
+    private void HandleKeystoreLocked()
     {
-        try
+        _ = SafeInvokeAsync(() =>
         {
-            await InvokeAsync(() =>
-            {
-                _decryptedChannelKey = null;
-                _decryptedContents.Clear();
-                StateHasChanged();
-            });
+            _decryptedChannelKey = null;
+            _decryptedContents.Clear();
+            RefreshSameDayAlbumSuggestion();
+        });
+    }
+
+    private Album? _suggestedSameDayAlbum;
+
+    private void RefreshSameDayAlbumSuggestion()
+    {
+        if (_currentUser == null || _selectedChannel == null || _selectedChannel.IsArchived || !Db.CompanyProfile.Get().IsAlbumsEnabled)
+        {
+            _suggestedSameDayAlbum = null;
+            return;
         }
-        catch (ObjectDisposedException) { }
+
+        var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+        _suggestedSameDayAlbum = AlbumService.GetSameDayAlbumForChannel(_currentUser.Id, _selectedChannel.Id, DateTime.Now, privateKey);
+    }
+
+    private Album? GetSuggestedSameDayAlbumForMessage(ChatMessage? message)
+    {
+        if (message == null || _suggestedSameDayAlbum == null)
+        {
+            return null;
+        }
+
+        return message.SentAt.ToLocalTime().Date == DateTime.Now.Date ? _suggestedSameDayAlbum : null;
+    }
+
+    private void HandleAlbumUpdated(string albumId)
+    {
+        _ = SafeInvokeAsync(() =>
+        {
+            var prevId = _suggestedSameDayAlbum?.Id;
+            var prevTitle = _suggestedSameDayAlbum?.Title;
+            RefreshSameDayAlbumSuggestion();
+            if (!string.Equals(prevId, _suggestedSameDayAlbum?.Id, StringComparison.Ordinal) ||
+                !string.Equals(prevTitle, _suggestedSameDayAlbum?.Title, StringComparison.Ordinal))
+            {
+                StateHasChanged();
+            }
+        });
     }
 
     private void OnVoiceUserMutedChanged(string channelId, string userId, bool isMuted)
@@ -1707,181 +1560,149 @@
         HandleVoiceStateChanged();
     }
 
-    private void OnEmployeeProfileUpdated(Employee updatedEmployee)
+    private void OnRecentEmojisChanged(string userId, IReadOnlyList<string> recentEmojis)
     {
-        InvokeAsync(() =>
+        if (IsDisposed || _currentUser == null || !string.Equals(_currentUser.Id, userId, StringComparison.Ordinal))
         {
-            var existingIndex = _employees.FindIndex(e => e.Id == updatedEmployee.Id);
-            if (existingIndex >= 0)
-            {
-                // Create a new list reference so Blazor's parameter tracking sees the change
-                var newEmployees = new List<Employee>(_employees);
-                newEmployees[existingIndex] = updatedEmployee;
-                _employees = newEmployees;
-                
-                _employeeLookup[updatedEmployee.Id] = updatedEmployee;
-                
-                if (_currentUser?.Id == updatedEmployee.Id)
-                {
-                    _currentUser = updatedEmployee;
-                }
+            return;
+        }
 
-                RecomputeDiscoverableEmployees();
-                
-                // Recompute channel employees so discoverability and channel membership stay accurate
-                if (_selectedChannel != null)
-                {
-                    _channelEmployees = GetChannelEmployees();
-                }
-
-                StateHasChanged();
-            }
-        });
+        // Keep _currentUser.RecentEmojis in sync for this user's own circuits without forcing a
+        // full-page RenderBatch during composer emoji insertion; quick-react bars pick up the
+        // updated list on the next render (message send, reaction, or action-sheet open).
+        _currentUser.RecentEmojis = recentEmojis.ToList();
     }
 
     private void OnMessageReceived(ChatMessage msg)
     {
-        InvokeAsync(async () =>
+        if (IsDisposed) return;
+        _ = InvokeAsync(async () =>
         {
-            if (msg.ChannelId == ChannelId)
+            if (IsDisposed) return;
+            try
             {
-                var liveChannel = _selectedChannel != null ? Db.ChatChannels.GetById(_selectedChannel.Id) : null;
-                if (!await RevalidateCurrentSessionAndChannelAccessAsync(liveChannel))
+                if (msg.ChannelId == ChannelId)
+                {
+                    var liveChannel = _selectedChannel != null ? Db.ChatChannels.GetById(_selectedChannel.Id) : null;
+                    if (!await RevalidateCurrentSessionAndChannelAccessAsync(liveChannel))
+                    {
+                        return;
+                    }
+                }
+                else if (!await RevalidateCurrentSessionAndChannelAccessAsync(null, requireTargetChannel: false))
                 {
                     return;
                 }
-            }
-            else if (!await RevalidateCurrentSessionAndChannelAccessAsync(null, requireTargetChannel: false))
-            {
-                return;
-            }
 
-            var channelToUpdate = _channels.FirstOrDefault(c => c.Id == msg.ChannelId);
-            if (channelToUpdate != null)
-            {
-                channelToUpdate.LastActivityAt = msg.SentAt;
-                _channels = _channels.OrderByDescending(c => c.LastActivityAt).ToList();
-            }
-            else 
-            {
-                LoadChannels();
-            }
-
-            if (msg.ChannelId == ChannelId)
-            {
-                // Clear typing indicator immediately — the sender has sent their message
-                _typingUsers.Remove(msg.SenderId);
-
-                if (!_messages.Any(m => m.Id == msg.Id))
+                var channelToUpdate = _channels.FirstOrDefault(c => c.Id == msg.ChannelId);
+                if (channelToUpdate != null)
                 {
-                    _messages.Add(msg);
-                    
-                    if (msg.IsEncrypted) TryDecryptMessages();
-                    
-                    // Mark as read so the database knows we've seen this real-time message if actively viewing
-                    await ConfirmChannelViewedAndReadAsync(ChannelId);
-                    
-                    RecomputeSortedMessages();
-                    RecomputeLatestReadReceipts();
-                    
-                    bool isOwnMessage = msg.SenderId == (_currentUser?.Id);
-                    StateHasChanged();
-                    
-                    if (isOwnMessage)
+                    channelToUpdate.LastActivityAt = msg.SentAt;
+                    _channels = _channels.OrderByDescending(c => c.LastActivityAt).ToList();
+                }
+                else
+                {
+                    LoadChannels();
+                }
+
+                if (msg.ChannelId == ChannelId)
+                {
+                    // Clear typing indicator immediately — the sender has sent their message
+                    _typingUsers.Remove(msg.SenderId);
+
+                    if (!_messages.Any(m => m.Id == msg.Id))
                     {
-                        await Task.Delay(50);
-                        await ScrollToBottom();
+                        _messages.Add(msg);
+
+                        if (msg.IsEncrypted) TryDecryptMessages();
+
+                        // Mark as read so the database knows we've seen this real-time message if actively viewing
+                        await ConfirmChannelViewedAndReadAsync(ChannelId);
+
+                        RecomputeSortedMessages();
+                        RecomputeLatestReadReceipts();
+
+                        StateHasChanged();
                     }
                 }
             }
-            else
+            catch (Exception ex) when (SpokesJsInteropExtensions.IsExpectedCircuitLifecycleException(ex))
             {
-                // Message is for another channel — re-sort sidebar only.
-                // Don't call StateHasChanged() here to avoid a full re-render of the
-                // message list just to update sidebar order. The next user interaction
-                // (e.g., clicking a channel) will pick up the new order.
             }
         });
     }
 
     private void OnUserTyping(string channelId, string userId, string userName)
     {
-        InvokeAsync(() =>
+        if (channelId != ChannelId || userId == _currentUser?.Id) return;
+        _ = SafeInvokeAsync(async () =>
         {
-            if (channelId == ChannelId && userId != _currentUser?.Id)
+            if (!await TryAuthorizeSelectedLiveChannelEventAsync())
             {
-                var typingEmp = GetEmployee(userId);
-                if (typingEmp == null || PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser))
-                {
-                    return;
-                }
-                _typingUsers[userId] = (typingEmp.FullName, DateTime.UtcNow);
-                StateHasChanged();
+                return;
             }
+            var typingEmp = GetEmployee(userId);
+            if (typingEmp == null || PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser))
+            {
+                return;
+            }
+            _typingUsers[userId] = (typingEmp.FullName, DateTime.UtcNow);
         });
     }
 
     private void OnUserStoppedTyping(string channelId, string userId)
     {
-        InvokeAsync(() =>
+        if (channelId != ChannelId) return;
+        _ = SafeInvokeAsync(() =>
         {
-            if (channelId == ChannelId && _typingUsers.Remove(userId))
-            {
-                StateHasChanged();
-            }
+            _typingUsers.Remove(userId);
         });
     }
 
     private void OnMessageEdited(ChatMessage edited)
     {
-        InvokeAsync(async () =>
+        if (edited.ChannelId != ChannelId) return;
+        _ = SafeInvokeAsync(async () =>
         {
-            if (edited.ChannelId == ChannelId)
+            if (!await TryAuthorizeSelectedLiveChannelEventAsync())
             {
-                var liveChannel = _selectedChannel != null ? Db.ChatChannels.GetById(_selectedChannel.Id) : null;
-                if (!await RevalidateCurrentSessionAndChannelAccessAsync(liveChannel))
+                return;
+            }
+
+            var msg = _messages.FirstOrDefault(m => m.Id == edited.Id);
+            if (msg != null)
+            {
+                msg.Content = edited.Content;
+                msg.EditedAt = edited.EditedAt;
+                msg.IsEncrypted = edited.IsEncrypted;
+                msg.KeyEpoch = edited.KeyEpoch;
+                msg.CallStatus = edited.CallStatus;
+                msg.MentionedAlbumIds = edited.MentionedAlbumIds?.ToList() ?? new List<string>();
+                msg.Attachments = edited.Attachments?.ToList() ?? new List<ChatAttachment>();
+                msg.MentionedUserIds = edited.MentionedUserIds?.ToList() ?? new List<string>();
+                msg.MentionedEventIds = edited.MentionedEventIds?.ToList() ?? new List<string>();
+                msg.MentionedPollIds = edited.MentionedPollIds?.ToList() ?? new List<string>();
+                msg.MentionsTeam = edited.MentionsTeam;
+                msg.MentionsEveryone = edited.MentionsEveryone;
+
+                if (msg.IsEncrypted)
                 {
-                    return;
-                }
-
-                var msg = _messages.FirstOrDefault(m => m.Id == edited.Id);
-                if (msg != null)
-                {
-                    msg.Content = edited.Content;
-                    msg.EditedAt = edited.EditedAt;
-                    msg.IsEncrypted = edited.IsEncrypted;
-                    msg.KeyEpoch = edited.KeyEpoch;
-                    msg.CallStatus = edited.CallStatus;
-                    msg.MentionedAlbumIds = edited.MentionedAlbumIds?.ToList() ?? new List<string>();
-                    msg.Attachments = edited.Attachments?.ToList() ?? new List<ChatAttachment>();
-                    msg.MentionedUserIds = edited.MentionedUserIds?.ToList() ?? new List<string>();
-                    msg.MentionedEventIds = edited.MentionedEventIds?.ToList() ?? new List<string>();
-                    msg.MentionedPollIds = edited.MentionedPollIds?.ToList() ?? new List<string>();
-                    msg.MentionsTeam = edited.MentionsTeam;
-                    msg.MentionsEveryone = edited.MentionsEveryone;
-
-
-                    if (msg.IsEncrypted)
+                    var msgKey = GetDecryptedKeyForEpoch(msg.KeyEpoch) ?? _decryptedChannelKey;
+                    if (!string.IsNullOrEmpty(msgKey))
                     {
-                        var msgKey = GetDecryptedKeyForEpoch(msg.KeyEpoch) ?? _decryptedChannelKey;
-                        if (!string.IsNullOrEmpty(msgKey))
+                        try
                         {
-                            try
+                            _decryptedContents[msg.Id] = Crypto.DecryptAes(msg.Content, msgKey);
+                        }
+                        catch (Exception ex)
+                        {
+                            Logger.LogError(ex, "Decrypting edited message {MessageId} failed: {Message}", msg.Id, ex.Message);
+                            if (!string.IsNullOrEmpty(msg.Content) && !ChatSecurityService.IsPotentialBase64Cipher(msg.Content))
                             {
-                                _decryptedContents[msg.Id] = Crypto.DecryptAes(msg.Content, msgKey);
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.LogError(ex, "Decrypting edited message {MessageId} failed: {Message}", msg.Id, ex.Message);
-                                if (!string.IsNullOrEmpty(msg.Content) && !ChatSecurityService.IsPotentialBase64Cipher(msg.Content))
-                                {
-                                    _decryptedContents[msg.Id] = msg.Content;
-                                }
+                                _decryptedContents[msg.Id] = msg.Content;
                             }
                         }
                     }
-
-                    StateHasChanged();
                 }
             }
         });
@@ -1889,46 +1710,44 @@
 
     private void OnMessageDeleted(string channelId, string messageId)
     {
-        InvokeAsync(() =>
+        if (channelId != ChannelId) return;
+        _ = SafeInvokeAsync(async () =>
         {
-            if (channelId == ChannelId)
+            if (!await TryAuthorizeSelectedLiveChannelEventAsync())
             {
-                _messages.RemoveAll(m => m.Id == messageId);
-                _decryptedContents.Remove(messageId);
-                if (_actionSheetMessage?.Id == messageId)
-                {
-                    _actionSheetMessage = null;
-                }
-                if (_activeEmojiPickerMessageId == messageId)
-                {
-                    _activeEmojiPickerMessageId = null;
-                }
-                if (_activeMoreMenuMessageId == messageId)
-                {
-                    _activeMoreMenuMessageId = null;
-                }
-                RecomputeSortedMessages();
-                RecomputeLatestReadReceipts();
-                StateHasChanged();
+                return;
             }
+            _messages.RemoveAll(m => m.Id == messageId);
+            _decryptedContents.Remove(messageId);
+            if (_actionSheetMessage?.Id == messageId)
+            {
+                _actionSheetMessage = null;
+            }
+            if (_activeMoreMenuMessageId == messageId)
+            {
+                _activeMoreMenuMessageId = null;
+            }
+            RecomputeSortedMessages();
+            RecomputeLatestReadReceipts();
         });
     }
 
     private void OnReactionAdded(string channelId, string messageId, string emoji, string userId, string userName)
     {
-        InvokeAsync(() =>
+        if (channelId != ChannelId) return;
+        _ = SafeInvokeAsync(async () =>
         {
-            if (channelId == ChannelId)
+            if (!await TryAuthorizeSelectedLiveChannelEventAsync())
             {
-                var msg = _messages.FirstOrDefault(m => m.Id == messageId);
-                if (msg != null)
+                return;
+            }
+            var msg = _messages.FirstOrDefault(m => m.Id == messageId);
+            if (msg != null)
+            {
+                var reactionKey = $"{emoji}:{userId}";
+                if (!msg.Reactions.Contains(reactionKey))
                 {
-                    var reactionKey = $"{emoji}:{userId}";
-                    if (!msg.Reactions.Contains(reactionKey))
-                    {
-                        msg.Reactions.Add(reactionKey);
-                    }
-                    StateHasChanged();
+                    msg.Reactions.Add(reactionKey);
                 }
             }
         });
@@ -1936,55 +1755,72 @@
 
     private void OnReactionRemoved(string channelId, string messageId, string emoji, string userId)
     {
-        InvokeAsync(() =>
+        if (channelId != ChannelId) return;
+        _ = SafeInvokeAsync(async () =>
         {
-            if (channelId == ChannelId)
+            if (!await TryAuthorizeSelectedLiveChannelEventAsync())
             {
-                var msg = _messages.FirstOrDefault(m => m.Id == messageId);
-                if (msg != null)
-                {
-                    var reactionKey = $"{emoji}:{userId}";
-                    msg.Reactions.Remove(reactionKey);
-                    StateHasChanged();
-                }
+                return;
+            }
+            var msg = _messages.FirstOrDefault(m => m.Id == messageId);
+            if (msg != null)
+            {
+                var reactionKey = $"{emoji}:{userId}";
+                msg.Reactions.Remove(reactionKey);
             }
         });
     }
 
     private void OnChannelCreated(ChatChannel channel)
     {
-        InvokeAsync(async () =>
+        if (IsDisposed) return;
+        _ = InvokeAsync(async () =>
         {
-            LoadChannels();
-            if (_selectedChannel != null && _selectedChannel.Id == channel.Id)
+            if (IsDisposed) return;
+            try
             {
-                await HandleChannelUpdated();
+                LoadChannels();
+                if (_selectedChannel != null && _selectedChannel.Id == channel.Id)
+                {
+                    await HandleChannelUpdated();
+                }
+                else if (_channels.Any(c => c.Id == channel.Id))
+                {
+                    StateHasChanged();
+                }
             }
-            // Only re-render if this new channel is visible to the current user
-            else if (_channels.Any(c => c.Id == channel.Id))
+            catch (Exception ex) when (SpokesJsInteropExtensions.IsExpectedCircuitLifecycleException(ex))
             {
-                StateHasChanged();
             }
         });
     }
 
-    private void OnMessageRead(string channelId, string messageId, List<string> readBy)
+    private void OnMessagesRead(string channelId, IReadOnlyList<(string MessageId, List<string> ReadBy)> updates)
     {
-        InvokeAsync(() =>
+        if (channelId != ChannelId || updates.Count == 0) return;
+        _ = SafeInvokeAsync(async () =>
         {
-            if (channelId == ChannelId)
+            if (!await TryAuthorizeSelectedLiveChannelEventAsync())
             {
-                if (PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser))
-                {
-                    return;
-                }
+                return;
+            }
+            if (PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser))
+            {
+                return;
+            }
+            bool anyUpdated = false;
+            foreach (var (messageId, readBy) in updates)
+            {
                 var msg = _messages.FirstOrDefault(m => m.Id == messageId);
                 if (msg != null)
                 {
                     msg.ReadBy = readBy;
-                    RecomputeLatestReadReceipts();
-                    StateHasChanged();
+                    anyUpdated = true;
                 }
+            }
+            if (anyUpdated)
+            {
+                RecomputeLatestReadReceipts();
             }
         });
     }
@@ -2024,10 +1860,12 @@
                 unreadIds.Add(messageId);
             }
 
-            if (unreadIds.Count > 0)
+            if (unreadIds.Count == 0)
             {
-                await ChatService.MarkMessagesAsReadAsync(_currentUser.Id, ChannelId, unreadIds);
+                return;
             }
+
+            await ChatService.MarkMessagesAsReadAsync(_currentUser.Id, ChannelId, unreadIds);
             await ConfirmChannelViewedAndReadAsync(ChannelId);
         }
     }
@@ -2213,6 +2051,7 @@
 
         _channelTeams = GetChannelTeams();
         _channelEmployees = GetChannelEmployees();
+        RefreshSameDayAlbumSuggestion();
         StartupTimings.AddChatTransition($"Server: GetChannelTeams & GetChannelEmployees Done ({_channelEmployees.Count} members)");
 
         // Stage 1: Load only the newest 12 messages asynchronously for instant first paint;
@@ -2400,7 +2239,7 @@
                             }
                         }
 
-                        await JS.InvokeVoidAsync("spokesPushDirectShareShortcut", serverUrl, channelId, channelName, iconPayload, iconKey);
+                        await JS.InvokeVoidSafeAsync("spokesPushDirectShareShortcut", serverUrl, channelId, channelName, iconPayload, iconKey);
 
                         if (hasIconKey && !string.IsNullOrEmpty(iconPayload))
                         {
@@ -2641,7 +2480,7 @@
                 await Task.Delay(TimeSpan.FromSeconds(60.2), cts.Token);
                 if (!cts.IsCancellationRequested)
                 {
-                    await InvokeAsync(StateHasChanged);
+                    await SafeInvokeAsync(() => { });
                 }
             }
             catch (OperationCanceledException) { }
@@ -2722,17 +2561,20 @@
         var hash = new HashCode();
         var channelId = _selectedChannel?.Id;
         bool isVoiceChannel = _selectedChannel?.IsVoiceChannel == true;
+        bool isConnectingSelected = VoiceService.IsConnecting && string.Equals(VoiceService.ConnectingChannelId, channelId, StringComparison.Ordinal);
         bool showVideoGrid = isVoiceChannel ||
-                             (VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, channelId, StringComparison.Ordinal));
+                             (VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, channelId, StringComparison.Ordinal)) ||
+                             isConnectingSelected;
         hash.Add(channelId, StringComparer.Ordinal);
         hash.Add(showVideoGrid);
         hash.Add(_showSecondaryChat);
+        hash.Add(VoiceUiState.IsCallStageVisible);
         if (!showVideoGrid)
         {
             return hash.ToHashCode();
         }
 
-        bool isConnectingStage = isVoiceChannel && VoiceService.IsConnecting;
+        bool isConnectingStage = isConnectingSelected;
         bool isDisconnectedVoiceChannel = isVoiceChannel &&
                                           (!VoiceService.IsInVoiceCall || !string.Equals(VoiceService.CurrentChannelId, channelId, StringComparison.Ordinal));
         bool showPipFab = VoiceService.IsInVoiceCall &&
@@ -2770,9 +2612,6 @@
         hash.Add(stagePresentation.IsFaceTimeLayout);
         hash.Add(stagePresentation.ActiveVideoCount);
         hash.Add(VoiceUiState.FullscreenParticipantId, StringComparer.Ordinal);
-        hash.Add(_fullscreenZoomPercent);
-        hash.Add(_fullscreenRotationDeg);
-        hash.Add(_isFullscreenHudHidden);
 
         var channelRoomEnrollments = channelId != null
             ? PhysicalRoomService.GetParticipantRoomMap(channelId)
@@ -2863,7 +2702,7 @@
             {
                 StartupTimings.AddChatTransition($"Server: Chat[{_diagTag}] VoiceState QueueRender ({source}, connecting={VoiceService.IsConnecting}, inCall={VoiceService.IsInVoiceCall}, stage={VoiceService.ConnectingStage})");
             }
-            await InvokeAsync(StateHasChanged);
+            await SafeInvokeAsync(() => { });
 
             if (needsRefresh && isRelevant)
             {
@@ -2907,82 +2746,6 @@
             return;
         }
         await ToggleFocusParticipant(participantId);
-    }
-
-    private async Task EnterParticipantFullscreenAsync(string participantId)
-    {
-        if (string.IsNullOrWhiteSpace(participantId) || string.Equals(participantId, VoiceService.CurrentUserId, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        _fullscreenZoomPercent = 100;
-        _fullscreenRotationDeg = 0;
-        _isFullscreenHudHidden = false;
-        _objRef ??= DotNetObjectReference.Create(this);
-        VoiceUiState.SetFullscreenParticipant(participantId);
-        StateHasChanged();
-
-        await Task.Yield();
-        await VoiceUiState.EnterParticipantFullscreenAsync(participantId, _objRef);
-    }
-
-    private async Task ToggleParticipantFullscreenRotationAsync()
-    {
-        _fullscreenRotationDeg = _fullscreenRotationDeg == 90 ? 0 : 90;
-        _fullscreenZoomPercent = 100;
-        StateHasChanged();
-        await VoiceUiState.SetParticipantFullscreenRotationAsync(_fullscreenRotationDeg);
-    }
-
-    private async Task ResetParticipantFullscreenZoomAsync()
-    {
-        _fullscreenZoomPercent = 100;
-        StateHasChanged();
-        await VoiceUiState.ResetParticipantFullscreenZoomAsync();
-    }
-
-    private async Task ExitParticipantFullscreenAsync(bool goBack = true)
-    {
-        _fullscreenZoomPercent = 100;
-        _fullscreenRotationDeg = 0;
-        _isFullscreenHudHidden = false;
-        await VoiceUiState.ExitParticipantFullscreenAsync(goBack);
-        StateHasChanged();
-    }
-
-    [JSInvokable]
-    public void OnFullscreenZoomChanged(int zoomPercent)
-    {
-        if (_fullscreenZoomPercent != zoomPercent)
-        {
-            _fullscreenZoomPercent = zoomPercent;
-            StateHasChanged();
-        }
-    }
-
-    [JSInvokable]
-    public void OnFullscreenSingleTap()
-    {
-        _isFullscreenHudHidden = !_isFullscreenHudHidden;
-        StateHasChanged();
-    }
-
-    [JSInvokable]
-    public Task OnFullscreenExitRequested() => ExitParticipantFullscreenAsync(goBack: true);
-
-    [JSInvokable]
-    public Task OnFullscreenBackRequested() => ExitParticipantFullscreenAsync(goBack: false);
-
-    [JSInvokable]
-    public async Task OnFullscreenEscapeRequested()
-    {
-        if (_fullscreenZoomPercent > 100)
-        {
-            await ResetParticipantFullscreenZoomAsync();
-            return;
-        }
-        await ExitParticipantFullscreenAsync(goBack: true);
     }
 
     private async Task ToggleFocusParticipant(string participantId)
@@ -3070,7 +2833,7 @@
         {
             if (_module != null)
             {
-                await _module.InvokeVoidAsync("scrollToMessage", messageId);
+                await _module.InvokeVoidSafeAsync("scrollToMessage", messageId);
             }
         }
         catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException)
@@ -3203,19 +2966,11 @@
     // --- Desktop Delegated Message Actions ---
 
     private IReadOnlyList<string> GetDesktopQuickReactEmojis()
-    {
-        var recentEmojis = _currentUser?.RecentEmojis;
-        if (recentEmojis == null || recentEmojis.Count == 0)
-        {
-            return _defaultDesktopQuickReactEmojis;
-        }
-        return recentEmojis.Concat(_defaultDesktopQuickReactEmojis).Distinct().Take(3).ToArray();
-    }
+        => ChatUiHelper.GetQuickReactEmojis(_currentUser?.RecentEmojis, 3);
 
     private void CloseDesktopMessagePopups()
     {
-        if (_activeEmojiPickerMessageId == null && _activeMoreMenuMessageId == null) return;
-        _activeEmojiPickerMessageId = null;
+        if (_activeMoreMenuMessageId == null) return;
         _activeMoreMenuMessageId = null;
         StateHasChanged();
     }
@@ -3233,30 +2988,17 @@
             case "react":
                 if (!string.IsNullOrEmpty(payload) && PrivacyService.CanReactInChannel(_selectedChannel, _currentUser))
                 {
-                    bool hadPopup = _activeEmojiPickerMessageId != null || _activeMoreMenuMessageId != null;
-                    _activeEmojiPickerMessageId = null;
+                    bool hadPopup = _activeMoreMenuMessageId != null;
                     _activeMoreMenuMessageId = null;
                     await AddReaction((messageId, payload));
                     if (hadPopup) StateHasChanged();
                 }
                 break;
-            case "emoji-picker":
-                if (PrivacyService.CanReactInChannel(_selectedChannel, _currentUser))
-                {
-                    _activeMoreMenuMessageId = null;
-                    _activeEmojiPickerMessageId = string.Equals(_activeEmojiPickerMessageId, messageId, StringComparison.Ordinal)
-                        ? null
-                        : messageId;
-                    StateHasChanged();
-                }
-                break;
             case "reply":
-                _activeEmojiPickerMessageId = null;
                 _activeMoreMenuMessageId = null;
                 await StartReply(msg);
                 break;
             case "more":
-                _activeEmojiPickerMessageId = null;
                 _activeMoreMenuMessageId = string.Equals(_activeMoreMenuMessageId, messageId, StringComparison.Ordinal)
                     ? null
                     : messageId;
@@ -3269,95 +3011,35 @@
 
     private void ClearMessageActionOverlays()
     {
-        _activeEmojiPickerMessageId = null;
         _activeMoreMenuMessageId = null;
         _actionSheetMessage = null;
-        _showMobileEmojiPicker = false;
     }
 
     [JSInvokable]
     public Task OnMobileLongPress(string messageId)
     {
-        return InvokeAsync(() =>
+        return SafeInvokeAsync(() =>
         {
             _actionSheetMessage = _messages.FirstOrDefault(m => m.Id == messageId);
-            StateHasChanged();
         });
     }
 
-    private async Task ToggleMobileEmojiPickerAsync()
-    {
-        if (_showMobileEmojiPicker)
-        {
-            await CloseMobileEmojiPickerAsync();
-            return;
-        }
-
-        _showMobileEmojiPicker = true;
-        StateHasChanged();
-        await RegisterMobileEmojiPickerBackAsync();
-    }
-
-    private async Task CloseMobileEmojiPickerAsync(bool closedByBack = false)
-    {
-        if (_showMobileEmojiPicker)
-        {
-            _showMobileEmojiPicker = false;
-            StateHasChanged();
-        }
-        await UnregisterMobileEmojiPickerBackAsync(popHistory: !closedByBack);
-    }
-
     [JSInvokable]
-    public async Task<bool> HandleMobileEmojiPickerBack()
+    public Task OnMobileReactionLongPress(string messageId, string emoji)
     {
-        await CloseMobileEmojiPickerAsync(closedByBack: true);
-        return true;
-    }
-
-    private async Task RegisterMobileEmojiPickerBackAsync()
-    {
-        _objRef ??= DotNetObjectReference.Create(this);
-        _mobileEmojiPickerRegistered = true;
-        try
+        return SafeInvokeAsync(async () =>
         {
-            await JS.InvokeVoidAsync(
-                "SpokesBridge.backStack.registerServerEntry",
-                "mobileEmojiPicker",
-                _objRef,
-                nameof(HandleMobileEmojiPickerBack),
-                new { useHistoryGuard = false, source = "emoji-picker", keepUntilRemoved = true });
-        }
-        catch (JSDisconnectedException) { }
-        catch (TaskCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (InvalidOperationException) { }
-        catch (JSException) { }
-    }
+            var msg = _messages.FirstOrDefault(m => m.Id == messageId);
+            if (msg == null || msg.IsDeleted || !msg.Reactions.Any()) return;
 
-    private async Task UnregisterMobileEmojiPickerBackAsync(bool popHistory)
-    {
-        if (!_mobileEmojiPickerRegistered) return;
-        _mobileEmojiPickerRegistered = false;
-        try
-        {
-            await JS.InvokeVoidAsync(
-                "SpokesBridge.backStack.remove",
-                "mobileEmojiPicker",
-                new { popHistory });
-        }
-        catch (JSDisconnectedException) { }
-        catch (TaskCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (InvalidOperationException) { }
-        catch (JSException) { }
+            ClearMessageActionOverlays();
+            await OpenReactionsDialog(msg, emoji);
+        });
     }
 
     private void CloseActionSheet()
     {
         _actionSheetMessage = null;
-        _showMobileEmojiPicker = false;
-        _ = UnregisterMobileEmojiPickerBackAsync(popHistory: false);
         StateHasChanged();
     }
 
@@ -3378,7 +3060,7 @@
         }
     }
 
-    private async Task OpenReactionsDialog(ChatMessage msg)
+    private async Task OpenReactionsDialog(ChatMessage msg, string? initialEmoji = null)
     {
         if (msg == null) return;
 
@@ -3388,6 +3070,11 @@
             { x => x.Employees, _discoverableEmployees },
             { x => x.AnonymizeUsers, PrivacyService.ShouldAnonymizeReactions(_selectedChannel, _currentUser) }
         };
+
+        if (!string.IsNullOrEmpty(initialEmoji))
+        {
+            parameters.Add(x => x.InitialEmoji, initialEmoji);
+        }
 
         var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true };
         await DialogService.ShowAsync<MessageReactionsDialog>(Loc["Reactions"].Value, parameters, options);
@@ -3437,16 +3124,16 @@
             return false;
         if (_selectedChannel == null || _selectedChannel.IsArchived || !ChatAuth.CanUserPostToChannel(_selectedChannel, _currentUser))
             return false;
-        if (!_currentUser.HasPermission(AppPermissions.Albums.View))
+        if (!Db.CompanyProfile.Get().IsAlbumsEnabled || !_currentUser.HasPermission(AppPermissions.Albums.View))
             return false;
         if (message.IsEncrypted && string.IsNullOrEmpty(GetDecryptedKeyForMessage(message) ?? _decryptedChannelKey))
             return false;
         if (message.MentionedAlbumIds != null && message.MentionedAlbumIds.Count > 0)
             return false;
 
-        var imageCount = message.Attachments.Count(a =>
-            FileHelper.IsImageFile(a.FileName) || a.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase));
-        return imageCount >= AlbumService.AlbumSuggestionPhotoThreshold;
+        var mediaCount = message.Attachments.Count(a => FileHelper.IsMediaFile(a.FileName, a.ContentType));
+        var hasSameDayAlbum = GetSuggestedSameDayAlbumForMessage(message) != null;
+        return mediaCount >= AlbumService.GetAlbumSuggestionThreshold(hasSameDayAlbum);
     }
 
     private async Task ActionSheetCreateAlbum()
@@ -3456,11 +3143,52 @@
         StateHasChanged();
         if (msg != null)
         {
-            await CreateAlbumFromMessage(msg);
+            await CreateAlbumFromMessage(msg, forceCreateNew: false);
         }
     }
 
-    private async Task CreateAlbumFromMessage(ChatMessage message)
+    private async Task QuickAddMessageToAlbumAsync((ChatMessage Message, string AlbumId) args)
+    {
+        var message = args.Message;
+        var targetAlbumId = args.AlbumId;
+        var liveUser = _currentUser != null ? Db.Employees.GetById(_currentUser.Id) : null;
+        if (liveUser == null || _selectedChannel == null || string.IsNullOrEmpty(ChannelId) || string.IsNullOrWhiteSpace(targetAlbumId))
+            return;
+        _currentUser = liveUser;
+        if (!CanConvertMessageToAlbum(message))
+            return;
+
+        if (_selectedChannel.IsEncrypted && !ScopedKeystore.IsUnlocked)
+        {
+            Snackbar.Add(Loc["Unlock secure chat to create an album in this channel."].Value, Severity.Warning);
+            return;
+        }
+
+        var mediaCount = message.Attachments.Count(a => FileHelper.IsMediaFile(a.FileName, a.ContentType));
+        if (mediaCount == 0)
+            return;
+
+        var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+        var targetTitle = Db.Albums.GetById(targetAlbumId)?.Title ?? _suggestedSameDayAlbum?.Title ?? string.Empty;
+
+        var convertResult = await ChatService.ConvertMessageMediaToAlbumAsync(
+            _currentUser.Id,
+            message.Id,
+            targetAlbumId,
+            null,
+            privateKey);
+
+        if (!convertResult.IsSuccess)
+        {
+            Snackbar.Add(convertResult.ErrorMessage ?? Loc["Failed to create album."].Value, Severity.Error);
+            return;
+        }
+
+        RefreshSameDayAlbumSuggestion();
+        Snackbar.Add(string.Format(Loc["Added {0} items to '{1}'."].Value, mediaCount, targetTitle), Severity.Success);
+    }
+
+    private async Task CreateAlbumFromMessage(ChatMessage message, bool forceCreateNew = false)
     {
         var liveUser = _currentUser != null ? Db.Employees.GetById(_currentUser.Id) : null;
         if (liveUser == null || _selectedChannel == null || string.IsNullOrEmpty(ChannelId))
@@ -3475,9 +3203,8 @@
             return;
         }
 
-        var imageCount = message.Attachments.Count(a =>
-            FileHelper.IsImageFile(a.FileName) || a.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase));
-        if (imageCount == 0)
+        var mediaCount = message.Attachments.Count(a => FileHelper.IsMediaFile(a.FileName, a.ContentType));
+        if (mediaCount == 0)
             return;
 
         var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
@@ -3486,17 +3213,19 @@
         var defaultTitle = !string.IsNullOrWhiteSpace(channelName)
             ? $"{channelName} - {message.SentAt.ToLocalTime():MMM d, yyyy}"
             : message.SentAt.ToLocalTime().ToString("MMM d, yyyy");
+        var preferExistingAlbumId = !forceCreateNew ? GetSuggestedSameDayAlbumForMessage(message)?.Id : null;
 
         var parameters = new DialogParameters<Spokes_Server.Components.Dialogs.Communication.Chat.CreateAlbumFromChatDialog>
         {
-            { x => x.PhotoCount, imageCount },
+            { x => x.MediaCount, mediaCount },
             { x => x.DefaultTitle, defaultTitle },
             { x => x.ExistingAlbums, existingAlbums },
+            { x => x.PreferExistingAlbumId, preferExistingAlbumId },
             { x => x.IsPostSendConversion, true }
         };
         var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true };
         var dialog = await DialogService.ShowAsync<Spokes_Server.Components.Dialogs.Communication.Chat.CreateAlbumFromChatDialog>(
-            Loc["Organize Photos into Album"].Value,
+            Loc["Organize Media into Album"].Value,
             parameters,
             options);
         var result = await dialog.Result;
@@ -3513,7 +3242,7 @@
                 return;
             }
 
-            var convertResult = await ChatService.ConvertMessageImagesToAlbumAsync(
+            var convertResult = await ChatService.ConvertMessageMediaToAlbumAsync(
                 _currentUser.Id,
                 message.Id,
                 dialogResult.ExistingAlbumId,
@@ -3526,7 +3255,16 @@
                 return;
             }
 
-            Snackbar.Add(Loc["Photos organized into album."].Value, Severity.Success);
+            RefreshSameDayAlbumSuggestion();
+            if (!string.IsNullOrWhiteSpace(dialogResult.ExistingAlbumId))
+            {
+                var targetTitle = existingAlbums.FirstOrDefault(a => string.Equals(a.Id, dialogResult.ExistingAlbumId, StringComparison.OrdinalIgnoreCase))?.Title ?? string.Empty;
+                Snackbar.Add(string.Format(Loc["Added {0} items to '{1}'."].Value, mediaCount, targetTitle), Severity.Success);
+            }
+            else
+            {
+                Snackbar.Add(Loc["Media organized into album."].Value, Severity.Success);
+            }
         }
     }
 
@@ -3542,11 +3280,13 @@
     {
         var msg = _actionSheetMessage;
         _actionSheetMessage = null;
-        _showMobileEmojiPicker = false;
-        await UnregisterMobileEmojiPickerBackAsync(popHistory: false);
         StateHasChanged();
         if (msg != null) await AddReaction((msg.Id, emoji));
     }
+
+    /// <summary>Full emoji picker pick from the action sheet "+" button (client-side picker, one round trip).</summary>
+    private Task ActionSheetReactPickedAsync(string? emoji) =>
+        string.IsNullOrEmpty(emoji) ? Task.CompletedTask : ActionSheetReact(emoji);
 
     private async Task ActionSheetCopy()
     {
@@ -3569,7 +3309,7 @@
 
         if (media != null)
         {
-            await JS.InvokeVoidAsync("downloadMediaFromUrl", media.FileName, GetTokenizedFileUrl(media.FilePath, media.FileName, message));
+            await JS.InvokeVoidSafeAsync("downloadMediaFromUrl", media.FileName, GetTokenizedFileUrl(media.FilePath, media.FileName, message));
         }
     }
 
@@ -3580,7 +3320,7 @@
 
         if (attachment != null)
         {
-            await JS.InvokeVoidAsync("shareFileFromUrl", attachment.FileName, GetTokenizedFileUrl(attachment.FilePath, attachment.FileName, message));
+            await JS.InvokeVoidSafeAsync("shareFileFromUrl", attachment.FileName, GetTokenizedFileUrl(attachment.FilePath, attachment.FileName, message));
         }
     }
 
@@ -3713,8 +3453,7 @@
 
         if (_module != null)
         {
-            try { await _module.InvokeVoidAsync("captureScrollAnchor", _messagesContainer); }
-            catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException) { }
+            try { await _module.InvokeVoidSafeAsync("captureScrollAnchor", _messagesContainer); }
             catch (Exception ex) { Logger.LogDebug(ex, "Failed to capture scroll anchor"); }
         }
 
@@ -3744,10 +3483,9 @@
             {
                 try
                 {
-                    await _module.InvokeVoidAsync("restoreScrollAnchor", _messagesContainer);
-                    await _module.InvokeVoidAsync("notifyOlderMessagesLoaded");
+                    await _module.InvokeVoidSafeAsync("restoreScrollAnchor", _messagesContainer);
+                    await _module.InvokeVoidSafeAsync("notifyOlderMessagesLoaded");
                 }
-                catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException) { }
                 catch (Exception ex) { Logger.LogDebug(ex, "Failed to restore scroll anchor"); }
             }
         }
@@ -3792,7 +3530,7 @@
             return;
         }
 
-        await InvokeAsync(() =>
+        await SafeInvokeAsync(() =>
         {
             if (cancellationToken.IsCancellationRequested || ChannelId != channelId) return;
 
@@ -3809,8 +3547,6 @@
             _hasMoreMessages = loadResult.HasMore;
             StartupTimings.AddChatTransition(
                 $"Server: StreamMessagesAsync Done (+{newUnique.Count} msgs, total={_messages.Count}, cache={loadResult.CacheHits}, disk={loadResult.DiskReads}, diskMs={loadResult.DiskReadMs:F1}ms, hasMore={_hasMoreMessages})");
-
-            StateHasChanged();
         });
     }
 
@@ -3848,7 +3584,7 @@
     public void SetDraggingState(bool isDragging)
     {
         _isDraggingFiles = isDragging;
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     [Inject] private Spokes_Server.Core.Services.Security.FileTokenService FileTokens { get; set; } = default!;
@@ -3939,11 +3675,11 @@
         {
             if (_module != null)
             {
-                await _module.InvokeVoidAsync("scrollToBottomWhenLoaded", _messagesContainer);
+                await _module.InvokeVoidSafeAsync("scrollToBottomWhenLoaded", _messagesContainer);
             }
             else
             {
-                await JS.InvokeVoidAsync("eval", "var el = document.getElementById('chat-messages-container'); if(el) el.scrollTop = 0;");
+                await JS.InvokeVoidSafeAsync("window.spokesScrollElementToTop", "chat-messages-container");
             }
         }
         catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException)
@@ -3979,9 +3715,85 @@
         return _discoverableEmployeeLookup.GetValueOrDefault(employeeId);
     }
 
+    private Employee? GetMessageSender(ChatMessage message)
+    {
+        if (message == null) return null;
+        if (message.IsGuestMessage)
+        {
+            var displayName = !string.IsNullOrWhiteSpace(message.GuestSenderName)
+                ? message.GuestSenderName
+                : VoiceState.GetGuestParticipantDisplayName(message.ChannelId, message.SenderId) ?? Loc["Guest"].Value;
+            return new Employee
+            {
+                Id = message.SenderId,
+                FirstName = displayName,
+                LastName = string.Empty,
+                ProfileColor = "#5c6bc0",
+                IsActive = true
+            };
+        }
+
+        return GetEmployee(message.SenderId);
+    }
+
+    private bool CanModerateActiveVoiceChannel =>
+        _selectedChannel?.IsVoiceChannel == true &&
+        _currentUser != null &&
+        MeetingService.CanModerateRoom(_currentUser, _selectedChannel.Id);
+
+    private async Task HandleKickVoiceChannelGuestAsync(string guestIdentity)
+    {
+        if (_selectedChannel == null || _currentUser == null) return;
+        var res = await MeetingService.KickGuestAsync(_selectedChannel.Id, guestIdentity, _currentUser);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to remove guest."].Value, Severity.Error);
+        }
+    }
+
+    private bool CanCreateVoiceGuestInvite =>
+        _selectedChannel?.IsVoiceChannel == true &&
+        !_selectedChannel.IsArchived &&
+        _currentUser?.IsActiveUnsuspended == true &&
+        Db.CompanyProfile.Get().IsVoiceChannelGuestInvitesEnabled &&
+        _currentUser.HasEffectivePermission(AppPermissions.Chat.CreateInviteLinks, allowSuspended: false);
+
+    private bool CanAccessVoiceGuestLinks =>
+        _selectedChannel?.IsVoiceChannel == true &&
+        !_selectedChannel.IsArchived &&
+        _currentUser?.IsActiveUnsuspended == true &&
+        Db.CompanyProfile.Get().IsVoiceChannelGuestInvitesEnabled &&
+        (_currentUser.HasEffectivePermission(AppPermissions.Chat.CreateInviteLinks, allowSuspended: false) ||
+         _currentUser.HasEffectivePermission(AppPermissions.Chat.ViewInviteLinks, allowSuspended: false) ||
+         _currentUser.HasEffectivePermission(AppPermissions.Chat.Moderator, allowSuspended: false));
+
+    private async Task OpenVoiceGuestInviteDialogAsync()
+    {
+        if (_selectedChannel == null || _currentUser == null) return;
+        var parameters = new DialogParameters<CreateExternalMeetingDialog>
+        {
+            { x => x.CurrentUser, _currentUser },
+            { x => x.TargetKind, MeetingTargetKind.VoiceChannel },
+            { x => x.ChannelId, _selectedChannel.Id },
+            { x => x.ChannelName, _selectedChannel.Name }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true };
+        var title = CanCreateVoiceGuestInvite
+            ? Loc["Invite Guest to Voice Channel"].Value
+            : Loc["Voice Channel Invite Links"].Value;
+        await DialogService.ShowAsync<CreateExternalMeetingDialog>(title, parameters, options);
+    }
+
     private Employee? GetVoiceParticipantEmployee(string employeeId)
     {
         if (string.IsNullOrEmpty(employeeId)) return null;
+        if (LiveKitService.IsGuestParticipantIdentity(employeeId))
+        {
+            var channelId = !string.IsNullOrEmpty(VoiceService.CurrentChannelId)
+                ? VoiceService.CurrentChannelId
+                : _selectedChannel?.Id ?? string.Empty;
+            return VoiceState.CreateGuestEmployeePlaceholder(channelId, employeeId, Loc["Guest"].Value);
+        }
         if (_discoverableEmployeeLookup.TryGetValue(employeeId, out var discoverable))
         {
             return discoverable;
@@ -4013,7 +3825,7 @@
 
     private string GetChannelDisplayName(ChatChannel channel)
     {
-        return ChatChannelFormatter.GetDisplayName(channel, _currentUser?.Id, GetEmployee);
+        return ChatChannelFormatter.GetDisplayName(channel, _currentUser?.Id, GetEmployee, loc: Loc);
     }
 
     private string PreserveMobileQuery(string url)
@@ -4077,21 +3889,19 @@
                 return new List<Employee>();
 
             case ChatChannelType.Project:
-                var proj = !string.IsNullOrEmpty(_selectedChannel.LinkedEntityId)
-                    ? Db.Projects.GetById(_selectedChannel.LinkedEntityId)
-                    : null;
+                var projectProvider = ProjectAccessProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
                 IEnumerable<Employee> projectCandidates;
                 if (_selectedChannel.ParticipantIds.Any())
                 {
                     projectCandidates = _employees.Where(e =>
                         e.IsActive && !e.IsSystem && !e.IsBanned &&
                         _selectedChannel.ParticipantIds.Contains(e.Id) &&
-                        (proj == null || ProjectAccessHelper.CanAccess(e, proj, Db.Teams)));
+                        (string.IsNullOrEmpty(_selectedChannel.LinkedEntityId) || projectProvider == null || projectProvider.CanUserAccessProject(e, _selectedChannel.LinkedEntityId)));
                 }
                 else
                 {
-                    projectCandidates = proj != null
-                        ? _employees.Where(e => e.IsActive && !e.IsSystem && !e.IsBanned && ProjectAccessHelper.CanAccess(e, proj, Db.Teams))
+                    projectCandidates = !string.IsNullOrEmpty(_selectedChannel.LinkedEntityId) && projectProvider != null
+                        ? _employees.Where(e => e.IsActive && !e.IsSystem && !e.IsBanned && projectProvider.CanUserAccessProject(e, _selectedChannel.LinkedEntityId))
                         : [];
                 }
                 return PrivacyService.FilterDiscoverableEmployees(_currentUser, projectCandidates);
@@ -4167,71 +3977,89 @@
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         StartupTimings.AddChatTransition($"Server: Chat[{_diagTag}] DisposeAsync (live={Interlocked.Decrement(ref StartupTimings.ChatLiveInstances)})"); // DIAG-TEMP
+
+        // Mark disposed and detach all event subscriptions synchronously BEFORE any await so
+        // in-flight NavigationManager.LocationChanged or state callbacks cannot re-enter a
+        // disposing Chat instance and trigger redundant layout/channel RenderBatches.
+        await base.DisposeAsync();
+
+        Nav.LocationChanged -= HandleLocationChanged;
+        VoiceService.OnChange -= HandleVoiceServiceChanged;
+        VoiceState.PhysicalRoomsChanged -= HandlePhysicalRoomsChanged;
+        CircuitContext.OnFocusChanged -= HandleFocusChanged;
+        CircuitContext.OnDeviceTypeChanged -= HandleDeviceTypeChanged;
+        VoiceUiState.OnReturnToCallStageRequested -= HandleReturnToCallStageRequested;
+        VoiceUiState.OnPipStateChanged -= HandleVoicePipStateChanged;
+        VoiceUiState.SetCallStageVisible(false);
+        UnsubscribeFromLocalEvents();
+
+        _channelCts?.Cancel();
+        try { _outgoingRingExpiryCts?.Cancel(); _outgoingRingExpiryCts?.Dispose(); } catch { }
+        _typingCleanupTimer?.Stop();
+        _typingCleanupTimer?.Dispose();
+        _objRef?.Dispose();
+        _objRef = null;
+
+        // Prune the cache off-circuit so disk/cache maintenance never stalls navigation teardown
+        if (ChannelId != null)
+        {
+            _ = Task.Run(() =>
+            {
+                try { Db.ChatMessages.EnforceGlobalCacheSizeLimit(); }
+                catch (Exception ex) { Logger.LogWarning(ex, "Chat dispose cache cleanup error: {Message}", ex.Message); }
+            });
+        }
+
+        var module = _module;
+        var composerModule = _composerModule;
+        _module = null;
+        _composerModule = null;
+
         try
         {
+            var jsCleanupTasks = new List<Task>(4);
+
             if (!string.IsNullOrEmpty(VoiceUiState.FullscreenParticipantId))
             {
-                try { await VoiceUiState.ExitParticipantFullscreenAsync(goBack: false); } catch { }
-            }
-            await UnregisterMobileEmojiPickerBackAsync(popHistory: false);
-            try { _outgoingRingExpiryCts?.Cancel(); _outgoingRingExpiryCts?.Dispose(); } catch { }
-            _typingCleanupTimer?.Stop();
-            _typingCleanupTimer?.Dispose();
-
-            _objRef?.Dispose();
-            
-            if (_module != null)
-            {
-                 try { await _module.InvokeVoidAsync("dispose"); }
-                 catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or InvalidOperationException) { }
-                 catch (Exception ex) { Logger.LogDebug(ex, "Failed to invoke JS dispose"); }
-                 await _module.DisposeAsync();
+                jsCleanupTasks.Add(ExitFullscreenSafeAsync());
             }
 
-            if (_composerModule != null)
+            if (module != null)
             {
-                try { await _composerModule.DisposeAsync(); }
-                catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or InvalidOperationException) { }
-                catch { }
+                jsCleanupTasks.Add(DisposeChatModuleAsync(module));
+            }
+
+            if (composerModule != null)
+            {
+                jsCleanupTasks.Add(composerModule.DisposeSafeAsync().AsTask());
+            }
+
+            if (jsCleanupTasks.Count > 0)
+            {
+                await Task.WhenAll(jsCleanupTasks);
             }
         }
-        catch (JSDisconnectedException)
+        catch (Exception ex) when (SpokesJsInteropExtensions.IsExpectedCircuitLifecycleException(ex))
         {
-            // Expected when the circuit is lost
-        }
-        catch (TaskCanceledException)
-        {
-            // Also expected during disposal
-        }
-        catch (InvalidOperationException)
-        {
-            // Expected when prerendering
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Error disposing Chat component: {Message}", ex.Message);
         }
-        
-        // Prune the cache to free up memory
-        if (ChannelId != null)
-        {
-            Db.ChatMessages.EnforceGlobalCacheSizeLimit();
-        }
-        
-        _channelCts?.Cancel();
-        
-        VoiceService.OnChange -= HandleVoiceServiceChanged;
-        VoiceState.PhysicalRoomsChanged -= HandlePhysicalRoomsChanged;
-        CircuitContext.OnFocusChanged -= HandleFocusChanged;
-        CircuitContext.OnDeviceTypeChanged -= HandleDeviceTypeChanged;
-        Nav.LocationChanged -= HandleLocationChanged;
-        VoiceUiState.OnReturnToCallStageRequested -= HandleReturnToCallStageRequested;
-        VoiceUiState.OnPipStateChanged -= HandleVoicePipStateChanged;
-        VoiceUiState.SetCallStageVisible(false);
-        UnsubscribeFromLocalEvents();
+    }
+
+    private async Task ExitFullscreenSafeAsync()
+    {
+        try { await VoiceUiState.ExitParticipantFullscreenAsync(goBack: false); } catch { }
+    }
+
+    private static async Task DisposeChatModuleAsync(IJSObjectReference module)
+    {
+        await module.InvokeVoidSafeAsync("dispose");
+        await module.DisposeSafeAsync();
     }
 
     // ──────── Channel Info Panel Handlers ────────
@@ -4239,13 +4067,17 @@
     private async Task<bool> RevalidateCurrentSessionAndChannelAccessAsync(ChatChannel? targetChannel, bool requireTargetChannel = true)
     {
         var liveEmp = await UserService.GetEmployeeAsync();
-        if (liveEmp == null || !liveEmp.IsActive || liveEmp.IsBanned)
+        bool hasChatAccess = liveEmp != null &&
+            liveEmp.IsActive &&
+            !liveEmp.IsBanned &&
+            liveEmp.HasEffectivePermission(AppPermissions.Chat.Use, allowSuspended: true);
+        if (!hasChatAccess)
         {
             if (_currentUser != null)
             {
                 ScopedKeystore.Lock(_currentUser.Id);
             }
-            EvictCurrentChannelView(navigateToBanned: liveEmp?.IsBanned == true);
+            EvictCurrentChannelView(navigateToBanned: liveEmp?.IsBanned == true, navigateToHome: liveEmp is { IsActive: true, IsBanned: false });
             return false;
         }
 
@@ -4260,15 +4092,14 @@
         return true;
     }
 
-    private void EvictCurrentChannelView(bool navigateToBanned = false)
+    private void EvictCurrentChannelView(bool navigateToBanned = false, bool navigateToHome = false)
     {
         var evictedChannelId = _selectedChannel?.Id ?? ChannelId;
         if (!string.IsNullOrEmpty(evictedChannelId))
         {
-            _ = InvokeAsync(async () =>
+            _ = SafeInvokeAsync(async () =>
             {
-                try { await JS.InvokeVoidAsync("spokesMediaLoader.evictContext", "chat", evictedChannelId); }
-                catch { }
+                await JS.InvokeVoidSafeAsync("spokesMediaLoader.evictContext", "chat", evictedChannelId);
             });
         }
         _channelCts?.Cancel();
@@ -4289,6 +4120,11 @@
         {
             _routeTransitionGuard.Reset();
             Nav.NavigateTo("/banned", replace: true);
+        }
+        else if (navigateToHome)
+        {
+            _routeTransitionGuard.Reset();
+            Nav.NavigateTo("/", replace: true);
         }
         else
         {
@@ -4329,11 +4165,7 @@
     {
         try
         {
-            await JS.InvokeVoidAsync("spokesRemoveShortcut", Configuration["ServerUrl"] ?? Nav.BaseUri, channelId);
-        }
-        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException)
-        {
-            // Circuit disconnected or cancelled
+            await JS.InvokeVoidSafeAsync("spokesRemoveShortcut", Configuration["ServerUrl"] ?? Nav.BaseUri, channelId);
         }
         catch (Exception ex)
         {

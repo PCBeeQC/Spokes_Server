@@ -45,6 +45,8 @@ public class SetupWizardTests : BunitContext
 
         Services.AddSingleton<EncryptionService>();
         Services.AddSpokesDatabase();
+        Services.AddSingleton<Spokes_Server.Core.Modules.ISpokesModuleRegistry>(new Spokes_Server.Core.Modules.SpokesModuleRegistry([]));
+        Services.AddSingleton<Spokes_Server.Core.Security.IPermissionCatalogService, Spokes_Server.Core.Security.PermissionCatalogService>();
         Services.AddSingleton(new VersionMetadata("2026.11.1"));
         Services.AddSingleton<LicenseValidationService>();
         Services.AddSingleton<CasdoorProvisioningService>();

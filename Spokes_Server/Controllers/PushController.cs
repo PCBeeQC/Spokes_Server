@@ -72,14 +72,20 @@ public class PushController : SpokesControllerBase
     [HttpPost("subscribe")]
     public IActionResult Subscribe([FromBody] SubscribeRequest request)
     {
-        // For NativeRelay, P256dh and Auth might be empty, so skip those checks if NativeRelay.
+        var subscriptionType = !string.IsNullOrEmpty(request.SubscriptionType) ? request.SubscriptionType : PushSubscriptionType.WebPush;
+        if (!PushSubscriptionType.All.Contains(subscriptionType, StringComparer.Ordinal))
+        {
+            return BadRequestError("Invalid push subscription type.", "INVALID_SUBSCRIPTION_TYPE");
+        }
+
+        // For NativeRelay, P256dh and Auth might be empty; WebPush and UnifiedPush both require RFC 8291 keys.
         if (string.IsNullOrEmpty(request.Endpoint) ||
-            (request.SubscriptionType != PushSubscriptionType.NativeRelay && (string.IsNullOrEmpty(request.P256dh) || string.IsNullOrEmpty(request.Auth))))
+            (subscriptionType != PushSubscriptionType.NativeRelay && (string.IsNullOrEmpty(request.P256dh) || string.IsNullOrEmpty(request.Auth))))
         {
             return BadRequestError("Invalid subscription data");
         }
 
-        _logger?.LogDebug("[Push/Subscribe] Received subscription for {DeviceType} ({SubscriptionType}). PublicKey length: {KeyLength}", request.DeviceType, request.SubscriptionType, request.PublicKey?.Length ?? 0);
+        _logger?.LogDebug("[Push/Subscribe] Received subscription for {DeviceType} ({SubscriptionType}). PublicKey length: {KeyLength}", request.DeviceType, subscriptionType, request.PublicKey?.Length ?? 0);
 
         var (userId, authError) = ResolveAuthorizedUserId(allowSuspended: false);
         if (authError != null)
@@ -87,8 +93,13 @@ public class PushController : SpokesControllerBase
             return authError;
         }
 
-        var subscriptionType = !string.IsNullOrEmpty(request.SubscriptionType) ? request.SubscriptionType : PushSubscriptionType.WebPush;
-        if (subscriptionType != PushSubscriptionType.NativeRelay &&
+        if (subscriptionType == PushSubscriptionType.UnifiedPush &&
+            !SafeExternalHttpHandler.IsSafeExternalUrl(request.Endpoint, requireHttps: true))
+        {
+            return BadRequestError("Invalid push endpoint URL. Only public HTTPS push endpoints are allowed.");
+        }
+
+        if (subscriptionType == PushSubscriptionType.WebPush &&
             (request.Endpoint.Contains(':') || request.Endpoint.Contains('/') || request.Endpoint.Contains('.')) &&
             !SafeExternalHttpHandler.IsSafeExternalUrl(request.Endpoint, requireHttps: true))
         {
@@ -180,6 +191,7 @@ public class PushController : SpokesControllerBase
         {
             isCapacitor = session.IsCapacitorApp
                 || session.PushUserAgent.Contains("Capacitor", StringComparison.OrdinalIgnoreCase)
+                || (subscriptionType == PushSubscriptionType.UnifiedPush && request.IsCapacitor != false)
                 || (subscriptionType == PushSubscriptionType.NativeRelay && request.IsCapacitor != false && string.Equals(session.DeviceType, DeviceType.Mobile, StringComparison.OrdinalIgnoreCase));
         }
 

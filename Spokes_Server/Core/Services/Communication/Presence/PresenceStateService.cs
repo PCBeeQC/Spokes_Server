@@ -126,6 +126,14 @@ public class PresenceStateService : IPushDecisionService
         }
     }
 
+    private void NotifyIfPresenceBadgeChanged(string userId, UserPresenceBadge previousBadge)
+    {
+        if (GetUserPresenceBadge(userId) != previousBadge)
+        {
+            OnUserPresenceChanged?.Invoke(userId);
+        }
+    }
+
     /// <summary>
     /// Returns true if the given subscription ID is currently registered in active connections and its transport is alive.
     /// </summary>
@@ -156,6 +164,8 @@ public class PresenceStateService : IPushDecisionService
 
             _unloadedSubscriptions.TryRemove(options.SubscriptionId, out _);
         }
+
+        var previousBadge = GetUserPresenceBadge(options.UserId);
 
         var now = DateTime.UtcNow;
         var lastInteraction = now;
@@ -259,7 +269,7 @@ public class PresenceStateService : IPushDecisionService
             UpdateLastSeen(options.UserId, normalizedDeviceType);
         }
 
-        OnUserPresenceChanged?.Invoke(options.UserId);
+        NotifyIfPresenceBadgeChanged(options.UserId, previousBadge);
     }
 
     /// <summary>
@@ -330,9 +340,10 @@ public class PresenceStateService : IPushDecisionService
     /// </summary>
     public void SetConnectionFocus(string userId, string? subscriptionId, bool isFocused, long? sequence = null)
     {
+        var previousBadge = GetUserPresenceBadge(userId);
         if (TryApplyConnectionFocus(subscriptionId, isFocused, userIdFallback: userId, logPrefix: false, sequence: sequence))
         {
-            OnUserPresenceChanged?.Invoke(userId);
+            NotifyIfPresenceBadgeChanged(userId, previousBadge);
         }
     }
 
@@ -358,6 +369,7 @@ public class PresenceStateService : IPushDecisionService
                 return false;
             }
 
+            var previousBadge = userIdFallback == null ? GetUserPresenceBadge(info.UserId) : UserPresenceBadge.Offline;
             string targetUserId;
             string deviceType;
             bool shouldUpdateLastSeen = false;
@@ -412,7 +424,7 @@ public class PresenceStateService : IPushDecisionService
 
             if (userIdFallback == null)
             {
-                OnUserPresenceChanged?.Invoke(info.UserId);
+                NotifyIfPresenceBadgeChanged(info.UserId, previousBadge);
             }
             return true;
         }
@@ -443,6 +455,7 @@ public class PresenceStateService : IPushDecisionService
                 return false;
             }
 
+            var previousBadge = GetUserPresenceBadge(info.UserId);
             string userId;
             string deviceType;
             string? sessionId;
@@ -454,6 +467,11 @@ public class PresenceStateService : IPushDecisionService
                     _logger?.LogDebug(
                         "[PresenceState] Ignoring stale state({State}) for {SubscriptionId} (seq={Seq} < lastSeq={LastSeq})",
                         state, subscriptionId, sequence, info.LastPresenceSequence);
+                    return false;
+                }
+
+                if (sequence.HasValue && sequence.Value > 0 && sequence.Value == info.LastPresenceSequence && info.ClientState == state)
+                {
                     return false;
                 }
 
@@ -474,7 +492,7 @@ public class PresenceStateService : IPushDecisionService
                 UpdateLastSeen(userId, deviceType);
                 TouchSession(sessionId);
             }
-            OnUserPresenceChanged?.Invoke(userId);
+            NotifyIfPresenceBadgeChanged(userId, previousBadge);
             return true;
         }
 
@@ -879,6 +897,7 @@ public class PresenceStateService : IPushDecisionService
                 return;
             }
 
+            var previousBadge = GetUserPresenceBadge(info.UserId);
             string userId;
             string deviceType;
             string? sessionId;
@@ -895,7 +914,7 @@ public class PresenceStateService : IPushDecisionService
             }
             UpdateLastSeen(userId, deviceType);
             TouchSession(sessionId);
-            OnUserPresenceChanged?.Invoke(userId);
+            NotifyIfPresenceBadgeChanged(userId, previousBadge);
         }
     }
 
@@ -905,6 +924,7 @@ public class PresenceStateService : IPushDecisionService
     /// </summary>
     public void PingUserActive(string userId)
     {
+        var previousBadge = GetUserPresenceBadge(userId);
         var userConnections = _activeConnections.Values.Where(c => c.UserId == userId && IsTransportAlive(c)).ToList();
         var targetConnections = userConnections.Where(c => c.IsFocused).ToList();
         if (targetConnections.Count == 0)
@@ -936,7 +956,7 @@ public class PresenceStateService : IPushDecisionService
             UpdateLastSeen(userId, "Unknown");
         }
 
-        OnUserPresenceChanged?.Invoke(userId);
+        NotifyIfPresenceBadgeChanged(userId, previousBadge);
     }
 
     private void UpdateLastSeen(string userId, string deviceType)
@@ -1028,56 +1048,53 @@ public class PresenceStateService : IPushDecisionService
     /// Formats a last seen UTC timestamp into a human-friendly string.
     /// Returns "Offline" if null or default.
     /// </summary>
-    public static string FormatLastSeen(DateTime? lastSeenUtc)
+    public static string FormatLastSeen(DateTime? lastSeenUtc, Microsoft.Extensions.Localization.IStringLocalizer<Spokes_Server.Resources.AppResources>? _loc = null)
     {
         if (!lastSeenUtc.HasValue || lastSeenUtc.Value == default)
         {
-            return "Offline";
+            return _loc?["Offline"].Value ?? "Offline";
         }
 
         var localTime = lastSeenUtc.Value.ToLocalTime();
         var diff = DateTime.UtcNow - lastSeenUtc.Value;
 
         // Future timestamp safeguard (e.g. slight clock drift)
-        if (diff.TotalSeconds < 0)
+        if (diff.TotalSeconds < 0 || diff.TotalSeconds < 60)
         {
-            return "Last seen just now";
-        }
-
-        if (diff.TotalSeconds < 60)
-        {
-            return "Last seen just now";
+            return _loc?["Last seen just now"].Value ?? "Last seen just now";
         }
 
         if (diff.TotalMinutes < 60)
         {
             var minutes = (int)diff.TotalMinutes;
-            return minutes == 1 ? "Last seen 1 minute ago" : $"Last seen {minutes} minutes ago";
+            return minutes == 1
+                ? (_loc?["Last seen 1 minute ago"].Value ?? "Last seen 1 minute ago")
+                : string.Format(_loc?["Last seen {0} minutes ago"].Value ?? "Last seen {0} minutes ago", minutes);
         }
 
         if (diff.TotalHours < 24)
         {
             var hours = (int)diff.TotalHours;
-            return hours == 1 ? "Last seen 1 hour ago" : $"Last seen {hours} hours ago";
+            return hours == 1
+                ? (_loc?["Last seen 1 hour ago"].Value ?? "Last seen 1 hour ago")
+                : string.Format(_loc?["Last seen {0} hours ago"].Value ?? "Last seen {0} hours ago", hours);
         }
 
         if (diff.TotalDays < 2)
         {
-            return "Last seen yesterday";
+            return _loc?["Last seen yesterday"].Value ?? "Last seen yesterday";
         }
 
         if (diff.TotalDays < 7)
         {
             var days = (int)diff.TotalDays;
-            return $"Last seen {days} days ago";
+            return string.Format(_loc?["Last seen {0} days ago"].Value ?? "Last seen {0} days ago", days);
         }
 
-        if (localTime.Year == DateTime.Now.Year)
-        {
-            return $"Last seen {localTime:MMM d}";
-        }
-
-        return $"Last seen {localTime:MMM d, yyyy}";
+        var dateStr = localTime.Year == DateTime.Now.Year
+            ? localTime.ToString("MMM d")
+            : localTime.ToString("MMM d, yyyy");
+        return string.Format(_loc?["Last seen {0}"].Value ?? "Last seen {0}", dateStr);
     }
 
     /// <summary>

@@ -9,7 +9,7 @@
 @inject AppLabelService AppLabels
 @inject StartupTimingService StartupTimings
 @inject IJSRuntime JS
-@implements IDisposable
+@inherits SpokesComponentBase
 
 <MudNavMenu>
     @if (StartupTimings.IsChatProfilerEnabled)
@@ -41,6 +41,7 @@
     {
         "" => (Loc["Home"].Value, Icons.Material.Filled.Home),
         "chat" => (Loc["Chat"].Value, Icons.Material.Filled.Chat),
+        "meetings" => (Loc["Meetings"].Value, Icons.Material.Filled.VideoCall),
         "planning/calendar" => (Loc["Calendar"].Value, Icons.Material.Filled.CalendarMonth),
         "organization" => ($"{AppLabels.Employees} & {AppLabels.Teams}", @Icons.Material.Filled.People),
         "admin/settings" => (Loc["Settings"].Value, Icons.Material.Filled.Settings),
@@ -57,41 +58,8 @@
         _currentUser = await UserService.GetEmployeeAsync();
         if (_currentUser != null)
         {
-            // 1. Determine which links the user has available based on permissions
-            // This explicitly overrides whatever "favorites" are in their profile for the family menu.
-            var allowed = new List<string>(); // Home is hidden in friend edition
-            
-            if (HasPerm(AppPermissions.Chat.Use)) allowed.Add("chat");
-            if (HasPerm(AppPermissions.Calendar.View)) allowed.Add("planning/calendar");
-            if (HasPerm(AppPermissions.Albums.View)) allowed.Add("albums");
-            
-            if (PrivacyService.CanViewDirectory(_currentUser))
-            {
-                allowed.Add("organization");
-            }
-            
-            if (HasPerm(AppPermissions.Chat.Moderator))
-            {
-                allowed.Add("admin/moderation");
-            }
-            if (HasPerm(AppPermissions.Admin.ManageSettings))
-            {
-                allowed.Add("admin/settings");
-            }
-            if (_currentUser.IsEffectiveAdmin && Config.GetValue<bool>("Spokes_DemoSetup"))
-            {
-                allowed.Add("admin/demo-settings");
-            }
-            
-            // 2. Friend edition uses the standard defined allowed list order (Chat, Calendar, Albums, Organization, etc.)
-            _availableLinks = allowed;
-
-            // 3. Sync the canonical order back to profile if it differs
-            if (!_currentUser.FavoriteLinks.SequenceEqual(_availableLinks))
-            {
-                _currentUser.FavoriteLinks = _availableLinks.ToList();
-                Db.Employees.Save(_currentUser);
-            }
+            RebuildAvailableLinks(persistFavorites: true);
+            Db.CompanyProfile.OnSaved += OnCompanyProfileSaved;
 
             // Subscribe to unread count changes (lifecycle owned by MainLayout)
             if (_currentUser.HasEffectivePermission(AppPermissions.Chat.Use, allowSuspended: true))
@@ -103,11 +71,66 @@
         StartupTimings.Add($"Server: NavMenu_Friend OnInitializedAsync Done (+{sw.ElapsedMilliseconds}ms)");
     }
 
+    private void RebuildAvailableLinks(bool persistFavorites)
+    {
+        if (_currentUser == null)
+        {
+            _availableLinks = [];
+            return;
+        }
+
+        var profile = Db.CompanyProfile.Get();
+        var allowed = new List<string>(); // Home is hidden in friend edition
+
+        if (HasPerm(AppPermissions.Chat.Use))
+        {
+            allowed.Add("chat");
+        }
+        if (profile.IsCalendarEnabled && HasPerm(AppPermissions.Calendar.View)) allowed.Add("planning/calendar");
+        if (profile.IsAlbumsEnabled && HasPerm(AppPermissions.Albums.View)) allowed.Add("albums");
+        if (profile.IsMeetingsEnabled && HasPerm(AppPermissions.Meetings.View)) allowed.Add("meetings");
+
+        if (PrivacyService.CanViewDirectory(_currentUser))
+        {
+            allowed.Add("organization");
+        }
+
+        if (HasPerm(AppPermissions.Chat.Moderator))
+        {
+            allowed.Add("admin/moderation");
+        }
+        if (HasPerm(AppPermissions.Admin.ManageSettings))
+        {
+            allowed.Add("admin/settings");
+        }
+        if (_currentUser.IsEffectiveAdmin && Config.GetValue<bool>("Spokes_DemoSetup"))
+        {
+            allowed.Add("admin/demo-settings");
+        }
+
+        _availableLinks = allowed;
+
+        if (persistFavorites && !_currentUser.FavoriteLinks.SequenceEqual(_availableLinks))
+        {
+            _currentUser.FavoriteLinks = _availableLinks.ToList();
+            Db.Employees.Save(_currentUser);
+        }
+    }
+
+    private void OnCompanyProfileSaved(CompanyProfile profile)
+    {
+        if (_currentUser == null) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            RebuildAvailableLinks(persistFavorites: false);
+        });
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender && _currentUser != null)
         {
-            try { await JS.InvokeVoidAsync("pushNotifications.updateBadge", _unreadCount); } catch { }
+            await JS.InvokeVoidSafeAsync("pushNotifications.updateBadge", _unreadCount);
         }
     }
 
@@ -121,16 +144,18 @@
             return;
         }
         _unreadCount = nextCount;
-        InvokeAsync(async () =>
+        _ = SafeInvokeAsync(async () =>
         {
             StateHasChanged();
-            await Task.Delay(250);
-            try { await JS.InvokeVoidAsync("pushNotifications.updateBadge", _unreadCount); } catch { }
+            try { await Task.Delay(250, DisposalToken); } catch (OperationCanceledException) { return; }
+            await JS.InvokeVoidSafeAsync("pushNotifications.updateBadge", _unreadCount);
         });
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
+        Db.CompanyProfile.OnSaved -= OnCompanyProfileSaved;
         ChatNotifications.OnUnreadCountChanged -= UpdateUnreadCount;
+        return base.DisposeAsync();
     }
 }

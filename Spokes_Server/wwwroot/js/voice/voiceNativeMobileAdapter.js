@@ -96,7 +96,7 @@ export function setNativeMobileVideoTrackActive(identity, source, active, width 
         voiceState.nativeVideoTrackSids.delete(`${identity}:${pipSource}`);
         const rectEl = typeof document !== 'undefined' ? document.getElementById(`participant-rect-${identity}`) : null;
         if (rectEl && !voiceState.nativeVideoTracks.has(identity)) {
-            rectEl.classList.remove('native-video-active');
+            rectEl.removeAttribute?.('data-native-video-active');
             rectEl.style.removeProperty('--tile-video-aspect');
         }
         try {
@@ -235,10 +235,10 @@ export function syncNativeMobileVideoSlots(forceSend = false) {
         || container.getBoundingClientRect().width <= 1
         || container.getBoundingClientRect().height <= 1;
 
-    document.querySelectorAll('.participant-rect.native-video-active').forEach(el => {
+    document.querySelectorAll('.participant-rect[data-native-video-active="true"]').forEach(el => {
         const sid = el.id?.startsWith('participant-rect-') ? el.id.substring(17) : '';
         if (!sid || !voiceState.nativeVideoTracks.has(sid)) {
-            el.classList.remove('native-video-active');
+            el.removeAttribute?.('data-native-video-active');
             el.style.removeProperty('--tile-video-aspect');
         }
     });
@@ -284,8 +284,10 @@ export function syncNativeMobileVideoSlots(forceSend = false) {
         const rectEl = document.getElementById(`participant-rect-${identity}`);
         if (!rectEl) return;
 
-        if (!rectEl.classList.contains('native-video-active')) {
-            rectEl.classList.add('native-video-active');
+        // Use a dedicated JS-owned data attribute instead of mutating Blazor-owned classList
+        // so Blazor Class diffs during 2->3 layout transitions never clobber native video transparency.
+        if (rectEl.getAttribute?.('data-native-video-active') !== 'true') {
+            rectEl.setAttribute?.('data-native-video-active', 'true');
         }
         const hasScreen = sources.has('screenshare');
         const hasCamera = sources.has('camera');
@@ -553,8 +555,8 @@ export function stopNativeMobileVideoSlotObserver() {
     }
     if (typeof document !== 'undefined') {
         document.documentElement?.classList?.remove('spokes-native-video-underlay', 'spokes-native-voice-active');
-        document.querySelectorAll('.participant-rect.native-video-active').forEach(el => {
-            el.classList.remove('native-video-active');
+        document.querySelectorAll('.participant-rect[data-native-video-active="true"]').forEach(el => {
+            el.removeAttribute?.('data-native-video-active');
             el.style.removeProperty('--tile-video-aspect');
         });
     }
@@ -895,7 +897,7 @@ export async function connectNativeMobileVoice(nativeVoice, token, url, noiseSup
 
     await addNativeListener('onTrackMuted', (data) => {
         const effectiveId = getEffectiveParticipantIdentity(data?.identity);
-        if (!effectiveId) return;
+        if (!effectiveId || effectiveId === voiceState.nativeLocalIdentity) return;
         if (data.kind === 'video') {
             syncNativeVideoTrackState(effectiveId, data.source, false, 0, 0, {
                 syncSnapshot: true,
@@ -903,7 +905,7 @@ export async function connectNativeMobileVoice(nativeVoice, token, url, noiseSup
             });
         } else if (data.kind === 'audio' && data?.source !== 'screen_audio') {
             const trackName = String(data?.trackName || '');
-            if (!trackName.startsWith(PROCESSED_MIC_PREFIX) && effectiveId !== voiceState.nativeLocalIdentity && !isBotIdentity(effectiveId)) {
+            if (!trackName.startsWith(PROCESSED_MIC_PREFIX) && !isBotIdentity(effectiveId)) {
                 const isMuted = typeof data?.participantMicMuted === 'boolean' ? data.participantMicMuted : true;
                 voiceState.nativeRemoteMicMuted.set(effectiveId, isMuted);
                 invokeDotNetSafe('OnParticipantMuteChanged', effectiveId, isMuted);
@@ -914,7 +916,7 @@ export async function connectNativeMobileVoice(nativeVoice, token, url, noiseSup
 
     await addNativeListener('onTrackUnmuted', (data) => {
         const effectiveId = getEffectiveParticipantIdentity(data?.identity);
-        if (!effectiveId) return;
+        if (!effectiveId || effectiveId === voiceState.nativeLocalIdentity) return;
         if (data.kind === 'video') {
             syncNativeVideoTrackState(effectiveId, data.source, true, data?.width, data?.height, {
                 syncSnapshot: true,
@@ -922,7 +924,7 @@ export async function connectNativeMobileVoice(nativeVoice, token, url, noiseSup
             });
         } else if (data.kind === 'audio' && data?.source !== 'screen_audio') {
             const trackName = String(data?.trackName || '');
-            if (!trackName.startsWith(PROCESSED_MIC_PREFIX) && effectiveId !== voiceState.nativeLocalIdentity && !isBotIdentity(effectiveId)) {
+            if (!trackName.startsWith(PROCESSED_MIC_PREFIX) && !isBotIdentity(effectiveId)) {
                 voiceState.nativeRemoteMicMuted.set(effectiveId, false);
                 invokeDotNetSafe('OnParticipantMuteChanged', effectiveId, false);
                 scheduleRoomSnapshotSync();
@@ -1006,6 +1008,12 @@ export async function connectNativeMobileVoice(nativeVoice, token, url, noiseSup
     voiceState.nativeConnectionState = 'connected';
     voiceState.nativeLocalIdentity = res?.localIdentity || '';
     voiceState.nativeEffectiveFilter = res?.effectiveFilter || localFilter;
+    const joinedMutedByPermission = Boolean(
+        res && typeof res.microphoneEnabled === 'boolean' && !res.microphoneEnabled && !voiceState.isLocalSoftwareMuted
+    );
+    if (joinedMutedByPermission) {
+        voiceState.isLocalSoftwareMuted = true;
+    }
 
     await nativeVoice.setMasterVolume({ volume: voiceState.masterVolume }).catch(() => {});
     if (voiceState.savedVoiceSettings?.participantVolumes) {
@@ -1043,6 +1051,9 @@ export async function connectNativeMobileVoice(nativeVoice, token, url, noiseSup
     const remoteIds = syncNativeMobileRemoteParticipantMaps(res);
     if (voiceState.dotnetHelper) {
         invokeDotNetSafe('OnRoomConnected', remoteIds);
+        if (joinedMutedByPermission) {
+            invokeDotNetSafe('OnLocalMuted', true);
+        }
         for (const [effId, micState] of voiceState.nativeRemoteMicMuted.entries()) {
             if (micState === true) {
                 invokeDotNetSafe('OnParticipantMuteChanged', effId, true);

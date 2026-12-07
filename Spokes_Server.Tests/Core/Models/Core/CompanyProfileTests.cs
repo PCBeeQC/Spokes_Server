@@ -3,8 +3,6 @@ using System.Text.Json;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
-
 namespace Spokes_Server.Tests.Core.Models.Core;
 
 public class CompanyProfileTests
@@ -26,12 +24,6 @@ public class CompanyProfileTests
         Assert.Equal("#7e6fff", profile.PrimaryColor);
         Assert.Equal("#1E88E5", profile.SecondaryColor);
 
-        Assert.Equal("Q", profile.QuotePrefix);
-        Assert.Equal("INV", profile.InvoicePrefix);
-
-        Assert.NotNull(profile.TaskTranslationLanguages);
-        Assert.Empty(profile.TaskTranslationLanguages);
-
         Assert.Equal(string.Empty, profile.AddressStreet);
         Assert.Equal(string.Empty, profile.AddressCity);
         Assert.Equal(string.Empty, profile.AddressZip);
@@ -41,16 +33,7 @@ public class CompanyProfileTests
         Assert.Equal(string.Empty, profile.Website);
         Assert.Equal("https://spokes.sh/privacy/", profile.PrivacyPolicyUrl);
 
-        Assert.Equal(5.0m, profile.DefaultInternalCommission);
-        Assert.Equal(10.0m, profile.DefaultExternalCommission);
-
-        Assert.Equal(0.70m, profile.KilometrageRate);
-        Assert.Equal(0.14975m, profile.DefaultTaxRate);
-        Assert.Equal("$", profile.CurrencySymbol);
         Assert.Equal("yyyy-MM-dd", profile.DateFormat);
-        Assert.Equal(new[] { "CAD", "USD", "EUR" }, profile.SupportedCurrencies);
-
-        Assert.NotNull(profile.EmailSettings);
         Assert.Equal(string.Empty, profile.TimeZoneId);
 
         Assert.NotNull(profile.PermissionGroups);
@@ -73,19 +56,20 @@ public class CompanyProfileTests
         Assert.False(profile.BackupsEnabled);
         Assert.Equal(5, profile.BackupRetentionCount);
         Assert.Equal("03:00", profile.BackupTimeLocal);
-        Assert.False(profile.BackupEmployeeEmails);
 
         Assert.Equal(string.Empty, profile.LicensePayload);
         Assert.True(profile.SendUsageStatistics);
 
         Assert.NotNull(profile.Moderation);
-        Assert.NotNull(profile.TimesheetConfig);
 
-        // Check default status creation
-        Assert.NotEmpty(profile.ProjectStatuses);
-        Assert.Equal(8, profile.ProjectStatuses.Count);
-        Assert.Contains(profile.ProjectStatuses, s => s.Id == "draft");
-        Assert.Contains(profile.ProjectStatuses, s => s.Name == ProjectStatus.Completed);
+        // Feature defaults: Calendar, Albums, and External Sharing default enabled; Meetings is opt-in (disabled)
+        Assert.True(profile.IsCalendarEnabled);
+        Assert.True(profile.IsAlbumsEnabled);
+        Assert.False(profile.IsMeetingsEnabled);
+        Assert.False(profile.Meetings.Enabled);
+        Assert.True(profile.IsExternalSharingEnabled);
+        Assert.True(profile.IsVoiceChannelGuestInvitesEnabled);
+        Assert.True(profile.ExternalShare.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting));
 
         // Check default calendar categories
         Assert.NotEmpty(profile.CalendarCategories);
@@ -194,8 +178,6 @@ public class CompanyProfileTests
         // Mutate through domain config
         profile.Branding.CompanyName = "Domain Spokes";
         profile.Contact.AddressCity = "Quebec City";
-        profile.DocumentNumbering.QuotePrefix = "DEV-Q";
-        profile.Accounting.CurrencySymbol = "£";
         profile.Chat.MaxChatCacheSizeMb = 800;
         profile.Push.VapidSubject = "mailto:dev@spokes.sh";
         profile.Backup.BackupsEnabled = true;
@@ -206,8 +188,6 @@ public class CompanyProfileTests
         // Verify top-level accessors
         Assert.Equal("Domain Spokes", profile.CompanyName);
         Assert.Equal("Quebec City", profile.AddressCity);
-        Assert.Equal("DEV-Q", profile.QuotePrefix);
-        Assert.Equal("£", profile.CurrencySymbol);
         Assert.Equal(800, profile.MaxChatCacheSizeMb);
         Assert.Equal("mailto:dev@spokes.sh", profile.VapidSubject);
         Assert.True(profile.BackupsEnabled);
@@ -218,14 +198,12 @@ public class CompanyProfileTests
         // Mutate through top-level accessors
         profile.CompanyName = "Updated Top";
         profile.AddressCity = "Montreal";
-        profile.CurrencySymbol = "$";
         profile.DateFormat = "dd/MM/yyyy";
 
         // Verify domain config
         Assert.Equal("Updated Top", profile.Branding.CompanyName);
         Assert.Equal("Montreal", profile.Contact.AddressCity);
-        Assert.Equal("$", profile.Accounting.CurrencySymbol);
-        Assert.Equal("dd/MM/yyyy", profile.Accounting.DateFormat);
+        Assert.Equal("dd/MM/yyyy", profile.DateFormat);
     }
 
     [Fact]
@@ -235,7 +213,7 @@ public class CompanyProfileTests
         {
             CompanyName = "Serialization Test",
             AddressCity = "Ottawa",
-            QuotePrefix = "QT"
+            DateFormat = "dd/MM/yyyy"
         };
 
         var json = JsonSerializer.Serialize(original);
@@ -246,8 +224,25 @@ public class CompanyProfileTests
         Assert.Equal("Serialization Test", deserialized.Branding.CompanyName);
         Assert.Equal("Ottawa", deserialized.AddressCity);
         Assert.Equal("Ottawa", deserialized.Contact.AddressCity);
-        Assert.Equal("QT", deserialized.QuotePrefix);
-        Assert.Equal("QT", deserialized.DocumentNumbering.QuotePrefix);
+        Assert.Equal("dd/MM/yyyy", deserialized.DateFormat);
+        Assert.False(deserialized.IsMeetingsEnabled);
+    }
+
+    [Fact]
+    public void CompanyProfile_MeetingsDefault_IsDisabledOnLegacyUpgradeAndPreservedWhenExplicitlyEnabled()
+    {
+        var legacyWithoutMeetings = JsonSerializer.Deserialize<CompanyProfile>("""{"Id":"GlobalProfile","Edition":"Family"}""")!;
+        Assert.False(legacyWithoutMeetings.IsMeetingsEnabled);
+        Assert.False(legacyWithoutMeetings.Meetings.Enabled);
+
+        var legacyEmptyMeetings = JsonSerializer.Deserialize<CompanyProfile>("""{"Id":"GlobalProfile","Meetings":{}}""")!;
+        Assert.False(legacyEmptyMeetings.IsMeetingsEnabled);
+
+        var enabledProfile = new CompanyProfile();
+        enabledProfile.Meetings.Enabled = true;
+        var roundTripped = JsonSerializer.Deserialize<CompanyProfile>(JsonSerializer.Serialize(enabledProfile))!;
+        Assert.True(roundTripped.IsMeetingsEnabled);
+        Assert.True(roundTripped.Meetings.Enabled);
     }
 }
 

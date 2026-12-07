@@ -2,7 +2,7 @@
 @using Spokes_Server.Core.Services.Security
 @using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Components.Dialogs
-@implements IDisposable
+@inherits SpokesComponentBase
 @inject Database Db
 @inject ChatService ChatService
 @inject IUserPrivacyService PrivacyService
@@ -13,6 +13,10 @@
 @inject FileTokenService FileTokens
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
+@inject EmployeeDisplayService EmployeeDisplay
+@inject IEnumerable<IChatProjectAccessProvider> ProjectAccessProviders
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IServiceProvider Services
 @inject AppLabelService AppLabels
 
 <MudPaper Elevation="0"
@@ -221,6 +225,114 @@
                 </MudPaper>
             }
 
+            @* ════════ SECTION: CHANNEL SECURITY / ENCRYPTION ════════ *@
+            <div class="channel-info-section-header d-flex align-center justify-space-between" data-section="channel-security">
+                <div class="d-flex align-center gap-1">
+                    <MudIcon Icon="@(Channel.IsEncrypted ? Icons.Material.Filled.Lock : Icons.Material.Filled.LockOpen)"
+                             Size="Size.Small"
+                             Color="@(Channel.IsEncrypted ? Color.Info : Color.Secondary)"
+                             Class="channel-info-section-icon" />
+                    <MudText Typo="Typo.overline" Class="channel-info-section-title">@Loc["Channel Encryption"]</MudText>
+                </div>
+                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="channel-info-section-scope">@Loc["Applies to everyone"]</MudText>
+            </div>
+
+            <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                <div class="d-flex align-center my-1 ml-3">
+                    <MudIcon Icon="@(Channel.IsEncrypted ? Icons.Material.Filled.Lock : Icons.Material.Filled.LockOpen)"
+                             Size="Size.Small"
+                             Color="@(Channel.IsEncrypted ? Color.Info : Color.Default)"
+                             Class="mr-2" />
+                    <MudText Typo="Typo.subtitle2">@Loc["Channel Encryption"]</MudText>
+                </div>
+                <MudDivider />
+                <div class="px-3 py-2 d-flex flex-column gap-2">
+                    @if (Channel.IsEncrypted)
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" Icon="@Icons.Material.Filled.Lock" Class="ma-0 pa-2">
+                            @Loc["Encrypted channel."]
+                        </MudAlert>
+                        @if (CanEncryptChannel)
+                        {
+                            <div class="d-flex justify-end">
+                                <MudButton StartIcon="@(_isEncrypting ? null : Icons.Material.Filled.SyncLock)"
+                                           Color="Color.Default"
+                                           Variant="Variant.Text"
+                                           Size="Size.Small"
+                                           Disabled="@_isEncrypting"
+                                           OnClick="SyncMediaEncryptionAsync"
+                                           Style="font-size: 0.75rem; text-transform: none;">
+                                    @if (_isEncrypting)
+                                    {
+                                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                                    }
+                                    @Loc["Sync Media Encryption"]
+                                </MudButton>
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <div class="d-flex align-center gap-2">
+                            <MudIcon Icon="@Icons.Material.Filled.LockOpen" Size="Size.Small" Color="Color.Secondary" />
+                            <MudText Typo="Typo.body2">@Loc["Standard channel (not encrypted)."]</MudText>
+                        </div>
+
+                        @if (CanEncryptChannel)
+                        {
+                            var readiness = ChatSecurityService.GetEncryptionReadiness(Channel, _currentUserObj);
+
+                            <MudText Color="Color.Error" Typo="Typo.caption" Class="d-block">@Loc["Not E2E encryption. Protects against db leaks."]</MudText>
+
+                            @if (readiness.CurrentUserMissingVault)
+                            {
+                                <MudAlert Severity="Severity.Warning" Dense="true" Class="ma-0 pa-2">
+                                    @Loc["You must set up Secure Chat before enabling encryption on this channel."]
+                                </MudAlert>
+                                <MudButton StartIcon="@Icons.Material.Filled.EnhancedEncryption"
+                                           Color="Color.Primary"
+                                           Variant="Variant.Outlined"
+                                           Size="Size.Small"
+                                           FullWidth="true"
+                                           Disabled="@_isEncrypting"
+                                           OnClick="OpenSecureChatSetupAsync">
+                                    @Loc["Set Up Secure Chat"]
+                                </MudButton>
+                            }
+
+                            @if (readiness.MissingParticipantNames.Count > 0)
+                            {
+                                <MudAlert Severity="Severity.Warning" Dense="true" Class="ma-0 pa-2">
+                                    @string.Format(Loc["Waiting for Secure Chat setup: {0}"].Value, string.Join(", ", readiness.MissingParticipantNames))
+                                </MudAlert>
+                            }
+
+                            <MudButton StartIcon="@(_isEncrypting ? null : Icons.Material.Filled.Lock)"
+                                       Color="Color.Success"
+                                       Variant="Variant.Filled"
+                                       Size="Size.Small"
+                                       FullWidth="true"
+                                       Disabled="@(_isEncrypting || !readiness.IsReady)"
+                                       OnClick="ConfirmEncryptionAsync">
+                                @if (_isEncrypting)
+                                {
+                                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Color="Color.Inherit" Class="mr-2" />
+                                }
+                                @Loc["Enable Encryption"]
+                            </MudButton>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                @(Channel.IsArchived
+                                    ? Loc["Archived channels cannot be modified."].Value
+                                    : Loc["Only channel managers can enable encryption."].Value)
+                            </MudText>
+                        }
+                    }
+                </div>
+            </MudPaper>
+
             @* ════════ SECTION: CHANNEL DETAILS (Pinned Messages & Members) ════════ *@
             @if (HasChannelDetails)
             {
@@ -310,7 +422,7 @@
                             </div>
                             
                             <div class="mt-2">
-                                <MudText Typo="Typo.overline" Color="Color.Secondary" Style="line-height: 1.2;">@Loc["Members"] (@_members.Count)</MudText>
+                                <MudText Typo="Typo.overline" Color="Color.Secondary" Style="line-height: 1.2;">@AppLabels.Employees (@_members.Count)</MudText>
                                 <div class="d-flex flex-column mt-1">
                                     @foreach (var member in _members)
                                     {
@@ -323,12 +435,13 @@
                                                     @if (isLeader)
                                                     {
                                                         <MudIcon Icon="@Icons.Material.Filled.Star" Size="Size.Small"
-                                                            Style="font-size: 12px; color: #fbbf24;" Title="@Loc["Team Leader"]" />
+                                                            Style="font-size: 12px; color: #fbbf24;" Title="@string.Format(Loc["{0} Leader"].Value, AppLabels.Team)" />
                                                     }
                                                 </div>
-                                                @if (!string.IsNullOrEmpty(member.Position))
+                                                @{ var memberSubtitle = EmployeeDisplay.GetSubtitle(member); }
+                                                @if (!string.IsNullOrEmpty(memberSubtitle))
                                                 {
-                                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="line-height: 1; display: block;">@member.Position</MudText>
+                                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="line-height: 1; display: block;">@memberSubtitle</MudText>
                                                 }
                                             </div>
                                         </div>
@@ -377,9 +490,10 @@
                                                         Style="font-size: 12px; color: #fbbf24;" Title="@Loc["Group Owner"]" />
                                                 }
                                             </div>
-                                            @if (!string.IsNullOrEmpty(member.Position))
+                                            @{ var memberSubtitle = EmployeeDisplay.GetSubtitle(member); }
+                                            @if (!string.IsNullOrEmpty(memberSubtitle))
                                             {
-                                                <MudText Typo="Typo.caption" Color="Color.Secondary" Style="line-height: 1; display: block;">@member.Position</MudText>
+                                                <MudText Typo="Typo.caption" Color="Color.Secondary" Style="line-height: 1; display: block;">@memberSubtitle</MudText>
                                             }
                                         </div>
                                         @if (CanEditChannelInfo() && !IsPublicChannel && Channel?.ChannelType != ChatChannelType.Project && !isCreator && Channel?.ParticipantIds.Contains(member.Id) == true)
@@ -447,8 +561,12 @@
                                             ExcludedIds="@Channel.AllowedPostTeamIds" ValueChanged="AddPostTeamAsync" ResetOnSelect="true" Class="ma-0" />
                                     }
                                     <div class="d-flex flex-wrap gap-1">
+                                        @{
+                                            var discoverablePostTeamIds = GetDiscoverableTeamIds();
+                                        }
                                         @foreach(var teamId in Channel.AllowedPostTeamIds ?? new())
                                         {
+                                            if (!discoverablePostTeamIds.Contains(teamId)) continue;
                                             var team = Db.Teams.GetById(teamId);
                                             if (team != null)
                                             {
@@ -526,51 +644,6 @@
                     </MudPaper>
                 }
 
-                @* ──────── Encryption ──────── *@
-                @if (HasEncryptionConfig)
-                {
-                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
-                        <div class="d-flex align-center my-1 ml-3">
-                            <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Class="mr-2" />
-                            <MudText Typo="Typo.subtitle2">@Loc["Channel Encryption"]</MudText>
-                        </div>
-                        <MudDivider />
-                        <div class="px-3 py-2">
-                            @if (Channel!.IsEncrypted)
-                            {
-                                <MudAlert Severity="Severity.Info" Dense="true" Icon="@Icons.Material.Filled.Lock" Class="ma-0 pa-2">
-                                    @Loc["Encrypted channel."]
-                                </MudAlert>
-                                @if (CanEncryptChannel)
-                                {
-                                    <div class="d-flex justify-end mt-2">
-                                        <MudButton StartIcon="@Icons.Material.Filled.SyncLock" 
-                                                   Color="Color.Default" 
-                                                   Variant="Variant.Text" 
-                                                   Size="Size.Small" 
-                                                   OnClick="SyncMediaEncryptionAsync" 
-                                                   Style="font-size: 0.75rem; text-transform: none;">
-                                            @Loc["Sync Media Encryption"]
-                                        </MudButton>
-                                    </div>
-                                }
-                            }
-                            else if (CanEncryptChannel)
-                            {
-                                <MudText Color="Color.Error" Typo="Typo.caption" Class="mb-2 d-block">@Loc["Not E2E encryption. Protects against db leaks."]</MudText>
-                                <MudButton StartIcon="@Icons.Material.Filled.Lock" 
-                                           Color="Color.Success" 
-                                           Variant="Variant.Filled" 
-                                           Size="Size.Small" 
-                                           FullWidth="true" 
-                                           OnClick="ConfirmEncryptionAsync">
-                                    @Loc["Enable Encryption"]
-                                </MudButton>
-                            }
-                        </div>
-                    </MudPaper>
-                }
-
                 @* ──────── Access Control ──────── *@
                 @if (HasAccessControlConfig)
                 {
@@ -589,7 +662,7 @@
                                     @Loc["Public — Default organization channel (access cannot be restricted)."]
                                 </MudAlert>
                             }
-                            else if (!CanEditChannelInfo())
+                            else if (!CanEditAccessControl)
                             {
                                 if (IsPublicChannel)
                                 {
@@ -610,7 +683,10 @@
                             {
                                 <MudSelect Margin="Margin.Dense" T="string" Label="@Loc["Access Type"]" Value="@CurrentAccessType" ValueChanged="OnAccessTypeChanged"
                                            AnchorOrigin="Origin.BottomLeft" Variant="Variant.Outlined" Class="ma-0 mb-3">
-                                    <MudSelectItem Value="@("Public")">@Loc["Public (Everyone)"]</MudSelectItem>
+                                    @if (IsPublicChannel || (Channel?.ChannelType == ChatChannelType.General && PrivacyService.CanCreatePublicChannels(_currentUserObj)))
+                                    {
+                                        <MudSelectItem Value="@("Public")">@Loc["Public (Everyone)"]</MudSelectItem>
+                                    }
                                     <MudSelectItem Value="@("Restricted")">@string.Format(Loc["Restricted (Specific {0}/People)"].Value, AppLabels.Teams)</MudSelectItem>
                                 </MudSelect>
 
@@ -625,8 +701,12 @@
                                                           ExcludedIds="@Channel.AllowedTeamIds" ValueChanged="AddTeam"
                                                           ResetOnSelect="true" Margin="Margin.Dense" ShowProgressIndicator="true" Class="mb-2 ma-0" />
                                         <div class="d-flex flex-wrap gap-1">
+                                            @{
+                                                var discoverableTeamIds = GetDiscoverableTeamIds();
+                                            }
                                             @foreach (var teamId in Channel.AllowedTeamIds)
                                             {
+                                                if (!discoverableTeamIds.Contains(teamId)) continue;
                                                 var team = Db.Teams.GetById(teamId);
                                                 if (team != null)
                                                 {
@@ -766,6 +846,7 @@
     // Announcement state
     private bool _showAddPostTeam;
     private bool _showAddPostUser;
+    private bool _isEncrypting;
 
     private bool IsChannelLocked => Channel?.IsEncrypted == true && !ScopedKeystore.IsUnlocked;
     private bool IsGroupChannel => Channel?.ChannelType == ChatChannelType.Group || 
@@ -782,8 +863,8 @@
                                            Channel?.ChannelType == ChatChannelType.Group ||
                                            Channel?.ChannelType == ChatChannelType.Team;
     private bool IsOwner => IsTeamChannel ? IsCurrentUserTeamLeader() : (!string.IsNullOrEmpty(CurrentUserId) && Channel?.CreatedById == CurrentUserId);
-    private Employee? _currentUserObj => Employees.FirstOrDefault(e => e.Id == CurrentUserId)
-        ?? (!string.IsNullOrEmpty(CurrentUserId) ? Db.Employees.GetById(CurrentUserId) : null);
+    private Employee? _currentUserObj => (!string.IsNullOrEmpty(CurrentUserId) ? Db.Employees.GetById(CurrentUserId) : null)
+        ?? Employees.FirstOrDefault(e => e.Id == CurrentUserId);
     private bool IsAdminOrCreator => !IsChannelLocked && ChatAuth.CanUserManageChannel(Channel, _currentUserObj, ScopedKeystore.IsUnlocked);
     private bool CanDeleteChannel => !IsChannelLocked && ChatAuth.CanUserDeleteChannel(Channel, _currentUserObj, ScopedKeystore.IsUnlocked);
     private bool CanManageCategories => _currentUserObj is { IsActive: true, IsSuspended: false, IsBanned: false } u &&
@@ -791,13 +872,7 @@
                                         (u.HasPermission(AppPermissions.Chat.EditAllPublicChannels) || u.IsAdmin);
 
     private bool CanEncryptChannel =>
-        !IsChannelLocked &&
-        Channel is { IsArchived: false } &&
-        (CanEditChannelInfo() ||
-         (Channel.ChannelType == ChatChannelType.Direct &&
-          Channel.CreatedById == CurrentUserId &&
-          _currentUserObj is { IsActive: true, IsSuspended: false, IsBanned: false } cu &&
-          cu.HasPermission(AppPermissions.Chat.Use)));
+        ChatAuth.CanUserManageChannelEncryption(Channel, _currentUserObj, ScopedKeystore.IsUnlocked);
 
     private bool HasChannelDetails =>
         _pinnedMessages.Any() || IsTeamChannel || !PrivacyService.ShouldHideMemberList(Channel, _currentUserObj);
@@ -807,16 +882,17 @@
 
     private bool HasVoiceConfig => Channel?.IsVoiceChannel == true;
 
-    private bool HasEncryptionConfig => Channel != null && (Channel.IsEncrypted || CanEncryptChannel);
-
     private bool HasAccessControlConfig =>
         Channel != null && Channel.ChannelType != ChatChannelType.Direct && Channel.ChannelType != ChatChannelType.Project;
 
+    private bool CanEditAccessControl =>
+        Channel?.IsArchived != true && CanDeleteChannel;
+
     private bool CanArchiveChannel =>
-        IsAdminOrCreator && Channel?.ChannelType != ChatChannelType.Direct && Channel?.IsArchived == false;
+        CanDeleteChannel && Channel?.IsDefaultGeneral != true && Channel?.ChannelType != ChatChannelType.Direct && Channel?.IsArchived == false;
 
     private bool HasChannelConfiguration =>
-        HasAnnouncementConfig || HasVoiceConfig || HasEncryptionConfig || HasAccessControlConfig || CanArchiveChannel || CanDeleteChannel;
+        HasAnnouncementConfig || HasVoiceConfig || HasAccessControlConfig || CanArchiveChannel || CanDeleteChannel;
 
     private bool CanEditChannelInfo()
     {
@@ -824,6 +900,11 @@
         if (IsChannelLocked) return false;
         return ChatAuth.CanUserManageChannel(Channel, _currentUserObj, ScopedKeystore.IsUnlocked);
     }
+
+    private HashSet<string> GetDiscoverableTeamIds() =>
+        PrivacyService.FilterDiscoverableTeams(_currentUserObj, Db.Teams.GetAll())
+            .Select(t => t.Id)
+            .ToHashSet(StringComparer.Ordinal);
 
     private bool CanManageAnnouncements => CanEditChannelInfo() && (Channel?.SupportsAnnouncements ?? false);
 
@@ -846,13 +927,14 @@
 
     private void HandleKeystoreChanged()
     {
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         ScopedKeystore.OnUnlocked -= HandleKeystoreChanged;
         ScopedKeystore.OnLocked -= HandleKeystoreChanged;
+        return base.DisposeAsync();
     }
 
     protected override void OnParametersSet()
@@ -918,7 +1000,7 @@
 
     private async Task OnAccessTypeChanged(string newType)
     {
-        if (Channel == null || !CanEditChannelInfo() || Channel.IsDefaultGeneral) return;
+        if (Channel == null || !CanEditAccessControl || Channel.IsDefaultGeneral) return;
 
         if (newType == "Public")
         {
@@ -985,6 +1067,7 @@
         Channel.AllowedTeamIds = [.. (latest.AllowedTeamIds ?? [])];
         Channel.AllowedPostUserIds = [.. (latest.AllowedPostUserIds ?? [])];
         Channel.AllowedPostTeamIds = [.. (latest.AllowedPostTeamIds ?? [])];
+        Channel.IsEncrypted = latest.IsEncrypted;
         Channel.EncryptedChannelKeys = latest.EncryptedChannelKeys != null
             ? new Dictionary<string, string>(latest.EncryptedChannelKeys)
             : [];
@@ -1241,7 +1324,7 @@
 
     private async Task ArchiveChannel()
     {
-        if (Channel == null || !IsAdminOrCreator || IsChannelLocked) return;
+        if (Channel == null || !CanArchiveChannel || IsChannelLocked) return;
 
         var result = await DialogService.ShowMessageBoxAsync(
             Loc["Archive Channel"].Value,
@@ -1273,7 +1356,7 @@
 
     private async Task AddTeam(Team? team)
     {
-        if (team == null || Channel == null || !CanEditChannelInfo() || IsChannelLocked) return;
+        if (team == null || Channel == null || !CanEditAccessControl || IsChannelLocked) return;
 
         var working = Channel.Clone();
         if (!working.AllowedTeamIds.Contains(team.Id))
@@ -1312,7 +1395,7 @@
 
     private async Task RemoveTeam(string teamId)
     {
-        if (Channel == null || string.IsNullOrEmpty(teamId) || !CanEditChannelInfo() || IsChannelLocked) return;
+        if (Channel == null || string.IsNullOrEmpty(teamId) || !CanEditAccessControl || IsChannelLocked) return;
         if (IsTeamChannel && Channel.AllowedTeamIds.Count <= 1) return; // Must have at least one team for TeamChannel
         
         if (Channel.ChannelType == ChatChannelType.General && Channel.AllowedTeamIds.Count <= 1 && !Channel.ParticipantIds.Any())
@@ -1354,13 +1437,34 @@
 
     // ──────── Encryption ────────
 
+    private async Task OpenSecureChatSetupAsync()
+    {
+        var currentUser = _currentUserObj;
+        if (currentUser == null || _isEncrypting) return;
+
+        var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Small, FullWidth = true };
+        var parameters = new DialogParameters { { "Employee", currentUser } };
+        var dialog = await DialogService.ShowAsync<SecureChatSetupWizardDialog>(Loc["Secure Chat Setup"].Value, parameters, options);
+        await dialog.Result;
+        StateHasChanged();
+    }
+
     private async Task ConfirmEncryptionAsync()
     {
-        if (Channel == null || !CanEncryptChannel) return;
+        if (Channel == null || !CanEncryptChannel || _isEncrypting) return;
 
-        if (_currentUserObj?.HasVaultPassword != true)
+        var readiness = ChatSecurityService.GetEncryptionReadiness(Channel, _currentUserObj);
+        if (readiness.CurrentUserMissingVault)
         {
             Snackbar.Add(Loc["You must enable Secure Chat and set a vault password before encrypting channels."].Value, Severity.Warning);
+            return;
+        }
+
+        if (readiness.MissingParticipantNames.Count > 0)
+        {
+            Snackbar.Add(
+                string.Format(Loc["Waiting for Secure Chat setup: {0}"].Value, string.Join(", ", readiness.MissingParticipantNames)),
+                Severity.Warning);
             return;
         }
 
@@ -1376,42 +1480,52 @@
             }
         }
 
-        if (Channel.ChannelType == ChatChannelType.General || Channel.ChannelType == ChatChannelType.Project)
-        {
-            var result = await DialogService.ShowMessageBoxAsync(
-                Loc["Encrypt Public Channel"].Value,
-                Loc["Are you sure you want to encrypt this public channel? This action cannot be reversed."].Value,
-                yesText: Loc["Encrypt"].Value, cancelText: Loc["Cancel"].Value);
+        string confirmTitle = Channel.IsPublicChannel
+            ? Loc["Encrypt Public Channel"].Value
+            : Loc["Encrypt Channel"].Value;
+        string confirmBody = Channel.IsPublicChannel
+            ? Loc["Are you sure you want to encrypt this public channel? This action cannot be reversed."].Value
+            : Loc["Are you sure you want to convert this channel to an encrypted channel? This action cannot be reversed."].Value;
 
-            if (result != true) return;
-        }
+        var confirmResult = await DialogService.ShowMessageBoxAsync(
+            confirmTitle,
+            confirmBody,
+            yesText: Loc["Encrypt"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmResult != true) return;
 
         await ConvertChannelToEncryptedAsync();
     }
 
     private async Task ConvertChannelToEncryptedAsync()
     {
-        if (Channel == null || string.IsNullOrEmpty(CurrentUserId) || !CanEncryptChannel) return;
+        if (Channel == null || string.IsNullOrEmpty(CurrentUserId) || !CanEncryptChannel || _isEncrypting) return;
 
+        _isEncrypting = true;
+        StateHasChanged();
         try
         {
             await ChatSecurityService.ToggleChannelEncryptionAsync(Channel.Id, true, CurrentUserId, ScopedKeystore.GetPrivateKey());
+            SyncChannelFromStore(Channel);
             Snackbar.Add(Loc["Channel converted to Encrypted successfully."].Value, Severity.Success);
-            
-            // Reload local state to reflect encryption UI changes
-            Channel.IsEncrypted = true;
             await OnChannelUpdated.InvokeAsync();
-            StateHasChanged();
         }
         catch (Exception ex)
         {
+            SyncChannelFromStore(Channel);
             Snackbar.Add(string.Format(Loc["Failed to enable encryption: {0}"].Value, ex.Message), Severity.Error);
+        }
+        finally
+        {
+            _isEncrypting = false;
+            StateHasChanged();
         }
     }
 
     private async Task SyncMediaEncryptionAsync()
     {
-        if (Channel == null || string.IsNullOrEmpty(CurrentUserId) || !CanEncryptChannel) return;
+        if (Channel == null || string.IsNullOrEmpty(CurrentUserId) || !CanEncryptChannel || _isEncrypting) return;
 
         if (_currentUserObj?.HasVaultPassword != true)
         {
@@ -1431,16 +1545,22 @@
             }
         }
 
+        _isEncrypting = true;
+        StateHasChanged();
         try
         {
             await ChatSecurityService.ToggleChannelEncryptionAsync(Channel.Id, true, CurrentUserId, ScopedKeystore.GetPrivateKey());
             Snackbar.Add(Loc["Media encryption sync completed."].Value, Severity.Success);
             await OnChannelUpdated.InvokeAsync();
-            StateHasChanged();
         }
         catch (Exception ex)
         {
             Snackbar.Add(string.Format(Loc["Failed to sync media encryption: {0}"].Value, ex.Message), Severity.Error);
+        }
+        finally
+        {
+            _isEncrypting = false;
+            StateHasChanged();
         }
     }
 
@@ -1470,23 +1590,22 @@
             }
 
             case ChatChannelType.Project:
-                // Project channel: show participants if any, otherwise show active employees with project access
-                var proj = !string.IsNullOrEmpty(Channel.LinkedEntityId)
-                    ? Db.Projects.GetById(Channel.LinkedEntityId)
-                    : null;
+            {
+                var projectProvider = ProjectAccessProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
                 if (Channel.ParticipantIds.Any())
                 {
                     _members = Employees.Where(e =>
                         Channel.ParticipantIds.Contains(e.Id) &&
-                        (proj == null || ProjectAccessHelper.CanAccess(e, proj, Db.Teams))).ToList();
+                        (string.IsNullOrEmpty(Channel.LinkedEntityId) || projectProvider == null || projectProvider.CanUserAccessProject(e, Channel.LinkedEntityId))).ToList();
                 }
                 else
                 {
-                    _members = proj != null
-                        ? Employees.Where(e => e.IsActive && ProjectAccessHelper.CanAccess(e, proj, Db.Teams)).ToList()
+                    _members = !string.IsNullOrEmpty(Channel.LinkedEntityId) && projectProvider != null
+                        ? Employees.Where(e => e.IsActive && projectProvider.CanUserAccessProject(e, Channel.LinkedEntityId)).ToList()
                         : [];
                 }
                 break;
+            }
 
             default:
             {

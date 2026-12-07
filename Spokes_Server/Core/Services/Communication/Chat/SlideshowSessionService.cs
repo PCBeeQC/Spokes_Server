@@ -6,8 +6,15 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Spokes_Server.Aggregate;
+using Spokes_Server.Core.Constants;
+using Spokes_Server.Core.Data.Repositories.Communication;
+using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Communication;
+using Spokes_Server.Core.Models.HR;
 
 public interface ISlideshowSessionService
 {
@@ -15,16 +22,17 @@ public interface ISlideshowSessionService
     event Action<string, int>? OnSlideChanged;
     event Action<string, double, double, double, bool>? OnZoomUpdated;
     event Action<string, bool, double, bool, bool>? OnVideoControlUpdated;
+    event Action<string, bool>? OnCaptionVisibilityChanged;
     event Action<string, double>? OnTvVideoDurationKnown;
     event Action<string, double, bool, double>? OnTvVideoTimeUpdated;
     event Action<string>? OnTvVideoEnded;
     event Action<string>? OnSessionEnded;
 
     SlideshowSession CreateSession(string tvConnectionId, SlideshowDisplayKind displayKind = SlideshowDisplayKind.BlazorPinStage, string? creatorIp = null);
-    SlideshowSession CreateDirectSession(string hostUserId, string hostConnectionId, string albumId, ISlideshowFileBridge? fileBridge = null);
+    SlideshowSession CreateDirectSession(string hostUserId, string hostConnectionId, string albumId, ISlideshowFileBridge? fileBridge = null, string? hostDeviceSessionId = null, bool requiresUnlockedVault = false);
     SlideshowSession? GetSessionById(string sessionId);
     SlideshowSession? GetSessionByPin(string pin);
-    bool TryPair(string pin, string hostUserId, string hostConnectionId, string albumId, out SlideshowSession? session, out string? error, ISlideshowFileBridge? fileBridge = null);
+    bool TryPair(string pin, string hostUserId, string hostConnectionId, string albumId, out SlideshowSession? session, out string? error, ISlideshowFileBridge? fileBridge = null, string? hostDeviceSessionId = null, bool requiresUnlockedVault = false);
     bool TryBindDirectStageCircuit(string sessionId, string? tvSecret, out string? circuitToken, out SlideshowSession? session);
     bool EndSessionIfStageOwner(string sessionId, string? ownedTvConnectionId, string? boundDirectStageToken);
     void AttachBridge(string sessionId, ISlideshowFileBridge bridge);
@@ -34,11 +42,14 @@ public interface ISlideshowSessionService
     void NotifySlideChanged(string sessionId, int newIndex);
     void NotifyZoomUpdated(string sessionId, double scale, double x, double y, bool isPanning = false);
     void NotifyVideoControlUpdated(string sessionId, bool isPlaying, double currentTime, bool isMuted, bool isLooping = true);
+    void NotifyCaptionVisibilityChanged(string sessionId, bool showCaptions);
     void NotifyTvVideoDurationKnown(string sessionId, double duration);
     void NotifyTvVideoTimeUpdated(string sessionId, double currentTime, bool isPlaying, double duration);
     void NotifyTvVideoEnded(string sessionId);
     void RecordActivity(string sessionId);
     void EndSession(string sessionId);
+    int EndSessionsForUser(string? userId, bool vaultBackedOnly = false);
+    int EndSessionsForDeviceSession(string? deviceSessionId, bool vaultBackedOnly = false);
     SlideshowSession? HandleDisconnect(string connectionId);
     IReadOnlyList<string> GetUnpairedSessionIdsByTvConnection(string tvConnectionId);
     bool RebindTvConnection(string sessionId, string newConnectionId, string? tvSecret);
@@ -50,6 +61,7 @@ public class SlideshowSessionService : ISlideshowSessionService
     public event Action<string, int>? OnSlideChanged;
     public event Action<string, double, double, double, bool>? OnZoomUpdated;
     public event Action<string, bool, double, bool, bool>? OnVideoControlUpdated;
+    public event Action<string, bool>? OnCaptionVisibilityChanged;
     public event Action<string, double>? OnTvVideoDurationKnown;
     public event Action<string, double, bool, double>? OnTvVideoTimeUpdated;
     public event Action<string>? OnTvVideoEnded;
@@ -148,7 +160,13 @@ public class SlideshowSessionService : ISlideshowSessionService
         }
     }
 
-    public SlideshowSession CreateDirectSession(string hostUserId, string hostConnectionId, string albumId, ISlideshowFileBridge? fileBridge = null)
+    public SlideshowSession CreateDirectSession(
+        string hostUserId,
+        string hostConnectionId,
+        string albumId,
+        ISlideshowFileBridge? fileBridge = null,
+        string? hostDeviceSessionId = null,
+        bool requiresUnlockedVault = false)
     {
         CleanExpiredSessions();
 
@@ -160,6 +178,8 @@ public class SlideshowSessionService : ISlideshowSessionService
             PairingPin = string.Empty,
             TvConnectionId = string.Empty,
             HostUserId = hostUserId,
+            HostDeviceSessionId = hostDeviceSessionId,
+            RequiresUnlockedVault = requiresUnlockedVault,
             HostConnectionId = hostConnectionId,
             AlbumId = albumId,
             FileBridge = fileBridge,
@@ -199,7 +219,16 @@ public class SlideshowSessionService : ISlideshowSessionService
         return null;
     }
 
-    public bool TryPair(string pin, string hostUserId, string hostConnectionId, string albumId, out SlideshowSession? session, out string? error, ISlideshowFileBridge? fileBridge = null)
+    public bool TryPair(
+        string pin,
+        string hostUserId,
+        string hostConnectionId,
+        string albumId,
+        out SlideshowSession? session,
+        out string? error,
+        ISlideshowFileBridge? fileBridge = null,
+        string? hostDeviceSessionId = null,
+        bool requiresUnlockedVault = false)
     {
         string normalized = NormalizePin(pin);
         session = null;
@@ -251,6 +280,8 @@ public class SlideshowSessionService : ISlideshowSessionService
 
             foundSession.IsPaired = true;
             foundSession.HostUserId = hostUserId;
+            foundSession.HostDeviceSessionId = hostDeviceSessionId;
+            foundSession.RequiresUnlockedVault = requiresUnlockedVault;
             foundSession.HostConnectionId = hostConnectionId;
             foundSession.AlbumId = albumId;
             foundSession.FileBridge = fileBridge;
@@ -389,6 +420,16 @@ public class SlideshowSessionService : ISlideshowSessionService
         OnZoomUpdated?.Invoke(sessionId, scale, x, y, isPanning);
     }
 
+    public void NotifyCaptionVisibilityChanged(string sessionId, bool showCaptions)
+    {
+        if (_sessionsById.TryGetValue(sessionId, out var session))
+        {
+            session.ShowCaptionsOnTv = showCaptions;
+            session.LastActivityUtc = DateTime.UtcNow;
+        }
+        OnCaptionVisibilityChanged?.Invoke(sessionId, showCaptions);
+    }
+
     public void NotifyVideoControlUpdated(string sessionId, bool isPlaying, double currentTime, bool isMuted, bool isLooping = true)
     {
         RecordActivity(sessionId);
@@ -432,6 +473,97 @@ public class SlideshowSessionService : ISlideshowSessionService
             _logger?.LogInformation("Ended slideshow session {SessionId}", sessionId);
             OnSessionEnded?.Invoke(sessionId);
         }
+    }
+
+    public int EndSessionsForUser(string? userId, bool vaultBackedOnly = false) =>
+        EndMatchingSessions(userId, (session, id) => string.Equals(session.HostUserId, id, StringComparison.OrdinalIgnoreCase), vaultBackedOnly);
+
+    public int EndSessionsForDeviceSession(string? deviceSessionId, bool vaultBackedOnly = false) =>
+        EndMatchingSessions(deviceSessionId, (session, id) => string.Equals(session.HostDeviceSessionId, id, StringComparison.OrdinalIgnoreCase), vaultBackedOnly);
+
+    private int EndMatchingSessions(string? targetId, Func<SlideshowSession, string, bool> predicate, bool vaultBackedOnly)
+    {
+        if (string.IsNullOrWhiteSpace(targetId)) return 0;
+
+        int ended = 0;
+        foreach (var session in _sessionsById.Values.ToList())
+        {
+            if (predicate(session, targetId) && (!vaultBackedOnly || session.RequiresUnlockedVault))
+            {
+                EndSession(session.SessionId);
+                ended++;
+            }
+        }
+        return ended;
+    }
+
+    /// <summary>
+    /// Single canonical live-host validator shared across slideshow media bridge requests and SignalR host commands.
+    /// Verifies active/unsuspended host, <see cref="AppPermissions.Albums.View"/>, live unrevoked/unexpired
+    /// host device session (including <c>HasVaultCookie</c> when encrypted), album existence, and live view/decrypt access.
+    /// </summary>
+    public static bool ValidateLiveHostSessionAccess(
+        IServiceProvider serviceProvider,
+        string? hostUserId,
+        string albumId,
+        string? hostDeviceSessionId,
+        bool requiresUnlockedVault,
+        out Employee? liveUser,
+        Employee? fallbackUser = null,
+        EmployeeRepository? employeeRepo = null,
+        DeviceSessionRepository? deviceSessionRepo = null,
+        AlbumRepository? albumRepo = null,
+        AlbumService? albumService = null)
+    {
+        liveUser = null;
+        if (string.IsNullOrWhiteSpace(hostUserId) || string.IsNullOrWhiteSpace(albumId))
+        {
+            return false;
+        }
+
+        employeeRepo ??= serviceProvider.GetService<EmployeeRepository>() ?? serviceProvider.GetService<Database>()?.Employees;
+        liveUser = employeeRepo != null ? employeeRepo.GetById(hostUserId) : fallbackUser;
+        if (liveUser is not { IsActiveUnsuspended: true } || !liveUser.HasPermission(AppPermissions.Albums.View))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(hostDeviceSessionId))
+        {
+            deviceSessionRepo ??= serviceProvider.GetService<DeviceSessionRepository>() ?? serviceProvider.GetService<Database>()?.DeviceSessions;
+            if (deviceSessionRepo != null)
+            {
+                var deviceSession = deviceSessionRepo.GetById(hostDeviceSessionId);
+                if (deviceSession == null ||
+                    !string.Equals(deviceSession.EmployeeId, liveUser.Id, StringComparison.OrdinalIgnoreCase) ||
+                    deviceSession.RevokedAt != null ||
+                    deviceSession.ExpiresAt <= DateTime.UtcNow ||
+                    (requiresUnlockedVault && !deviceSession.HasVaultCookie))
+                {
+                    return false;
+                }
+            }
+        }
+
+        albumRepo ??= serviceProvider.GetService<AlbumRepository>() ?? serviceProvider.GetService<Database>()?.Albums;
+        albumService ??= serviceProvider.GetService<AlbumService>();
+        if (albumRepo != null)
+        {
+            var album = albumRepo.GetById(albumId);
+            if (album == null)
+            {
+                return false;
+            }
+
+            if (albumService != null &&
+                (!albumService.CanUserViewAlbum(album, liveUser.Id) ||
+                 (album.IsEncrypted && !albumService.CanUserDecryptAlbum(album, liveUser))))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public SlideshowSession? HandleDisconnect(string connectionId)

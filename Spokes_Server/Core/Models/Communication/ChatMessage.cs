@@ -32,9 +32,20 @@ public class ChatMessage : IDataEntity, IHasAssociatedFiles
     public string ChannelType { get; set; } = ChatChannelType.General;
 
     /// <summary>
-    /// The Employee ID of the sender.
+    /// The Employee ID of the sender (or guest identity e.g. <c>guest-{sessionId}</c> for external voice channel guests).
     /// </summary>
     public string SenderId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Persisted display name when this message was posted by an external guest in a voice channel.
+    /// Null for regular server member messages.
+    /// </summary>
+    public string? GuestSenderName { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsGuestMessage =>
+        !string.IsNullOrWhiteSpace(GuestSenderName) ||
+        Spokes_Server.Core.Services.Communication.Voice.LiveKitService.IsGuestParticipantIdentity(SenderId);
 
     /// <summary>
     /// Message content. Supports Markdown formatting.
@@ -127,6 +138,7 @@ public class ChatAttachment : IFileAttachment
     public bool HasServerThumbnail { get; set; } = false;
     public int? ImageWidth { get; set; }
     public int? ImageHeight { get; set; }
+    public double? DurationSeconds { get; set; }
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool CanUseServerThumbnail =>

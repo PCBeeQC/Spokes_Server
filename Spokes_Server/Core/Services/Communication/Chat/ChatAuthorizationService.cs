@@ -1,16 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Configuration;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Identity;
-using Spokes_Server.Core.Services.Projects;
 using Spokes_Server.Core.Services.Security;
 
 namespace Spokes_Server.Core.Services.Communication.Chat;
@@ -23,23 +22,24 @@ namespace Spokes_Server.Core.Services.Communication.Chat;
 public class ChatAuthorizationService : IChatAuthorizationService, IChatChannelAccessService
 {
     private readonly ChatChannelRepository _channels;
-    private readonly ProjectRepository _projects;
     private readonly TeamRepository _teams;
     private readonly EmployeeRepository _employees;
     private readonly IUserPrivacyService? _privacyService;
+    private readonly IChatProjectAccessProvider? _projectAccess;
 
     public ChatAuthorizationService(
-        ChatChannelRepository channels,
-        ProjectRepository projects,
-        TeamRepository teams,
-        EmployeeRepository employees,
-        IUserPrivacyService? privacyService = null)
+        CommunicationContext communicationContext,
+        HrContext hrContext,
+        IUserPrivacyService? privacyService = null,
+        IChatProjectAccessProvider? projectAccess = null)
     {
-        _channels = channels ?? throw new ArgumentNullException(nameof(channels));
-        _projects = projects ?? throw new ArgumentNullException(nameof(projects));
-        _teams = teams ?? throw new ArgumentNullException(nameof(teams));
-        _employees = employees ?? throw new ArgumentNullException(nameof(employees));
+        ArgumentNullException.ThrowIfNull(communicationContext);
+        ArgumentNullException.ThrowIfNull(hrContext);
+        _channels = communicationContext.ChatChannels ?? throw new ArgumentNullException(nameof(communicationContext));
+        _teams = hrContext.Teams!;
+        _employees = hrContext.Employees ?? throw new ArgumentNullException(nameof(hrContext));
         _privacyService = privacyService;
+        _projectAccess = projectAccess;
     }
 
     public List<string> GetUserTeamIds(Employee? employee) =>
@@ -47,21 +47,8 @@ public class ChatAuthorizationService : IChatAuthorizationService, IChatChannelA
 
     public List<string> GetUserProjectIds(Employee? employee)
     {
-        if (employee == null) return [];
-
-        var allProjects = _projects.GetAll();
-        var userProjectIds = new List<string>();
-        var userTeamIds = GetUserTeamIds(employee);
-
-        foreach (var p in allProjects)
-        {
-            if (ProjectAccessHelper.CanAccess(employee, p, userTeamIds))
-            {
-                userProjectIds.Add(p.Id);
-            }
-        }
-
-        return userProjectIds;
+        if (employee == null || _projectAccess == null) return [];
+        return _projectAccess.GetUserProjectIds(employee);
     }
 
     public bool CanUserAccessChannel(ChatChannel? channel, Employee? employee)
@@ -121,11 +108,8 @@ public class ChatAuthorizationService : IChatAuthorizationService, IChatChannelA
                 return false;
 
             case ChatChannelType.Project:
-                if (string.IsNullOrEmpty(channel.LinkedEntityId)) return false;
-                var project = _projects.GetById(channel.LinkedEntityId);
-                if (project == null) return false;
-
-                return ProjectAccessHelper.CanAccess(employee, project, userTeamIds);
+                if (string.IsNullOrEmpty(channel.LinkedEntityId) || _projectAccess == null) return false;
+                return _projectAccess.CanUserAccessProject(employee, channel.LinkedEntityId, userTeamIds);
 
             default:
                 return false;
@@ -147,7 +131,7 @@ public class ChatAuthorizationService : IChatAuthorizationService, IChatChannelA
 
     public bool CanUserPostToChannel(ChatChannel? channel, Employee? employee)
     {
-        if (channel == null || employee == null || !employee.IsActive || employee.IsSuspended || employee.IsBanned)
+        if (channel == null || channel.IsArchived || employee is not { IsActiveUnsuspended: true })
         {
             return false;
         }
@@ -188,7 +172,7 @@ public class ChatAuthorizationService : IChatAuthorizationService, IChatChannelA
 
     public bool CanUserModifyMessage(ChatMessage? message, ChatChannel? channel, Employee? employee)
     {
-        if (message == null || channel == null || employee == null || !employee.IsActive || employee.IsSuspended || employee.IsBanned)
+        if (message == null || channel == null || employee is not { IsActiveUnsuspended: true })
         {
             return false;
         }
@@ -216,7 +200,7 @@ public class ChatAuthorizationService : IChatAuthorizationService, IChatChannelA
 
     public bool CanUserDeleteMessage(ChatMessage? message, ChatChannel? channel, Employee? employee)
     {
-        if (message == null || channel == null || employee == null || !employee.IsActive || employee.IsSuspended || employee.IsBanned)
+        if (message == null || channel == null || channel.IsArchived || employee is not { IsActiveUnsuspended: true })
         {
             return false;
         }
@@ -244,20 +228,12 @@ public class ChatAuthorizationService : IChatAuthorizationService, IChatChannelA
             return false;
         }
 
-        // Administrators can moderate non-DM channels they have access to
-        if (employee.IsAdmin)
+        if (!employee.IsAdmin && !employee.HasPermission(AppPermissions.Chat.Moderator))
         {
-            return true;
+            return false;
         }
 
-        // Non-admin Chat Moderators must respect the moderation target hierarchy (cannot target admins or peers)
-        if (employee.HasPermission(AppPermissions.Chat.Moderator))
-        {
-            var target = string.IsNullOrWhiteSpace(message.SenderId) ? null : _employees.GetById(message.SenderId);
-            return UserService.CanModerateUserTarget(employee, target);
-        }
-
-        return false;
+        return ModerationAuthorizationHelper.CanModerateMessageAuthor(employee, message.SenderId, _employees);
     }
 
     public List<ChatChannel> GetChannelsForUser(string userId)
@@ -314,6 +290,31 @@ public class ChatAuthorizationService : IChatAuthorizationService, IChatChannelA
 
     public bool CanUserDeleteChannel(ChatChannel? channel, Employee? employee, bool isSessionUnlocked = true) =>
         CanUserControlChannel(channel, employee, isSessionUnlocked, allowEditAllPublic: false);
+
+    public bool CanUserManageChannelEncryption(ChatChannel? channel, Employee? employee, bool isSessionUnlocked = true)
+    {
+        if (channel == null || channel.IsArchived || employee == null || !employee.IsActive || employee.IsSuspended || employee.IsBanned)
+        {
+            return false;
+        }
+
+        if (!employee.HasPermission(AppPermissions.Chat.Use))
+        {
+            return false;
+        }
+
+        if (channel.IsEncrypted && !isSessionUnlocked)
+        {
+            return false;
+        }
+
+        if (channel.ChannelType == ChatChannelType.Direct)
+        {
+            return channel.ParticipantIds != null && channel.ParticipantIds.Contains(employee.Id);
+        }
+
+        return CanUserManageChannel(channel, employee, isSessionUnlocked);
+    }
 
     private bool CanUserControlChannel(ChatChannel? channel, Employee? employee, bool isSessionUnlocked, bool allowEditAllPublic)
     {

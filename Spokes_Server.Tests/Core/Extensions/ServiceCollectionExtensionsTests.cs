@@ -1,4 +1,3 @@
-using Spokes_Server.Core.Services.Projects;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Security;
 using Spokes_Server.Core.Services.Identity;
@@ -6,17 +5,17 @@ using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Extensions;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
 using Spokes_Server.Aggregate;
 using Spokes_Server.Core.Configuration;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Core;
-using Spokes_Server.Core.Data.Repositories.Projects;
-using Spokes_Server.Core.Data.Repositories.Accounting;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Services;
@@ -48,16 +47,13 @@ public class ServiceCollectionExtensionsTests
         Assert.Contains(services, d => d.ServiceType == typeof(SequenceService) && d.Lifetime == ServiceLifetime.Singleton);
 
         // Verify a sample of repositories
-        Assert.Contains(services, d => d.ServiceType == typeof(ProjectRepository) && d.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, d => d.ServiceType == typeof(EmployeeRepository) && d.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, d => d.ServiceType == typeof(ChatChannelRepository) && d.Lifetime == ServiceLifetime.Singleton);
-        Assert.Contains(services, d => d.ServiceType == typeof(EmailFolderRepository) && d.Lifetime == ServiceLifetime.Singleton);
+        Assert.Contains(services, d => d.ServiceType == typeof(AlbumRepository) && d.Lifetime == ServiceLifetime.Singleton);
 
         // Verify aggregate contexts
         Assert.Contains(services, d => d.ServiceType == typeof(CoreContext) && d.Lifetime == ServiceLifetime.Singleton);
-        Assert.Contains(services, d => d.ServiceType == typeof(ProjectsContext) && d.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, d => d.ServiceType == typeof(HrContext) && d.Lifetime == ServiceLifetime.Singleton);
-        Assert.Contains(services, d => d.ServiceType == typeof(AccountingContext) && d.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, d => d.ServiceType == typeof(CommunicationContext) && d.Lifetime == ServiceLifetime.Singleton);
     }
 
@@ -78,13 +74,10 @@ public class ServiceCollectionExtensionsTests
 
         // Verify high-level domain services
         Assert.Contains(services, d => d.ServiceType == typeof(ChatService) && d.Lifetime == ServiceLifetime.Singleton);
-        Assert.Contains(services, d => d.ServiceType == typeof(BoardService) && d.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, d => d.ServiceType == typeof(ChatNotificationService) && d.Lifetime == ServiceLifetime.Scoped);
         Assert.Contains(services, d => d.ServiceType == typeof(ServerEscrowService) && d.Lifetime == ServiceLifetime.Singleton);
-        Assert.Contains(services, d => d.ServiceType == typeof(TimesheetTimerService) && d.Lifetime == ServiceLifetime.Singleton);
         Assert.Contains(services, d => d.ServiceType == typeof(CasdoorProvisioningService) && d.Lifetime == ServiceLifetime.Scoped);
         Assert.Contains(services, d => d.ServiceType == typeof(BackupService) && d.Lifetime == ServiceLifetime.Singleton);
-        Assert.Contains(services, d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(Spokes_Server.Core.Services.Communication.Email.EmailBackgroundService));
     }
 
     [Fact]
@@ -120,11 +113,19 @@ public class ServiceCollectionExtensionsTests
         formSetup.Configure(formOptions);
         Assert.Equal(WebUiExtensions.DefaultMaxFileUploadSizeBytes, formOptions.MultipartBodyLengthLimit);
 
-        var hubSetup = new HubOptionsSetup(sp);
-        var hubOptions = new Microsoft.AspNetCore.SignalR.HubOptions();
+        var globalHubOptions = sp.GetRequiredService<IOptions<HubOptions>>().Value;
+        Assert.Equal(WebUiExtensions.DefaultSignalRHubMessageSizeLimitBytes, globalHubOptions.MaximumReceiveMessageSize);
+        Assert.Equal(256 * 1024, globalHubOptions.MaximumReceiveMessageSize);
+
+        var slideshowHubOptions = sp.GetRequiredService<IOptions<HubOptions<Spokes_Server.Hubs.SlideshowHub>>>().Value;
+        Assert.Equal(WebUiExtensions.SlideshowHubMessageSizeLimitBytes, slideshowHubOptions.MaximumReceiveMessageSize);
+        Assert.Equal(64 * 1024, slideshowHubOptions.MaximumReceiveMessageSize);
+
+        var hubSetup = new Spokes_Server.Core.Extensions.HubOptionsSetup(sp);
+        var hubOptions = new HubOptions { MaximumReceiveMessageSize = 12345 };
         hubSetup.Configure(hubOptions);
-        Assert.Equal(WebUiExtensions.DefaultHubMessageSizeLimitBytes, hubOptions.MaximumReceiveMessageSize);
-        Assert.Equal(64 * 1024 * 1024, hubOptions.MaximumReceiveMessageSize);
+        Assert.False(hubOptions.EnableDetailedErrors);
+        Assert.Equal(12345, hubOptions.MaximumReceiveMessageSize);
 
         var circuitSetup = new CircuitOptionsSetup(sp);
         var circuitOptions = new Microsoft.AspNetCore.Components.Server.CircuitOptions();
@@ -165,12 +166,19 @@ public class ServiceCollectionExtensionsTests
         formSetup.Configure(formOptions);
         Assert.Equal(customLargeUploadLimit, formOptions.MultipartBodyLengthLimit);
 
-        var hubSetup = new HubOptionsSetup(sp);
-        var hubOptions = new Microsoft.AspNetCore.SignalR.HubOptions();
+        var globalHubOptions = sp.GetRequiredService<IOptions<HubOptions>>().Value;
+        // Hub options must remain strictly decoupled at 256KB / 64KB, never ballooning with file upload limits
+        Assert.Equal(WebUiExtensions.DefaultSignalRHubMessageSizeLimitBytes, globalHubOptions.MaximumReceiveMessageSize);
+        Assert.Equal(256 * 1024, globalHubOptions.MaximumReceiveMessageSize);
+
+        var slideshowHubOptions = sp.GetRequiredService<IOptions<HubOptions<Spokes_Server.Hubs.SlideshowHub>>>().Value;
+        Assert.Equal(WebUiExtensions.SlideshowHubMessageSizeLimitBytes, slideshowHubOptions.MaximumReceiveMessageSize);
+
+        var hubSetup = new Spokes_Server.Core.Extensions.HubOptionsSetup(sp);
+        var hubOptions = new HubOptions { MaximumReceiveMessageSize = 12345 };
         hubSetup.Configure(hubOptions);
-        // Hub options must remain strictly decoupled at 64MB, never ballooning with file upload limits
-        Assert.Equal(WebUiExtensions.DefaultHubMessageSizeLimitBytes, hubOptions.MaximumReceiveMessageSize);
-        Assert.Equal(64 * 1024 * 1024, hubOptions.MaximumReceiveMessageSize);
+        Assert.False(hubOptions.EnableDetailedErrors);
+        Assert.Equal(12345, hubOptions.MaximumReceiveMessageSize);
     }
 
     [Fact]
@@ -221,7 +229,5 @@ public class ServiceCollectionExtensionsTests
         Assert.NotNull(scopedSp.GetRequiredService<Spokes_Server.Core.Services.Communication.Voice.IVoiceBotService>());
         Assert.NotNull(scopedSp.GetRequiredService<Spokes_Server.Core.Services.Communication.Voice.Pipeline.PhysicalRoomPipelineStage>());
         Assert.NotNull(scopedSp.GetRequiredService<Spokes_Server.Core.Services.Communication.Voice.GlobalVoiceService>());
-        Assert.NotNull(scopedSp.GetRequiredService<Spokes_Server.Core.Services.Communication.Email.IEmailInboxService>());
-        Assert.NotNull(scopedSp.GetRequiredService<Spokes_Server.Core.Services.Communication.Email.EmailIdleService>());
     }
 }

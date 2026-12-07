@@ -1,0 +1,265 @@
+@using MudBlazor
+@using Spokes_Server.Components.Shared.Voice
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.Tune" Color="Color.Primary" />
+            <MudText Typo="Typo.h6" Style="font-weight: 600;">@Loc["Voice Settings"]</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="d-flex flex-column gap-4 pb-2" style="max-height: 75vh; overflow-y: auto;">
+            @* Audio Volume Card *@
+            <MudPaper Elevation="0" Outlined="true" Class="pa-4 rounded-lg d-flex flex-column gap-3 flex-shrink-0">
+                <div class="d-flex align-center gap-2">
+                    <MudIcon Icon="@Icons.Material.Filled.VolumeUp" Size="Size.Small" Color="Color.Primary" />
+                    <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Volume Controls"]</MudText>
+                </div>
+
+                @* Master Volume *@
+                <div>
+                    <div class="d-flex align-center justify-space-between mb-1">
+                        <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Master Volume"]</MudText>
+                        <div class="d-flex align-center gap-2">
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; min-width: 40px; text-align: right;">
+                                @($"{Math.Round(_masterVolume)}%")
+                            </MudText>
+                            @if (Math.Abs(_masterVolume - 100) > 0.1)
+                            {
+                                <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" Class="pa-0 text-caption" OnClick="ResetMasterVolumeAsync">
+                                    @Loc["Reset"]
+                                </MudButton>
+                            }
+                        </div>
+                    </div>
+                    <MudSlider T="double" Value="@_masterVolume" ValueChanged="HandleMasterVolumeChangedAsync"
+                               Min="0" Max="200" Step="1" Color="Color.Primary" Class="ma-0" />
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        @Loc["Adjusts the incoming volume for all voice participants (0% to 200%)."]
+                    </MudText>
+                </div>
+
+                <MudDivider />
+
+                @* Participant Volumes *@
+                <div>
+                    <MudText Typo="Typo.body2" Style="font-weight: 500;" Class="mb-2">@Loc["Participant Volumes"]</MudText>
+                    @{
+                        var remoteParticipants = Participants.Where(p => !p.IsLocal).ToList();
+                    }
+                    @if (remoteParticipants.Count > 0)
+                    {
+                        <div class="d-flex flex-column gap-3">
+                            @foreach (var p in remoteParticipants)
+                            {
+                                var vol = GetParticipantVolume(p.Identity);
+                                <div class="d-flex flex-column pa-3 rounded-lg voice-settings-participant"
+                                     @key="p.Identity"
+                                     data-voice-speaker-channel="@RoomKey"
+                                     data-voice-speaker-user="@p.Identity"
+                                     style="background: var(--mud-palette-background-grey); border: 1px solid var(--mud-palette-lines-default);">
+                                    <div class="d-flex align-center justify-space-between mb-2">
+                                        <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                            <div class="voice-settings-avatar-ring" style="--presence-ring-color: var(--mud-palette-background-grey); display: inline-flex; border-radius: 50%;">
+                                                <MudAvatar Size="Size.Small" Color="@(p.IsGuest ? Color.Info : Color.Primary)" Style="width: 28px; height: 28px; font-size: 0.72rem; font-weight: 700; position: relative; overflow: hidden;">
+                                                    <span>@MeetingCallStage.GetInitials(p.DisplayName)</span>
+                                                    @if (!p.IsGuest && !string.IsNullOrWhiteSpace(ShareId))
+                                                    {
+                                                        <img src="@($"/spokesapi/public/meetings/{Uri.EscapeDataString(ShareId)}/avatar/{Uri.EscapeDataString(p.Identity)}")"
+                                                             alt="@p.DisplayName"
+                                                             style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;"
+                                                             onerror="this.style.display='none'" />
+                                                    }
+                                                </MudAvatar>
+                                            </div>
+                                            <MudText Typo="Typo.body2" Style="font-weight: 500;" Class="text-truncate">@p.DisplayName</MudText>
+                                            <span class="voice-settings-speaking-icon" aria-hidden="true">
+                                                <MudIcon Icon="@Icons.Material.Filled.VolumeUp" Color="Color.Success" Size="Size.Small" />
+                                            </span>
+                                        </div>
+                                        <div class="d-flex align-center gap-1 flex-shrink-0">
+                                            <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; min-width: 40px; text-align: right;">
+                                                @(vol <= 0.1 ? Loc["Muted"].Value : $"{Math.Round(vol)}%")
+                                            </MudText>
+                                            @if (vol > 0.1)
+                                            {
+                                                <MudIconButton Icon="@Icons.Material.Filled.VolumeOff" Size="Size.Small" Color="Color.Default"
+                                                               title="@Loc["Mute for me"].Value" aria-label="@Loc["Mute for me"].Value"
+                                                               OnClick="@(() => HandleParticipantVolumeChangedAsync(p.Identity, 0))" />
+                                            }
+                                            else
+                                            {
+                                                <MudIconButton Icon="@Icons.Material.Filled.VolumeMute" Size="Size.Small" Color="Color.Error"
+                                                               title="@Loc["Unmute"].Value" aria-label="@Loc["Unmute"].Value"
+                                                               OnClick="@(() => HandleParticipantVolumeChangedAsync(p.Identity, 100))" />
+                                            }
+                                            @if (Math.Abs(vol - 100) > 0.1)
+                                            {
+                                                <MudIconButton Icon="@Icons.Material.Filled.Replay" Size="Size.Small" Color="Color.Primary"
+                                                               title="@Loc["Reset to 100%"].Value" aria-label="@Loc["Reset to 100%"].Value"
+                                                               OnClick="@(() => HandleParticipantVolumeChangedAsync(p.Identity, 100))" />
+                                            }
+                                        </div>
+                                    </div>
+                                    <MudSlider T="double" Value="@vol" ValueChanged="@(v => HandleParticipantVolumeChangedAsync(p.Identity, v))"
+                                               Min="0" Max="200" Step="1" Color="Color.Secondary" Class="ma-0" />
+                                </div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="font-italic">
+                            @Loc["No other participants currently in voice channel. Any volume adjustments you make will be remembered automatically across calls."]
+                        </MudText>
+                    }
+                </div>
+            </MudPaper>
+
+            @* Devices Card *@
+            @if (AudioInputs.Count > 0 || (SupportsSpeakerSelection && AudioOutputs.Count > 0) || (AllowCamera && VideoInputs.Count > 0))
+            {
+                <MudPaper Elevation="0" Outlined="true" Class="pa-4 rounded-lg d-flex flex-column gap-3 flex-shrink-0">
+                    <div class="d-flex align-center gap-2">
+                        <MudIcon Icon="@Icons.Material.Filled.HeadsetMic" Size="Size.Small" Color="Color.Primary" />
+                        <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Devices"]</MudText>
+                    </div>
+
+                    @if (AudioInputs.Count > 0)
+                    {
+                        <MudSelect T="string" Label="@Loc["Microphone"]" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                   Value="@_selectedAudioId" ValueChanged="HandleMicrophoneChangedAsync"
+                                   ToStringFunc="@(id => ResolveDeviceLabel(AudioInputs, id, Loc["Default Microphone"].Value))">
+                            @foreach (var mic in AudioInputs)
+                            {
+                                <MudSelectItem Value="@mic.DeviceId">@mic.Label</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+
+                    @if (SupportsSpeakerSelection && AudioOutputs.Count > 0)
+                    {
+                        <MudSelect T="string" Label="@Loc["Speaker"]" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                   Value="@_selectedSpeakerId" ValueChanged="HandleSpeakerChangedAsync"
+                                   ToStringFunc="@(id => ResolveDeviceLabel(AudioOutputs, id, Loc["Default Speaker"].Value))">
+                            @foreach (var spk in AudioOutputs)
+                            {
+                                <MudSelectItem Value="@spk.DeviceId">@spk.Label</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+
+                    @if (AllowCamera && VideoInputs.Count > 0)
+                    {
+                        <MudSelect T="string" Label="@Loc["Video Camera"]" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                   Value="@_selectedVideoId" ValueChanged="HandleCameraChangedAsync"
+                                   ToStringFunc="@(id => ResolveDeviceLabel(VideoInputs, id, Loc["Default Camera"].Value))">
+                            @foreach (var cam in VideoInputs)
+                            {
+                                <MudSelectItem Value="@cam.DeviceId">@cam.Label</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                </MudPaper>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Close">@Loc["Close"]</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public string ShareId { get; set; } = string.Empty;
+    [Parameter] public string RoomKey { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<MeetingCallStage.MeetingParticipantView> Participants { get; set; } = [];
+    [Parameter] public IReadOnlyList<MeetingCallStage.GuestMediaDeviceItem> AudioInputs { get; set; } = [];
+    [Parameter] public IReadOnlyList<MeetingCallStage.GuestMediaDeviceItem> AudioOutputs { get; set; } = [];
+    [Parameter] public IReadOnlyList<MeetingCallStage.GuestMediaDeviceItem> VideoInputs { get; set; } = [];
+    [Parameter] public bool SupportsSpeakerSelection { get; set; }
+    [Parameter] public bool AllowCamera { get; set; } = true;
+    [Parameter] public string SelectedAudioId { get; set; } = string.Empty;
+    [Parameter] public string SelectedSpeakerId { get; set; } = string.Empty;
+    [Parameter] public string SelectedVideoId { get; set; } = string.Empty;
+    [Parameter] public double MasterVolume { get; set; } = 100;
+    [Parameter] public Dictionary<string, double> ParticipantVolumes { get; set; } = new(StringComparer.Ordinal);
+
+    [Parameter] public Func<double, Task>? OnMasterVolumeChanged { get; set; }
+    [Parameter] public Func<string, double, Task>? OnParticipantVolumeChanged { get; set; }
+    [Parameter] public Func<string, Task>? OnMicrophoneSelected { get; set; }
+    [Parameter] public Func<string, Task>? OnSpeakerSelected { get; set; }
+    [Parameter] public Func<string, Task>? OnCameraSelected { get; set; }
+
+    private double _masterVolume = 100;
+    private Dictionary<string, double> _participantVolumes = new(StringComparer.Ordinal);
+    private string _selectedAudioId = string.Empty;
+    private string _selectedSpeakerId = string.Empty;
+    private string _selectedVideoId = string.Empty;
+
+    protected override void OnInitialized()
+    {
+        _masterVolume = MasterVolume;
+        _participantVolumes = new Dictionary<string, double>(ParticipantVolumes ?? new Dictionary<string, double>(), StringComparer.Ordinal);
+        _selectedAudioId = SelectedAudioId;
+        _selectedSpeakerId = SelectedSpeakerId;
+        _selectedVideoId = SelectedVideoId;
+    }
+
+    private double GetParticipantVolume(string identity) =>
+        _participantVolumes.TryGetValue(identity, out var vol) ? vol : 100.0;
+
+    private async Task HandleMasterVolumeChangedAsync(double value)
+    {
+        _masterVolume = value;
+        if (OnMasterVolumeChanged != null)
+        {
+            await OnMasterVolumeChanged(value);
+        }
+    }
+
+    private Task ResetMasterVolumeAsync() => HandleMasterVolumeChangedAsync(100);
+
+    private async Task HandleParticipantVolumeChangedAsync(string identity, double value)
+    {
+        _participantVolumes[identity] = value;
+        if (OnParticipantVolumeChanged != null)
+        {
+            await OnParticipantVolumeChanged(identity, value);
+        }
+    }
+
+    private async Task HandleMicrophoneChangedAsync(string deviceId)
+    {
+        _selectedAudioId = deviceId;
+        if (OnMicrophoneSelected != null)
+        {
+            await OnMicrophoneSelected(deviceId);
+        }
+    }
+
+    private async Task HandleSpeakerChangedAsync(string deviceId)
+    {
+        _selectedSpeakerId = deviceId;
+        if (OnSpeakerSelected != null)
+        {
+            await OnSpeakerSelected(deviceId);
+        }
+    }
+
+    private async Task HandleCameraChangedAsync(string deviceId)
+    {
+        _selectedVideoId = deviceId;
+        if (OnCameraSelected != null)
+        {
+            await OnCameraSelected(deviceId);
+        }
+    }
+
+    private static string ResolveDeviceLabel(IReadOnlyList<MeetingCallStage.GuestMediaDeviceItem> devices, string? deviceId, string fallback) =>
+        VoiceUiHelper.ResolveDeviceLabel(devices, static d => d.DeviceId, static d => d.Label, deviceId, fallback);
+
+    private void Close() => MudDialog.Close(DialogResult.Ok(true));
+}

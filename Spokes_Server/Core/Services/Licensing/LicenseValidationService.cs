@@ -41,8 +41,10 @@ public class LicenseValidationService
 
     // This is the release version of THIS specific compiled binary. 
     // Example format: 2026.4.102 (Year.Month.Revision)
-    public static string AppVersion => Assembly.GetExecutingAssembly()
-        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "2026.4.102";
+    public static string AppVersion =>
+        (Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+         ?? Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion)
+        ?? "2026.4.102";
 
 
     // Hardcoded blacklist of leaked licenses

@@ -1,92 +1,208 @@
+@inject EmployeeDisplayService EmployeeDisplay
+
 <MudDialog>
     <TitleContent>
         <div class="d-flex align-center gap-2">
-            <MudIcon Icon="@(CustomIcon ?? (IsPollVotesMode ? Icons.Material.Filled.Poll : (IsAttendeesMode ? Icons.Material.Filled.EventAvailable : (IsReadReceiptMode ? Icons.Material.Filled.DoneAll : Icons.Material.Filled.People))))" Size="Size.Small" />
-            <MudText Typo="Typo.h6">@(CustomTitle ?? (IsPollVotesMode ? Loc["Poll Votes"].Value : (IsAttendeesMode ? Loc["Event Attendees"].Value : (IsReadReceiptMode ? Loc["Read Receipts"].Value : Loc["Message Reactions"].Value))))</MudText>
+            <MudIcon Icon="@GetDialogIcon()" Size="Size.Small" />
+            <MudText Typo="Typo.h6">@GetDialogTitle()</MudText>
         </div>
     </TitleContent>
     <DialogContent>
-        <div class="d-flex flex-column gap-3 pb-2" style="max-height: 50vh; overflow-y: auto;">
-            @if (_reactionGroups != null && _reactionGroups.Any())
+        @if (IsReactionsMode)
+        {
+            @if (_reactionTabGroups.Count > 0)
             {
-                foreach (var group in _reactionGroups)
+                <div class="reactions-dialog-tabs" role="tablist" aria-label="@Loc["Reactions"]">
+                    @foreach (var group in _reactionTabGroups)
+                    {
+                        var isSelected = string.Equals(group.Emoji, _selectedEmoji, StringComparison.Ordinal);
+                        <button type="button"
+                                role="tab"
+                                aria-selected="@(isSelected ? "true" : "false")"
+                                data-reaction-tab="@group.Emoji"
+                                class="reactions-dialog-tab @(isSelected ? "reactions-dialog-tab-active" : "")"
+                                @onclick="@(() => SelectEmojiTab(group.Emoji))">
+                            <span class="reactions-dialog-tab-emoji">@group.Emoji</span>
+                            <span class="reactions-dialog-tab-count">@group.Count</span>
+                        </button>
+                    }
+                </div>
+
+                <MudDivider Class="my-2" />
+
+                @if (ActiveReactionGroup is { } activeGroup)
                 {
-                    <MudCard Elevation="0" Class="pa-0" Style="border-radius: 12px; overflow: hidden; border: 1px solid var(--mud-palette-divider);">
-                        <div class="d-flex align-center justify-space-between px-4 py-3" style="background-color: var(--mud-palette-background-grey);">
-                            <div class="d-flex align-center gap-2">
-                                @if (IsPollVotesMode)
-                                {
-                                    <MudIcon Icon="@Icons.Material.Filled.HowToVote" Size="Size.Small" Color="Color.Primary" />
-                                    <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">@group.Key</MudText>
-                                }
-                                else if (IsAttendeesMode)
-                                {
-                                    <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Small" Color="Color.Success" />
-                                    <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">@GetLocalizedGroupName(group.Key)</MudText>
-                                }
-                                else if (IsReadReceiptMode)
-                                {
-                                    <MudIcon Icon="@Icons.Material.Filled.Visibility" Size="Size.Small" Color="Color.Secondary" />
-                                    <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">@GetLocalizedGroupName(group.Key)</MudText>
-                                }
-                                else
-                                {
-                                    <MudText Typo="Typo.h5" Class="mr-2">@string.Format(Loc["{0} Reaction"].Value, group.Key)</MudText>
-                                }
-                            </div>
-                            <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">
-                                @group.Value.Count @GetUnitLabel(group.Value.Count)
-                            </MudChip>
-                        </div>
-                        <MudDivider />
+                    <div class="reactions-dialog-panel" role="tabpanel">
                         @if (AnonymizeUsers)
                         {
-                            <MudText Typo="Typo.body2" Color="Color.Secondary" Class="text-center pa-3">
-                                @(IsPollVotesMode ? Loc["Voter identities are hidden on anonymous polls."].Value : Loc["User identities are hidden in this channel."].Value)
-                            </MudText>
-                        }
-                        else if (!group.Value.Any())
-                        {
-                            <MudText Typo="Typo.body2" Color="Color.Secondary" Class="text-center pa-3">
-                                @Loc["No votes yet."]
-                            </MudText>
+                            <div class="d-flex flex-column align-center justify-center text-center gap-2 py-6 px-3">
+                                <MudIcon Icon="@Icons.Material.Filled.VisibilityOff" Size="Size.Medium" Color="Color.Secondary" />
+                                <MudText Typo="Typo.subtitle2">
+                                    @(activeGroup.Count == 1
+                                        ? Loc["1 person reacted"].Value
+                                        : string.Format(Loc["{0} people reacted"].Value, activeGroup.Count))
+                                </MudText>
+                                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                                    @Loc["User identities are hidden in this channel."]
+                                </MudText>
+                            </div>
                         }
                         else
                         {
-                            <MudList T="string" Dense="true" Class="px-2 py-2">
-                                @foreach (var emp in group.Value)
+                            var reactors = GetActiveReactors(activeGroup.Emoji);
+                            <MudList T="string" Dense="true" Class="pa-0">
+                                @foreach (var emp in reactors)
                                 {
-                                    <div class="d-flex align-center gap-3 py-2 px-2 rounded hover-bg">
-                                        <EmployeeAvatar Employee="@emp" Size="Size.Medium" />
-                                        <div class="d-flex flex-column">
-                                            <MudText Typo="Typo.body1" Style="font-weight: 600;">@emp.FullName</MudText>
-                                            @if (!string.IsNullOrWhiteSpace(emp.Position))
-                                            {
-                                                <MudText Typo="Typo.caption" Color="Color.Secondary">@emp.Position</MudText>
-                                            }
-                                        </div>
-                                    </div>
+                                    @RenderEmployeeRow(emp)
                                 }
                             </MudList>
                         }
-                    </MudCard>
+                    </div>
                 }
             }
             else
             {
                 <MudText Typo="Typo.body2" Color="Color.Secondary" Class="text-center pa-4">
-                    @(IsPollVotesMode ? Loc["No votes yet."].Value : (IsAttendeesMode ? Loc["No attendees found."].Value : (IsReadReceiptMode ? Loc["No read receipts found."].Value : Loc["No reactions found."].Value)))
+                    @Loc["No reactions found."]
                 </MudText>
             }
-        </div>
+        }
+        else
+        {
+            <div class="d-flex flex-column gap-3 pb-2" style="max-height: 50vh; overflow-y: auto;">
+                @if (_groupedCards.Count > 0)
+                {
+                    @foreach (var group in _groupedCards)
+                    {
+                        <MudCard Elevation="0" Class="pa-0" Style="border-radius: 12px; overflow: hidden; border: 1px solid var(--mud-palette-divider);">
+                            <div class="d-flex align-center justify-space-between px-4 py-3" style="background-color: var(--mud-palette-background-grey);">
+                                <div class="d-flex align-center gap-2">
+                                    @if (IsPollVotesMode)
+                                    {
+                                        <MudIcon Icon="@Icons.Material.Filled.HowToVote" Size="Size.Small" Color="Color.Primary" />
+                                        <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">@group.Key</MudText>
+                                    }
+                                    else if (IsAttendeesMode)
+                                    {
+                                        <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Small" Color="Color.Success" />
+                                        <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">@GetLocalizedGroupName(group.Key)</MudText>
+                                    }
+                                    else
+                                    {
+                                        <MudIcon Icon="@Icons.Material.Filled.Visibility" Size="Size.Small" Color="Color.Secondary" />
+                                        <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">@GetLocalizedGroupName(group.Key)</MudText>
+                                    }
+                                </div>
+                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">
+                                    @group.Value.Count @GetUnitLabel(group.Value.Count)
+                                </MudChip>
+                            </div>
+                            <MudDivider />
+                            @if (AnonymizeUsers)
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Secondary" Class="text-center pa-3">
+                                    @(IsPollVotesMode ? Loc["Voter identities are hidden on anonymous polls."].Value : Loc["User identities are hidden in this channel."].Value)
+                                </MudText>
+                            }
+                            else if (group.Value.Count == 0)
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Secondary" Class="text-center pa-3">
+                                    @Loc["No votes yet."]
+                                </MudText>
+                            }
+                            else
+                            {
+                                <MudList T="string" Dense="true" Class="px-2 py-2">
+                                    @foreach (var emp in group.Value)
+                                    {
+                                        @RenderEmployeeRow(emp)
+                                    }
+                                </MudList>
+                            }
+                        </MudCard>
+                    }
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary" Class="text-center pa-4">
+                        @(IsPollVotesMode ? Loc["No votes yet."].Value : (IsAttendeesMode ? Loc["No attendees found."].Value : Loc["No read receipts found."].Value))
+                    </MudText>
+                }
+            </div>
+        }
     </DialogContent>
 </MudDialog>
 
 <style>
-    .hover-bg {
-        transition: background-color 0.2s;
+    .reactions-dialog-tabs {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        overflow-x: auto;
+        padding: 2px 2px 4px 2px;
+        scrollbar-width: thin;
+        -webkit-overflow-scrolling: touch;
     }
-    .hover-bg:hover {
+
+    .reactions-dialog-tab {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+        height: 36px;
+        padding: 0 12px;
+        border-radius: 18px;
+        border: 1px solid var(--mud-palette-lines-default);
+        background-color: transparent;
+        color: var(--mud-palette-text-primary);
+        cursor: pointer;
+        user-select: none;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .reactions-dialog-tab:hover {
+        background-color: var(--mud-palette-action-default-hover);
+    }
+
+    .reactions-dialog-tab-active {
+        border-color: var(--mud-palette-primary);
+        background-color: rgba(var(--mud-palette-primary-rgb), 0.14);
+        color: var(--mud-palette-primary);
+    }
+
+    .reactions-dialog-tab-active:hover {
+        background-color: rgba(var(--mud-palette-primary-rgb), 0.2);
+    }
+
+    .reactions-dialog-tab-emoji {
+        font-size: 1.125rem;
+        line-height: 1;
+    }
+
+    .reactions-dialog-tab-count {
+        font-size: 0.875rem;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        line-height: 1;
+    }
+
+    .reactions-dialog-panel {
+        min-height: 180px;
+        max-height: 45vh;
+        overflow-y: auto;
+        padding-bottom: 4px;
+    }
+
+    .reactions-dialog-user-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 5px 8px;
+        border-radius: 8px;
+        transition: background-color 0.15s ease;
+    }
+
+    .reactions-dialog-user-row:hover {
         background-color: var(--mud-palette-action-default-hover);
     }
 </style>
@@ -96,7 +212,8 @@
     [Parameter] public ChatMessage Message { get; set; } = new();
     [Parameter] public List<Employee> Employees { get; set; } = [];
     [Parameter] public bool AnonymizeUsers { get; set; } = false;
-    
+    [Parameter] public string? InitialEmoji { get; set; }
+
     [Parameter] public bool IsReadReceiptMode { get; set; }
     [Parameter] public List<string> ReadReceiptUserIds { get; set; } = [];
 
@@ -107,34 +224,81 @@
     [Parameter] public string? CustomTitle { get; set; }
     [Parameter] public string? CustomIcon { get; set; }
 
-    private Dictionary<string, List<Employee>> _reactionGroups = [];
+    private IReadOnlyList<ChatReactionGroup> _reactionTabGroups = [];
+    private Dictionary<string, List<Employee>> _reactorsByEmoji = new(StringComparer.Ordinal);
+    private Dictionary<string, List<Employee>> _groupedCards = [];
+    private string? _selectedEmoji;
+
+    private bool IsReactionsMode =>
+        !IsReadReceiptMode && !IsAttendeesMode && !IsPollVotesMode && CustomEmployeeGroups == null;
+
+    private ChatReactionGroup? ActiveReactionGroup =>
+        string.IsNullOrEmpty(_selectedEmoji)
+            ? null
+            : _reactionTabGroups.FirstOrDefault(g => string.Equals(g.Emoji, _selectedEmoji, StringComparison.Ordinal));
+
+    private RenderFragment<Employee> RenderEmployeeRow => emp => __builder =>
+    {
+        <div class="reactions-dialog-user-row">
+            <EmployeeAvatar Employee="@emp" Size="Size.Small" Class="flex-shrink-0" Style="width: 28px; height: 28px; font-size: 0.78rem;" />
+            <div class="d-flex flex-column min-w-0">
+                <MudText Typo="Typo.body2" Style="font-weight: 600; line-height: 1.25;" Class="text-truncate">@emp.FullName</MudText>
+                @{ var empSubtitle = EmployeeDisplay.GetSubtitle(emp); }
+                @if (!string.IsNullOrWhiteSpace(empSubtitle))
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="line-height: 1.2;" Class="text-truncate">@empSubtitle</MudText>
+                }
+            </div>
+        </div>
+    };
 
     protected override void OnInitialized()
     {
-        if (CustomEmployeeGroups != null)
+        if (IsReactionsMode)
         {
-            _reactionGroups = CustomEmployeeGroups.ToDictionary(
-                g => g.Key,
-                g => g.Value.OrderBy(e => e.FullName).ToList());
+            _reactionTabGroups = ChatReactionHelper.BuildGroups(Message?.Reactions);
+            _selectedEmoji = ChatReactionHelper.ResolveInitialEmoji(_reactionTabGroups, InitialEmoji);
+
+            if (!AnonymizeUsers && _reactionTabGroups.Count > 0)
+            {
+                var unknownLabel = Loc["Unknown User"].Value;
+                foreach (var group in _reactionTabGroups)
+                {
+                    _reactorsByEmoji[group.Emoji] = ChatReactionHelper.ResolveReactors(group.UserIds, Employees, unknownLabel);
+                }
+            }
+
             return;
         }
 
+        if (CustomEmployeeGroups != null)
+        {
+            _groupedCards = CustomEmployeeGroups.ToDictionary(
+                g => g.Key,
+                g => g.Value.OrderBy(e => e.FullName, StringComparer.CurrentCultureIgnoreCase).ToList());
+            return;
+        }
+
+        var employeeById = Employees
+            .Where(e => !string.IsNullOrEmpty(e.Id))
+            .GroupBy(e => e.Id, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
         Dictionary<string, List<Employee>> groups = [];
-        
+
         if (IsAttendeesMode)
         {
             List<Employee> attendees = [];
             foreach (var userId in AttendeeUserIds)
             {
-                var emp = Employees.FirstOrDefault(e => e.Id == userId);
-                if (emp != null)
+                if (employeeById.TryGetValue(userId, out var emp))
                 {
                     attendees.Add(emp);
                 }
             }
-            if (attendees.Any())
+            if (attendees.Count > 0)
             {
-                groups["Attending"] = attendees.OrderBy(e => e.FullName).ToList();
+                groups["Attending"] = attendees.OrderBy(e => e.FullName, StringComparer.CurrentCultureIgnoreCase).ToList();
             }
         }
         else if (IsReadReceiptMode)
@@ -143,44 +307,49 @@
             foreach (var userId in ReadReceiptUserIds)
             {
                 if (userId == Message.SenderId) continue; // Exclude the sender
-                
-                var emp = Employees.FirstOrDefault(e => e.Id == userId);
-                if (emp != null)
+
+                if (employeeById.TryGetValue(userId, out var emp))
                 {
                     readers.Add(emp);
                 }
             }
-            if (readers.Any())
+            if (readers.Count > 0)
             {
-                groups["Seen By"] = readers.OrderBy(e => e.FullName).ToList();
+                groups["Seen By"] = readers.OrderBy(e => e.FullName, StringComparer.CurrentCultureIgnoreCase).ToList();
             }
         }
-        else
-        {
-            foreach (var react in Message.Reactions)
-            {
-                var parts = react.Split(':');
-                if (parts.Length == 2)
-                {
-                    var emoji = parts[0];
-                    var userId = parts[1];
-                    
-                    var emp = Employees.FirstOrDefault(e => e.Id == userId);
-                    if (emp != null)
-                    {
-                        if (!groups.TryGetValue(emoji, out var list))
-                        {
-                            groups[emoji] = list = [];
-                        }
-                        list.Add(emp);
-                    }
-                }
-            }
-        }
-        
-        // Sort by most reacted emojis first
-        _reactionGroups = groups.OrderByDescending(g => g.Value.Count)
-                                .ToDictionary(g => g.Key, g => g.Value.OrderBy(e => e.FullName).ToList());
+
+        _groupedCards = groups
+            .OrderByDescending(g => g.Value.Count)
+            .ToDictionary(g => g.Key, g => g.Value);
+    }
+
+    private void SelectEmojiTab(string emoji)
+    {
+        _selectedEmoji = emoji;
+    }
+
+    private List<Employee> GetActiveReactors(string emoji)
+    {
+        return _reactorsByEmoji.TryGetValue(emoji, out var reactors) ? reactors : [];
+    }
+
+    private string GetDialogIcon()
+    {
+        if (!string.IsNullOrEmpty(CustomIcon)) return CustomIcon;
+        if (IsPollVotesMode) return Icons.Material.Filled.Poll;
+        if (IsAttendeesMode) return Icons.Material.Filled.EventAvailable;
+        if (IsReadReceiptMode) return Icons.Material.Filled.DoneAll;
+        return Icons.Material.Filled.EmojiEmotions;
+    }
+
+    private string GetDialogTitle()
+    {
+        if (!string.IsNullOrEmpty(CustomTitle)) return CustomTitle;
+        if (IsPollVotesMode) return Loc["Poll Votes"].Value;
+        if (IsAttendeesMode) return Loc["Event Attendees"].Value;
+        if (IsReadReceiptMode) return Loc["Read Receipts"].Value;
+        return Loc["Reactions"].Value;
     }
 
     private string GetLocalizedGroupName(string name)

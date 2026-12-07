@@ -14,6 +14,8 @@ public class VersionMetadataTests
         [InlineData("", "unknown", "0.0.0", false)]
         [InlineData("server-v2026.12.1-security", "server", "2026.12.1", true)]
         [InlineData("server-v2026.1.0+build123", "server", "2026.1.0", false)]
+        [InlineData("addon-v2026.12.1", "addon", "2026.12.1", false)]
+        [InlineData("addon-test-v2026.12.1-security", "addon-test", "2026.12.1", true)]
         public void ParsesVersionStringCorrectly(string raw, string expectedChannel, string expectedClean, bool expectedSecurity)
         {
             var metadata = new VersionMetadata(raw);

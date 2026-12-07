@@ -1,11 +1,13 @@
 @using Spokes_Server.Core.Models.Communication
 @using Spokes_Server.Core.Models.HR
 @using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Security
 @using Spokes_Server.Components.Dialogs.HR
 @using Spokes_Server.Components.Pages.Chat
 @inject PollService PollService
 @inject ISnackbar Snackbar
 @inject TimeProvider TimeProvider
+@inject ScopedKeystoreService ScopedKeystore
 
 <MudDialog>
     <TitleContent>
@@ -37,43 +39,20 @@
                         var index = i;
                         var option = _options[index];
                         <div @key="option.Id" class="d-flex align-center gap-2">
-                            <div style="position: relative;">
-                                <MudTooltip Text="@Loc["Choose Emoji"]">
-                                    <MudButton Variant="Variant.Outlined"
-                                               Color="Color.Default"
-                                               Style="min-width: 44px; width: 44px; height: 40px; padding: 0; font-size: 1.2rem;"
-                                               OnClick="@(() => ToggleOptionEmojiPicker(index))">
-                                        @if (!string.IsNullOrWhiteSpace(option.Emoji))
-                                        {
-                                            <span>@option.Emoji</span>
-                                        }
-                                        else
-                                        {
-                                            <MudIcon Icon="@Icons.Material.Outlined.EmojiEmotions" Size="Size.Small" Color="Color.Secondary" />
-                                        }
-                                    </MudButton>
-                                </MudTooltip>
-                                @if (_emojiPickerOptionIndex == index)
+                            <EmojiPickerButton Class="spokes-emoji-choice-btn"
+                                               Title="@Loc["Choose Emoji"]"
+                                               Value="@option.Emoji"
+                                               AllowClear="true"
+                                               OnEmojiSelected="@(emoji => SetOptionEmoji(index, emoji))">
+                                @if (!string.IsNullOrWhiteSpace(option.Emoji))
                                 {
-                                    <MudPopover Open="true" AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft" OverflowBehavior="OverflowBehavior.FlipAlways">
-                                        <div class="d-flex flex-column">
-                                            @if (!string.IsNullOrWhiteSpace(option.Emoji))
-                                            {
-                                                <div class="d-flex justify-end px-2 pt-1">
-                                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="@(() => ClearOptionEmoji(index))">
-                                                        @Loc["Remove Emoji"]
-                                                    </MudButton>
-                                                </div>
-                                            }
-                                            <EmojiPicker IsOpen="true"
-                                                         DisableGifs="true"
-                                                         OnEmojiSelected="@(emoji => SelectOptionEmoji(index, emoji))"
-                                                         OnClose="@(() => _emojiPickerOptionIndex = null)"
-                                                         ContainerStyle="position: relative; margin: 0; box-shadow: none;" />
-                                        </div>
-                                    </MudPopover>
+                                    <span>@option.Emoji</span>
                                 }
-                            </div>
+                                else
+                                {
+                                    <MudIcon Icon="@Icons.Material.Outlined.EmojiEmotions" Size="Size.Small" Color="Color.Secondary" />
+                                }
+                            </EmojiPickerButton>
 
                             <MudTextField @bind-Value="option.Text"
                                           Placeholder="@string.Format(Loc["Option {0}"].Value, index + 1)"
@@ -212,7 +191,6 @@
     private bool _allowMultipleAnswers;
     private bool _allowAddOptions;
     private bool _isAnonymous;
-    private int? _emojiPickerOptionIndex;
 
     private bool CanSubmit =>
         !string.IsNullOrWhiteSpace(_question) &&
@@ -225,7 +203,8 @@
 
         if (IsEditMode && Poll != null)
         {
-            var decrypted = PollService.DecryptPollForDisplay(Poll, ChannelKey);
+            var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+            var decrypted = PollService.DecryptPollForDisplay(Poll, ChannelId, ChannelKey, CurrentUserId, privateKey);
             _question = decrypted.Question;
             _options = decrypted.Options.Select(o => new ChatPollOption
             {
@@ -328,35 +307,16 @@
     {
         if (_options.Count > 2 && index >= 0 && index < _options.Count)
         {
-            if (_emojiPickerOptionIndex == index)
-            {
-                _emojiPickerOptionIndex = null;
-            }
             _options.RemoveAt(index);
         }
     }
 
-    private void ToggleOptionEmojiPicker(int index)
-    {
-        _emojiPickerOptionIndex = _emojiPickerOptionIndex == index ? null : index;
-    }
-
-    private void SelectOptionEmoji(int index, string emoji)
+    private void SetOptionEmoji(int index, string? emoji)
     {
         if (index >= 0 && index < _options.Count)
         {
-            _options[index].Emoji = emoji;
+            _options[index].Emoji = string.IsNullOrWhiteSpace(emoji) ? null : emoji;
         }
-        _emojiPickerOptionIndex = null;
-    }
-
-    private void ClearOptionEmoji(int index)
-    {
-        if (index >= 0 && index < _options.Count)
-        {
-            _options[index].Emoji = null;
-        }
-        _emojiPickerOptionIndex = null;
     }
 
     private void Submit()
@@ -397,7 +357,8 @@
                 IsClosed = Poll.IsClosed
             };
 
-            var result = PollService.UpdatePoll(updated, CurrentUserId, ChannelKey);
+            var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+            var result = PollService.UpdatePoll(updated, CurrentUserId, ChannelKey, ChannelId, privateKey);
             if (!result.IsSuccess || result.Value == null)
             {
                 Snackbar.Add(result.ErrorMessage ?? Loc["Failed to update poll."].Value, Severity.Error);

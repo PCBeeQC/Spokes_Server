@@ -85,6 +85,40 @@ public sealed class SpokesRelayClientTests : IDisposable
     }
 
     [Fact]
+    public async Task GetAsync_AttachesRelayKeyOnlyWhenRequested()
+    {
+        var captured = new List<HttpRequestMessage>();
+        var handler = new StubHandler((req, _) =>
+        {
+            captured.Add(req);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"authUrl\":\"https://accounts.google.com/o/oauth2/v2/auth\"}", Encoding.UTF8, "application/json")
+            });
+        });
+
+        var client = new SpokesRelayClient(
+            CreateFactory(handler),
+            Options.Create(new SpokesOptions { PushRelayKey = "relay-secret-get" }),
+            _config);
+
+        using (var respDefault = await client.GetAsync("https://push.spokes.sh/api/relay-cast/config"))
+        {
+            Assert.True(respDefault.IsSuccessStatusCode);
+        }
+
+        using (var respWithKey = await client.GetAsync("https://push.spokes.sh/api/relay-backup/google-auth-url", includeRelayKey: true))
+        {
+            Assert.True(respWithKey.IsSuccessStatusCode);
+        }
+
+        Assert.Equal(2, captured.Count);
+        Assert.False(captured[0].Headers.Contains(SpokesRelayClient.RelayKeyHeaderName));
+        Assert.True(captured[1].Headers.TryGetValues(SpokesRelayClient.RelayKeyHeaderName, out var vals));
+        Assert.Equal("relay-secret-get", vals.Single());
+    }
+
+    [Fact]
     public void ResolveUrlsAndKey_HonorsOverridesAndCanonicalOrigin()
     {
         var cfg = new ConfigurationBuilder()

@@ -252,14 +252,20 @@ public static class AcousticRoomDiagnosticReportFormatter
             telemetry.AchievedBleedSuppressionDb));
 
         string captureDetails = telemetry.CaptureNativeRateHz > 0
-            ? string.Format(
-                CultureInfo.InvariantCulture,
-                " ({0}Hz {1}ch, AC3={2}, Raw={3}, Disc={4})",
-                telemetry.CaptureNativeRateHz,
-                telemetry.CaptureNativeChannels,
-                telemetry.CaptureUsingAudioClient3 ? "true" : "false",
-                telemetry.CaptureRawMode ? "true" : "false",
-                telemetry.CaptureDiscontinuities)
+            ? (telemetry.CapturePeriodMs > 0.0 && telemetry.CapturePeriodMs <= 3.0 && !telemetry.CaptureRawMode && !telemetry.CaptureUsingAudioClient3
+                ? string.Format(
+                    CultureInfo.InvariantCulture,
+                    " ({0}Hz {1}ch, SharedTap)",
+                    telemetry.CaptureNativeRateHz,
+                    telemetry.CaptureNativeChannels)
+                : string.Format(
+                    CultureInfo.InvariantCulture,
+                    " ({0}Hz {1}ch, AC3={2}, Raw={3}, Disc={4})",
+                    telemetry.CaptureNativeRateHz,
+                    telemetry.CaptureNativeChannels,
+                    telemetry.CaptureUsingAudioClient3 ? "true" : "false",
+                    telemetry.CaptureRawMode ? "true" : "false",
+                    telemetry.CaptureDiscontinuities))
             : string.Empty;
         string playbackDetails = telemetry.PlaybackNativeRateHz > 0
             ? string.Format(
@@ -463,7 +469,7 @@ public static class AcousticRoomDiagnosticReportFormatter
 
             string clicks = b.ClickTransientsRejected > 0 ? $" | ClicksRejected={b.ClickTransientsRejected}" : string.Empty;
             string extra = !string.IsNullOrWhiteSpace(b.EventSummary)
-                ? $" | {ReplaceUserIdsWithDisplayNames(b.EventSummary, userDisplayNames)}"
+                ? $" | {b.EventSummary}"
                 : string.Empty;
 
             sb.AppendLine(string.Format(
@@ -494,33 +500,23 @@ public static class AcousticRoomDiagnosticReportFormatter
         sb.AppendLine("Warnings & Diagnostic Findings:");
         foreach (var w in snapshot.Warnings)
         {
-            sb.AppendLine($"  ! {ReplaceUserIdsWithDisplayNames(w, userDisplayNames)}");
+            sb.AppendLine($"  ! {w.FormatEnglish(id => FormatQuotedUserLabel(id, userDisplayNames))}");
         }
     }
 
-    public static string ReplaceUserIdsWithDisplayNames(
-        string text,
-        IReadOnlyDictionary<string, string>? userDisplayNames,
-        bool includeRawId = false)
+    private static string FormatQuotedUserLabel(string? userId, IReadOnlyDictionary<string, string>? userDisplayNames)
     {
-        if (string.IsNullOrEmpty(text) || userDisplayNames == null || userDisplayNames.Count == 0)
+        if (string.IsNullOrEmpty(userId))
         {
-            return text;
+            return string.Empty;
         }
 
-        string formatted = text;
-        foreach (var kvp in userDisplayNames)
+        if (userDisplayNames != null && userDisplayNames.TryGetValue(userId, out var name) && !string.IsNullOrWhiteSpace(name))
         {
-            if (string.IsNullOrWhiteSpace(kvp.Key) || string.IsNullOrWhiteSpace(kvp.Value))
-            {
-                continue;
-            }
-
-            string replacement = includeRawId ? $"{kvp.Key} (\"{kvp.Value}\")" : $"\"{kvp.Value}\"";
-            formatted = formatted.Replace(kvp.Key, replacement, StringComparison.Ordinal);
+            return $"\"{name}\"";
         }
 
-        return formatted;
+        return userId;
     }
 
     private static string ResolveUserLabel(string userId, IReadOnlyDictionary<string, string>? userDisplayNames)

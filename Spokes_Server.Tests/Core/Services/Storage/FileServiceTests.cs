@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using Spokes_Server.Components.UI;
 using Spokes_Server.Core.Data;
-using Spokes_Server.Core.Models.Projects;
 using Spokes_Server.Core.Services.Security;
 
 namespace Spokes_Server.Tests.Core.Services.Storage;
@@ -463,7 +462,7 @@ public class FileServiceTests : IDisposable
         [Fact]
         public async Task DeleteDeltaFilesAsync_OnlyDeletesRemovedFiles()
         {
-            var category = "notes";
+            var category = "albums";
             var contextId = "delta-test";
             using var s1 = new MemoryStream(Encoding.UTF8.GetBytes("file 1"));
             var url1 = await _service.UploadStreamAsync(category, contextId, s1, "f1.txt");
@@ -471,24 +470,26 @@ public class FileServiceTests : IDisposable
             using var s2 = new MemoryStream(Encoding.UTF8.GetBytes("file 2"));
             var url2 = await _service.UploadStreamAsync(category, contextId, s2, "f2.txt");
 
-            var originalNote = new ProjectNote
+            var originalAlbum = new Spokes_Server.Core.Models.Communication.Album
             {
-                Attachments =
+                Id = contextId,
+                Media =
                 [
-                    new NoteAttachment { FilePath = url1 },
-                    new NoteAttachment { FilePath = url2 }
+                    new Spokes_Server.Core.Models.Communication.AlbumMedia { FilePath = url1 },
+                    new Spokes_Server.Core.Models.Communication.AlbumMedia { FilePath = url2 }
                 ]
             };
 
-            var updatedNote = new ProjectNote
+            var updatedAlbum = new Spokes_Server.Core.Models.Communication.Album
             {
-                Attachments =
+                Id = contextId,
+                Media =
                 [
-                    new NoteAttachment { FilePath = url1 }
+                    new Spokes_Server.Core.Models.Communication.AlbumMedia { FilePath = url1 }
                 ]
             };
 
-            await _service.DeleteDeltaFilesAsync(originalNote, updatedNote);
+            await _service.DeleteDeltaFilesAsync(originalAlbum, updatedAlbum);
 
             var parts1 = url1.Split('/');
             var parts2 = url2.Split('/');
@@ -504,21 +505,22 @@ public class FileServiceTests : IDisposable
         {
             var cascade = new RepositoryFileCascade(_service, _mockLogger.Object);
 
-            var category = "notes";
+            var category = "albums";
             var contextId = "cascade-test";
-            using var s = new MemoryStream(Encoding.UTF8.GetBytes("note attachment"));
-            var url = await _service.UploadStreamAsync(category, contextId, s, "note.txt");
+            using var s = new MemoryStream(Encoding.UTF8.GetBytes("album media"));
+            var url = await _service.UploadStreamAsync(category, contextId, s, "photo.txt");
 
-            var note = new ProjectNote
+            var album = new Spokes_Server.Core.Models.Communication.Album
             {
-                Attachments = [new NoteAttachment { FilePath = url }]
+                Id = contextId,
+                Media = [new Spokes_Server.Core.Models.Communication.AlbumMedia { FilePath = url }]
             };
 
             var parts = url.Split('/');
             var filePath = Path.Combine(_testDataDir, "Uploads", category, contextId, parts[^1]);
             Assert.True(File.Exists(filePath));
 
-            cascade.HandleEntityDeleted(note);
+            cascade.HandleEntityDeleted(album);
 
             // Wait for background cascade deletion without flaking under parallel test load
             var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -553,24 +555,23 @@ public class FileServiceTests : IDisposable
                 var writerB = new DiskPersistenceService(new Mock<ILogger<DiskPersistenceService>>().Object);
                 writerB.AttachFileCascade(new RepositoryFileCascade(otherFileService, _mockLogger.Object));
 
-                var repoA = new Spokes_Server.Core.Data.Repositories.Projects.ProjectNoteRepository(writerA, _config);
+                var repoA = new Spokes_Server.Core.Data.Repositories.Communication.AlbumRepository(writerA, _config);
 
                 using var sA = new MemoryStream(Encoding.UTF8.GetBytes("host A file"));
-                var urlA = await _service.UploadStreamAsync("notes", "iso-a", sA, "a.txt");
-                var filePathA = Path.Combine(_testDataDir, "Uploads", "notes", "iso-a", urlA.Split('/')[^1]);
+                var urlA = await _service.UploadStreamAsync("albums", "alb-iso-a", sA, "a.txt");
+                var filePathA = Path.Combine(_testDataDir, "Uploads", "albums", "alb-iso-a", urlA.Split('/')[^1]);
 
                 using var sB = new MemoryStream(Encoding.UTF8.GetBytes("host B file"));
-                var urlB = await otherFileService.UploadStreamAsync("notes", "iso-b", sB, "b.txt");
-                var filePathB = Path.Combine(otherDataDir, "Uploads", "notes", "iso-b", urlB.Split('/')[^1]);
+                var urlB = await otherFileService.UploadStreamAsync("albums", "alb-iso-b", sB, "b.txt");
+                var filePathB = Path.Combine(otherDataDir, "Uploads", "albums", "alb-iso-b", urlB.Split('/')[^1]);
 
-                var noteA = new ProjectNote
+                var albumA = new Spokes_Server.Core.Models.Communication.Album
                 {
-                    Id = "note-iso-a",
-                    ProjectId = "proj-1",
-                    Attachments = [new NoteAttachment { FilePath = urlA }]
+                    Id = "alb-iso-a",
+                    Media = [new Spokes_Server.Core.Models.Communication.AlbumMedia { FilePath = urlA }]
                 };
-                repoA.Save(noteA);
-                repoA.Delete(noteA.Id);
+                repoA.Save(albumA);
+                repoA.Delete(albumA.Id);
 
                 var deadline = DateTime.UtcNow.AddSeconds(5);
                 while (File.Exists(filePathA) && DateTime.UtcNow < deadline)

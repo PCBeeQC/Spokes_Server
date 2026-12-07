@@ -356,4 +356,25 @@ public class Mp4FastStartServiceTests
         Assert.Equal(1080, result.Height);
         Assert.Equal(780.0, result.DurationSeconds);
     }
+
+    [Fact]
+    public void TryProcessMp4_DeeplyNestedContainerBoxesAfterMdat_AbortsWithoutStackOverflow()
+    {
+        var ftyp = CreateFtypBox();
+        var mdat = CreateMdatBox(32);
+
+        // Build 64 nested 'trak' boxes (exceeding MaxContainerDepth = 32) containing an inner 'stco'
+        byte[] inner = CreateBox("trak", CreateBox("stbl", CreateStcoBox(128)));
+        for (int i = 0; i < 64; i++)
+        {
+            inner = CreateBox("trak", inner);
+        }
+        var moov = CreateBox("moov", Combine(CreateMvhdBox(1000, 1000), inner));
+
+        using var ms = new MemoryStream(Combine(ftyp, mdat, moov));
+        bool success = _service.TryProcessMp4(ms, out var result);
+
+        Assert.False(success);
+        Assert.False(result.Success);
+    }
 }

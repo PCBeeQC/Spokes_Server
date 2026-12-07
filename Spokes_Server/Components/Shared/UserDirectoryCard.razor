@@ -8,20 +8,15 @@
 @inject NavigationManager Nav
 @inject ISnackbar Snackbar
 @inject PresenceStateService PresenceState
+@inject IUserPrivacyService PrivacyService
 
 <MudCard Elevation="0" Outlined="true" Class="h-100 d-flex flex-column directory-card" Style="@($"border-radius: 16px; {(!Employee.IsActive ? "opacity: 0.75;" : "")}")">
     <MudCardContent Class="pt-4 px-4 pb-3 flex-grow-1 cursor-pointer" @onclick="OpenProfileDialog">
         <div class="d-flex gap-4">
-            <MudAvatar Size="Size.Large" Style="@($"width: 56px; height: 56px; font-size: 1.5rem; background-color: {(Employee.ProfileColor ?? Colors.DeepPurple.Default)}; color: {Colors.Shades.White}; flex-shrink: 0;")">
-                @if (Employee.HasCustomAvatar)
-                {
-                    <MudImage Src="@($"/spokesapi/Media/Avatar/{Employee.Id}?v={Employee.AvatarVersion}")" ObjectFit="ObjectFit.Cover" />
-                }
-                else
-                {
-                    @Employee.Initials
-                }
-            </MudAvatar>
+            <EmployeeAvatar Employee="@Employee"
+                            Size="Size.Large"
+                            ShowPresence="false"
+                            Style="width: 56px; height: 56px; font-size: 1.5rem; flex-shrink: 0;" />
             <div class="d-flex flex-column justify-center" style="min-width: 0; flex: 1;">
                 <div class="d-flex align-center gap-1" style="width: 100%;">
                     <MudText Typo="Typo.subtitle1" Style="font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block;" Class="flex-grow-1">@Employee.FullName</MudText>
@@ -34,10 +29,13 @@
                         <MudChip T="string" Color="Color.Default" Variant="Variant.Outlined" Size="Size.Small" Class="ma-0 py-0" Style="font-size: 11px; height: 20px;">@Loc["Inactive"]</MudChip>
                     }
                 </div>
-            @if (!string.IsNullOrEmpty(Employee.DisplaySubtitle))
+            @{
+                var displaySubtitle = Employee.GetDisplaySubtitle(PrivacyService.CanViewUserEmail(CurrentUser, Employee));
+            }
+            @if (!string.IsNullOrEmpty(displaySubtitle))
             {
                 <MudText Typo="Typo.body2" Color="Color.Secondary" Style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; width: 100%;">
-                    @Employee.DisplaySubtitle
+                    @displaySubtitle
                 </MudText>
             }
                 
@@ -73,7 +71,7 @@
                             }
                             else
                             {
-                                lastSeenText = PresenceStateService.FormatLastSeen(lastSeen);
+                                lastSeenText = PresenceStateService.FormatLastSeen(lastSeen, Loc);
                             }
                         }
                         @if (Employee.IsActive && presence == UserPresenceBadge.OnlineMobile)
@@ -91,21 +89,42 @@
             
             @if (ShowManageMenu || OnRemoveContact.HasDelegate)
             {
-                <div class="d-flex flex-column justify-start align-end ml-n2">
-                    <MudMenu Icon="@Icons.Material.Filled.MoreVert" Size="Size.Small" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" Dense="true" @onclick:stopPropagation="true">
+                <div class="d-flex flex-column justify-start align-end ml-n2" @onclick:stopPropagation="true">
+                    <LazyMudMenu Icon="@Icons.Material.Filled.MoreVert"
+                                 Size="Size.Small"
+                                 AnchorOrigin="Origin.BottomRight"
+                                 TransformOrigin="Origin.TopRight"
+                                 Dense="true"
+                                 ContentVersion="@HashCode.Combine(Employee.Id, Employee.IsAdmin, ShowManageMenu, OnRemoveContact.HasDelegate)"
+                                 Context="closeMenu">
                         @if (ShowManageMenu)
                         {
-                            <MudMenuItem Icon="@Icons.Material.Filled.Edit" OnClick="@(() => OnEdit.InvokeAsync(Employee))">@Loc["Edit"]</MudMenuItem>
+                            <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OnEdit.InvokeAsync(Employee); })">
+                                <div class="d-flex align-center gap-2">
+                                    <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" />
+                                    <span>@Loc["Edit"]</span>
+                                </div>
+                            </MudListItem>
                             @if (!Employee.IsAdmin)
                             {
-                                <MudMenuItem Icon="@Icons.Material.Filled.Delete" IconColor="Color.Error" OnClick="@(() => OnDelete.InvokeAsync(Employee))">@Loc["Delete"]</MudMenuItem>
+                                <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OnDelete.InvokeAsync(Employee); })">
+                                    <div class="d-flex align-center gap-2">
+                                        <MudIcon Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" />
+                                        <span>@Loc["Delete"]</span>
+                                    </div>
+                                </MudListItem>
                             }
                         }
                         @if (OnRemoveContact.HasDelegate)
                         {
-                            <MudMenuItem Icon="@Icons.Material.Filled.PersonRemove" IconColor="Color.Error" OnClick="@(() => OnRemoveContact.InvokeAsync(Employee))">@Loc["Remove Contact"]</MudMenuItem>
+                            <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OnRemoveContact.InvokeAsync(Employee); })">
+                                <div class="d-flex align-center gap-2">
+                                    <MudIcon Icon="@Icons.Material.Filled.PersonRemove" Color="Color.Error" Size="Size.Small" />
+                                    <span>@Loc["Remove Contact"]</span>
+                                </div>
+                            </MudListItem>
                         }
-                    </MudMenu>
+                    </LazyMudMenu>
                 </div>
             }
         </div>

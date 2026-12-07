@@ -6,6 +6,7 @@ using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Identity;
+using Spokes_Server.Core.Services.UI;
 
 namespace Spokes_Server.Core.Services.Security;
 
@@ -14,6 +15,7 @@ public class UserPrivacyService : IUserPrivacyService
     private readonly CompanyProfileRepository _companyProfiles;
     private readonly EmployeeRepository _employees;
     private readonly TeamRepository _teams;
+    private readonly EmployeeDisplayService? _employeeDisplay;
 
     // Rate limiter tracking: callerId -> list of lookup timestamps within window
     private readonly ConcurrentDictionary<string, List<DateTimeOffset>> _lookupTimestamps = new();
@@ -23,11 +25,13 @@ public class UserPrivacyService : IUserPrivacyService
     public UserPrivacyService(
         CompanyProfileRepository companyProfiles,
         EmployeeRepository employees,
-        TeamRepository teams)
+        TeamRepository teams,
+        EmployeeDisplayService? employeeDisplay = null)
     {
         _companyProfiles = companyProfiles ?? throw new ArgumentNullException(nameof(companyProfiles));
         _employees = employees ?? throw new ArgumentNullException(nameof(employees));
         _teams = teams ?? throw new ArgumentNullException(nameof(teams));
+        _employeeDisplay = employeeDisplay;
     }
 
     public PrivacyConfig GetPrivacyConfig() =>
@@ -96,8 +100,13 @@ public class UserPrivacyService : IUserPrivacyService
         if (IsAdmin(liveCaller)) return true;
         if (IsUserManager(liveCaller) && !target.IsAdmin) return true;
 
-        return target.IsEmailPublic && CanDiscoverUser(liveCaller, target);
+        if (!CanDiscoverUser(liveCaller, target)) return false;
+
+        return !IsFamilyEdition() || target.IsEmailPublic;
     }
+
+    private bool IsFamilyEdition() =>
+        string.Equals(_companyProfiles.Get()?.Edition, "Family", StringComparison.OrdinalIgnoreCase);
 
     public List<Employee> FilterDiscoverableEmployees(Employee? caller, IEnumerable<Employee> candidates)
     {
@@ -180,7 +189,8 @@ public class UserPrivacyService : IUserPrivacyService
         }
 
         var pool = _employees.GetActiveEmployees()
-            .Where(e => e.IsActive && !e.IsSuspended && !e.IsBanned && !e.IsSystem && e.Id != AccountDeletionService.SystemDeletedUserId);
+            .Where(e => e.IsSelectable && e.Id != AccountDeletionService.SystemDeletedUserId)
+            .Where(e => IsAdmin(liveCaller) || !e.IsAdmin || IsDiscoverableAdmin(e));
 
         var matched = FindExactEmployeeMatch(
             pool,
@@ -425,7 +435,7 @@ public class UserPrivacyService : IUserPrivacyService
 
     public bool CanReactInChannel(ChatChannel? channel, Employee? employee)
     {
-        if (channel == null || employee == null) return false;
+        if (channel == null || channel.IsArchived || employee == null) return false;
         var liveEmployee = _employees.GetById(employee.Id) ?? employee;
         if (!liveEmployee.IsActiveUnsuspended || liveEmployee.IsSystem) return false;
         if (IsAdmin(liveEmployee)) return true;
@@ -513,19 +523,20 @@ public class UserPrivacyService : IUserPrivacyService
     private static bool IsAdmin(Employee? caller) =>
         caller != null && !caller.IsSystem && caller.IsEffectiveAdmin;
 
-    private static bool IsUserManager(Employee? caller) =>
+    private bool IsUserManager(Employee? caller) =>
         caller != null &&
         !caller.IsSystem &&
         caller.IsActiveUnsuspended &&
         !caller.IsAdmin &&
         (caller.HasPermission(AppPermissions.Admin.ManageUsers) ||
-         caller.HasPermission(AppPermissions.Hr.ManageEmployees));
+         (_employeeDisplay?.CanManageEmployeeDetails(caller) ?? false));
 
     private bool MatchesQuery(Employee? caller, Employee target, string query)
     {
         if (string.IsNullOrWhiteSpace(query)) return true;
         if (target.FullName.Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
-        if (target.Position?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) return true;
+        var subtitle = _employeeDisplay?.GetSubtitle(target);
+        if (!string.IsNullOrEmpty(subtitle) && subtitle.Contains(query, StringComparison.OrdinalIgnoreCase)) return true;
         return CanViewUserEmail(caller, target) &&
                (target.Email?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false);
     }

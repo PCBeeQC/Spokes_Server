@@ -88,6 +88,16 @@ public class LinkPreviewService : IDisposable
         @"```.*?```",
         RegexOptions.Compiled | RegexOptions.Singleline);
 
+    private static readonly Regex MarkdownImageStripRegex = new(
+        @"!\[[^\]]*\]\([^\)]+\)",
+        RegexOptions.Compiled);
+
+    private static readonly HashSet<string> DirectMediaExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".gif", ".gifv", ".webp", ".png", ".jpg", ".jpeg", ".avif", ".bmp", ".svg",
+        ".mp4", ".webm", ".mov"
+    };
+
     // Regex to detect YouTube URLs
     private static readonly Regex YouTubeRegex = new(
         @"(?:https?:\/\/)?(?:(?:[a-zA-Z0-9-]+\.)?youtube\.com\/(?:watch\?.*v=|embed\/|v\/|live\/|shorts\/)|youtu\.be\/)([^#\&\?]{11})",
@@ -141,12 +151,26 @@ public class LinkPreviewService : IDisposable
         {
             strippedContent = MarkdownCodeBlockStripRegex.Replace(strippedContent, "");
         }
+        if (strippedContent.Contains("![", StringComparison.Ordinal))
+        {
+            strippedContent = MarkdownImageStripRegex.Replace(strippedContent, "");
+        }
 
         return UrlRegex.Matches(strippedContent)
             .Select(m => m.Value.TrimEnd('.', ',', '!', '?', ')', ';', ':'))
+            .Where(url => !IsDirectMediaUrl(url))
             .Distinct()
             .Take(3) // max 3 previews per message
             .ToList();
+    }
+
+    private static bool IsDirectMediaUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+
+        var ext = Path.GetExtension(uri.AbsolutePath);
+        return !string.IsNullOrEmpty(ext) && DirectMediaExtensions.Contains(ext);
     }
 
     /// <summary>

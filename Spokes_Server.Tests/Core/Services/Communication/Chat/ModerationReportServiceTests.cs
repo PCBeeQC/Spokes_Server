@@ -6,7 +6,6 @@ using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
@@ -44,10 +43,8 @@ public class ModerationReportServiceTests : IDisposable
         _channels.Save(new ChatChannel { Id = "chan-general", Name = "General", ChannelType = ChatChannelType.General });
         _employees = new EmployeeRepository(_persistence, config);
         _chatAuth = new ChatAuthorizationService(
-            _channels,
-            new ProjectRepository(_persistence, config),
-            new TeamRepository(_persistence, config),
-            _employees);
+            new CommunicationContext(_channels, null!, null!, null!, _reportedMessages, null!, null!, null!, null!, null!),
+            new HrContext(_employees, new TeamRepository(_persistence, config), null!));
         _mockChatService = new Mock<IChatService>();
         _mockNotificationRouting = new Mock<INotificationRoutingService>();
         _chatState = new ChatStateService();

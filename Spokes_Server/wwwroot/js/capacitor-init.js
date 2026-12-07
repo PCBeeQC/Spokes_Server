@@ -1,26 +1,56 @@
-async function applyCapacitorStatusBarThemeFromStorage() {
+let _spokesStatusBarOverlayApplied = false;
+let _spokesStatusBarAppliedStyle = null;
+let _spokesStatusBarInFlight = null;
+let _spokesStatusBarLastPersistedDarkMode = null;
+
+async function applyCapacitorStatusBarThemeFromStorage(forceReapply = false) {
     if (window._spokesHostViewActive === false) return true;
     const statusBar = window.Capacitor?.Plugins?.StatusBar;
     if (!statusBar) return false;
 
-    let isDarkMode = true;
-    let cached = null;
-    try { cached = localStorage.getItem('spokes_is_dark_mode'); } catch (e) {}
-    if (cached !== null && cached !== undefined) {
-        isDarkMode = cached !== 'false';
-    } else if (window.Capacitor.Plugins.Preferences) {
-        try {
-            const res = await window.Capacitor.Plugins.Preferences.get({ key: 'spokes_is_dark_mode' });
-            if (res && res.value !== null && res.value !== undefined) {
-                isDarkMode = res.value !== 'false';
-                try { localStorage.setItem('spokes_is_dark_mode', res.value); } catch (e) {}
-            }
-        } catch (e) {}
+    if (!forceReapply && _spokesStatusBarInFlight) {
+        return _spokesStatusBarInFlight;
     }
 
-    await statusBar.setOverlaysWebView({ overlay: true });
-    await statusBar.setStyle({ style: isDarkMode ? 'DARK' : 'LIGHT' });
-    return true;
+    const task = (async () => {
+        let isDarkMode = true;
+        let cached = null;
+        try { cached = localStorage.getItem('spokes_is_dark_mode'); } catch (e) {}
+        if (cached !== null && cached !== undefined) {
+            isDarkMode = cached !== 'false';
+        } else if (window.Capacitor.Plugins.Preferences) {
+            try {
+                const res = await window.Capacitor.Plugins.Preferences.get({ key: 'spokes_is_dark_mode' });
+                if (res && res.value !== null && res.value !== undefined) {
+                    isDarkMode = res.value !== 'false';
+                    _spokesStatusBarLastPersistedDarkMode = res.value;
+                    try { localStorage.setItem('spokes_is_dark_mode', res.value); } catch (e) {}
+                } else {
+                    try { localStorage.setItem('spokes_is_dark_mode', 'true'); } catch (e) {}
+                }
+            } catch (e) {}
+        }
+
+        const style = isDarkMode ? 'DARK' : 'LIGHT';
+        if (!_spokesStatusBarOverlayApplied) {
+            await statusBar.setOverlaysWebView({ overlay: true });
+            _spokesStatusBarOverlayApplied = true;
+        }
+        if (forceReapply || _spokesStatusBarAppliedStyle !== style) {
+            await statusBar.setStyle({ style: style });
+            _spokesStatusBarAppliedStyle = style;
+        }
+        return true;
+    })();
+
+    _spokesStatusBarInFlight = task;
+    try {
+        return await task;
+    } finally {
+        if (_spokesStatusBarInFlight === task) {
+            _spokesStatusBarInFlight = null;
+        }
+    }
 }
 
 // --- FAST-BOOT STATUS BAR ---
@@ -31,7 +61,7 @@ async function applyCapacitorStatusBarThemeFromStorage() {
         window._spokesHostViewActive = true;
     }
     if (window.Capacitor?.isNativePlatform?.()) {
-        const tryApply = () => applyCapacitorStatusBarThemeFromStorage().catch(console.error);
+        const tryApply = () => applyCapacitorStatusBarThemeFromStorage(false).catch(console.error);
         tryApply().then(applied => {
             if (!applied && document.readyState === 'loading') {
                 document.addEventListener('DOMContentLoaded', () => { tryApply(); }, { once: true });
@@ -60,10 +90,17 @@ window.setCapacitorStatusBarStyle = async function (isDarkMode) {
             if (window.Capacitor?.Plugins?.StatusBar) {
                 // Style.DARK means light text for dark backgrounds. Style.LIGHT means dark text for light backgrounds.
                 const style = isDarkMode ? 'DARK' : 'LIGHT';
-                await window.Capacitor.Plugins.StatusBar.setOverlaysWebView({ overlay: true });
-                await window.Capacitor.Plugins.StatusBar.setStyle({ style: style });
+                if (!_spokesStatusBarOverlayApplied) {
+                    await window.Capacitor.Plugins.StatusBar.setOverlaysWebView({ overlay: true });
+                    _spokesStatusBarOverlayApplied = true;
+                }
+                if (_spokesStatusBarAppliedStyle !== style) {
+                    await window.Capacitor.Plugins.StatusBar.setStyle({ style: style });
+                    _spokesStatusBarAppliedStyle = style;
+                }
             }
-            if (window.Capacitor?.Plugins?.Preferences) {
+            if (window.Capacitor?.Plugins?.Preferences && _spokesStatusBarLastPersistedDarkMode !== valStr) {
+                _spokesStatusBarLastPersistedDarkMode = valStr;
                 await window.Capacitor.Plugins.Preferences.set({
                     key: 'spokes_is_dark_mode',
                     value: valStr
@@ -75,10 +112,10 @@ window.setCapacitorStatusBarStyle = async function (isDarkMode) {
     }
 };
 
-window.reapplyCapacitorStatusBarStyle = async function () {
+window.reapplyCapacitorStatusBarStyle = async function (forceReapply = false) {
     if (window.isCapacitorNative()) {
         try {
-            await applyCapacitorStatusBarThemeFromStorage();
+            await applyCapacitorStatusBarThemeFromStorage(Boolean(forceReapply));
         } catch (err) {
             console.error('[Capacitor-Init] Error reapplying StatusBar style:', err);
         }
@@ -127,8 +164,8 @@ window.spokesSetServerViewActive = function (isActive, meta) {
         if (window.spokesResume && typeof window.spokesResume.onHostViewActivated === 'function') {
             try { window.spokesResume.onHostViewActivated(); } catch (e) {}
         }
-        if (typeof window.reapplyCapacitorStatusBarStyle === 'function') {
-            window.reapplyCapacitorStatusBarStyle();
+        if (changed && typeof window.reapplyCapacitorStatusBarStyle === 'function') {
+            window.reapplyCapacitorStatusBarStyle(true);
         }
         if (changed) {
             if (typeof window.spokesCheckPendingShare === 'function') {
@@ -383,7 +420,7 @@ window.initCapacitorEnv = async function () {
                         return;
                     }
 
-                    // 2. Dismiss open lightweight popup/menu click-away backdrop (LazyMudMenu, MessageBubble menu, EmojiPicker)
+                    // 2. Dismiss open lightweight popup/menu click-away backdrop (LazyMudMenu, MessageBubble menu)
                     const dismissiblePopups = document.querySelectorAll('[data-spokes-back-dismiss]');
                     if (dismissiblePopups.length > 0) {
                         const topPopup = dismissiblePopups[dismissiblePopups.length - 1];
@@ -570,7 +607,7 @@ window.initCapacitorEnv = async function () {
                 window._capacitorStatusBarStateListener = await Capacitor.Plugins.App.addListener('appStateChange', (state) => {
                     console.log('[Capacitor-Init] App state changed. isActive:', state.isActive);
                     if (state.isActive) {
-                        window.reapplyCapacitorStatusBarStyle();
+                        window.reapplyCapacitorStatusBarStyle(true);
                     }
                 });
 

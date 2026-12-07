@@ -129,32 +129,55 @@ public class SlideshowHub : Hub
         }
 
         string? plainAlbumKey = null;
+        bool requiresUnlockedVault = false;
         if (album.IsEncrypted)
         {
             string? privateKey = _keystoreService.IsUnlocked ? _keystoreService.GetPrivateKey() : null;
-            plainAlbumKey = _albumService.GetPlainAlbumKey(album, employee.Id, privateKey);
+            var keyResolution = _albumService.ResolveAlbumKey(album, employee.Id, privateKey);
+            plainAlbumKey = keyResolution.PlainAlbumKey;
+            requiresUnlockedVault = keyResolution.RequiresPersonalVault;
             if (string.IsNullOrEmpty(plainAlbumKey))
             {
                 return SpokesResult<string>.Failure("Unlock your Vault before presenting an encrypted album.", "VAULT_LOCKED");
             }
         }
 
-        var allowedMedia = album.Media.ToDictionary(m => m.Id, m => System.IO.Path.GetFileName(m.FilePath));
-        var bridge = new UserScopedSlideshowBridge(_serviceProvider, employee, album.Id, plainAlbumKey, allowedMedia);
-
-        if (!_sessionService.TryPair(pin, employee.Id, Context.ConnectionId, albumId, out var session, out var error, bridge))
+        string? hostDeviceSessionId = Context.User?.FindFirst("SessionId")?.Value;
+        if (!_sessionService.TryPair(
+            pin,
+            employee.Id,
+            Context.ConnectionId,
+            albumId,
+            out var session,
+            out var error,
+            fileBridge: null,
+            hostDeviceSessionId: hostDeviceSessionId,
+            requiresUnlockedVault: requiresUnlockedVault))
         {
             return SpokesResult<string>.Failure(error ?? "Failed to pair with TV.", "PAIRING_FAILED");
         }
 
-        await Groups.AddToGroupAsync(Context.ConnectionId, $"session_{session!.SessionId}");
+        UserScopedSlideshowBridge.AttachToSession(
+            _serviceProvider,
+            _sessionService,
+            employee,
+            album,
+            plainAlbumKey,
+            session!.SessionId,
+            hostDeviceSessionId,
+            requiresUnlockedVault);
 
+        await Groups.AddToGroupAsync(Context.ConnectionId, $"session_{session.SessionId}");
+
+        var decryptedMetadata = _albumService.DecryptAllMediaMetadata(album, plainAlbumKey);
         var stagePayload = SlideshowStagePayload.Create(
             session.SessionId,
             session.TvSecret,
             album,
             initialIndex,
-            SlideshowSessionService.AppendSecretQuery);
+            SlideshowSessionService.AppendSecretQuery,
+            decryptedMetadata,
+            showCaptions: session.ShowCaptionsOnTv);
 
         // Notify in-memory and SignalR clients
         _sessionService.NotifySessionStarted(session.SessionId, stagePayload);
@@ -175,15 +198,50 @@ public class SlideshowHub : Hub
     public Task SkipNext(string sessionId, int nextIndex) =>
         BroadcastSlideChangeAsync(sessionId, nextIndex, "Unauthorized to skip slides in this session.");
 
+    private async Task<SlideshowSession?> ValidateLiveHostCommandAsync(string sessionId)
+    {
+        if (!_sessionService.ValidateHostCommand(sessionId, Context.ConnectionId, out var session) || session == null)
+        {
+            return null;
+        }
+
+        var emp = GetCurrentEmployee();
+        if (emp == null ||
+            !string.Equals(emp.Id, session.HostUserId, StringComparison.OrdinalIgnoreCase) ||
+            !SlideshowSessionService.ValidateLiveHostSessionAccess(
+                _serviceProvider,
+                emp.Id,
+                session.AlbumId,
+                session.HostDeviceSessionId,
+                requiresUnlockedVault: session.RequiresUnlockedVault,
+                out _,
+                fallbackUser: emp,
+                employeeRepo: _db.Employees,
+                deviceSessionRepo: _db.DeviceSessions,
+                albumRepo: _db.Albums,
+                albumService: _albumService))
+        {
+            if (!string.IsNullOrEmpty(session.TvConnectionId))
+            {
+                await Clients.Client(session.TvConnectionId).SendAsync("SessionEnded");
+            }
+            _sessionService.EndSession(sessionId);
+            return null;
+        }
+
+        return session;
+    }
+
     private async Task BroadcastSlideChangeAsync(string sessionId, int targetIndex, string unauthorizedMessage)
     {
-        if (!_sessionService.ValidateHostCommand(sessionId, Context.ConnectionId, out var session))
+        var session = await ValidateLiveHostCommandAsync(sessionId);
+        if (session == null)
         {
             throw new HubException(unauthorizedMessage);
         }
 
         _sessionService.NotifySlideChanged(sessionId, targetIndex);
-        await Clients.Client(session!.TvConnectionId).SendAsync("SlideChanged", targetIndex);
+        await Clients.Client(session.TvConnectionId).SendAsync("SlideChanged", targetIndex);
     }
 
     /// <summary>
@@ -191,13 +249,14 @@ public class SlideshowHub : Hub
     /// </summary>
     public async Task SyncZoom(string sessionId, double scale, double x, double y, bool isPanning = false)
     {
-        if (!_sessionService.ValidateHostCommand(sessionId, Context.ConnectionId, out var session))
+        var session = await ValidateLiveHostCommandAsync(sessionId);
+        if (session == null)
         {
             return;
         }
 
         _sessionService.NotifyZoomUpdated(sessionId, scale, x, y, isPanning);
-        await Clients.Client(session!.TvConnectionId).SendAsync("ZoomUpdated", scale, x, y, isPanning);
+        await Clients.Client(session.TvConnectionId).SendAsync("ZoomUpdated", scale, x, y, isPanning);
     }
 
     /// <summary>
@@ -205,13 +264,94 @@ public class SlideshowHub : Hub
     /// </summary>
     public async Task SyncVideoControl(string sessionId, bool isPlaying, double currentTime, bool isMuted, bool isLooping = true)
     {
-        if (!_sessionService.ValidateHostCommand(sessionId, Context.ConnectionId, out var session))
+        var session = await ValidateLiveHostCommandAsync(sessionId);
+        if (session == null)
         {
             return;
         }
 
         _sessionService.NotifyVideoControlUpdated(sessionId, isPlaying, currentTime, isMuted, isLooping);
-        await Clients.Client(session!.TvConnectionId).SendAsync("VideoControlUpdated", isPlaying, currentTime, isMuted, isLooping);
+        await Clients.Client(session.TvConnectionId).SendAsync("VideoControlUpdated", isPlaying, currentTime, isMuted, isLooping);
+    }
+
+    /// <summary>
+    /// Toggles whether photo captions are displayed on the TV stage.
+    /// </summary>
+    public async Task SyncCaptionVisibility(string sessionId, bool showCaptions)
+    {
+        var session = await ValidateLiveHostCommandAsync(sessionId);
+        if (session == null)
+        {
+            return;
+        }
+
+        _sessionService.NotifyCaptionVisibilityChanged(sessionId, showCaptions);
+        if (!string.IsNullOrEmpty(session.TvConnectionId))
+        {
+            await Clients.Client(session.TvConnectionId).SendAsync("CaptionVisibilityChanged", showCaptions);
+        }
+    }
+
+    private bool TryValidateActiveTvTelemetrySender(string sessionId, string tvSecret)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrEmpty(tvSecret) || string.IsNullOrEmpty(Context.ConnectionId))
+        {
+            return false;
+        }
+
+        var session = _sessionService.GetSessionById(sessionId);
+        return session != null &&
+               session.IsPaired &&
+               session.DisplayKind == SlideshowDisplayKind.SignalRCastReceiver &&
+               string.Equals(session.TvConnectionId, Context.ConnectionId, StringComparison.Ordinal) &&
+               SlideshowSessionService.SecretsMatch(session.TvSecret, tvSecret);
+    }
+
+    /// <summary>
+    /// Reports known video duration from an active SignalR Cast TV receiver back to the host remote.
+    /// </summary>
+    [AllowAnonymous]
+    public Task ReportTvVideoDuration(string sessionId, string tvSecret, double duration)
+    {
+        if (!TryValidateActiveTvTelemetrySender(sessionId, tvSecret) || !double.IsFinite(duration) || duration <= 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        _sessionService.NotifyTvVideoDurationKnown(sessionId, duration);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Reports current video playback time and play state from an active SignalR Cast TV receiver back to the host remote.
+    /// </summary>
+    [AllowAnonymous]
+    public Task ReportTvVideoTime(string sessionId, string tvSecret, double currentTime, bool isPlaying, double duration)
+    {
+        if (!TryValidateActiveTvTelemetrySender(sessionId, tvSecret) ||
+            !double.IsFinite(currentTime) || currentTime < 0 ||
+            !double.IsFinite(duration) || duration < 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        _sessionService.NotifyTvVideoTimeUpdated(sessionId, currentTime, isPlaying, duration);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Reports non-looping video completion from an active SignalR Cast TV receiver back to the host remote.
+    /// </summary>
+    [AllowAnonymous]
+    public Task ReportTvVideoEnded(string sessionId, string tvSecret)
+    {
+        if (!TryValidateActiveTvTelemetrySender(sessionId, tvSecret))
+        {
+            return Task.CompletedTask;
+        }
+
+        _sessionService.NotifyTvVideoEnded(sessionId);
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -269,10 +409,6 @@ public class SlideshowHub : Hub
     private Employee? GetCurrentEmployee()
     {
         var emp = Context.User == null ? null : _userService.GetEmployee(Context.User);
-        if (emp == null || !emp.IsActive || emp.IsSuspended || emp.IsBanned)
-        {
-            return null;
-        }
-        return emp;
+        return emp is { IsActiveUnsuspended: true } ? emp : null;
     }
 }

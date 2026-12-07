@@ -1,14 +1,12 @@
 @using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Models.HR
 @using Spokes_Server.Core.Data
-@using Spokes_Server.Components.Pages.HR
 @using Spokes_Server.Components.Dialogs
 @using Spokes_Server.Components.Shared
 @using Spokes_Server.Core.Services
-@using Spokes_Server.Core.Services.Communication.Email
 @using Spokes_Server.Core.Services.Communication.Voice
 @using Spokes_Server.Core.Services.Security
-@implements IDisposable
+@inherits SpokesComponentBase
 
 @inject Database Db
 @inject IDialogService DialogService
@@ -19,6 +17,9 @@
 @inject UserService UserService
 @inject IUserPrivacyService PrivacyService
 @inject SessionService SessionService
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IEnumerable<IEmployeeUiContributionProvider> EmployeeUiProviders
+@inject IServiceProvider Services
 
 <div class="d-flex flex-wrap gap-4 align-center mb-6">
     <MudTextField @bind-Value="searchString" Immediate="true" Clearable="true" Placeholder="@Loc["Search Directory..."]" Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" IconSize="Size.Medium" Class="flex-grow-1" Style="max-width: 600px; background-color: var(--mud-palette-surface);" />
@@ -32,7 +33,7 @@
 <MudGrid Spacing="3">
     @foreach (var context in EmployeeList.Where(FilterFunc))
     {
-        <MudItem xs="12" sm="6" md="4" lg="3">
+        <MudItem @key="context.Id" xs="12" sm="6" md="4" lg="3">
             <UserDirectoryCard Employee="@context"
                                CurrentUser="@_currentUser"
                                ShowManageMenu="@_isAdminOrManager"
@@ -49,7 +50,13 @@
     private string searchString = "";
     private bool _showInactive = false;
     private Employee? _currentUser;
-    private bool _isAdminOrManager => !ReadOnly && _currentUser != null && _currentUser.IsActiveUnsuspended && (_currentUser.IsEffectiveAdmin || _currentUser.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Hr.ManageEmployees) || _currentUser.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Admin.ManageUsers));
+    private IEmployeeUiContributionProvider? ActiveEmployeeUi =>
+        EmployeeUiProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
+
+    private bool _isAdminOrManager => !ReadOnly && _currentUser != null && _currentUser.IsActiveUnsuspended &&
+        (_currentUser.IsEffectiveAdmin
+         || _currentUser.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Admin.ManageUsers)
+         || ActiveEmployeeUi?.CanManageEmployeeDetails(_currentUser) == true);
 
     protected override async Task OnInitializedAsync()
     {
@@ -65,11 +72,7 @@
 
     private void HandlePresenceChanged(string userId)
     {
-        InvokeAsync(() =>
-        {
-            RefreshList();
-            StateHasChanged();
-        });
+        _ = SafeInvokeAsync(RefreshList);
     }
 
     private void OnShowInactiveChanged(bool val)
@@ -79,12 +82,13 @@
         StateHasChanged();
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         if (PresenceState != null)
         {
             PresenceState.OnUserPresenceChanged -= HandlePresenceChanged;
         }
+        return base.DisposeAsync();
     }
 
     private void RefreshList()
@@ -222,8 +226,9 @@
         if (PrivacyService.CanViewUserEmail(_currentUser, element) &&
             !string.IsNullOrEmpty(element.Email) &&
             element.Email.Contains(searchString, StringComparison.OrdinalIgnoreCase)) return true;
-        if (!string.IsNullOrEmpty(element.Position) &&
-            element.Position.Contains(searchString, StringComparison.OrdinalIgnoreCase)) return true;
+        var roleSubtitle = ActiveEmployeeUi?.GetEmployeeSubtitle(element.Id);
+        if (!string.IsNullOrEmpty(roleSubtitle) &&
+            roleSubtitle.Contains(searchString, StringComparison.OrdinalIgnoreCase)) return true;
         return false;
     }
 

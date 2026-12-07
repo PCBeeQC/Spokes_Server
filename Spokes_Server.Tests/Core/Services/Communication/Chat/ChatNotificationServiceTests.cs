@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
@@ -11,7 +11,6 @@ using Xunit;
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.Communication;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.Communication;
@@ -50,7 +49,6 @@ public class ChatNotificationServiceTests : IDisposable
     private readonly ChatChannelRepository _channels;
     private readonly EmployeeRepository _employees;
     private readonly TeamRepository _teams;
-    private readonly ProjectRepository _projects;
     private readonly CompanyProfileRepository _companyProfiles;
 
     private readonly Mock<ISnackbar> _snackbarMock;
@@ -77,7 +75,6 @@ public class ChatNotificationServiceTests : IDisposable
         _channels = new ChatChannelRepository(_persistence, _config);
         _employees = new EmployeeRepository(_persistence, _config);
         _teams = new TeamRepository(_persistence, _config);
-        _projects = new ProjectRepository(_persistence, _config);
 
         _snackbarMock = new Mock<ISnackbar>();
         _nav = new MockNavigationManager();
@@ -1173,6 +1170,52 @@ public class ChatNotificationServiceTests : IDisposable
             Assert.Equal(0, _service.GetUnreadCount(channel.Id));
             Assert.Equal(0, _service.TotalUnreadCount);
             Assert.Equal(1, notifyCount);
+        }
+
+        [Fact]
+        public async Task RevokingTeamOrChatPermission_PrunesSubscribedChannelsAndClearsUnreadBadges()
+        {
+            var commContext = new Mock<CommunicationContext>();
+            commContext.Setup(c => c.ChatChannels).Returns(_channels);
+            commContext.Setup(c => c.ChatMessages).Returns(_messages);
+            commContext.Setup(c => c.ChatReadStates).Returns(_readStates);
+            var hrContext = new Mock<HrContext>();
+            hrContext.Setup(h => h.Employees).Returns(_employees);
+            hrContext.Setup(h => h.Teams).Returns(_teams);
+            var coreContext = new Mock<CoreContext>();
+            coreContext.Setup(c => c.CompanyProfile).Returns(_companyProfiles);
+
+            var realAuth = new ChatAuthorizationService(commContext.Object, hrContext.Object);
+            var svc = new ChatNotificationService(
+                commContext.Object, hrContext.Object,
+                new Spokes_Server.Components.UI.UiNotificationPresenter(_snackbarMock.Object, _nav, new Mock<ISoundService>().Object),
+                _chatState, new NotificationRecipientFilter(_readStates, _messages),
+                _webPushMock.Object, realAuth, new Mock<ISoundService>().Object,
+                coreContext: coreContext.Object);
+
+            var team = new Team { Id = "team-notif", Name = "Notif Team" };
+            _teams.Save(team);
+            var user = new Employee { Id = "emp-notif-rev", IsActive = true, TeamId = team.Id, Permissions = [AppPermissions.Chat.Use] };
+            _employees.Save(user);
+            var teamChan = new ChatChannel { Id = "ch-team-notif", Name = "Team Chan", ChannelType = ChatChannelType.Team, LinkedEntityId = team.Id, AllowedTeamIds = [team.Id] };
+            _channels.Save(teamChan);
+            _readStates.Save(new ChatReadState { Id = $"{user.Id}_{teamChan.Id}", UserId = user.Id, ChannelId = teamChan.Id, LastReadAt = DateTime.UtcNow.AddMinutes(-10), NotificationLevel = ChatNotificationLevel.All });
+            _messages.Save(new ChatMessage { Id = "m-tn-1", ChannelId = teamChan.Id, SenderId = "other", Content = "Hello", SentAt = DateTime.UtcNow });
+
+            await svc.InitializeAsync(user.Id);
+            Assert.Equal(1, svc.GetUnreadCount(teamChan.Id));
+            Assert.Equal(1, svc.TotalUnreadCount);
+
+            // Removing user from team immediately prunes channel and clears badge counts
+            user.TeamId = null;
+            _employees.Save(user);
+
+            Assert.Equal(0, svc.GetUnreadCount(teamChan.Id));
+            Assert.Equal(0, svc.TotalUnreadCount);
+
+            // Subsequent message in revoked channel must not re-add unread count
+            _chatState.NotifyMessageReceived(new ChatMessage { Id = "m-tn-2", ChannelId = teamChan.Id, SenderId = "other", Content = "Secret", SentAt = DateTime.UtcNow.AddSeconds(1) });
+            Assert.Equal(0, svc.GetUnreadCount(teamChan.Id));
         }
     }
 

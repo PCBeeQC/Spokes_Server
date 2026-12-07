@@ -5,12 +5,29 @@
 @inject ILogger<MediaViewerDialog> Logger
 
 <style>
+    .album-media-dialog-container {
+        background-color: rgba(18, 18, 20, 0.96);
+        color: white;
+        width: 95vw;
+        max-width: 1800px;
+        height: 95vh;
+        display: flex;
+        flex-direction: column;
+        border-radius: 16px;
+        overflow: hidden;
+        transition: background-color 0.2s ease, border-radius 0.2s ease;
+    }
     .album-media-dialog-container .mud-dialog-content {
         padding: 0 !important;
         overflow: hidden;
         display: flex;
         flex-direction: column;
         flex-grow: 1;
+    }
+    .album-media-dialog-container .mud-dialog-actions {
+        padding: 0 !important;
+        display: block !important;
+        width: 100%;
     }
     .lightbox-img-base {
         max-width: 100%;
@@ -63,12 +80,29 @@
             display: none !important;
         }
     }
+    @if (EnableCaptions && _isInfoDrawerOpen && !_isFullscreen)
+    {
+        <text>
+        @@media (max-width: 959.98px) {
+            .album-media-dialog-container .mud-dialog-actions {
+                display: none !important;
+            }
+        }
+        </text>
+    }
     @if (_isFullscreen)
     {
         <text>
-        .mud-dialog {
-            max-width: none !important;
+        .mud-dialog,
+        .album-media-dialog-container {
+            background-color: black !important;
+            width: 100vw !important;
+            max-width: 100vw !important;
+            height: var(--viewport-height, 100dvh) !important;
+            max-height: var(--viewport-height, 100dvh) !important;
+            border-radius: 0 !important;
             margin: 0 !important;
+            padding-top: 0 !important;
         }
         .album-media-dialog-container .mud-dialog-actions {
             display: none !important;
@@ -77,122 +111,379 @@
     }
 </style>
 
-<MudDialog Class="album-media-dialog-container album-media-dialog" Style="@($"background-color: {(_isFullscreen ? "black" : "rgba(18, 18, 20, 0.95)")}; color: white; width: {(_isFullscreen ? "100vw" : "95vw")}; max-width: {(_isFullscreen ? "100vw" : "1800px")}; height: {(_isFullscreen ? "100vh" : "95vh")}; display: flex; flex-direction: column; border-radius: {(_isFullscreen ? "0px" : "16px")}; overflow: hidden; transition: all 0.2s ease;")" OnKeyDown="HandleKeyDown">
+<MudDialog Class="album-media-dialog-container album-media-dialog" OnKeyDown="HandleKeyDown">
     <DialogContent>
-        <div class="d-flex flex-grow-1 flex-column position-relative pa-2" style="outline: none; overflow: hidden; min-height: 0;" tabindex="0" @ref="DialogContainer">
+        <div class="lightbox-stage-layout" style="outline: none;" tabindex="0" @ref="DialogContainer">
             @if (CurrentMedia != null)
             {
-                <div id="lightbox-image-area" @key="@("lightbox-container")" class="d-flex flex-grow-1 justify-center align-center w-100" style="touch-action: none; min-height: 0; border-radius: 8px; position: relative;">
-                    @if (_isImageLoading && CurrentMedia.ContentType.StartsWith("image/"))
+                <div class="lightbox-stage-main pa-2">
+                    <div id="lightbox-image-area" @key="@("lightbox-container")" class="d-flex flex-grow-1 justify-center align-center w-100" style="touch-action: none; min-height: 0; border-radius: 8px; position: relative;">
+                        @if (_isImageLoading && CurrentMedia.ContentType.StartsWith("image/"))
+                        {
+                            <div @key="@($"spinner-{CurrentIndex}-{CurrentMedia.FilePath}")" class="lightbox-spinner" style="position: absolute; z-index: 5; display: flex; justify-content: center; align-items: center;">
+                                <MudProgressCircular Color="Color.Primary" Indeterminate="true" Size="Size.Large" />
+                            </div>
+                        }
+                        @if (_hasImageError && CurrentMedia.ContentType.StartsWith("image/"))
+                        {
+                            <div @key="@($"error-{CurrentIndex}-{CurrentMedia.FilePath}")" class="lightbox-error-state d-flex flex-column align-center justify-center gap-2" style="position: absolute; z-index: 5; color: rgba(255,255,255,0.75);">
+                                <MudIcon Icon="@Icons.Material.Filled.BrokenImage" Size="Size.Large" />
+                                <MudText Typo="Typo.body2" Style="color: rgba(255,255,255,0.75);">@Loc["Failed to load image."]</MudText>
+                            </div>
+                        }
+                        @if (CurrentMedia.ContentType.StartsWith("image/"))
+                        {
+                            <img @key="@($"img-{CurrentIndex}-{CurrentMedia.FilePath}")" id="lightbox-image" data-media-src="@CurrentMedia.FilePath" data-media-priority="lightbox" data-media-encrypted="@(CurrentMedia.IsEncrypted ? "true" : null)" @onload="OnImageLoaded" @onerror="OnImageError" alt="@(CurrentMedia.Title ?? CurrentMedia.FileName)" class="lightbox-img-base @(_isImageLoading ? "lightbox-img-loading" : (_hasImageError ? "lightbox-img-error" : "lightbox-img-loaded"))" style="touch-action: none;" />
+                        }
+                        else if (CurrentMedia.ContentType.StartsWith("video/"))
+                        {
+                            <video @key="@("vid-" + CurrentMedia.FilePath)" id="lightbox-video" controls playsinline webkit-playsinline src="@CurrentMedia.FilePath" poster="@(CurrentMedia.HasServerThumbnail ? CurrentMedia.ThumbnailUrl : null)" style="max-width: 100%; max-height: 100%; border-radius: 8px; touch-action: none;">
+                                @Loc["Your browser does not support video playback."]
+                            </video>
+                        }
+                    </div>
+
+                    @if (IsZoomableMedia)
                     {
-                        <div @key="@($"spinner-{CurrentIndex}-{CurrentMedia.FilePath}")" class="lightbox-spinner" style="position: absolute; z-index: 5; display: flex; justify-content: center; align-items: center;">
-                            <MudProgressCircular Color="Color.Primary" Indeterminate="true" Size="Size.Large" />
+                        <div class="lightbox-controls-overlay d-none d-md-flex">
+                            <MudTooltip Text="@Loc["Zoom out"]">
+                                <MudIconButton Icon="@Icons.Material.Filled.Remove" Size="Size.Small" Color="Color.Surface" Disabled="@(_currentZoomPercent <= 100)" OnClick="ZoomOut" Style="color: white;" />
+                            </MudTooltip>
+                            
+                            <MudTooltip Text="@Loc["Reset zoom"]">
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="ToggleZoom" Style="color: white; font-weight: 600; min-width: 52px; font-size: 0.82rem; padding: 2px 6px;">
+                                    @($"{_currentZoomPercent}%")
+                                </MudButton>
+                            </MudTooltip>
+
+                            <MudTooltip Text="@Loc["Zoom in"]">
+                                <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" Color="Color.Surface" Disabled="@(_currentZoomPercent >= 5000)" OnClick="ZoomIn" Style="color: white;" />
+                            </MudTooltip>
+
+                            <MudDivider Vertical="true" FlexItem="true" Class="mx-1" Style="height: 18px; align-self: center; border-color: rgba(255,255,255,0.2);" />
+
+                            <MudTooltip Text="@(_currentZoomPercent > 100 ? Loc["Reset zoom"] : Loc["Fit to screen"])">
+                                <MudIconButton Icon="@Icons.Material.Filled.RestartAlt" Size="Size.Small" Color="Color.Surface" Disabled="@(_currentZoomPercent == 100)" OnClick="ResetZoom" Style="color: white;" />
+                            </MudTooltip>
+
+                            <MudTooltip Text="@(_isFullscreen ? Loc["Exit fullscreen"] : Loc["Fullscreen"])">
+                                <MudIconButton Icon="@(_isFullscreen ? Icons.Material.Filled.FullscreenExit : Icons.Material.Filled.Fullscreen)" Size="Size.Small" Color="Color.Surface" OnClick="ToggleFullscreen" Style="color: white;" />
+                            </MudTooltip>
+
+                            @if (_isFullscreen)
+                            {
+                                <MudTooltip Text="@Loc["Close"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Color="Color.Surface" OnClick="CloseAsync" aria-label="close" Style="color: white;" />
+                                </MudTooltip>
+                            }
                         </div>
                     }
-                    @if (_hasImageError && CurrentMedia.ContentType.StartsWith("image/"))
+
+                    @if (_isFullscreen)
                     {
-                        <div @key="@($"error-{CurrentIndex}-{CurrentMedia.FilePath}")" class="lightbox-error-state d-flex flex-column align-center justify-center gap-2" style="position: absolute; z-index: 5; color: rgba(255,255,255,0.75);">
-                            <MudIcon Icon="@Icons.Material.Filled.BrokenImage" Size="Size.Large" />
-                            <MudText Typo="Typo.body2" Style="color: rgba(255,255,255,0.75);">@Loc["Failed to load image."]</MudText>
+                        <div class="lightbox-fullscreen-exit-pill" @onclick:stopPropagation="true">
+                            <MudIconButton Icon="@Icons.Material.Filled.FullscreenExit"
+                                           Size="Size.Small"
+                                           Color="Color.Surface"
+                                           OnClick="ToggleFullscreen"
+                                           Style="color: white;"
+                                           aria-label="@Loc["Exit fullscreen"]"
+                                           title="@Loc["Exit fullscreen"]" />
+                            <MudIconButton Icon="@Icons.Material.Filled.Close"
+                                           Size="Size.Small"
+                                           Color="Color.Surface"
+                                           OnClick="CloseAsync"
+                                           Style="color: white;"
+                                           aria-label="@Loc["Close"]"
+                                           title="@Loc["Close"]" />
                         </div>
                     }
-                    @if (CurrentMedia.ContentType.StartsWith("image/"))
+
+                    @if (MediaList.Count > 1 && !_isFullscreen)
                     {
-                        <img @key="@($"img-{CurrentIndex}-{CurrentMedia.FilePath}")" id="lightbox-image" data-media-src="@CurrentMedia.FilePath" data-media-priority="lightbox" data-media-encrypted="@(CurrentMedia.IsEncrypted ? "true" : null)" @onload="OnImageLoaded" @onerror="OnImageError" alt="@CurrentMedia.FileName" class="lightbox-img-base @(_isImageLoading ? "lightbox-img-loading" : (_hasImageError ? "lightbox-img-error" : "lightbox-img-loaded"))" style="touch-action: none;" />
-                    }
-                    else if (CurrentMedia.ContentType.StartsWith("video/"))
-                    {
-                        <video @key="@("vid-" + CurrentMedia.FilePath)" id="lightbox-video" controls playsinline webkit-playsinline src="@CurrentMedia.FilePath" poster="@(CurrentMedia.HasServerThumbnail ? CurrentMedia.ThumbnailUrl : null)" style="max-width: 100%; max-height: 100%; border-radius: 8px; touch-action: none;">
-                            @Loc["Your browser does not support video playback."]
-                        </video>
+                        <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Color="Color.Surface" Size="Size.Large"
+                                       OnClick="OnPrevClickAsync" Style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); background: rgba(0,0,0,0.45); color: white; z-index: 10;" />
+                        <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Color="Color.Surface" Size="Size.Large"
+                                       OnClick="OnNextClickAsync" Style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: rgba(0,0,0,0.45); color: white; z-index: 10;" />
                     }
                 </div>
 
-                @if (IsZoomableMedia)
+                @if (EnableCaptions && _isInfoDrawerOpen && !_isFullscreen)
                 {
-                    <div class="lightbox-controls-overlay d-none d-md-flex">
-                        <MudTooltip Text="@Loc["Zoom out"]">
-                            <MudIconButton Icon="@Icons.Material.Filled.Remove" Size="Size.Small" Color="Color.Surface" Disabled="@(_currentZoomPercent <= 100)" OnClick="ZoomOut" Style="color: white;" />
-                        </MudTooltip>
-                        
-                        <MudTooltip Text="@Loc["Reset zoom"]">
-                            <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="ToggleZoom" Style="color: white; font-weight: 600; min-width: 52px; font-size: 0.82rem; padding: 2px 6px;">
-                                @($"{_currentZoomPercent}%")
-                            </MudButton>
-                        </MudTooltip>
+                    <div class="lightbox-info-drawer" @onkeydown:stopPropagation="true" @onclick:stopPropagation="true">
+                        <div class="d-flex align-center justify-space-between gap-2 mb-2">
+                            <div class="lightbox-drawer-header-toggle d-flex align-center gap-2"
+                                 style="min-width: 0; cursor: pointer;"
+                                 @onclick="CloseInfoDrawerAsync"
+                                 title="@Loc["Close details"]">
+                                <MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Color="Color.Primary" />
+                                <MudText Typo="Typo.subtitle2" Style="color: white; font-weight: 700;">@Loc["Details"]</MudText>
+                                @if (MediaList.Count > 1)
+                                {
+                                    <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.5);">@($"{CurrentIndex + 1}/{MediaList.Count}")</MudText>
+                                }
+                                @if (_isSavingCaption)
+                                {
+                                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Color="Color.Primary" Style="width: 14px; height: 14px;" />
+                                }
+                                else if (_showSavedIndicator)
+                                {
+                                    <span class="d-inline-flex align-center gap-1" style="color: #81c784; font-size: 0.75rem;">
+                                        <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Small" Style="font-size: 14px;" />
+                                        @Loc["Saved"]
+                                    </span>
+                                }
+                            </div>
+                            <div class="d-flex align-center gap-1 flex-shrink-0">
+                                @if (CurrentMedia.CanEditCaption && OnSaveCaption != null)
+                                {
+                                    <MudButton Variant="Variant.Filled"
+                                               Size="Size.Small"
+                                               Color="Color.Primary"
+                                               Disabled="@(!_isCaptionDirty || _isSavingCaption)"
+                                               OnClick="SaveCurrentCaptionAsync"
+                                               Style="min-width: 60px; padding: 2px 12px;">
+                                        @Loc["Save"]
+                                    </MudButton>
+                                }
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="CloseInfoDrawerAsync" Style="color: rgba(255,255,255,0.75);" title="@Loc["Close details"]" />
+                            </div>
+                        </div>
 
-                        <MudTooltip Text="@Loc["Zoom in"]">
-                            <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" Color="Color.Surface" Disabled="@(_currentZoomPercent >= 5000)" OnClick="ZoomIn" Style="color: white;" />
-                        </MudTooltip>
-
-                        <MudDivider Vertical="true" FlexItem="true" Class="mx-1" Style="height: 18px; align-self: center; border-color: rgba(255,255,255,0.2);" />
-
-                        <MudTooltip Text="@(_currentZoomPercent > 100 ? Loc["Reset zoom"] : Loc["Fit to screen"])">
-                            <MudIconButton Icon="@Icons.Material.Filled.RestartAlt" Size="Size.Small" Color="Color.Surface" Disabled="@(_currentZoomPercent == 100)" OnClick="ResetZoom" Style="color: white;" />
-                        </MudTooltip>
-
-                        <MudTooltip Text="@(_isFullscreen ? Loc["Exit fullscreen"] : Loc["Fullscreen"])">
-                            <MudIconButton Icon="@(_isFullscreen ? Icons.Material.Filled.FullscreenExit : Icons.Material.Filled.Fullscreen)" Size="Size.Small" Color="Color.Surface" OnClick="ToggleFullscreen" Style="color: white;" />
-                        </MudTooltip>
-
-                        @if (_isFullscreen)
+                        @if (CurrentMedia.CanEditCaption && OnSaveCaption != null)
                         {
-                            <MudTooltip Text="@Loc["Close"]">
-                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Color="Color.Surface" OnClick="Close" aria-label="close" Style="color: white;" />
-                            </MudTooltip>
-                        }
-                    </div>
-                }
+                            <div class="d-flex flex-column gap-2 mb-2"
+                                 @onfocusin="HandleEditorFocusIn"
+                                 @onfocusout="HandleEditorFocusOut"
+                                 @onkeydown="HandleDrawerEditorKeyDown"
+                                 @onkeydown:stopPropagation="true">
+                                <MudTextField T="string"
+                                              Value="@_draftTitle"
+                                              ValueChanged="OnDraftTitleChanged"
+                                              Label="@Loc["Title (optional)"]"
+                                              Placeholder="@Loc["Add a short title..."]"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense"
+                                              MaxLength="@Spokes_Server.Core.Helpers.AlbumMetadataHelper.MaxTitleLength"
+                                              Immediate="true"
+                                              OnBlur="AutoSaveIfDirtyAsync" />
 
-                @if (MediaList.Count > 1 && !_isFullscreen)
-                {
-                    <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Color="Color.Surface" Size="Size.Large"
-                                   OnClick="OnPrevClick" Style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); background: rgba(0,0,0,0.5); color: white; z-index: 10;" />
-                    <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Color="Color.Surface" Size="Size.Large"
-                                   OnClick="OnNextClick" Style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: rgba(0,0,0,0.5); color: white; z-index: 10;" />
+                                <MudTextField T="string"
+                                              UserAttributes="@(new Dictionary<string, object> { ["id"] = CaptionInputElementId })"
+                                              Value="@_draftCaption"
+                                              ValueChanged="OnDraftCaptionChanged"
+                                              Label="@Loc["Caption"]"
+                                              Placeholder="@Loc["Write the story behind this photo..."]"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense"
+                                              Lines="2"
+                                              Sizing="InputSizing.Auto"
+                                              MaxLines="5"
+                                              MaxLength="@Spokes_Server.Core.Helpers.AlbumMetadataHelper.MaxCaptionLength"
+                                              Immediate="true"
+                                              OnBlur="AutoSaveIfDirtyAsync" />
+                            </div>
+                        }
+                        else if (CurrentMedia.HasTitleOrCaption)
+                        {
+                            <div class="d-flex flex-column gap-1 mb-2" style="cursor: pointer;" @onclick="CloseInfoDrawerAsync">
+                                @if (!string.IsNullOrWhiteSpace(CurrentMedia.Title))
+                                {
+                                    <MudText Typo="Typo.subtitle1" Style="color: white; font-weight: 700; overflow-wrap: anywhere;">@CurrentMedia.Title</MudText>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(CurrentMedia.Caption))
+                                {
+                                    <div class="mud-typography-body2" style="color: rgba(255,255,255,0.88); line-height: 1.5; overflow-wrap: anywhere;">
+                                        @((MarkupString)Spokes_Server.Core.Helpers.AlbumMetadataHelper.FormatPlainTextAsHtml(CurrentMedia.Caption))
+                                    </div>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body2" Class="mb-2" Style="color: rgba(255,255,255,0.55); font-style: italic;">
+                                @Loc["No caption yet."]
+                            </MudText>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(CurrentMedia.CaptionUpdatedByName) && CurrentMedia.HasTitleOrCaption)
+                        {
+                            <MudText Typo="Typo.caption" Class="mb-2 d-block" Style="color: rgba(255,255,255,0.52); font-size: 0.72rem;">
+                                @if (CurrentMedia.CaptionUpdatedAtUtc.HasValue)
+                                {
+                                    @string.Format(Loc["Captioned by {0} on {1}"].Value, CurrentMedia.CaptionUpdatedByName, CurrentMedia.CaptionUpdatedAtUtc.Value.ToLocalTime().ToString("MMM dd, yyyy"))
+                                }
+                                else
+                                {
+                                    @string.Format(Loc["Captioned by {0}"].Value, CurrentMedia.CaptionUpdatedByName)
+                                }
+                            </MudText>
+                        }
+
+                        <MudDivider Class="my-2" Style="border-color: rgba(255,255,255,0.1);" />
+
+                        @* --- COMPACT CAMERA / EXIF METADATA --- *@
+                        @if (CurrentMedia.HasCameraMetadata)
+                        {
+                            <div class="d-flex flex-column gap-1 mb-2">
+                                @if (!string.IsNullOrWhiteSpace(CurrentMedia.CameraSummary) || !string.IsNullOrWhiteSpace(CurrentMedia.LensModel))
+                                {
+                                    <div class="d-flex align-center flex-wrap gap-1">
+                                        <MudIcon Icon="@Icons.Material.Filled.PhotoCamera" Size="Size.Small" Style="color: rgba(255,255,255,0.6); font-size: 15px;" />
+                                        @if (!string.IsNullOrWhiteSpace(CurrentMedia.CameraSummary))
+                                        {
+                                            <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.9); font-weight: 600;">@CurrentMedia.CameraSummary</MudText>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(CurrentMedia.LensModel))
+                                        {
+                                            <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.68);">· @CurrentMedia.LensModel</MudText>
+                                        }
+                                    </div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(CurrentMedia.ExposureSummary))
+                                {
+                                    <div class="d-flex flex-wrap gap-1 mt-1">
+                                        @foreach (var segment in CurrentMedia.ExposureSummary.Split(" · ", StringSplitOptions.RemoveEmptyEntries))
+                                        {
+                                            <span class="lightbox-exif-pill">@segment</span>
+                                        }
+                                    </div>
+                                }
+                                @if (CurrentMedia.DateTakenUtc.HasValue)
+                                {
+                                    <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.68); font-size: 0.74rem;">
+                                        @string.Format(Loc["Taken {0}"].Value, CurrentMedia.DateTakenUtc.Value.ToString("MMM dd, yyyy HH:mm"))
+                                    </MudText>
+                                }
+                            </div>
+                        }
+
+                        @* --- COMPACT FILE DETAILS --- *@
+                        <div class="lightbox-compact-meta">
+                            <span class="lightbox-meta-filename" title="@CurrentMedia.FileName">@CurrentMedia.FileName</span>
+                            <span class="lightbox-meta-secondary">
+                                @{
+                                    var metaParts = new List<string>();
+                                    if (CurrentMedia.ImageWidth.HasValue && CurrentMedia.ImageHeight.HasValue)
+                                        metaParts.Add($"{CurrentMedia.ImageWidth.Value}×{CurrentMedia.ImageHeight.Value}");
+                                    if (CurrentMedia.FileSizeBytes > 0)
+                                        metaParts.Add(FileHelper.FormatBytes(CurrentMedia.FileSizeBytes));
+                                    if (CurrentMedia.AddedAt.HasValue)
+                                        metaParts.Add(string.Format(Loc["Added {0}"].Value, CurrentMedia.AddedAt.Value.ToString("MMM dd, yyyy")));
+                                    if (!string.IsNullOrWhiteSpace(CurrentMedia.AddedByName))
+                                        metaParts.Add(string.Format(Loc["By {0}"].Value, CurrentMedia.AddedByName));
+                                }
+                                @string.Join(" · ", metaParts)
+                            </span>
+                        </div>
+                    </div>
                 }
             }
         </div>
     </DialogContent>
     <DialogActions>
-        <div class="px-6 py-3 d-flex flex-column flex-sm-row justify-space-between align-start align-sm-center w-100 gap-4" style="border-top: 1px solid rgba(255,255,255,0.12);">
-            <div>
+        <div class="lightbox-footer-bar">
+            <div class="lightbox-footer-info">
                 @if (CurrentMedia != null)
                 {
-                    <MudText Typo="Typo.subtitle1" Style="color: white; font-weight: 600;">@CurrentMedia.FileName</MudText>
-                    <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.7);">
-                        @if (CurrentMedia.AddedAt.HasValue)
-                        {
-                            <span>@string.Format(Loc["Added {0}"].Value, CurrentMedia.AddedAt.Value.ToString("MMM dd, yyyy HH:mm"))</span>
-                        }
-                        @if (CurrentMedia.FileSizeBytes > 0)
-                        {
-                            <span> • @FileHelper.FormatBytes(CurrentMedia.FileSizeBytes)</span>
-                        }
-                        @if (MediaList.Count > 1)
-                        {
-                            <span> • (@string.Format(Loc["{0} of {1}"].Value, CurrentIndex + 1, MediaList.Count))</span>
-                        }
-                    </MudText>
+                    @if (EnableCaptions && CurrentMedia.HasTitleOrCaption)
+                    {
+                        <div class="lightbox-footer-caption-toggle" style="cursor: pointer;" @onclick="ToggleInfoDrawerForCaptionAsync">
+                            @if (!string.IsNullOrWhiteSpace(CurrentMedia.Title))
+                            {
+                                <MudText Typo="Typo.subtitle1" Style="color: white; font-weight: 600; overflow-wrap: anywhere; line-height: 1.3;">@CurrentMedia.Title</MudText>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(CurrentMedia.Caption))
+                            {
+                                <div class="lightbox-caption-preview mud-typography-body2">
+                                    @((MarkupString)Spokes_Server.Core.Helpers.AlbumMetadataHelper.FormatPlainTextAsHtml(CurrentMedia.Caption))
+                                </div>
+                            }
+                        </div>
+                        <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.6);">
+                            @if (CurrentMedia.DateTakenUtc.HasValue)
+                            {
+                                <span>@CurrentMedia.DateTakenUtc.Value.ToString("MMM dd, yyyy")</span>
+                            }
+                            else if (CurrentMedia.AddedAt.HasValue)
+                            {
+                                <span>@string.Format(Loc["Added {0}"].Value, CurrentMedia.AddedAt.Value.ToString("MMM dd, yyyy"))</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(CurrentMedia.ExposureSummary))
+                            {
+                                <span> • @CurrentMedia.ExposureSummary</span>
+                            }
+                            @if (MediaList.Count > 1)
+                            {
+                                <span> • (@string.Format(Loc["{0} of {1}"].Value, CurrentIndex + 1, MediaList.Count))</span>
+                            }
+                        </MudText>
+                    }
+                    else
+                    {
+                        <div class="d-flex align-center flex-wrap gap-2">
+                            <MudText Typo="Typo.subtitle1" Style="color: white; font-weight: 600; overflow-wrap: anywhere; line-height: 1.3;">@CurrentMedia.FileName</MudText>
+                            @if (EnableCaptions && CurrentMedia.CanEditCaption && OnSaveCaption != null && !_isInfoDrawerOpen)
+                            {
+                                <MudButton Variant="Variant.Text"
+                                           Size="Size.Small"
+                                           StartIcon="@Icons.Material.Filled.EditNote"
+                                           OnClick="ToggleInfoDrawerForCaptionAsync"
+                                           Style="color: rgba(255,255,255,0.78); text-transform: none; padding: 2px 8px; min-width: 0;">
+                                    @Loc["Add a caption..."]
+                                </MudButton>
+                            }
+                        </div>
+                        <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.65);">
+                            @if (CurrentMedia.AddedAt.HasValue)
+                            {
+                                <span>@string.Format(Loc["Added {0}"].Value, CurrentMedia.AddedAt.Value.ToString("MMM dd, yyyy HH:mm"))</span>
+                            }
+                            @if (CurrentMedia.FileSizeBytes > 0)
+                            {
+                                <span> • @FileHelper.FormatBytes(CurrentMedia.FileSizeBytes)</span>
+                            }
+                            @if (MediaList.Count > 1)
+                            {
+                                <span> • (@string.Format(Loc["{0} of {1}"].Value, CurrentIndex + 1, MediaList.Count))</span>
+                            }
+                        </MudText>
+                    }
                 }
             </div>
-            <div class="d-flex align-center flex-wrap gap-2">
+            <div class="lightbox-footer-actions">
                 @if (CurrentMedia != null)
                 {
-                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Surface" StartIcon="@Icons.Material.Filled.Share" OnClick="ShareCurrent" Style="color: white; border-color: rgba(255,255,255,0.3);">@Loc["Share"]</MudButton>
-                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Surface" StartIcon="@Icons.Material.Filled.Download" OnClick="DownloadCurrent" Style="color: white; border-color: rgba(255,255,255,0.3);">@Loc["Download"]</MudButton>
+                    @if (EnableCaptions)
+                    {
+                        <MudTooltip Text="@(_isInfoDrawerOpen ? Loc["Hide details (I)"] : Loc["Details & Caption (I)"])">
+                            <MudIconButton Icon="@(_isInfoDrawerOpen ? Icons.Material.Filled.Info : Icons.Material.Outlined.Info)"
+                                           Size="Size.Small"
+                                           Color="@(_isInfoDrawerOpen ? Color.Primary : Color.Surface)"
+                                           OnClick="ToggleInfoDrawerAsync"
+                                           Style="@(_isInfoDrawerOpen ? "background: rgba(var(--mud-palette-primary-rgb), 0.22);" : "color: white;")"
+                                           aria-label="@Loc["Details & Caption"]" />
+                        </MudTooltip>
+                    }
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Surface" StartIcon="@Icons.Material.Filled.Share" OnClick="ShareCurrent" Style="color: white; border-color: rgba(255,255,255,0.28);">@Loc["Share"]</MudButton>
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Surface" StartIcon="@Icons.Material.Filled.Download" OnClick="DownloadCurrent" Style="color: white; border-color: rgba(255,255,255,0.28);">@Loc["Download"]</MudButton>
                 }
-                <MudButton Variant="Variant.Filled" Size="Size.Small" Color="Color.Primary" OnClick="Close">@Loc["Close"]</MudButton>
+                <MudButton Variant="Variant.Filled" Size="Size.Small" Color="Color.Primary" OnClick="CloseAsync">@Loc["Close"]</MudButton>
             </div>
         </div>
     </DialogActions>
 </MudDialog>
 
 @code {
+    private const string CaptionInputElementId = "lightbox-caption-input";
+
     [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
     
     [Parameter] public List<LightboxMediaItem> MediaList { get; set; } = new();
     [Parameter] public int InitialIndex { get; set; } = 0;
+    [Parameter] public bool EnableCaptions { get; set; } = false;
+    [Parameter] public bool OpenInfoDrawerInitially { get; set; } = false;
+    [Parameter] public Func<LightboxCaptionSaveRequest, Task<bool>>? OnSaveCaption { get; set; }
 
     private int CurrentIndex { get; set; }
     private LightboxMediaItem? CurrentMedia => (MediaList.Count > 0 && CurrentIndex >= 0 && CurrentIndex < MediaList.Count) ? MediaList[CurrentIndex] : null;
@@ -207,6 +498,15 @@
     private int _currentZoomPercent = 100;
     private int _lastRenderedIndex = -1;
 
+    private bool _isInfoDrawerOpen = false;
+    private bool _isEditingTextField = false;
+    private bool _pendingFocusCaptionInput = false;
+    private string _draftTitle = string.Empty;
+    private string _draftCaption = string.Empty;
+    private bool _isCaptionDirty = false;
+    private bool _isSavingCaption = false;
+    private bool _showSavedIndicator = false;
+
     private IJSObjectReference? _module;
     private DotNetObjectReference<MediaViewerDialog>? _objRef;
     private ElementReference DialogContainer;
@@ -214,9 +514,155 @@
     protected override void OnInitialized()
     {
         CurrentIndex = (InitialIndex >= 0 && InitialIndex < MediaList.Count) ? InitialIndex : 0;
+        _isInfoDrawerOpen = EnableCaptions && OpenInfoDrawerInitially;
+        SyncDraftFromCurrentMedia();
         ResetImageLoadState();
         _currentZoomPercent = 100;
         _lastRenderedIndex = -1;
+    }
+
+    private void SyncDraftFromCurrentMedia()
+    {
+        _draftTitle = CurrentMedia?.Title ?? string.Empty;
+        _draftCaption = CurrentMedia?.Caption ?? string.Empty;
+        _isCaptionDirty = false;
+        _showSavedIndicator = false;
+    }
+
+    private void OnDraftTitleChanged(string value)
+    {
+        _draftTitle = value ?? string.Empty;
+        _isCaptionDirty = !string.Equals(_draftTitle, CurrentMedia?.Title ?? string.Empty, StringComparison.Ordinal)
+                       || !string.Equals(_draftCaption, CurrentMedia?.Caption ?? string.Empty, StringComparison.Ordinal);
+        _showSavedIndicator = false;
+    }
+
+    private void OnDraftCaptionChanged(string value)
+    {
+        _draftCaption = value ?? string.Empty;
+        _isCaptionDirty = !string.Equals(_draftTitle, CurrentMedia?.Title ?? string.Empty, StringComparison.Ordinal)
+                       || !string.Equals(_draftCaption, CurrentMedia?.Caption ?? string.Empty, StringComparison.Ordinal);
+        _showSavedIndicator = false;
+    }
+
+    private void HandleEditorFocusIn() => _isEditingTextField = true;
+
+    private void HandleEditorFocusOut() => _isEditingTextField = false;
+
+    private async Task ToggleInfoDrawerAsync()
+    {
+        if (_isInfoDrawerOpen)
+        {
+            await CloseInfoDrawerAsync();
+        }
+        else
+        {
+            _isInfoDrawerOpen = true;
+            SyncDraftFromCurrentMedia();
+        }
+    }
+
+    private async Task CloseInfoDrawerAsync()
+    {
+        await AutoSaveIfDirtyAsync();
+        _isEditingTextField = false;
+        _isInfoDrawerOpen = false;
+    }
+
+    private async Task ToggleInfoDrawerForCaptionAsync()
+    {
+        if (!EnableCaptions) return;
+        if (_isInfoDrawerOpen)
+        {
+            await CloseInfoDrawerAsync();
+            return;
+        }
+
+        _isInfoDrawerOpen = true;
+        SyncDraftFromCurrentMedia();
+        if (CurrentMedia?.CanEditCaption == true && OnSaveCaption != null)
+        {
+            _pendingFocusCaptionInput = true;
+        }
+        StateHasChanged();
+    }
+
+    private async Task AutoSaveIfDirtyAsync()
+    {
+        if (_isCaptionDirty && !_isSavingCaption)
+        {
+            await SaveCurrentCaptionAsync();
+        }
+    }
+
+    private async Task<bool> SaveCurrentCaptionAsync()
+    {
+        if (CurrentMedia == null || !CurrentMedia.CanEditCaption || OnSaveCaption == null)
+        {
+            return true;
+        }
+
+        if (!_isCaptionDirty)
+        {
+            return true;
+        }
+
+        _isSavingCaption = true;
+        StateHasChanged();
+        try
+        {
+            var normalizedTitle = Spokes_Server.Core.Helpers.AlbumMetadataHelper.SanitizeText(
+                _draftTitle,
+                Spokes_Server.Core.Helpers.AlbumMetadataHelper.MaxTitleLength,
+                allowNewlines: false);
+            var normalizedCaption = Spokes_Server.Core.Helpers.AlbumMetadataHelper.SanitizeText(
+                _draftCaption,
+                Spokes_Server.Core.Helpers.AlbumMetadataHelper.MaxCaptionLength,
+                allowNewlines: true);
+
+            var ok = await OnSaveCaption(new LightboxCaptionSaveRequest(CurrentMedia.Id, normalizedTitle, normalizedCaption));
+            if (ok)
+            {
+                CurrentMedia.Title = normalizedTitle;
+                CurrentMedia.Caption = normalizedCaption;
+                _draftTitle = normalizedTitle ?? string.Empty;
+                _draftCaption = normalizedCaption ?? string.Empty;
+                _isCaptionDirty = false;
+                _showSavedIndicator = true;
+                return true;
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to save caption for media {MediaId}", CurrentMedia.Id);
+            Snackbar.Add(Loc["Failed to save caption."].Value, Severity.Error);
+            return false;
+        }
+        finally
+        {
+            _isSavingCaption = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task HandleDrawerEditorKeyDown(KeyboardEventArgs e)
+    {
+        if ((e.CtrlKey || e.MetaKey) && (e.Key is "Enter" or "NumpadEnter"))
+        {
+            await SaveCurrentCaptionAsync();
+            return;
+        }
+
+        if (e.Key is "Escape")
+        {
+            await AutoSaveIfDirtyAsync();
+            _isEditingTextField = false;
+            if (_module != null)
+            {
+                try { await _module.InvokeVoidAsync("blurActiveElement"); } catch { }
+            }
+        }
     }
 
     private void ResetImageLoadState()
@@ -249,6 +695,16 @@
             _lastRenderedIndex = CurrentIndex;
             await _module.InvokeVoidAsync("updateImage", CurrentMediaElementId, MediaList.Count > 1);
         }
+
+        if (_pendingFocusCaptionInput && _module != null && _isInfoDrawerOpen)
+        {
+            _pendingFocusCaptionInput = false;
+            try
+            {
+                await _module.InvokeVoidAsync("focusElementById", CaptionInputElementId);
+            }
+            catch { }
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -280,10 +736,16 @@
         }
         if (_isFullscreen)
         {
-            ToggleFullscreen();
+            await ToggleFullscreen();
             return;
         }
-        Close();
+        if (_isInfoDrawerOpen)
+        {
+            await CloseInfoDrawerAsync();
+            StateHasChanged();
+            return;
+        }
+        await CloseAsync();
     }
 
     [JSInvokable]
@@ -297,9 +759,38 @@
     }
 
     [JSInvokable]
-    public void ToggleFullscreen()
+    public async Task HandleImageSingleTapAsync()
     {
-        _isFullscreen = !_isFullscreen;
+        if (_isInfoDrawerOpen)
+        {
+            await CloseInfoDrawerAsync();
+            StateHasChanged();
+            return;
+        }
+
+        await ToggleFullscreen();
+    }
+
+    [JSInvokable]
+    public void OnBrowserFullscreenChanged(bool isFullscreen)
+    {
+        if (!isFullscreen && _isFullscreen)
+        {
+            _isFullscreen = false;
+            StateHasChanged();
+        }
+    }
+
+    [JSInvokable]
+    public async Task ToggleFullscreen()
+    {
+        var enteringFullscreen = !_isFullscreen;
+        if (enteringFullscreen && _isInfoDrawerOpen)
+        {
+            await CloseInfoDrawerAsync();
+        }
+
+        _isFullscreen = enteringFullscreen;
 
         if (_module != null)
         {
@@ -310,16 +801,26 @@
     }
 
     [JSInvokable]
-    public void HandleSwipeDownClose()
+    public async Task HandleSwipeDownClose()
     {
-        Close();
+        await CloseAsync();
     }
 
     [JSInvokable]
-    public void ChangeImage(string direction)
+    public async Task ChangeImage(string direction)
+    {
+        await ChangeImageAsync(direction, keepCaptionFocus: false);
+    }
+
+    private async Task ChangeImageAsync(string direction, bool keepCaptionFocus)
     {
         if (MediaList.Count <= 1) return;
-        
+
+        if (_isCaptionDirty && !_isSavingCaption)
+        {
+            await SaveCurrentCaptionAsync();
+        }
+
         var nextIndex = direction == "left"
             ? (CurrentIndex + 1) % MediaList.Count
             : (CurrentIndex - 1 + MediaList.Count) % MediaList.Count;
@@ -327,8 +828,13 @@
         if (nextIndex == CurrentIndex) return;
 
         CurrentIndex = nextIndex;
+        SyncDraftFromCurrentMedia();
         ResetImageLoadState();
         _currentZoomPercent = 100;
+        if (keepCaptionFocus && _isInfoDrawerOpen && CurrentMedia?.CanEditCaption == true)
+        {
+            _pendingFocusCaptionInput = true;
+        }
         StateHasChanged();
     }
     
@@ -354,14 +860,14 @@
         StateHasChanged();
     }
     
-    private void OnPrevClick()
+    private async Task OnPrevClickAsync()
     {
-        if (MediaList.Count > 1) ChangeImage("right");
+        if (MediaList.Count > 1) await ChangeImageAsync("right", keepCaptionFocus: false);
     }
 
-    private void OnNextClick()
+    private async Task OnNextClickAsync()
     {
-        if (MediaList.Count > 1) ChangeImage("left");
+        if (MediaList.Count > 1) await ChangeImageAsync("left", keepCaptionFocus: false);
     }
 
     private async Task ZoomIn()
@@ -405,6 +911,28 @@
 
     private async Task HandleKeyDown(KeyboardEventArgs e)
     {
+        // Never intercept keyboard shortcuts while editing captions or while the editable Details panel is open.
+        // This guarantees typing letters like 'f' or 'i' (including on mobile virtual keyboards where focusin timing
+        // can race) can never switch the lightbox into fullscreen or navigate away.
+        if (_isEditingTextField)
+        {
+            return;
+        }
+
+        if (_isInfoDrawerOpen && CurrentMedia?.CanEditCaption == true)
+        {
+            if (e.Key is "Escape")
+            {
+                await HandleEscapeKey();
+            }
+            return;
+        }
+
+        if (e.CtrlKey || e.MetaKey || e.AltKey)
+        {
+            return;
+        }
+
         if (IsZoomableMedia)
         {
             if (e.Key is "+" or "=" or "Add")
@@ -432,7 +960,13 @@
 
         if (e.Key is "f" or "F")
         {
-            ToggleFullscreen();
+            await ToggleFullscreen();
+            return;
+        }
+
+        if (EnableCaptions && (e.Key is "i" or "I"))
+        {
+            await ToggleInfoDrawerAsync();
             return;
         }
 
@@ -444,7 +978,7 @@
             }
             else if (MediaList.Count > 1)
             {
-                OnPrevClick();
+                await OnPrevClickAsync();
             }
             return;
         }
@@ -457,7 +991,7 @@
             }
             else if (MediaList.Count > 1)
             {
-                OnNextClick();
+                await OnNextClickAsync();
             }
             return;
         }
@@ -506,8 +1040,12 @@
         }
     }
 
-    private void Close()
+    private async Task CloseAsync()
     {
+        if (_isCaptionDirty && !_isSavingCaption)
+        {
+            await SaveCurrentCaptionAsync();
+        }
         if (_module != null)
         {
             _ = _module.InvokeVoidAsync("setFullscreen", false);

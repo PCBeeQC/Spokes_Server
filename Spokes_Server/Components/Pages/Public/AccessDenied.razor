@@ -3,7 +3,6 @@
 @using Microsoft.AspNetCore.Authorization
 @layout LoginLayout
 @attribute [AllowAnonymous]
-@inject NavigationManager Nav
 
 <PageTitle>@Loc["Access Denied"]</PageTitle>
 
@@ -21,13 +20,9 @@
         </MudText>
 
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large" FullWidth="true"
-            StartIcon="@Icons.Material.Filled.Home" OnClick="GoHome" Class="py-3">
+            StartIcon="@Icons.Material.Filled.Home" Href="/" Class="py-3">
             @Loc["Back to Dashboard"]
         </MudButton>
 
     </MudPaper>
 </MudContainer>
-
-@code {
-    private void GoHome() => Nav.NavigateTo("/", forceLoad: true);
-}

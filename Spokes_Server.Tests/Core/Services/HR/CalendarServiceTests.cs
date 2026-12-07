@@ -68,7 +68,7 @@ public class CalendarServiceTests : IDisposable
     public void GetEventsForUser_FiltersUserAndTeamEvents()
     {
         // Arrange
-        _db.Employees.Save(new Employee { Id = "emp-1", IsActive = true, Permissions = [AppPermissions.Calendar.View] });
+        _db.Employees.Save(new Employee { Id = "emp-1", TeamId = "team-dev", IsActive = true, Permissions = [AppPermissions.Calendar.View] });
         _db.Employees.Save(new Employee { Id = "emp-99", IsActive = true, Permissions = [AppPermissions.Calendar.View] });
         var companyWide = new CalendarEvent { Id = "evt-1", Title = "All Hands", IsCompanyWide = true };
         var userEvent = new CalendarEvent { Id = "evt-2", Title = "User 1 Private", EmployeeId = "emp-1" };
@@ -83,7 +83,7 @@ public class CalendarServiceTests : IDisposable
         _service.SaveEvent(otherUserEvent, "test-admin");
 
         // Act
-        var events = _service.GetEventsForUser("emp-1", ["team-dev"]);
+        var events = _service.GetEventsForUser("emp-1");
 
         // Assert
         var ids = events.Select(e => e.Id).ToHashSet();
@@ -97,7 +97,7 @@ public class CalendarServiceTests : IDisposable
     [Fact]
     public void SaveEvent_GeneratesId_WhenMissing()
     {
-        _db.Employees.Save(new Employee { Id = "emp-1", IsActive = true, Permissions = [AppPermissions.Calendar.View] });
+        _db.Employees.Save(new Employee { Id = "emp-1", TeamId = "team-dev", IsActive = true, Permissions = [AppPermissions.Calendar.View] });
         var evt = new CalendarEvent { Title = "No Id Event", EmployeeId = "emp-1" };
         _service.SaveEvent(evt, "test-admin");
 
@@ -178,8 +178,8 @@ public class CalendarServiceTests : IDisposable
         };
         _service.SaveEvent(evt, "test-admin");
 
-        CalendarEvent? eventFired = null;
-        _service.EventUpdated += updated => eventFired = updated;
+        CalendarEvent? eventUpdatedNotification = null;
+        _chatStateService.CalendarEventUpdated += updated => eventUpdatedNotification = updated;
 
         var success = _service.RsvpToEvent("evt-rsvp-1", "emp-rsvp-user");
         Assert.True(success.IsSuccess);
@@ -187,8 +187,8 @@ public class CalendarServiceTests : IDisposable
         var retrieved = _service.GetEventById("evt-rsvp-1");
         Assert.NotNull(retrieved);
         Assert.Contains("emp-rsvp-user", retrieved.Attendees);
-        Assert.NotNull(eventFired);
-        Assert.Equal("evt-rsvp-1", eventFired.Id);
+        Assert.NotNull(eventUpdatedNotification);
+        Assert.Equal("evt-rsvp-1", eventUpdatedNotification.Id);
 
         // Second RSVP returns false (idempotent)
         var duplicateRsvp = _service.RsvpToEvent("evt-rsvp-1", "emp-rsvp-user");
@@ -208,8 +208,8 @@ public class CalendarServiceTests : IDisposable
         };
         _service.SaveEvent(evt, "test-admin");
 
-        CalendarEvent? eventFired = null;
-        _service.EventUpdated += updated => eventFired = updated;
+        CalendarEvent? eventUpdatedNotification = null;
+        _chatStateService.CalendarEventUpdated += updated => eventUpdatedNotification = updated;
 
         var success = _service.CancelRsvpEvent("evt-cancel-1", "emp-user-1");
         Assert.True(success.IsSuccess);
@@ -218,7 +218,7 @@ public class CalendarServiceTests : IDisposable
         Assert.NotNull(retrieved);
         Assert.DoesNotContain("emp-user-1", retrieved.Attendees);
         Assert.Contains("emp-user-2", retrieved.Attendees);
-        Assert.NotNull(eventFired);
+        Assert.NotNull(eventUpdatedNotification);
 
         // Cancel again returns false
         var duplicateCancel = _service.CancelRsvpEvent("evt-cancel-1", "emp-user-1");
@@ -355,5 +355,101 @@ public class CalendarServiceTests : IDisposable
         Assert.True(updated.UserReminderPreferences.TryGetValue(attendee.Id, out var pref));
         Assert.True(pref!.IsMuted);
         Assert.False(pref.ReceiveEventReminders);
+    }
+
+    [Fact]
+    public void DelegatedAdmins_DoNotReceiveCalendarAdminOverride_CannotAccessPrivateEvents_AndRespectCompanyWidePolicy()
+    {
+        var profile = _db.CompanyProfile.Get();
+        profile.Privacy.AllowNonAdminsCompanyWideCalendar = false;
+        _db.CompanyProfile.Save(profile);
+
+        var fullAdmin = new Employee { Id = "emp-full-admin", FirstName = "Alex", IsActive = true, IsAdmin = true };
+        var delegatedNoCal = new Employee
+        {
+            Id = "emp-del-nocal",
+            FirstName = "Pat",
+            IsActive = true,
+            Permissions = [AppPermissions.Admin.ManageUsers, AppPermissions.Admin.ManageSettings]
+        };
+        var delegatedWithCal = new Employee
+        {
+            Id = "emp-del-cal",
+            FirstName = "Sam",
+            IsActive = true,
+            Permissions = [AppPermissions.Admin.ManageUsers, AppPermissions.Calendar.View]
+        };
+        _db.Employees.Save(fullAdmin);
+        _db.Employees.Save(delegatedNoCal);
+        _db.Employees.Save(delegatedWithCal);
+
+        var adminPrivateEvt = new CalendarEvent
+        {
+            Id = "evt-admin-priv",
+            EmployeeId = fullAdmin.Id,
+            Title = "Private Board Notes",
+            IsCompanyWide = false
+        };
+        _service.SaveEvent(adminPrivateEvt, fullAdmin.Id);
+
+        Assert.True(CalendarService.HasCalendarAdminOverride(fullAdmin));
+        Assert.False(CalendarService.HasCalendarAdminOverride(delegatedNoCal));
+        Assert.False(CalendarService.HasCalendarAdminOverride(delegatedWithCal));
+
+        Assert.False(_service.CanUserViewEvent(adminPrivateEvt, delegatedNoCal));
+        Assert.False(_service.CanUserViewEvent(adminPrivateEvt, delegatedWithCal));
+        Assert.False(_service.CanUserEditEvent(adminPrivateEvt, delegatedNoCal));
+        Assert.False(_service.CanUserEditEvent(adminPrivateEvt, delegatedWithCal));
+
+        // Delegated admin cannot hijack or modify admin's private event, nor create company-wide events when restricted
+        Assert.Throws<UnauthorizedAccessException>(() => _service.SaveEvent(new CalendarEvent
+        {
+            Id = adminPrivateEvt.Id,
+            EmployeeId = delegatedWithCal.Id,
+            Title = "Tampered",
+            IsCompanyWide = true
+        }, delegatedWithCal.Id));
+
+        Assert.Throws<UnauthorizedAccessException>(() => _service.SaveEvent(new CalendarEvent
+        {
+            Id = "evt-del-cw",
+            EmployeeId = delegatedWithCal.Id,
+            Title = "Company Override Attempt",
+            IsCompanyWide = true
+        }, delegatedWithCal.Id));
+    }
+
+    [Fact]
+    public void GetEventsForUser_IgnoresStaleCallerSuppliedTeamIds_AfterTeamRemoval()
+    {
+        var team = new Team { Id = "team-stale-check", Name = "Stale Team" };
+        _db.Teams.Save(team);
+
+        var member = new Employee
+        {
+            Id = "emp-team-removed",
+            TeamId = team.Id,
+            IsActive = true,
+            Permissions = [AppPermissions.Calendar.View]
+        };
+        _db.Employees.Save(member);
+
+        var teamEvt = new CalendarEvent
+        {
+            Id = "evt-team-only",
+            EmployeeId = "test-admin",
+            Title = "Team Only Sync",
+            InvitedTeamIds = [team.Id]
+        };
+        _service.SaveEvent(teamEvt, "test-admin");
+
+        Assert.Contains(_service.GetEventsForUser(member.Id), e => e.Id == teamEvt.Id);
+
+        // Admin removes member from the team; server recomputes empty team membership
+        member.TeamId = null;
+        _db.Employees.Save(member);
+
+        var afterRemoval = _service.GetEventsForUser(member.Id);
+        Assert.DoesNotContain(afterRemoval, e => e.Id == teamEvt.Id);
     }
 }

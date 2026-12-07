@@ -45,14 +45,11 @@ public class CoreContextTests : TestDataTestBase
     public void Resolution_FromServiceProvider_ResolvesAndPopulatesAllRepositories()
     {
         Assert.NotNull(_context.CompanyProfile);
-        Assert.NotNull(_context.DocumentTemplates);
         Assert.NotNull(_context.OpenIdAccounts);
         Assert.NotNull(_context.ServerConfigs);
         Assert.NotNull(_context.SystemConfigs);
         Assert.NotNull(_context.DeviceSessions);
         Assert.NotNull(_context.DemoConfigs);
-        Assert.NotNull(_context.StandardDocuments);
-        Assert.NotNull(_context.TermsAndConditions);
     }
 
     [Fact]
@@ -98,14 +95,11 @@ public class CoreContextTests : TestDataTestBase
     {
         var manualContext = new CoreContext(
             companyProfile: null!,
-            _context.DocumentTemplates,
             _context.OpenIdAccounts,
             _context.ServerConfigs,
             _context.SystemConfigs,
             _context.DeviceSessions,
-            _context.DemoConfigs,
-            _context.StandardDocuments,
-            _context.TermsAndConditions);
+            _context.DemoConfigs);
 
         Assert.NotNull(manualContext.GetBranding());
         Assert.NotNull(manualContext.Branding);

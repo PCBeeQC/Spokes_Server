@@ -18,7 +18,7 @@ import {
     isOsPipSupported as checkOsPipSupported,
     isStageSuppressedByExternalPip
 } from './voicePip.js';
-import { MediaZoomGestureController } from './mediaZoomGesture.js';
+import { createVoiceFullscreenController } from './voice/voiceFullscreenController.js';
 import {
     voiceState,
     PROCESSED_MIC_PREFIX,
@@ -49,7 +49,10 @@ import {
     resetVoiceRoomSnapshotSync,
     publishVoiceRoomSnapshot,
     scheduleRoomSnapshotSync,
-    applyTrackSenderParameters
+    applyTrackSenderParameters,
+    disconnectRoomBounded,
+    sendMeetingChatMessage,
+    parseMeetingChatPayload
 } from './voice/voiceState.js';
 import {
     configureScreenShareCallbacks,
@@ -63,6 +66,7 @@ import {
     configureDirectLanCallbacks,
     getDirectRoomAudioBridge,
     pushDirectRoomControlsUpdate,
+    syncDirectCaptureSource,
     stopDirectRoomAudioInternal,
     isDesktopDirectRoomSupported,
     prepareDirectRoomEndpoints,
@@ -116,6 +120,23 @@ function isCrossOriginVoiceUrl(url) {
     }
 }
 
+export async function sendMeetingChat(text, senderName) {
+    try {
+        return await sendMeetingChatMessage(voiceState.currentRoom, text, senderName, 'Member');
+    } catch (e) {
+        console.warn('[Voice] sendMeetingChat error:', e);
+        return false;
+    }
+}
+
+function handleMeetingDataReceived(payload, participant, _kind, topic) {
+    if (!voiceState.dotnetHelper) return;
+    const msg = parseMeetingChatPayload(payload, participant, topic, true);
+    if (msg) {
+        invokeDotNetSafe('OnMeetingChatReceived', msg);
+    }
+}
+
 export async function prepareVoiceConnection(url, token = '') {
     if (!url || voiceState.usingNativeMobileVoice || getNativeVoicePlugin()) return;
     try {
@@ -166,6 +187,9 @@ function flushLocalCaptureFifoIfAvailable() {
                 _lastCaptureFifoFlushMs = Date.now();
             }
         } catch (e) {}
+    }
+    if (voiceState.directSessionActive) {
+        syncDirectCaptureSource(true);
     }
 }
 
@@ -390,7 +414,7 @@ function syncLocalCaptureAutoGainState({ allowWebRtcTrackUpdate = true } = {}) {
             const rawTrack = getRawCaptureMediaStreamTrack(micPub?.audioTrack || micPub?.track);
             if (rawTrack && rawTrack.readyState === 'live') {
                 const currentAgc = rawTrack.getSettings?.()?.autoGainControl;
-                if (currentAgc !== effectiveAutoGain) {
+                if (typeof currentAgc === 'boolean' && currentAgc !== effectiveAutoGain) {
                     const applyPromise = typeof rawTrack.applyConstraints === 'function'
                         ? rawTrack.applyConstraints({ autoGainControl: effectiveAutoGain })
                         : Promise.reject(new Error('applyConstraints unavailable'));
@@ -684,25 +708,19 @@ async function resolveSelectedAudioDeviceLabel(storageKey, cacheKey, fetchDevice
     }
 }
 
-async function resolveSelectedMicLabelForDirectAudio() {
-    const savedLabel = await resolveSelectedAudioDeviceLabel('spokes_active_mic_id', 'cachedMicDevices', getAvailableMicrophones);
-    if (savedLabel) return savedLabel;
-
-    // Parity with getActiveMicrophoneId(): when saved mic is empty or 'default', inspect the live
-    // published raw microphone MediaStreamTrack so Direct LAN opens the exact same physical mic
-    // that Chromium/LiveKit opened (e.g., Corsair HS55 headset vs motherboard microphone).
+function getActiveRawMicCaptureSource() {
     try {
         if (voiceState.currentRoom?.localParticipant && window.LivekitClient?.Track) {
             const micPub = toArray(voiceState.currentRoom.localParticipant.audioTrackPublications)
                 .find(p => p.source === window.LivekitClient.Track.Source.Microphone && p.track);
             const rawTrack = getRawCaptureMediaStreamTrack(micPub?.track);
-            const liveLabel = stripChromiumDevicePrefix(rawTrack?.label || '');
-            if (liveLabel && liveLabel !== 'System Default') {
-                return liveLabel;
+            if (rawTrack && rawTrack.readyState !== 'ended') {
+                const ctx = (_captureAudioContext && _captureAudioContext.state !== 'closed') ? _captureAudioContext : null;
+                return { track: rawTrack, audioContext: ctx };
             }
         }
     } catch (e) {}
-    return '';
+    return { track: null, audioContext: null };
 }
 
 const resolveSelectedSpeakerLabelForDirectAudio = () =>
@@ -1533,14 +1551,10 @@ export async function connectToVoice(token, url, helper, audioBitrateKbps = 64, 
         if (voiceState.currentRoom) {
             const staleRoom = voiceState.currentRoom;
             voiceState.currentRoom = null;
-            try {
-                console.warn('[Voice] Existing room found in connectToVoice, disconnecting first...');
-                stopAllLocalMediaTracks(staleRoom);
-                detachAllRoomMedia(staleRoom);
-                await staleRoom.disconnect(true);
-            } catch (e) {
-                console.warn('[Voice] Error disconnecting previous room:', e);
-            }
+            console.warn('[Voice] Existing room found in connectToVoice, disconnecting first...');
+            stopAllLocalMediaTracks(staleRoom);
+            detachAllRoomMedia(staleRoom);
+            await disconnectRoomBounded(staleRoom, 2000);
         }
 
         cleanupLocalHardwareMuteMonitor();
@@ -1608,7 +1622,12 @@ export async function connectToVoice(token, url, helper, audioBitrateKbps = 64, 
                             window.spokesLeaveVoiceCall().catch(() => {});
                         }
                     });
-                    await window.Capacitor.Plugins.TelecomConnectionPlugin.startCall();
+                    const startCallRes = await window.Capacitor.Plugins.TelecomConnectionPlugin.startCall({
+                        microphoneEnabled: !initialMuted
+                    });
+                    if (typeof startCallRes?.route === 'string' && startCallRes.route && startCallRes.route !== 'unknown') {
+                        voiceState.activeNativeSpeakerId = startCallRes.route;
+                    }
                 }
             } catch (e) {
                 console.warn('[Voice] Capacitor native plugins error on pre-connect:', e);
@@ -1632,7 +1651,7 @@ export async function connectToVoice(token, url, helper, audioBitrateKbps = 64, 
         let preferredCodec = 'h264';
         const preferredMicDeviceId = resolvePreferredMicDeviceIdFast();
 
-        voiceState.currentRoom = new window.LivekitClient.Room({
+        const room = new window.LivekitClient.Room({
             adaptiveStream: false,
             dynacast: true,
             audioCaptureDefaults: preferredMicDeviceId ? { deviceId: preferredMicDeviceId } : undefined,
@@ -1648,28 +1667,36 @@ export async function connectToVoice(token, url, helper, audioBitrateKbps = 64, 
                 }
             }
         });
+        voiceState.currentRoom = room;
 
         // Setup event listeners for the specific events you'll need
-        voiceState.currentRoom
+        room
             .on(window.LivekitClient.RoomEvent.TrackSubscribed, handleTrackSubscribed)
             .on(window.LivekitClient.RoomEvent.TrackUnsubscribed, handleTrackUnsubscribed)
             .on(window.LivekitClient.RoomEvent.TrackPublished, handleRemoteAudioPublicationChanged)
             .on(window.LivekitClient.RoomEvent.TrackUnpublished, handleRemoteAudioPublicationChanged)
-            .on(window.LivekitClient.RoomEvent.Disconnected, handleDisconnect)
+            .on(window.LivekitClient.RoomEvent.Disconnected, (reason) => handleDisconnect(reason, room))
             .on(window.LivekitClient.RoomEvent.LocalTrackPublished, handleLocalTrackPublished)
             .on(window.LivekitClient.RoomEvent.LocalTrackUnpublished, handleLocalUnpublished)
             .on(window.LivekitClient.RoomEvent.ParticipantConnected, handleParticipantConnected)
             .on(window.LivekitClient.RoomEvent.ParticipantDisconnected, handleParticipantDisconnected)
             .on(window.LivekitClient.RoomEvent.TrackMuted, handleTrackMuted)
-            .on(window.LivekitClient.RoomEvent.TrackUnmuted, handleTrackUnmuted);
+            .on(window.LivekitClient.RoomEvent.TrackUnmuted, handleTrackUnmuted)
+            .on(window.LivekitClient.RoomEvent.DataReceived, handleMeetingDataReceived);
         if (window.LivekitClient.RoomEvent.Reconnecting) {
-            voiceState.currentRoom.on(window.LivekitClient.RoomEvent.Reconnecting, () => { voiceState.isRoomReconnecting = true; });
+            room.on(window.LivekitClient.RoomEvent.Reconnecting, () => {
+                if (voiceState.currentRoom === room) voiceState.isRoomReconnecting = true;
+            });
         }
         if (window.LivekitClient.RoomEvent.SignalReconnecting) {
-            voiceState.currentRoom.on(window.LivekitClient.RoomEvent.SignalReconnecting, () => { voiceState.isRoomReconnecting = true; });
+            room.on(window.LivekitClient.RoomEvent.SignalReconnecting, () => {
+                if (voiceState.currentRoom === room) voiceState.isRoomReconnecting = true;
+            });
         }
         if (window.LivekitClient.RoomEvent.Reconnected) {
-            voiceState.currentRoom.on(window.LivekitClient.RoomEvent.Reconnected, handleRoomReconnected);
+            room.on(window.LivekitClient.RoomEvent.Reconnected, () => {
+                if (voiceState.currentRoom === room) handleRoomReconnected();
+            });
         }
 
         voiceState.isLocalSoftwareMuted = initialMuted;
@@ -1693,7 +1720,7 @@ export async function connectToVoice(token, url, helper, audioBitrateKbps = 64, 
 
         reportConnectingStage('connecting');
         markVoiceDiag('Voice: room.connect Start');
-        await voiceState.currentRoom.connect(url, token);
+        await room.connect(url, token, { maxRetries: 2, websocketTimeout: 8000 });
         markVoiceDiag('Voice: room.connect Done');
         if (typeof voiceState.currentRoom.startAudio === 'function') {
             voiceState.currentRoom.startAudio().catch(() => {});
@@ -1735,8 +1762,10 @@ export async function connectToVoice(token, url, helper, audioBitrateKbps = 64, 
 
         // Turn on microphone by default when joining a voice channel (unless muted during connect)
         // Executed asynchronously after yielding a frame so UI paint & Blazor channel mount never stall.
-        if (typeof voiceState.currentRoom?.name === 'string' && voiceState.currentRoom.name.startsWith('channel-')) {
-            voiceState.activeVoiceChannelId = voiceState.currentRoom.name.slice('channel-'.length);
+        if (typeof voiceState.currentRoom?.name === 'string' && voiceState.currentRoom.name.length > 0) {
+            voiceState.activeVoiceChannelId = voiceState.currentRoom.name.startsWith('channel-')
+                ? voiceState.currentRoom.name.slice('channel-'.length)
+                : voiceState.currentRoom.name;
         }
         if (!voiceState.isLocalSoftwareMuted && voiceState.micOperationSeq === 0) {
             reportConnectingStage('microphone');
@@ -1820,7 +1849,7 @@ function cleanupLocalHardwareMuteMonitor() {
 
 function bindLocalHardwareMuteMonitor(livekitTrack) {
     cleanupLocalHardwareMuteMonitor();
-    if (!livekitTrack) return;
+    if (!livekitTrack) return Promise.resolve();
 
     // Mobile OSes (iOS/Android) do not have physical USB/headset boom-mic mute switches exposed via
     // MediaStreamTrack.muted; WebKit/Blink instead toggle .muted during AVAudioSession/Telecom route
@@ -1829,18 +1858,18 @@ function bindLocalHardwareMuteMonitor(livekitTrack) {
         if (voiceState.isLocalHardwareMuted) {
             voiceState.isLocalHardwareMuted = false;
             if (voiceState.dotnetHelper) {
-                voiceState.dotnetHelper.invokeMethodAsync('OnLocalHardwareMuteChanged', false).catch(() => {});
+                return voiceState.dotnetHelper.invokeMethodAsync('OnLocalHardwareMuteChanged', false).catch(() => {});
             }
         }
-        return;
+        return Promise.resolve();
     }
 
     const rawTrack = getRawCaptureMediaStreamTrack(livekitTrack);
-    if (!rawTrack) return;
+    if (!rawTrack) return Promise.resolve();
 
     const reportHardwareMute = (hwMuted) => {
         const next = Boolean(hwMuted);
-        if (voiceState.isLocalHardwareMuted === next) return;
+        if (voiceState.isLocalHardwareMuted === next) return Promise.resolve();
         voiceState.isLocalHardwareMuted = next;
 
         try {
@@ -1861,8 +1890,9 @@ function bindLocalHardwareMuteMonitor(livekitTrack) {
         scheduleRoomSnapshotSync();
 
         if (voiceState.dotnetHelper) {
-            voiceState.dotnetHelper.invokeMethodAsync('OnLocalHardwareMuteChanged', next).catch(() => {});
+            return voiceState.dotnetHelper.invokeMethodAsync('OnLocalHardwareMuteChanged', next).catch(() => {});
         }
+        return Promise.resolve();
     };
 
     const onRawMute = () => reportHardwareMute(true);
@@ -1901,8 +1931,9 @@ function bindLocalHardwareMuteMonitor(livekitTrack) {
     };
 
     if (typeof rawTrack.muted === 'boolean' && rawTrack.muted !== voiceState.isLocalHardwareMuted) {
-        reportHardwareMute(rawTrack.muted);
+        return reportHardwareMute(rawTrack.muted);
     }
+    return Promise.resolve();
 }
 
 let _activeMicPrepToken = null;
@@ -1967,7 +1998,7 @@ async function resolvePreferredMicDeviceId() {
 }
 
 async function createConfiguredLocalAudioTrack(baseOptions, preResolvedDeviceId = undefined) {
-    const preferredDeviceId = preResolvedDeviceId !== undefined
+    const preferredDeviceId = (typeof preResolvedDeviceId === 'string' && preResolvedDeviceId.length > 0)
         ? preResolvedDeviceId
         : await resolvePreferredMicDeviceId();
     const opts = { ...baseOptions };
@@ -2154,7 +2185,7 @@ async function publishConfiguredLocalMicTrack(track, opSeq = voiceState.micOpera
         stopLivekitTrackCompletely(track);
         return false;
     }
-    bindLocalHardwareMuteMonitor(track);
+    await bindLocalHardwareMuteMonitor(track);
     markVoiceDiag('Voice: publishMicTrack Start');
     await voiceState.currentRoom.localParticipant.publishTrack(track, {
         dtx: false,
@@ -2172,6 +2203,9 @@ async function publishConfiguredLocalMicTrack(track, opSeq = voiceState.micOpera
         stopLivekitTrackCompletely(track);
         await unpublishAndStopAllLocalMicTracks();
         return false;
+    }
+    if (voiceState.directSessionActive) {
+        syncDirectCaptureSource(true);
     }
     return true;
 }
@@ -2292,11 +2326,7 @@ export async function disconnectFromVoice() {
         resetMobileCameraSelectionForNewCall();
     }
     if (roomToClose) {
-        try {
-            await roomToClose.disconnect(true);
-        } catch (e) {
-            console.warn('[Voice] Error during room.disconnect():', e);
-        }
+        await disconnectRoomBounded(roomToClose, 2000);
     }
     await releaseNativeCallResources();
     if (!voiceState.currentRoom && !voiceState.usingNativeMobileVoice) {
@@ -2329,16 +2359,37 @@ export async function reinitializeMicrophone() {
 export async function setMicrophoneEnabled(enabled, prePreparedPromise = null) {
     if (voiceState.usingNativeMobileVoice) {
         const nativeVoice = getNativeVoicePlugin();
-        voiceState.isLocalSoftwareMuted = !enabled;
+        const desiredEnabled = Boolean(enabled);
+        let effectiveEnabled = desiredEnabled;
+        if (!desiredEnabled) {
+            voiceState.isLocalSoftwareMuted = true;
+            reportLocalSpeakingState(false);
+            notifyHostVoiceState(true, true);
+        }
+        if (nativeVoice && typeof nativeVoice.setMicrophoneEnabled === 'function') {
+            try {
+                const res = await nativeVoice.setMicrophoneEnabled({ enabled: desiredEnabled });
+                if (res && typeof res.enabled === 'boolean') {
+                    effectiveEnabled = res.enabled;
+                }
+            } catch (err) {
+                if (desiredEnabled) {
+                    console.warn('[Voice] Native setMicrophoneEnabled failed:', err);
+                    effectiveEnabled = false;
+                } else {
+                    throw err;
+                }
+            }
+        }
+        if (!voiceState.usingNativeMobileVoice) return;
+        voiceState.isLocalSoftwareMuted = !effectiveEnabled;
         if (isEffectiveLocalMicMuted()) {
             reportLocalSpeakingState(false);
         }
         notifyHostVoiceState(true, isEffectiveLocalMicMuted());
-        if (nativeVoice && typeof nativeVoice.setMicrophoneEnabled === 'function') {
-            await nativeVoice.setMicrophoneEnabled({ enabled: Boolean(enabled) });
-        }
+        try { updatePipCallState({ isMuted: isEffectiveLocalMicMuted() }); } catch (e) {}
         if (voiceState.dotnetHelper) {
-            try { voiceState.dotnetHelper.invokeMethodAsync('OnLocalMuted', !enabled)?.catch?.(() => {}); } catch (e) {}
+            try { voiceState.dotnetHelper.invokeMethodAsync('OnLocalMuted', !effectiveEnabled)?.catch?.(() => {}); } catch (e) {}
         }
         scheduleRoomSnapshotSync();
         return;
@@ -2358,6 +2409,7 @@ export async function setMicrophoneEnabled(enabled, prePreparedPromise = null) {
             cleanupLocalHardwareMuteMonitor();
             voiceState.activeLocalAudioProcessor = null;
             unregisterLocalMicVad();
+            syncDirectCaptureSource(false);
 
             // Unpublish existing tracks and explicitly stop underlying MediaStreamTracks
             await unpublishAndStopAllLocalMicTracks();
@@ -2379,7 +2431,7 @@ export async function setMicrophoneEnabled(enabled, prePreparedPromise = null) {
         if (!prepared || !prepared.track) {
             prepared = await prepareLocalMicTrackAndProcessor(
                 voiceState.currentNoiseSuppression,
-                null,
+                undefined,
                 isMicEnableAborted
             );
         }
@@ -3034,22 +3086,26 @@ export async function getActiveMicrophoneId(preEnumeratedMics = null) {
 
 export async function switchActiveMicrophone(deviceId) {
     const targetMic = (!deviceId || deviceId === 'default') ? 'default' : deviceId;
+    _preJoinMicDeviceId = targetMic === 'default' ? '' : targetMic;
     try {
         localStorage.setItem('spokes_active_mic_id', targetMic);
     } catch (e) {}
 
     if (voiceState.currentRoom) {
         try {
+            cleanupLocalHardwareMuteMonitor();
             const effectiveSwitchId = targetMic === 'default'
                 ? ((await resolvePreferredMicDeviceId()) || 'default')
                 : targetMic;
             await voiceState.currentRoom.switchActiveDevice('audioinput', effectiveSwitchId);
 
+            let boundActiveTrack = false;
             if (voiceState.currentRoom.localParticipant && window.LivekitClient?.Track) {
                 const micPub = toArray(voiceState.currentRoom.localParticipant.audioTrackPublications)
                     .find(p => p.source === window.LivekitClient.Track.Source.Microphone && p.track);
                 if (micPub?.track) {
-                    bindLocalHardwareMuteMonitor(micPub.track);
+                    boundActiveTrack = true;
+                    await bindLocalHardwareMuteMonitor(micPub.track);
                     const vadTrack = micPub.track.processor?.processedTrack || micPub.track.mediaStreamTrack;
                     const rawTrack = getRawCaptureMediaStreamTrack(micPub.track);
                     if (voiceState.currentRoom.localParticipant.identity && vadTrack) {
@@ -3058,14 +3114,22 @@ export async function switchActiveMicrophone(deviceId) {
                     reportLocalAudioPipelineTelemetry(micPub.track);
                 }
             }
+
+            if (!boundActiveTrack && voiceState.isLocalHardwareMuted) {
+                voiceState.isLocalHardwareMuted = false;
+                notifyHostVoiceState(Boolean(voiceState.currentRoom), isEffectiveLocalMicMuted());
+                scheduleRoomSnapshotSync();
+                if (voiceState.dotnetHelper) {
+                    await voiceState.dotnetHelper.invokeMethodAsync('OnLocalHardwareMuteChanged', false).catch(() => {});
+                }
+            }
         } catch (e) {
             console.error('[Voice] Failed to switch microphone:', e);
         }
     }
     await updateAudioDevices();
     if (voiceState.directSessionActive) {
-        const inputDeviceLabel = await resolveSelectedMicLabelForDirectAudio();
-        pushDirectRoomControlsUpdate({ inputDeviceLabel });
+        syncDirectCaptureSource(true);
     }
 }
 
@@ -3393,7 +3457,7 @@ function attachTrack(track, participant, publication = null) {
             || (Boolean(localIdentity) && effectiveIdentity === localIdentity);
         const targetId = getVideoElementIdForTrack(effectiveIdentity, track, publication);
 
-        if (track.mediaStreamTrack && track.mediaStreamTrack.readyState === 'ended') {
+        if (publication?.isMuted || track.isMuted || (track.mediaStreamTrack && track.mediaStreamTrack.readyState === 'ended')) {
             clearParticipantVideoDom(effectiveIdentity, pipSource);
             return;
         }
@@ -4094,7 +4158,11 @@ function formatLivekitDisconnectReason(reason) {
     return String(reason);
 }
 
-function handleDisconnect(reason) {
+function handleDisconnect(reason, sourceRoom = null) {
+    if (sourceRoom && voiceState.currentRoom && sourceRoom !== voiceState.currentRoom) {
+        console.debug('[Voice] Ignoring stale Disconnected event from superseded room.');
+        return;
+    }
     const reasonName = formatLivekitDisconnectReason(reason);
     console.log(`[Voice] Disconnected (reason=${reasonName})`);
     teardownLocalRoomState();
@@ -4309,7 +4377,11 @@ export async function reattachAllTracks() {
     if (voiceState.currentRoom.localParticipant) {
         const pubs = getParticipantTrackPublications(voiceState.currentRoom.localParticipant);
         pubs.forEach(pub => {
-            if (pub.track && (!Kind || pub.track.kind === Kind.Video)) {
+            if (pub.track &&
+                !pub.isMuted &&
+                !pub.track.isMuted &&
+                (!pub.track.mediaStreamTrack || pub.track.mediaStreamTrack.readyState === 'live') &&
+                (!Kind || pub.track.kind === Kind.Video)) {
                 attachTrack(pub.track, voiceState.currentRoom.localParticipant, pub);
             }
         });
@@ -4320,7 +4392,11 @@ export async function reattachAllTracks() {
 
     getRemoteParticipantsIterable().forEach(p => {
         getParticipantTrackPublications(p).forEach(pub => {
-            if (pub.track && (!Kind || pub.track.kind === Kind.Video)) {
+            if (pub.track &&
+                !pub.isMuted &&
+                !pub.track.isMuted &&
+                (!pub.track.mediaStreamTrack || pub.track.mediaStreamTrack.readyState === 'live') &&
+                (!Kind || pub.track.kind === Kind.Video)) {
                 attachTrack(pub.track, p, pub);
             }
         });
@@ -4476,218 +4552,54 @@ export function isOsPipSupported() {
 
 // --- Full-Screen Remote Participant Pinch-to-Zoom & 90° Rotation ---
 
-function resolveFullscreenPrimarySource(identity) {
-    if (!identity) return 'camera';
-    if (voiceState.usingNativeMobileVoice) {
+const _memberFullscreenController = createVoiceFullscreenController({
+    rectPrefix: 'participant-rect-',
+    screenPrefix: 'participant-screen-',
+    videoPrefix: 'participant-video-',
+    backStackKey: 'voiceFullscreen',
+    backStackSource: 'voice-fullscreen',
+    resolveNativePrimarySource: (identity) => {
+        if (!voiceState.usingNativeMobileVoice) return null;
         const sources = voiceState.nativeVideoTracks.get(identity);
         return sources?.has('screenshare') ? 'screenshare' : 'camera';
-    }
-    const screenEl = document.getElementById(`participant-screen-${identity}`);
-    if (screenEl && screenEl.classList.contains('has-stream')) {
-        return 'screenshare';
-    }
-    return 'camera';
-}
-
-function resolveFullscreenTargetElement(identity) {
-    if (!identity) return null;
-    const source = resolveFullscreenPrimarySource(identity);
-    const screenEl = document.getElementById(`participant-screen-${identity}`);
-    const camEl = document.getElementById(`participant-video-${identity}`);
-    if (source === 'screenshare' && camEl) {
-        // Ensure corner webcam stays unzoomed while screen share is the primary zoom target
-        camEl.style.transform = 'translateZ(0)';
-        camEl.style.transition = '';
-    }
-    return source === 'screenshare' ? screenEl : camEl;
-}
-
-function resolveFullscreenAspectRatio(identity) {
-    if (!identity) return 0;
-    const source = resolveFullscreenPrimarySource(identity);
-    if (voiceState.usingNativeMobileVoice) {
+    },
+    resolveNativeAspectRatio: (identity, source) => {
+        if (!voiceState.usingNativeMobileVoice) return 0;
         const dims = voiceState.nativeVideoDims.get(`${identity}:${source}`)
             || voiceState.nativeVideoDims.get(`${identity}:camera`);
-        if (dims && dims.width > 0 && dims.height > 0) {
-            return dims.width / dims.height;
+        return (dims && dims.width > 0 && dims.height > 0) ? (dims.width / dims.height) : 0;
+    },
+    onTransformChange: (transform) => {
+        voiceState.fullscreenTransform = transform;
+        if (voiceState.usingNativeMobileVoice) {
+            scheduleNativeMobileVideoSlotsSync();
         }
+    },
+    onLifecycleChange: ({ participantId, active }) => {
+        voiceState.fullscreenParticipantId = participantId;
+        voiceState.fullscreenGestureController = active ? _memberFullscreenController : null;
+        scheduleNativeMobileVideoSlotsSync();
     }
-    const el = resolveFullscreenTargetElement(identity);
-    if (el && el.videoWidth > 0 && el.videoHeight > 0) {
-        return el.videoWidth / el.videoHeight;
-    }
-    const rectEl = document.getElementById(`participant-rect-${identity}`);
-    if (rectEl) {
-        const prop = source === 'screenshare' ? '--screen-aspect' : '--cam-aspect';
-        const val = parseFloat(getComputedStyle(rectEl).getPropertyValue(prop) || getComputedStyle(rectEl).getPropertyValue('--tile-video-aspect') || '0');
-        if (Number.isFinite(val) && val > 0.05 && val < 20) {
-            return val;
-        }
-    }
-    return 16 / 9;
-}
-
-function resetParticipantVideoTransform(identity, { screen = true, camera = true } = {}) {
-    if (!identity) return;
-    if (screen) {
-        const screenEl = document.getElementById(`participant-screen-${identity}`);
-        if (screenEl) {
-            screenEl.style.transform = 'translateZ(0)';
-            screenEl.style.transition = '';
-        }
-    }
-    if (camera) {
-        const camEl = document.getElementById(`participant-video-${identity}`);
-        if (camEl) {
-            camEl.style.transform = 'translateZ(0)';
-            camEl.style.transition = '';
-        }
-    }
-}
+});
 
 function refreshParticipantFullscreenPrimaryTarget() {
-    if (!voiceState.fullscreenParticipantId || !voiceState.fullscreenGestureController) return;
-    const newSource = resolveFullscreenPrimarySource(voiceState.fullscreenParticipantId);
-    const prevSource = voiceState.fullscreenTransform.source;
-
-    if (prevSource && prevSource !== newSource) {
-        resetParticipantVideoTransform(voiceState.fullscreenParticipantId);
-        voiceState.fullscreenTransform.source = newSource;
-        voiceState.fullscreenGestureController.resetZoom(false);
-    } else {
-        voiceState.fullscreenTransform.source = newSource;
-        if (newSource === 'screenshare') {
-            resetParticipantVideoTransform(voiceState.fullscreenParticipantId, { screen: false, camera: true });
-        }
-        voiceState.fullscreenGestureController.updateTransform(false);
-    }
-    scheduleNativeMobileVideoSlotsSync();
+    _memberFullscreenController.refreshPrimaryTarget();
 }
 
 export function enterParticipantFullscreen(participantId, dotNetObjRef) {
-    if (!participantId) return;
-    if (voiceState.fullscreenGestureController) {
-        exitParticipantFullscreen(false);
-    }
-
-    const containerEl = document.getElementById(`participant-rect-${participantId}`);
-    if (!containerEl) return;
-
-    voiceState.fullscreenParticipantId = participantId;
-    voiceState.fullscreenDotNetHelper = dotNetObjRef || null;
-    const primarySource = resolveFullscreenPrimarySource(participantId);
-    voiceState.fullscreenTransform = {
-        identity: participantId,
-        source: primarySource,
-        scale: 1,
-        panX: 0,
-        panY: 0,
-        rotationDeg: 0
-    };
-
-    try {
-        if (window.Capacitor?.Plugins?.StatusBar) {
-            window.Capacitor.Plugins.StatusBar.hide().catch(() => {});
-        }
-    } catch (e) {}
-
-    window.SpokesBridge?.backStack?.remove?.('voiceFullscreen', { popHistory: false });
-    window.SpokesBridge?.backStack?.push?.('voiceFullscreen', () => {
-        const helper = voiceState.fullscreenDotNetHelper;
-        exitParticipantFullscreen(false);
-        if (helper) {
-            helper.invokeMethodAsync('OnFullscreenBackRequested').catch(() => {});
-        }
-    }, { useHistoryGuard: true, source: 'voice-fullscreen' });
-
-    voiceState.fullscreenGestureController = new MediaZoomGestureController({
-        container: containerEl,
-        getTargetElement: () => resolveFullscreenTargetElement(participantId),
-        getContentAspectRatio: () => resolveFullscreenAspectRatio(participantId),
-        maxScale: 10,
-        canSwipeHorizontal: false,
-        enableSwipeDownClose: true,
-        onTransformChange: ({ scale, x, y, rotationDeg }) => {
-            voiceState.fullscreenTransform = {
-                identity: participantId,
-                source: resolveFullscreenPrimarySource(participantId),
-                scale,
-                panX: x,
-                panY: y,
-                rotationDeg
-            };
-            if (voiceState.usingNativeMobileVoice) {
-                scheduleNativeMobileVideoSlotsSync();
-            }
-        },
-        onZoomPercentChange: (percent) => {
-            if (voiceState.fullscreenDotNetHelper) {
-                voiceState.fullscreenDotNetHelper.invokeMethodAsync('OnFullscreenZoomChanged', percent).catch(() => {});
-            }
-        },
-        onSingleTap: () => {
-            if (voiceState.fullscreenDotNetHelper) {
-                voiceState.fullscreenDotNetHelper.invokeMethodAsync('OnFullscreenSingleTap').catch(() => {});
-            }
-        },
-        onSwipeDownClose: () => {
-            if (voiceState.fullscreenDotNetHelper) {
-                voiceState.fullscreenDotNetHelper.invokeMethodAsync('OnFullscreenExitRequested').catch(() => {});
-            }
-        },
-        onEscape: () => {
-            if (voiceState.fullscreenDotNetHelper) {
-                voiceState.fullscreenDotNetHelper.invokeMethodAsync('OnFullscreenEscapeRequested').catch(() => {});
-            }
-        }
-    });
-
-    scheduleNativeMobileVideoSlotsSync();
+    _memberFullscreenController.enter(participantId, dotNetObjRef);
 }
 
 export function setParticipantFullscreenRotation(rotationDeg) {
-    if (!voiceState.fullscreenGestureController) return;
-    voiceState.fullscreenGestureController.setRotation(rotationDeg, true);
-    scheduleNativeMobileVideoSlotsSync();
+    _memberFullscreenController.setRotation(rotationDeg);
 }
 
 export function resetParticipantFullscreenZoom() {
-    if (!voiceState.fullscreenGestureController) return;
-    voiceState.fullscreenGestureController.resetZoom(true);
-    scheduleNativeMobileVideoSlotsSync();
+    _memberFullscreenController.resetZoom();
 }
 
 export function exitParticipantFullscreen(goBack = true) {
-    const prevId = voiceState.fullscreenParticipantId;
-    voiceState.fullscreenParticipantId = '';
-    voiceState.fullscreenDotNetHelper = null;
-    voiceState.fullscreenTransform = {
-        identity: '',
-        source: '',
-        scale: 1,
-        panX: 0,
-        panY: 0,
-        rotationDeg: 0
-    };
-
-    if (voiceState.fullscreenGestureController) {
-        voiceState.fullscreenGestureController.destroy(true);
-        voiceState.fullscreenGestureController = null;
-    }
-
-    if (prevId) {
-        resetParticipantVideoTransform(prevId);
-    }
-
-    window.SpokesBridge?.backStack?.remove?.('voiceFullscreen', { popHistory: Boolean(goBack) });
-
-    try {
-        if (window.Capacitor?.Plugins?.StatusBar) {
-            window.Capacitor.Plugins.StatusBar.show().catch(() => {});
-        }
-    } catch (e) {}
-
-    scheduleNativeMobileVideoSlotsSync();
+    _memberFullscreenController.exit(goBack);
 }
 
 
@@ -4701,7 +4613,7 @@ configureScreenShareCallbacks({
 configureDirectLanCallbacks({
     reconcileAudioRouting,
     flushLocalCaptureFifoIfAvailable,
-    resolveSelectedMicLabel: resolveSelectedMicLabelForDirectAudio,
+    getActiveRawMicCaptureSource,
     resolveSelectedSpeakerLabel: resolveSelectedSpeakerLabelForDirectAudio
 });
 

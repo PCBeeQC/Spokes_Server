@@ -1,7 +1,7 @@
 @namespace Spokes_Server.Components.Shared
 
-<div class="@($"d-flex flex-column flex-sm-row justify-space-between align-start align-sm-center py-2 gap-2 {Class}".Trim())">
-    <div class="flex-grow-1 mr-sm-4">
+<div class="@($"d-flex flex-row justify-space-between align-center py-2 gap-2 {Class}".Trim())">
+    <div class="flex-grow-1 mr-2 mr-sm-4" style="min-width: 0;">
         @if (TitleContent != null)
         {
             @TitleContent
@@ -25,7 +25,7 @@
                Value="@Value"
                ValueChanged="@ValueChanged"
                Disabled="@Disabled"
-               Class="ma-0" />
+               Class="ma-0 flex-shrink-0" />
 </div>
 
 @code {

@@ -46,6 +46,10 @@ public class GlobalVoiceService : IAsyncDisposable
     public event Action<string>? OnNativeCallActionReceived;
     public event Action<string?>? OnPipFocusChangedEvent;
     public event Action<string>? OnOutgoingCallDeclined;
+    public event Action? OnMeetingChatUpdated;
+
+    private readonly List<MeetingChatMessageDto> _meetingChatMessages = [];
+    public IReadOnlyList<MeetingChatMessageDto> MeetingChatMessages => _meetingChatMessages;
 
     public bool IsInVoiceCall { get; private set; }
     public bool IsConnecting { get; private set; }
@@ -149,6 +153,80 @@ public class GlobalVoiceService : IAsyncDisposable
     }
 
     public ConcurrentHashSet<string> CallParticipants { get; } = new();
+    private readonly object _participantOrderLock = new();
+    private readonly Dictionary<string, long> _participantJoinOrder = new(StringComparer.Ordinal);
+    private long _nextParticipantJoinSeq;
+
+    /// <summary>
+    /// Returns active call participants in stable, append-only join order (with the local user first)
+    /// so adding or removing a participant (such as a guest joining) never reorders existing Blazor
+    /// video tiles in the DOM.
+    /// </summary>
+    public IReadOnlyList<string> GetOrderedCallParticipants()
+    {
+        var current = CallParticipants.ToArray();
+        if (current.Length == 0)
+        {
+            lock (_participantOrderLock)
+            {
+                _participantJoinOrder.Clear();
+            }
+            return Array.Empty<string>();
+        }
+
+        var currentSet = new HashSet<string>(current, StringComparer.Ordinal);
+        var localUserId = CurrentUserId;
+        var ordered = new List<(bool IsLocal, long Order, string Id)>(current.Length);
+
+        lock (_participantOrderLock)
+        {
+            if (_participantJoinOrder.Count > 0)
+            {
+                List<string>? departed = null;
+                foreach (var key in _participantJoinOrder.Keys)
+                {
+                    if (!currentSet.Contains(key))
+                    {
+                        (departed ??= new List<string>()).Add(key);
+                    }
+                }
+                if (departed != null)
+                {
+                    foreach (var key in departed)
+                    {
+                        _participantJoinOrder.Remove(key);
+                    }
+                }
+            }
+
+            Array.Sort(current, StringComparer.Ordinal);
+            foreach (var id in current)
+            {
+                if (!_participantJoinOrder.TryGetValue(id, out var seq))
+                {
+                    seq = ++_nextParticipantJoinSeq;
+                    _participantJoinOrder[id] = seq;
+                }
+                bool isLocal = !string.IsNullOrEmpty(localUserId) && string.Equals(id, localUserId, StringComparison.Ordinal);
+                ordered.Add((isLocal, seq, id));
+            }
+        }
+
+        ordered.Sort(static (a, b) =>
+        {
+            if (a.IsLocal != b.IsLocal) return a.IsLocal ? -1 : 1;
+            int cmp = a.Order.CompareTo(b.Order);
+            return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.Id, b.Id);
+        });
+
+        var result = new string[ordered.Count];
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            result[i] = ordered[i].Id;
+        }
+        return result;
+    }
+
     public ConcurrentHashSet<string> ActiveSpeakers { get; } = new();
     private readonly ConcurrentHashSet<string> _serverActiveSpeakers = new();
     private readonly ConcurrentHashSet<string> _locallyMutedParticipantIds = new();
@@ -777,6 +855,11 @@ public class GlobalVoiceService : IAsyncDisposable
         IsInVoiceCall = true;
         IsConnecting = false;
         CallParticipants.Clear();
+        lock (_participantOrderLock)
+        {
+            _participantJoinOrder.Clear();
+            _nextParticipantJoinSeq = 0;
+        }
         _mockConnectedParticipants.Clear();
         foreach (var p in mockParticipants)
         {
@@ -793,6 +876,11 @@ public class GlobalVoiceService : IAsyncDisposable
         IsInVoiceCall = false;
         IsConnecting = false;
         CallParticipants.Clear();
+        lock (_participantOrderLock)
+        {
+            _participantJoinOrder.Clear();
+            _nextParticipantJoinSeq = 0;
+        }
         _mockConnectedParticipants.Clear();
         _serverActiveSpeakers.Clear();
         _locallyMutedParticipantIds.Clear();
@@ -804,6 +892,7 @@ public class GlobalVoiceService : IAsyncDisposable
     }
 
     private bool _connectInProgress;
+    private Task? _activeDisconnectTask;
 
     /// <summary>
     /// Marks <see cref="IsConnecting"/> immediately when a UI join action starts so the connecting stage
@@ -923,6 +1012,10 @@ public class GlobalVoiceService : IAsyncDisposable
                 ConnectingChannelId = options.ChannelId;
                 ConnectingStage = VoiceConnectingStage.PreparingAudio;
             }
+            else if (_activeDisconnectTask != null)
+            {
+                try { await _activeDisconnectTask; } catch { }
+            }
 
             CurrentChannelId = options.ChannelId;
             CurrentUserId = options.UserId;
@@ -939,6 +1032,11 @@ public class GlobalVoiceService : IAsyncDisposable
                 await GetOrCreatePhysicalDeviceIdentityAsync();
             }
             CallParticipants.Clear();
+            lock (_participantOrderLock)
+            {
+                _participantJoinOrder.Clear();
+                _nextParticipantJoinSeq = 0;
+            }
             _serverActiveSpeakers.Clear();
             _locallyMutedParticipantIds.Clear();
             _mutedRoommateUserIds.Clear();
@@ -992,6 +1090,13 @@ public class GlobalVoiceService : IAsyncDisposable
             }
             _mutedRoommateUserIds.ReplaceWith(preJoinMutedRoommates);
 
+            if (_voiceChannelService.IsJoinDenied(options.ChannelId, options.UserId) ||
+                _voiceState.IsVoiceSessionExplicitlyClosed(CurrentVoiceSessionId))
+            {
+                IsInVoiceCall = false;
+                return;
+            }
+
             // Advance stage BEFORE pre-populating server session metadata so any VoiceState event subscriber
             // (e.g. Chat.razor) sees ConnectingToServer immediately and coalesces with NotifyStateChanged().
             bool stageChanged = ConnectingStage != VoiceConnectingStage.ConnectingToServer;
@@ -1025,6 +1130,15 @@ public class GlobalVoiceService : IAsyncDisposable
             }
 
             if (IsInVoiceCall &&
+                (_voiceChannelService.IsJoinDenied(options.ChannelId, options.UserId) ||
+                 _voiceState.IsVoiceSessionExplicitlyClosed(CurrentVoiceSessionId)))
+            {
+                IsInVoiceCall = false;
+                await _jsInterop.DisconnectFromVoiceAsync();
+                return;
+            }
+
+            if (IsInVoiceCall &&
                 _voiceState.IsVoiceSessionClosed(CurrentVoiceSessionId) &&
                 IsOwnedBySession(options.ChannelId, options.UserId, CurrentVoiceSessionId))
             {
@@ -1039,6 +1153,7 @@ public class GlobalVoiceService : IAsyncDisposable
 
             if (IsInVoiceCall &&
                 !_voiceState.IsVoiceSessionClosed(CurrentVoiceSessionId) &&
+                !_voiceChannelService.IsJoinDenied(options.ChannelId, options.UserId) &&
                 IsOwnedBySession(options.ChannelId, options.UserId, CurrentVoiceSessionId))
             {
                 ConnectingStage = VoiceConnectingStage.ConfiguringRoomAudio;
@@ -1099,7 +1214,7 @@ public class GlobalVoiceService : IAsyncDisposable
     public async Task DisconnectAsync()
     {
         var uid = CurrentUserId;
-        var cid = CurrentChannelId;
+        var cid = !string.IsNullOrEmpty(CurrentChannelId) ? CurrentChannelId : ConnectingChannelId;
         var sessionId = CurrentVoiceSessionId;
         var wasInCall = IsInVoiceCall;
 
@@ -1111,7 +1226,31 @@ public class GlobalVoiceService : IAsyncDisposable
         ResetState();
         NotifyStateChanged();
 
-        await _jsInterop.DisconnectFromVoiceAsync();
+        var disconnectOp = DisconnectCoreAsync(cid, uid, sessionId, wasInCall);
+        _activeDisconnectTask = disconnectOp;
+        try
+        {
+            await disconnectOp;
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeDisconnectTask, disconnectOp))
+            {
+                _activeDisconnectTask = null;
+            }
+        }
+    }
+
+    private async Task DisconnectCoreAsync(string? cid, string? uid, string sessionId, bool wasInCall)
+    {
+        try
+        {
+            await _jsInterop.DisconnectFromVoiceAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "[VoiceService] JS disconnect skipped during teardown: {Message}", ex.Message);
+        }
 
         if (!string.IsNullOrEmpty(uid) && !string.IsNullOrEmpty(cid) && IsOwnedBySession(cid, uid, sessionId))
         {
@@ -1720,6 +1859,14 @@ public class GlobalVoiceService : IAsyncDisposable
             return;
         }
 
+        if (_voiceState.IsVoiceSessionExplicitlyClosed(CurrentVoiceSessionId) ||
+            _voiceChannelService.IsJoinDenied(CurrentChannelId, CurrentUserId))
+        {
+            _logger.LogWarning("[VoiceService] Refusing self-heal for revoked/unauthorized session {UserId} in channel {ChannelId}; disconnecting.", CurrentUserId, CurrentChannelId);
+            await DisconnectAsync();
+            return;
+        }
+
         if (!string.IsNullOrWhiteSpace(CurrentVoiceSessionId))
         {
             _voiceState.ReopenVoiceSession(CurrentChannelId, CurrentUserId, CurrentVoiceSessionId);
@@ -1806,6 +1953,11 @@ public class GlobalVoiceService : IAsyncDisposable
         _liveKitRemoteParticipantIds.Clear();
         _mockConnectedParticipants.Clear();
         CallParticipants.Clear();
+        lock (_participantOrderLock)
+        {
+            _participantJoinOrder.Clear();
+            _nextParticipantJoinSeq = 0;
+        }
         _serverActiveSpeakers.Clear();
         _locallyMutedParticipantIds.Clear();
         _mutedRoommateUserIds.Clear();
@@ -1815,6 +1967,7 @@ public class GlobalVoiceService : IAsyncDisposable
         MutedRemoteScreenAudioParticipants.Clear();
         ActiveCameraParticipants.Clear();
         ActiveScreenShareParticipants.Clear();
+        _meetingChatMessages.Clear();
         DirectRoomTelemetry = null;
         _cachedDirectEndpoints = null;
         _cachedDirectEndpointsSessionId = string.Empty;
@@ -2221,6 +2374,13 @@ public class GlobalVoiceService : IAsyncDisposable
     [JSInvokable]
     public async Task OnRoomDisconnectedWithReason(string? reason)
     {
+        // Ignore stale disconnect notifications arriving while a replacement room connection is in flight.
+        if (_connectInProgress)
+        {
+            _logger.LogDebug("[VoiceService] Ignoring stale OnRoomDisconnectedWithReason({Reason}) while ConnectAsync is in progress.", reason);
+            return;
+        }
+
         var wasInCall = IsInVoiceCall;
         var cid = CurrentChannelId;
         var uid = CurrentUserId;
@@ -2247,6 +2407,45 @@ public class GlobalVoiceService : IAsyncDisposable
 
         ResetState();
         NotifyStateChanged();
+    }
+
+    [JSInvokable]
+    public void OnMeetingChatReceived(MeetingChatMessageDto? message)
+    {
+        if (message == null || string.IsNullOrWhiteSpace(message.Text)) return;
+        _meetingChatMessages.Add(message);
+        if (_meetingChatMessages.Count > 500)
+        {
+            _meetingChatMessages.RemoveAt(0);
+        }
+        OnMeetingChatUpdated?.Invoke();
+    }
+
+    public async Task<bool> SendMeetingChatAsync(string text, string senderName)
+    {
+        if (!IsInVoiceCall || string.IsNullOrWhiteSpace(text)) return false;
+        var clean = text.Trim();
+        if (clean.Length > 2000) clean = clean[..2000];
+
+        var sent = await _jsInterop.SendMeetingChatAsync(clean, senderName);
+        if (sent)
+        {
+            _meetingChatMessages.Add(new MeetingChatMessageDto
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                SenderIdentity = CurrentUserId ?? "local",
+                SenderName = string.IsNullOrWhiteSpace(senderName) ? "Member" : senderName,
+                IsGuest = false,
+                Text = clean,
+                SentAtUtc = DateTime.UtcNow
+            });
+            if (_meetingChatMessages.Count > 500)
+            {
+                _meetingChatMessages.RemoveAt(0);
+            }
+            OnMeetingChatUpdated?.Invoke();
+        }
+        return sent;
     }
 
     [JSInvokable]
@@ -2289,7 +2488,7 @@ public class GlobalVoiceService : IAsyncDisposable
             _directSessionService.DirectSessionPeersChanged -= OnDirectSessionPeersChanged;
         }
 
-        if (IsInVoiceCall)
+        if (IsInVoiceCall || IsConnecting)
         {
             try
             {

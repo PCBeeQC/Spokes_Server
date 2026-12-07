@@ -264,4 +264,35 @@ public class CalendarEffectiveCategoryTests
         Assert.Equal(Color.Secondary, result.Color);
         Assert.Equal("own:deep work focus", result.FilterKey);
     }
+
+    [Fact]
+    public void Resolve_UsesLocalizedAndDynamicLabels_WhenProvidedInContext()
+    {
+        var companyEvt = new CalendarEvent { EmployeeId = "emp-other", Category = "", IsCompanyWide = true };
+        var teamEvt = new CalendarEvent { EmployeeId = "emp-other", Category = "Sync", InvitedTeamIds = ["team-missing"] };
+        var directEvt = new CalendarEvent { EmployeeId = "emp-missing", Category = "1:1" };
+
+        var context = new CalendarViewingContext(
+            CurrentUserId: "emp-current",
+            CurrentUserTeamIds: new HashSet<string> { "team-missing" },
+            EmployeeNames: new Dictionary<string, string>(),
+            TeamNames: new Dictionary<string, string>(),
+            CompanyLabel: "Organization",
+            TeamFallbackLabel: "Squad",
+            UserFallbackLabel: "Member",
+            GeneralCategoryLabel: "Général",
+            FormatSharedBy: (cat, owner) => $"{cat} · Partagé par {owner}");
+
+        var companyResult = CalendarEffectiveCategory.Resolve(companyEvt, context);
+        Assert.Equal("Général - Organization", companyResult.DisplayName);
+        Assert.Equal("Organization", companyResult.Attribution);
+
+        var teamResult = CalendarEffectiveCategory.Resolve(teamEvt, context);
+        Assert.Equal("Sync - Squad", teamResult.DisplayName);
+        Assert.Equal("Squad", teamResult.Attribution);
+
+        var directResult = CalendarEffectiveCategory.Resolve(directEvt, context);
+        Assert.Equal("1:1 · Partagé par Member", directResult.DisplayName);
+        Assert.Equal("Member", directResult.Attribution);
+    }
 }

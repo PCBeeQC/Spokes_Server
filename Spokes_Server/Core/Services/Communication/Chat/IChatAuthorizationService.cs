@@ -59,4 +59,11 @@ public interface IChatAuthorizationService : IChatChannelAccessService
     /// If the channel is encrypted and isSessionUnlocked is false, returns false.
     /// </summary>
     bool CanUserDeleteChannel(ChatChannel? channel, Employee? employee, bool isSessionUnlocked = true);
+
+    /// <summary>
+    /// Evaluates if an employee has rights to enable, disable, or sync encryption on a channel.
+    /// Archived channels cannot have encryption modified. For 1-on-1 Direct channels, any active
+    /// participant may manage encryption; for all other channel types, channel management rights apply.
+    /// </summary>
+    bool CanUserManageChannelEncryption(ChatChannel? channel, Employee? employee, bool isSessionUnlocked = true);
 }

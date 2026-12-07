@@ -8,16 +8,22 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Xunit;
+using Spokes_Server.Aggregate;
+using Spokes_Server.Aggregate.Contexts;
+using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Hubs;
 using Spokes_Server.Core.Models.Communication;
+using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Voice;
+using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Security.ExternalShare;
 
 namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
 
@@ -60,19 +66,76 @@ public class VoiceChannelServiceTests : IDisposable
         _voiceState = new VoiceStateService();
         _chatState = new ChatStateService();
 
-        _mockLogger = new Mock<ILogger<VoiceChannelService>>();
+        _employees.Save(new Employee { Id = "user-1", FirstName = "Test", LastName = "User1", IsActive = true, Permissions = [AppPermissions.Chat.Use] });
+        foreach (var cid in new[] { "123", "chan-1", "chan-2", "chan-4", "chan-5", "chan-99", "chan-evict-true", "chan-evict-false", "chan-fence", "chan-plat" })
+        {
+            _channels.Save(new ChatChannel { Id = cid, Name = cid, IsVoiceChannel = true });
+        }
 
-        _service = new VoiceChannelService(
+        _mockLogger = new Mock<ILogger<VoiceChannelService>>();
+        _service = CreateVoiceChannelService();
+    }
+
+    private Database BuildVoiceTestDatabase(
+        MeetingRoomRepository? meetings = null,
+        ExternalShareLinkRepository? shareLinks = null,
+        ExternalGuestSessionRepository? guestSessions = null,
+        CompanyProfileRepository? companyProfiles = null,
+        TeamRepository? teams = null)
+    {
+        var profiles = companyProfiles ?? new CompanyProfileRepository(_persistence, _config);
+        var commCtx = new CommunicationContext(_channels, null!, _messages, _readStates, null!, null!, companyProfile: profiles, meetingRooms: meetings ?? new MeetingRoomRepository(_persistence, _config));
+        var hrCtx = new HrContext(_employees, teams!, null!);
+        var coreCtx = new CoreContext(profiles, null!, null!, _systemConfigs, null!, null!, externalShareLinks: shareLinks ?? new ExternalShareLinkRepository(_persistence, _config), externalGuestSessions: guestSessions ?? new ExternalGuestSessionRepository(_persistence, _config));
+        return new Database(hrCtx, commCtx, coreCtx);
+    }
+
+    private MeetingAuthorizationService CreateMeetingAuth(
+        IChatAuthorizationService? chatAuth = null,
+        LiveKitService? liveKit = null,
+        MeetingRoomRepository? meetings = null,
+        ExternalGuestSessionRepository? guestSessions = null,
+        ExternalShareService? shareService = null)
+    {
+        var companyProfiles = new CompanyProfileRepository(_persistence, _config);
+        var teams = new TeamRepository(_persistence, _config);
+        var resolvedMeetings = meetings ?? new MeetingRoomRepository(_persistence, _config);
+        var resolvedShareLinks = new ExternalShareLinkRepository(_persistence, _config);
+        var resolvedGuestSessions = guestSessions ?? new ExternalGuestSessionRepository(_persistence, _config);
+        var db = BuildVoiceTestDatabase(resolvedMeetings, resolvedShareLinks, resolvedGuestSessions, companyProfiles, teams);
+        var resolvedChatAuth = chatAuth ?? new ChatAuthorizationService(db.CommunicationContext, db.HrContext);
+        var resolvedLiveKit = liveKit ?? new Mock<LiveKitService>(Mock.Of<ILogger<LiveKitService>>(), null).Object;
+        var resolvedShareService = shareService ?? new ExternalShareService(
+            db.CoreContext,
+            db.HrContext,
+            [new MeetingShareProvider(db, resolvedLiveKit, resolvedChatAuth)]);
+        var privacyService = new UserPrivacyService(companyProfiles, _employees, teams);
+        return new MeetingAuthorizationService(
+            db, resolvedShareService, _voiceState, resolvedChatAuth, privacyService);
+    }
+
+    private VoiceChannelService CreateVoiceChannelService(
+        LiveKitService? liveKit = null,
+        INotificationRoutingService? routing = null,
+        IChatAuthorizationService? chatAuth = null,
+        IVoiceBotService? voiceBotService = null,
+        MeetingAuthorizationService? meetingAuth = null)
+    {
+        var teams = new TeamRepository(_persistence, _config);
+        var db = BuildVoiceTestDatabase(teams: teams);
+        var resolvedChatAuth = chatAuth ?? new ChatAuthorizationService(db.CommunicationContext, db.HrContext);
+        var resolvedLiveKit = liveKit ?? new Mock<LiveKitService>(Mock.Of<ILogger<LiveKitService>>(), null).Object;
+        var resolvedMeetingAuth = meetingAuth ?? CreateMeetingAuth(resolvedChatAuth, resolvedLiveKit);
+        return new VoiceChannelService(
+            db,
             _voiceState,
             _chatState,
-            _messages,
-            new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
-            new Mock<LiveKitService>(Mock.Of<ILogger<LiveKitService>>(), null).Object,
+            routing ?? new Mock<INotificationRoutingService>().Object,
+            resolvedLiveKit,
             _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates);
+            resolvedMeetingAuth,
+            resolvedChatAuth,
+            voiceBotService: voiceBotService);
     }
 
     public void Dispose()
@@ -189,7 +252,7 @@ public class VoiceChannelServiceTests : IDisposable
         _messages.Save(invite);
 
         // Act
-        await _service.UpdateCallInviteStatusAsync("invite-99", CallStatus.Declined);
+        await _service.UpdateCallInviteStatusAsync("invite-99", CallStatus.Declined, actorUserId: "user-1");
 
         // Assert
         var updated = _messages.GetById("invite-99");
@@ -224,7 +287,7 @@ public class VoiceChannelServiceTests : IDisposable
     [Fact]
     public async Task SendCallInviteAsync_MarksSenderAsRead()
     {
-        var caller = new Employee { Id = "user-caller", FirstName = "Caller", LastName = "User" };
+        var caller = new Employee { Id = "user-caller", FirstName = "Caller", LastName = "User", Permissions = [AppPermissions.Chat.Use] };
         _employees.Save(caller);
         var channel = new ChatChannel { Id = "chan-call", Name = "General" };
         _channels.Save(channel);
@@ -275,18 +338,7 @@ public class VoiceChannelServiceTests : IDisposable
         var mockChatAuth = new Mock<IChatAuthorizationService>();
         mockChatAuth.Setup(a => a.CanUserAccessChannel(channel, caller)).Returns(false);
 
-        var service = new VoiceChannelService(
-            _voiceState,
-            _chatState,
-            _messages,
-            new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
-            new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
-            _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates,
-            mockChatAuth.Object);
+        var service = CreateVoiceChannelService(chatAuth: mockChatAuth.Object);
 
         var result = await service.SendCallInviteAsync("user-forbidden", "chan-forbidden");
 
@@ -298,16 +350,14 @@ public class VoiceChannelServiceTests : IDisposable
     public void Constructor_WhenRequiredDependencyNull_ThrowsArgumentNullException()
     {
         Assert.Throws<ArgumentNullException>(() => new VoiceChannelService(
+            BuildVoiceTestDatabase(),
             null!,
             _chatState,
-            _messages,
             new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
             new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
             _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates));
+            CreateMeetingAuth(),
+            Mock.Of<IChatAuthorizationService>()));
     }
 
     [Fact]
@@ -330,17 +380,7 @@ public class VoiceChannelServiceTests : IDisposable
     public async Task LeaveVoiceAsync_WhenEvictFromLiveKitIsTrue_CallsRemoveParticipantAsync()
     {
         var mockLiveKit = new Mock<LiveKitService>(Mock.Of<ILogger<LiveKitService>>(), null);
-        var service = new VoiceChannelService(
-            _voiceState,
-            _chatState,
-            _messages,
-            new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
-            mockLiveKit.Object,
-            _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates);
+        var service = CreateVoiceChannelService(liveKit: mockLiveKit.Object);
 
         await service.JoinVoiceAsync("chan-evict-true", "user-1");
         await service.LeaveVoiceAsync("chan-evict-true", "user-1");
@@ -355,17 +395,7 @@ public class VoiceChannelServiceTests : IDisposable
     public async Task LeaveVoiceAsync_WhenEvictFromLiveKitIsFalse_SkipsRemoveParticipantAsyncAndCleansUpState()
     {
         var mockLiveKit = new Mock<LiveKitService>(Mock.Of<ILogger<LiveKitService>>(), null);
-        var service = new VoiceChannelService(
-            _voiceState,
-            _chatState,
-            _messages,
-            new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
-            mockLiveKit.Object,
-            _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates);
+        var service = CreateVoiceChannelService(liveKit: mockLiveKit.Object);
 
         (string ChannelId, string UserId)? leftEvent = null;
         _voiceState.VoiceMemberLeft += (channelId, userId) => leftEvent = (channelId, userId);
@@ -394,18 +424,7 @@ public class VoiceChannelServiceTests : IDisposable
         mockChatAuth.Setup(a => a.CanUserAccessChannel(It.Is<ChatChannel>(c => c.Id == "chan-priv"), It.Is<Employee>(e => e.Id == "user-outsider"))).Returns(false);
         mockChatAuth.Setup(a => a.CanUserAccessChannel(It.Is<ChatChannel>(c => c.Id == "chan-priv"), It.Is<Employee>(e => e.Id == "user-member"))).Returns(true);
 
-        var service = new VoiceChannelService(
-            _voiceState,
-            _chatState,
-            _messages,
-            new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
-            new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
-            _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates,
-            mockChatAuth.Object);
+        var service = CreateVoiceChannelService(liveKit: new LiveKitService(Mock.Of<ILogger<LiveKitService>>()), chatAuth: mockChatAuth.Object);
 
         // Unauthorized user cannot generate a LiveKit join token or join the voice channel
         Assert.Throws<UnauthorizedAccessException>(() =>
@@ -463,18 +482,9 @@ public class VoiceChannelServiceTests : IDisposable
                 It.Is<Employee>(e => e.Id == activeMember.Id || e.Id == suspendedUser.Id)))
             .Returns(true);
 
-        var service = new VoiceChannelService(
-            _voiceState,
-            _chatState,
-            _messages,
-            new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
-            new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
-            _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates,
-            mockChatAuth.Object);
+        var service = CreateVoiceChannelService(
+            liveKit: new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
+            chatAuth: mockChatAuth.Object);
 
         // Missing channel -> fail closed!
         Assert.Throws<UnauthorizedAccessException>(() =>
@@ -527,8 +537,8 @@ public class VoiceChannelServiceTests : IDisposable
     public async Task JoinVoiceAsync_WhenSecondParticipantJoins_TransitionsActiveCallInviteToJoinedAndClearsCallNotifications()
     {
         var channelId = "chan-call-answer";
-        var caller = new Employee { Id = "user-caller", FirstName = "Caller", IsActive = true };
-        var callee = new Employee { Id = "user-callee", FirstName = "Callee", IsActive = true };
+        var caller = new Employee { Id = "user-caller", FirstName = "Caller", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+        var callee = new Employee { Id = "user-callee", FirstName = "Callee", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
         _employees.Save(caller);
         _employees.Save(callee);
 
@@ -559,17 +569,7 @@ public class VoiceChannelServiceTests : IDisposable
             .Callback<string>(id => tcs.TrySetResult(id))
             .Returns(Task.CompletedTask);
 
-        var service = new VoiceChannelService(
-            _voiceState,
-            _chatState,
-            _messages,
-            mockRouting.Object,
-            _systemConfigs,
-            new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
-            _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates);
+        var service = CreateVoiceChannelService(routing: mockRouting.Object);
 
         // First participant (caller) joins -> invite remains Active so recipients keep ringing
         await service.JoinVoiceAsync(channelId, caller.Id, "dev-1", "PC");
@@ -647,7 +647,8 @@ public class VoiceChannelServiceTests : IDisposable
             Id = "user-caller-ring",
             FirstName = "Alice",
             LastName = "Caller",
-            IsActive = true
+            IsActive = true,
+            Permissions = [AppPermissions.Chat.Use]
         };
         caller.SetNotificationSound(Spokes_Server.Core.Models.Communication.Notifications.NotificationCategories.Call, "mixkit_vintage_telephone_ringtone_1356");
         _employees.Save(caller);
@@ -671,17 +672,8 @@ public class VoiceChannelServiceTests : IDisposable
             .Callback<string, string, TimeSpan?, CancellationToken>((cid, sid, _, _) => startTcs.TrySetResult((cid, sid)))
             .Returns(Task.CompletedTask);
 
-        var service = new VoiceChannelService(
-            _voiceState,
-            _chatState,
-            _messages,
-            new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
-            new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
-            _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates,
+        var service = CreateVoiceChannelService(
+            liveKit: new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
             voiceBotService: mockBot.Object);
 
         _voiceState.NotifyVoiceMemberJoined(dmChannel.Id, caller.Id);
@@ -697,8 +689,8 @@ public class VoiceChannelServiceTests : IDisposable
     [Fact]
     public async Task JoinVoiceAsync_And_DeclineCallInvite_StopRingingOnVoiceBot()
     {
-        var caller = new Employee { Id = "u-caller-stop", FirstName = "Alice", LastName = "Caller", IsActive = true };
-        var callee = new Employee { Id = "u-callee-stop", FirstName = "Bob", LastName = "Callee", IsActive = true };
+        var caller = new Employee { Id = "u-caller-stop", FirstName = "Alice", LastName = "Caller", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+        var callee = new Employee { Id = "u-callee-stop", FirstName = "Bob", LastName = "Callee", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
         _employees.Save(caller);
         _employees.Save(callee);
 
@@ -717,17 +709,8 @@ public class VoiceChannelServiceTests : IDisposable
         mockBot.Setup(b => b.StopRingingAsync(It.IsAny<string>()))
             .Returns(Task.CompletedTask);
 
-        var service = new VoiceChannelService(
-            _voiceState,
-            _chatState,
-            _messages,
-            new Mock<INotificationRoutingService>().Object,
-            _systemConfigs,
-            new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
-            _mockLogger.Object,
-            _employees,
-            _channels,
-            _readStates,
+        var service = CreateVoiceChannelService(
+            liveKit: new LiveKitService(Mock.Of<ILogger<LiveKitService>>()),
             voiceBotService: mockBot.Object);
 
         await service.JoinVoiceAsync(dmChannel.Id, caller.Id);
@@ -743,5 +726,161 @@ public class VoiceChannelServiceTests : IDisposable
         // Second participant joining must also stop ringing before playing join chime
         await service.JoinVoiceAsync(dmChannel.Id, callee.Id);
         mockBot.Verify(b => b.StopRingingAsync(dmChannel.Id), Times.AtLeastOnce);
+    }
+
+    [Fact]
+    public async Task LiveKitFencing_RejectsRevokedGuestsLockedMeetingsClosedSidAndExplicitCloseReopen()
+    {
+        // Explicit close tombstone can never be reopened by ReopenVoiceSession
+        _voiceState.NotifyVoiceMemberJoined("chan-explicit", "emp-a", voiceSessionId: "sess-exp-1", participantSid: "PA_EXP_1");
+        Assert.True(_voiceState.TryNotifyVoiceMemberLeft("chan-explicit", "emp-a", "sess-exp-1", markSessionClosed: true, explicitlyClosed: true, closedParticipantSid: "PA_EXP_1"));
+        Assert.True(_voiceState.IsVoiceSessionExplicitlyClosed("sess-exp-1"));
+        Assert.True(_voiceState.IsParticipantSidClosed("PA_EXP_1"));
+
+        _voiceState.ReopenVoiceSession("chan-explicit", "emp-a", "sess-exp-1", "PA_NEW");
+        Assert.True(_voiceState.IsVoiceSessionExplicitlyClosed("sess-exp-1"));
+
+        var meetings = new MeetingRoomRepository(_persistence, _config);
+        var links = new ExternalShareLinkRepository(_persistence, _config);
+        var guestSessions = new ExternalGuestSessionRepository(_persistence, _config);
+        var companyProfile = new CompanyProfileRepository(_persistence, _config);
+        var teams = new TeamRepository(_persistence, _config);
+
+        var profile = companyProfile.GetOrCreate();
+        profile.Meetings.Enabled = true;
+        profile.ExternalShare.Enabled = true;
+        profile.ExternalShare.EnabledResourceTypes[ExternalShareCapabilities.ResourceTypeMeeting] = true;
+        companyProfile.Save(profile);
+
+        var host = new Employee
+        {
+            Id = "emp-host-fence",
+            FirstName = "Host",
+            IsActive = true,
+            Permissions = [AppPermissions.Chat.Use, AppPermissions.Meetings.View, AppPermissions.Meetings.Create]
+        };
+        var regular = new Employee
+        {
+            Id = "emp-reg-fence",
+            FirstName = "Regular",
+            IsActive = true,
+            Permissions = [AppPermissions.Chat.Use, AppPermissions.Meetings.View]
+        };
+        _employees.Save(host);
+        _employees.Save(regular);
+
+        var meeting = new MeetingRoom { Id = "mtg-locked", HostEmployeeId = host.Id, IsLocked = true };
+        meetings.Save(meeting);
+
+        var link = new ExternalShareLink
+        {
+            Id = "link-fence",
+            ResourceType = ExternalShareCapabilities.ResourceTypeMeeting,
+            ResourceId = meeting.Id,
+            CreatedByEmployeeId = host.Id,
+            Capabilities = [ExternalShareCapabilities.Meeting.Join],
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+        };
+        link.SetSettings(new MeetingShareSettings { TargetKind = MeetingTargetKind.StandaloneMeeting });
+        links.Save(link);
+
+        var guestSess = new ExternalGuestSession
+        {
+            Id = "gsess-fence",
+            ShareLinkId = link.Id,
+            DisplayName = "Guest User",
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+        };
+        guestSess.SetState(new MeetingGuestSessionState { LobbyStatus = MeetingLobbyStatus.Pending });
+        guestSessions.Save(guestSess);
+
+        var lkMock = new Mock<LiveKitService>(Mock.Of<ILogger<LiveKitService>>(), null);
+        lkMock.Setup(l => l.RemoveParticipantByRoomNameAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        lkMock.Setup(l => l.RemoveParticipantAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var fencedDb = BuildVoiceTestDatabase(meetings, links, guestSessions, companyProfile, teams);
+        var chatAuth = new ChatAuthorizationService(new CommunicationContext(_channels, null!, _messages, _readStates, null!, null!), new HrContext(_employees, teams, null!));
+        var provider = new MeetingShareProvider(fencedDb, lkMock.Object, chatAuth);
+        var shareSvc = new ExternalShareService(fencedDb.CoreContext, fencedDb.HrContext, [provider]);
+        var privacyService = new UserPrivacyService(companyProfile, _employees, teams);
+        var meetingAuth = new MeetingAuthorizationService(
+            fencedDb, shareSvc, _voiceState, chatAuth, privacyService);
+        var fencedSvc = CreateVoiceChannelService(
+            liveKit: lkMock.Object,
+            chatAuth: chatAuth,
+            meetingAuth: meetingAuth);
+
+        var meetingRoomKey = LiveKitService.GetMeetingRoomName(meeting.Id);
+        // Locked meeting denies regular member join, allows host
+        Assert.True(fencedSvc.IsJoinDenied(meetingRoomKey, regular.Id));
+        Assert.False(fencedSvc.IsJoinDenied(meetingRoomKey, host.Id));
+
+        // Unadmitted guest is denied
+        var guestIdentity = LiveKitService.GetGuestParticipantIdentity(guestSess.Id);
+        Assert.True(fencedSvc.IsJoinDenied(meetingRoomKey, guestIdentity));
+
+        // Admitted guest is allowed, until link is revoked
+        guestSess.SetState(new MeetingGuestSessionState { LobbyStatus = MeetingLobbyStatus.Admitted });
+        guestSessions.Save(guestSess);
+        Assert.False(fencedSvc.IsJoinDenied(meetingRoomKey, guestIdentity));
+
+        await shareSvc.RevokeGrantAsync(link.Id, host);
+        Assert.True(fencedSvc.IsJoinDenied(meetingRoomKey, guestIdentity));
+    }
+
+    [Fact]
+    public void IsJoinDenied_StandaloneMeeting_EnforcesCanDiscoverMeetingPrivacy()
+    {
+        var meetings = new MeetingRoomRepository(_persistence, _config);
+        var links = new ExternalShareLinkRepository(_persistence, _config);
+        var guestSessions = new ExternalGuestSessionRepository(_persistence, _config);
+        var companyProfile = new CompanyProfileRepository(_persistence, _config);
+        var teams = new TeamRepository(_persistence, _config);
+
+        var profile = companyProfile.GetOrCreate();
+        profile.Meetings.Enabled = true;
+        profile.Privacy.BaseScope = NetworkScope.SameTeam;
+        companyProfile.Save(profile);
+
+        var host = new Employee
+        {
+            Id = "emp-host-disc",
+            FirstName = "Host",
+            TeamId = "team-a",
+            IsActive = true,
+            Permissions = [AppPermissions.Chat.Use, AppPermissions.Meetings.View, AppPermissions.Meetings.Create]
+        };
+        var outsider = new Employee
+        {
+            Id = "emp-out-disc",
+            FirstName = "Outsider",
+            TeamId = "team-b",
+            IsActive = true,
+            Permissions = [AppPermissions.Chat.Use, AppPermissions.Meetings.View]
+        };
+        _employees.Save(host);
+        _employees.Save(outsider);
+
+        var meeting = new MeetingRoom { Id = "mtg-priv-disc", HostEmployeeId = host.Id, IsLocked = false };
+        meetings.Save(meeting);
+
+        var lkMock = new Mock<LiveKitService>(Mock.Of<ILogger<LiveKitService>>(), null);
+        var discDb = BuildVoiceTestDatabase(meetings, links, guestSessions, companyProfile, teams);
+        var chatAuth = new ChatAuthorizationService(new CommunicationContext(_channels, null!, _messages, _readStates, null!, null!), new HrContext(_employees, teams, null!));
+        var provider = new MeetingShareProvider(discDb, lkMock.Object, chatAuth);
+        var shareSvc = new ExternalShareService(discDb.CoreContext, discDb.HrContext, [provider]);
+        var privacyService = new UserPrivacyService(companyProfile, _employees, teams);
+        var meetingAuth = new MeetingAuthorizationService(
+            discDb, shareSvc, _voiceState, chatAuth, privacyService);
+        var svc = CreateVoiceChannelService(chatAuth: chatAuth, meetingAuth: meetingAuth);
+
+        var meetingRoomKey = LiveKitService.GetMeetingRoomName(meeting.Id);
+        Assert.True(svc.IsJoinDenied(meetingRoomKey, outsider.Id));
+
+        outsider.TeamId = "team-a";
+        _employees.Save(outsider);
+        Assert.False(svc.IsJoinDenied(meetingRoomKey, outsider.Id));
     }
 }

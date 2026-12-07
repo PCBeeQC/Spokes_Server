@@ -93,7 +93,7 @@ public class EmployeeRepositoryTests : RepositoryTestFixture<EmployeeRepository>
     }
 
     [Fact]
-    public void LoadFromDisk_MigratesAvatarBase64_WithDataUriPrefix()
+    public void LoadFromDisk_PreservesLegacyAvatarBase64_ForAvatarMigrationStep()
     {
         var empDir = Path.Combine(_testDataDir, "Employees", "emp-mig");
         Directory.CreateDirectory(empDir);
@@ -114,35 +114,9 @@ public class EmployeeRepositoryTests : RepositoryTestFixture<EmployeeRepository>
 
         var loaded = newRepo.GetById("emp-mig");
         Assert.NotNull(loaded);
-        Assert.Null(loaded.AvatarBase64);
-        Assert.Equal("avatar.png", loaded.AvatarFile);
-
-        var avatarFileOnDisk = Path.Combine(empDir, "avatar.png");
-        Assert.True(File.Exists(avatarFileOnDisk));
-        Assert.Equal(rawBytes, File.ReadAllBytes(avatarFileOnDisk));
-    }
-
-    [Fact]
-    public void LoadFromDisk_WhenAvatarBase64Invalid_HandlesExceptionGracefully()
-    {
-        var empDir = Path.Combine(_testDataDir, "Employees", "emp-invalid-avatar");
-        Directory.CreateDirectory(empDir);
-
-        var emp = new Employee
-        {
-            Id = "emp-invalid-avatar",
-            FirstName = "InvalidAvatar",
-            AvatarBase64 = "this-is-not-valid-base64!!!"
-        };
-
-        File.WriteAllText(Path.Combine(empDir, "profile.json"), System.Text.Json.JsonSerializer.Serialize(emp));
-
-        var newRepo = new EmployeeRepository(_writer, Config);
-        // Should not throw
-        newRepo.LoadFromDisk();
-
-        var loaded = newRepo.GetById("emp-invalid-avatar");
-        Assert.NotNull(loaded);
+        Assert.Equal(emp.AvatarBase64, loaded.AvatarBase64);
+        Assert.Null(loaded.AvatarFile);
+        Assert.False(File.Exists(Path.Combine(empDir, "avatar.png")));
     }
 
     [Fact]

@@ -1,5 +1,4 @@
 @using Spokes_Server.Core.Constants
-@using Spokes_Server.Core.Models.Projects
 @using Spokes_Server.Core.Models.HR
 @using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Services.Security
@@ -11,6 +10,9 @@
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject UserCircuitContext CircuitContext
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IEnumerable<IChatProjectAccessProvider> ProjectAccessProviders
+@inject IServiceProvider Services
 
 <MudDialog DefaultFocus="DefaultFocus.None" Class="@($"calendar-dialog-cat-{_selectedCategoryId}")" Style="width: 100%; max-width: 600px;">
     <TitleContent>
@@ -337,7 +339,7 @@
                                         {
                                             <MudPaper Elevation="0" Outlined="true" Class="px-3 py-1 rounded-lg d-inline-flex align-center gap-2" Style="background-color: var(--mud-palette-background-grey);">
                                                 <MudIcon Icon="@Icons.Material.Filled.NotificationsActive" Size="Size.Small" Color="Color.Primary" Class="flex-none" />
-                                                <MudText Typo="Typo.body2">@rem.ToDisplayString()</MudText>
+                                                <MudText Typo="Typo.body2">@rem.ToDisplayString(Loc)</MudText>
                                             </MudPaper>
                                         }
                                     </div>
@@ -419,7 +421,7 @@
                                         {
                                             <MudPaper Elevation="0" Outlined="true" Class="px-3 py-1 rounded-lg d-inline-flex align-center gap-2" Style="background-color: var(--mud-palette-background-grey);">
                                                 <MudIcon Icon="@Icons.Material.Filled.Alarm" Size="Size.Small" Color="Color.Secondary" Class="flex-none" />
-                                                <MudText Typo="Typo.body2">@rem.ToDisplayString()</MudText>
+                                                <MudText Typo="Typo.body2">@rem.ToDisplayString(Loc)</MudText>
                                             </MudPaper>
                                         }
                                     </div>
@@ -518,24 +520,15 @@
                                                    title="@Loc["Manage Categories"]" />
                                 </div>
                             </MudItem>
-                            @if (!IsFriendEdition && (_currentUser?.IsEffectiveAdmin == true || _currentUser?.HasPermission(AppPermissions.Projects.View) == true))
+                            @if (ActiveProjectAccess != null && _projects.Count > 0)
                             {
+                                var projectLabels = ActiveProjectAccess.GetUiLabels();
                                 <MudItem xs="12" sm="6">
-                                    <MudAutocomplete T="Project"
-                                                     Label="@BizLoc["Link to Project (Optional)"]"
-                                                     Value="@_selectedProject"
-                                                     ValueChanged="OnProjectSelected"
-                                                     SearchFunc="SearchProjects"
-                                                     ToStringFunc="@(p => p?.DisplayName ?? "")"
-                                                     Clearable="true"
-                                                     Variant="Variant.Outlined"
-                                                     Margin="Margin.Dense"
-                                                     Dense="true"
-                                                     Placeholder="@Loc["None"]">
-                                        <ItemTemplate Context="proj">
-                                            <MudText Typo="Typo.body2">@proj.DisplayName</MudText>
-                                        </ItemTemplate>
-                                    </MudAutocomplete>
+                                    <ProjectLinkAutocomplete Projects="@_projects"
+                                                             Label="@projectLabels.LinkToProjectOptionalLabel"
+                                                             Value="@_selectedProject"
+                                                             ValueChanged="OnProjectSelected"
+                                                             Placeholder="@Loc["None"]" />
                                 </MudItem>
                             }
 
@@ -902,8 +895,11 @@
     private List<Employee> _allEmployees = new();
     private List<Team> _teams = new();
     private List<CalendarCategory> _categories = new();
-    private List<Project> _projects = new();
-    private Project? _selectedProject;
+    private IChatProjectAccessProvider? ActiveProjectAccess =>
+        ProjectAccessProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
+
+    private List<ProjectLinkOption> _projects = new();
+    private ProjectLinkOption? _selectedProject;
     private string _selectedCategoryId = "";
     private MudTextField<string>? _titleField;
     private bool _participantsExpanded;
@@ -1003,10 +999,9 @@
         _categories = _currentUser != null
             ? _currentUser.EnsureCalendarCategories(serverProfile)
             : CalendarCategoryDefaults.CloneList(serverProfile?.CalendarCategories);
-        _projects = Db.Projects.GetAll()
-            .Where(p => p.IsActive && UserService.CanViewProject(_currentUser, p))
-            .OrderBy(p => p.Name)
-            .ToList();
+        _projects = _currentUser != null && ActiveProjectAccess != null
+            ? ActiveProjectAccess.GetAccessibleProjects(_currentUser).ToList()
+            : [];
 
         if (!string.IsNullOrEmpty(_workingEvent.ProjectId))
         {
@@ -1102,7 +1097,7 @@
         }
     }
 
-    private void OnProjectSelected(Project? project)
+    private void OnProjectSelected(ProjectLinkOption? project)
     {
         _selectedProject = project;
         if (project != null)
@@ -1118,19 +1113,6 @@
         {
             _workingEvent.ProjectId = string.Empty;
         }
-    }
-
-    private Task<IEnumerable<Project>> SearchProjects(string value, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return Task.FromResult(_projects.AsEnumerable());
-
-        var results = _projects
-            .Where(p => (p.DisplayName != null && p.DisplayName.Contains(value, StringComparison.OrdinalIgnoreCase)) ||
-                        (p.Id != null && p.Id.Contains(value, StringComparison.OrdinalIgnoreCase)))
-            .Take(10);
-
-        return Task.FromResult(results);
     }
 
     private Employee? GetEmployee(string id)
@@ -1193,7 +1175,12 @@
             userTeamIds,
             _allEmployees.ToDictionary(e => e.Id, e => e.FullName),
             _teams.ToDictionary(t => t.Id, t => t.Name),
-            _categories.ToDictionary(c => c.Id, c => c));
+            _categories.ToDictionary(c => c.Id, c => c),
+            CompanyLabel: AppLabels.Company,
+            TeamFallbackLabel: AppLabels.Team,
+            UserFallbackLabel: AppLabels.Employee,
+            GeneralCategoryLabel: Loc["General"].Value,
+            FormatSharedBy: (cat, owner) => string.Format(Loc["{0} - Shared by {1}"].Value, cat, owner));
 
         return CalendarEffectiveCategory.Resolve(_workingEvent, viewingContext);
     }
@@ -1369,10 +1356,10 @@
         if (!string.IsNullOrEmpty(_workingEvent.ProjectId) &&
             (IsNew || !string.Equals(_workingEvent.ProjectId, Event.ProjectId, StringComparison.Ordinal)))
         {
-            var selectedProj = Db.Projects.GetById(_workingEvent.ProjectId);
-            if (selectedProj == null || !UserService.CanViewProject(liveUser, selectedProj))
+            if (liveUser == null || ActiveProjectAccess == null || !ActiveProjectAccess.CanUserAccessProject(liveUser, _workingEvent.ProjectId))
             {
-                Snackbar.Add(Loc["You do not have access to the selected project."].Value, Severity.Error);
+                var errorText = (ActiveProjectAccess?.GetUiLabels() ?? ProjectLinkUiLabels.Default).NoProjectAccessError;
+                Snackbar.Add(errorText, Severity.Error);
                 return;
             }
         }

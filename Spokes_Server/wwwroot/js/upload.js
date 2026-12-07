@@ -403,7 +403,9 @@ window.spokesUpload = {
             const formData = new FormData();
             const thumbnailPromises = [];
             const previewItems = [];
+            const metadataItems = [];
             const shouldCollectPreviews = files.length <= window.spokesUpload.MAX_LOCAL_PREVIEW_SEED_COUNT;
+            const shouldExtractMetadata = typeof uploadUrl === 'string' && uploadUrl.toLowerCase().includes('/spokesapi/files/albums/');
             
             const processFiles = async () => {
                 const hasCompressibleImages = files.some(f => f.type && f.type.startsWith('image/') && f.type !== 'image/gif');
@@ -414,12 +416,19 @@ window.spokesUpload = {
                     if (files.length > 1 && hasCompressibleImages) {
                         dotNetRef.invokeMethodAsync('OnCompressingCallback', (i / files.length) * 100).catch(() => {});
                     }
+                    let extractedMeta = null;
+                    if (shouldExtractMetadata && window.spokesExifMetadata?.extractFromFile) {
+                        try {
+                            extractedMeta = await window.spokesExifMetadata.extractFromFile(files[i]);
+                        } catch { }
+                    }
+                    metadataItems.push(extractedMeta);
                     const previewItem = await window.spokesUpload._appendPreparedFile(files[i], formData, thumbnailPromises, compressionMaxDim, compressionQuality, shouldCollectPreviews);
                     previewItems.push(previewItem);
                 }
                 
                 console.log('[spokesUpload] Payload constructed, beginning upload request...');
-                window.spokesUpload.performUpload(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises, previewItems);
+                window.spokesUpload.performUpload(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises, previewItems, metadataItems);
             };
             
             processFiles();
@@ -481,13 +490,19 @@ window.spokesUpload = {
             }
             
             const thumbnailPromises = [];
+            let extractedMeta = null;
+            if (typeof uploadUrl === 'string' && uploadUrl.toLowerCase().includes('/spokesapi/files/albums/') && window.spokesExifMetadata?.extractFromFile) {
+                try {
+                    extractedMeta = await window.spokesExifMetadata.extractFromFile(file);
+                } catch { }
+            }
             const previewItem = await window.spokesUpload._appendPreparedFile(file, formData, thumbnailPromises, compressionMaxDim, compressionQuality, true);
             
-            window.spokesUpload.performUpload(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises, [previewItem]);
+            window.spokesUpload.performUpload(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises, [previewItem], [extractedMeta]);
         });
     },
 
-    performUpload: function(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises = [], previewItems = []) {
+    performUpload: function(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises = [], previewItems = [], metadataItems = []) {
         const xhr = new XMLHttpRequest();
         window.spokesUpload.activeXhr = xhr;
         const startTime = performance.now();
@@ -528,6 +543,13 @@ window.spokesUpload = {
                 try {
                     const response = JSON.parse(xhr.responseText);
                     console.log('[spokesUpload] Successful JSON parse:', response);
+                    if (Array.isArray(response) && Array.isArray(metadataItems) && metadataItems.length > 0) {
+                        for (let i = 0; i < response.length && i < metadataItems.length; i++) {
+                            if (response[i] && metadataItems[i]) {
+                                response[i].extractedMetadata = metadataItems[i];
+                            }
+                        }
+                    }
                     const uploadMediaScope = (xhr.getResponseHeader && xhr.getResponseHeader('X-Spokes-Media-Scope') || '').toLowerCase();
                     const defaultEncrypted = uploadMediaScope === 'encrypted';
                     if (previewItems && previewItems.length > 0) {

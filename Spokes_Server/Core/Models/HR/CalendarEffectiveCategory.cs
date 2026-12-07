@@ -7,7 +7,12 @@ public record CalendarViewingContext(
     IReadOnlySet<string>? CurrentUserTeamIds = null,
     IReadOnlyDictionary<string, string>? EmployeeNames = null,
     IReadOnlyDictionary<string, string>? TeamNames = null,
-    IReadOnlyDictionary<string, CalendarCategory>? UserCategories = null);
+    IReadOnlyDictionary<string, CalendarCategory>? UserCategories = null,
+    string CompanyLabel = "Company",
+    string TeamFallbackLabel = "Team",
+    string UserFallbackLabel = "User",
+    string GeneralCategoryLabel = "General",
+    Func<string, string, string>? FormatSharedBy = null);
 
 public class CalendarEffectiveCategory
 {
@@ -23,7 +28,7 @@ public class CalendarEffectiveCategory
         CalendarEvent evt,
         CalendarViewingContext context)
     {
-        var categoryName = string.IsNullOrWhiteSpace(evt.Category) ? "General" : evt.Category;
+        var categoryName = string.IsNullOrWhiteSpace(evt.Category) ? context.GeneralCategoryLabel : evt.Category;
         var color = ResolveColor(evt, context.UserCategories);
         var currentUserId = context.CurrentUserId ?? string.Empty;
         var currentUserTeamIds = context.CurrentUserTeamIds ?? (IReadOnlySet<string>)new HashSet<string>();
@@ -62,11 +67,11 @@ public class CalendarEffectiveCategory
             return new CalendarEffectiveCategory
             {
                 FilterKey = $"company:{categoryName.ToLowerInvariant()}",
-                DisplayName = $"{categoryName} - Company",
+                DisplayName = $"{categoryName} - {context.CompanyLabel}",
                 CategoryName = categoryName,
                 Color = color,
                 IsShared = true,
-                Attribution = "Company"
+                Attribution = context.CompanyLabel
             };
         }
 
@@ -76,7 +81,7 @@ public class CalendarEffectiveCategory
             var matchingTeamId = evt.InvitedTeamIds.FirstOrDefault(t => currentUserTeamIds.Contains(t));
             if (!string.IsNullOrEmpty(matchingTeamId))
             {
-                var teamName = teamNames?.GetValueOrDefault(matchingTeamId, "Team") ?? "Team";
+                var teamName = teamNames?.GetValueOrDefault(matchingTeamId, context.TeamFallbackLabel) ?? context.TeamFallbackLabel;
                 return new CalendarEffectiveCategory
                 {
                     FilterKey = $"team:{matchingTeamId}:{categoryName.ToLowerInvariant()}",
@@ -90,11 +95,13 @@ public class CalendarEffectiveCategory
         }
 
         // 4. Otherwise, it is shared directly with the current user by the creator (attendee)
-        var creatorName = employeeNames?.GetValueOrDefault(evt.EmployeeId, "User") ?? "User";
+        var creatorName = employeeNames?.GetValueOrDefault(evt.EmployeeId, context.UserFallbackLabel) ?? context.UserFallbackLabel;
         return new CalendarEffectiveCategory
         {
             FilterKey = $"user:{evt.EmployeeId}:{categoryName.ToLowerInvariant()}",
-            DisplayName = $"{categoryName} - Shared by {creatorName}",
+            DisplayName = context.FormatSharedBy != null
+                ? context.FormatSharedBy(categoryName, creatorName)
+                : $"{categoryName} - Shared by {creatorName}",
             CategoryName = categoryName,
             Color = color,
             IsShared = true,

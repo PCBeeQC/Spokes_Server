@@ -37,7 +37,7 @@ public class ManifestControllerTests : TestDataTestBase
         var openIdRepo = new OpenIdAccountRepository(writer, mockConfig.Object);
 
         var mockAuthState = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
-        var userService = new UserService(mockAuthState.Object, _employeeRepo, openIdRepo);
+        var userService = new UserService(mockAuthState.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employeeRepo, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(_companyRepo, openIdRepo, null!, null!, null!, null!));
 
         _controller = new ManifestController(_companyRepo, _systemConfigRepo, userService);
 
@@ -141,7 +141,7 @@ public class ManifestControllerTests : TestDataTestBase
             Id = "emp_no_chat_perm",
             IsAdmin = false,
             IsActive = true,
-            Permissions = new List<string> { AppPermissions.Projects.View }
+            Permissions = new List<string> { AppPermissions.Albums.View }
         };
         _employeeRepo.Save(emp);
 

@@ -11,7 +11,7 @@
 @inject AlbumService AlbumService
 @inject IUserPrivacyService PrivacyService
 @inject AppLabelService AppLabels
-@implements IDisposable
+@inherits SpokesComponentBase
 
 @if (_album == null || !_isAvailableInContext)
 {
@@ -47,7 +47,7 @@ else
                 {
                     var media = previewMedia[idx];
                     <div class="media-tile chat-album-tile">
-                        @if (media.ContentType.StartsWith("image/"))
+                        @if (FileHelper.IsImageMedia(media.FileName, media.ContentType))
                         {
                             <div class="media-tile-skeleton"></div>
                             <img data-media-src="@GetTokenizedUrl(media, smallThumb: true)"
@@ -58,11 +58,28 @@ else
                                  decoding="async"
                                  class="needs-fade chat-album-tile-img" />
                         }
-                        else if (media.ContentType.StartsWith("video/"))
+                        else if (FileHelper.IsVideoMedia(media.FileName, media.ContentType))
                         {
-                            <div class="d-flex align-center justify-center chat-album-tile-video">
-                                <MudIcon Icon="@Icons.Material.Filled.PlayCircle" Color="Color.Surface" Size="Size.Large" />
-                            </div>
+                            @if (media.HasServerThumbnail)
+                            {
+                                <div class="media-tile-skeleton"></div>
+                                <img data-media-src="@GetTokenizedUrl(media, smallThumb: true)"
+                                     data-media-priority="album-preview"
+                                     data-media-order="@(MessageIndex * 100 + idx)"
+                                     data-media-encrypted="@(_album.IsEncrypted ? "true" : null)"
+                                     alt="@media.FileName"
+                                     decoding="async"
+                                     class="needs-fade chat-album-tile-img" />
+                                <div class="d-flex align-center justify-center chat-album-tile-video-overlay">
+                                    <MudIcon Icon="@Icons.Material.Filled.PlayCircle" Color="Color.Surface" Size="Size.Large" />
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="d-flex align-center justify-center chat-album-tile-video">
+                                    <MudIcon Icon="@Icons.Material.Filled.PlayCircle" Color="Color.Surface" Size="Size.Large" />
+                                </div>
+                            }
                         }
                     </div>
                 }
@@ -136,7 +153,8 @@ else
     {
         _album = Db.Albums.GetById(AlbumId);
         var currentUser = !string.IsNullOrEmpty(CurrentUserId) ? Db.Employees.GetById(CurrentUserId) : null;
-        _canViewAlbums = _album != null &&
+        _canViewAlbums = Db.CompanyProfile.Get().IsAlbumsEnabled &&
+                         _album != null &&
                          currentUser != null &&
                          currentUser.HasEffectivePermission(AppPermissions.Albums.View, allowSuspended: true) &&
                          AlbumService.CanUserViewAlbum(_album, CurrentUserId);
@@ -190,19 +208,19 @@ else
 
     private void HandleVaultStateChanged()
     {
-        InvokeAsync(() =>
+        _ = SafeInvokeAsync(() =>
         {
             _lastStateKey = null;
             _forceRender = true;
             RefreshAlbumState();
-            StateHasChanged();
         });
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         ScopedKeystoreService.OnUnlocked -= HandleVaultStateChanged;
         ScopedKeystoreService.OnLocked -= HandleVaultStateChanged;
+        return base.DisposeAsync();
     }
 
     private string GetOwnerDisplayName()

@@ -16,14 +16,14 @@ public class NotificationCategoryRegistryTests
         Assert.Contains(categories, c => c.Id == NotificationCategories.Chat);
         Assert.Contains(categories, c => c.Id == NotificationCategories.Call);
         Assert.Contains(categories, c => c.Id == NotificationCategories.Calendar);
-        Assert.Contains(categories, c => c.Id == NotificationCategories.Email);
+        Assert.DoesNotContain(categories, c => c.Id == NotificationCategories.Email);
     }
 
     [Fact]
     public void GetAllCategories_FiltersByEdition()
     {
-        var businessCategories = NotificationCategoryRegistry.GetAllCategories(isBusinessEdition: true);
-        var familyCategories = NotificationCategoryRegistry.GetAllCategories(isBusinessEdition: false);
+        var businessCategories = NotificationCategoryRegistry.GetAllCategories(includeModuleCategories: true);
+        var familyCategories = NotificationCategoryRegistry.GetAllCategories(includeModuleCategories: false);
 
         Assert.Contains(businessCategories, c => c.Id == NotificationCategories.Email);
         Assert.DoesNotContain(familyCategories, c => c.Id == NotificationCategories.Email);

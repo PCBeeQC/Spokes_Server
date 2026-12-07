@@ -13,7 +13,6 @@
 @inject NavigationManager Nav
 @inject IDialogService DialogService
 @inject IJSRuntime JS
-@inject TimesheetTimerService TimerService
 @inject ISnackbar Snackbar
 @inject PresenceStateService PresenceState
 @inject UserCircuitContext CircuitContext
@@ -21,7 +20,6 @@
 @inject AppLabelService AppLabels
 @inject LicenseValidationService LicenseValidationService
 @inject ChatNotificationService ChatNotifications
-@inject Spokes_Server.Core.Services.Communication.Email.EmailNotificationService EmailNotifications
 @inject Spokes_Server.Core.Services.HR.Calendar.CalendarNotificationService CalendarNotifications
 @inject ShareTargetStateService ShareTargetStateService
 @inject ServerUpdateService ServerUpdateService
@@ -35,6 +33,9 @@
 @inject IStorageHealthService StorageHealth
 @inject ILogger<MainLayout> Logger
 @inject Spokes_Server.Core.Services.Communication.Voice.GlobalVoiceService VoiceService
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IEnumerable<ILayoutContributionProvider> LayoutProviders
+@inject IServiceProvider Services
 @implements IAsyncDisposable
 @implements IBrowserViewportObserver
 
@@ -42,6 +43,14 @@
 <MudPopoverProvider />
 <SpokesDialogProvider />
 <MudSnackbarProvider />
+
+@{
+    var activeLayoutProviders = GetActiveLayoutProviders();
+}
+@foreach (var bgType in activeLayoutProviders.SelectMany(p => p.BackgroundComponents))
+{
+    <DynamicComponent Type="@bgType" Parameters="@GetLayoutWidgetParameters()" />
+}
 
 <MudLayout>
     @if (StartupTimings.IsChatProfilerEnabled)
@@ -69,26 +78,16 @@
         @if (!CircuitContext.IsMobileLayout)
         {
             @* Desktop Toolbar *@
-            @if (!IsFriendEdition)
+            @foreach (var widgetType in activeLayoutProviders.SelectMany(p => p.DesktopLeftToolbarComponents))
             {
-                <LazyMudMenu Icon="@Icons.Material.Filled.Add" Color="Color.Inherit" Class="ml-4" AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft" Context="closeMenu">
-                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); Nav.NavigateTo("/projects/new"); })">@BizLoc["New Project"]</MudListItem>
-                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); Nav.NavigateTo("/my-timesheet"); })">@BizLoc["Log Time"]</MudListItem>
-                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); Nav.NavigateTo("/me/expenses"); })">@BizLoc["New Expense"]</MudListItem>
-                </LazyMudMenu>
+                <DynamicComponent Type="@widgetType" Parameters="@GetLayoutWidgetParameters()" />
+            }
 
-                @if (!IsReadOnlyOrRestricted && _currentUser?.HasPermission(AppPermissions.Timesheets.AccessTimesheet) == true)
-                {
-                    <Spokes_Server.Components.Shared.TimerButton />
-                }
-            }
-            
             <MudSpacer />
-            @if (!IsFriendEdition)
+            @foreach (var widgetType in activeLayoutProviders.SelectMany(p => p.DesktopCenterToolbarComponents))
             {
-                <Spokes_Server.Components.Shared.GlobalSearchBar @ref="_searchBar" />
+                <DynamicComponent Type="@widgetType" Parameters="@GetLayoutWidgetParameters()" />
             }
-            
 
             <MudSpacer />
 
@@ -123,16 +122,9 @@
             @* Mobile Toolbar *@
             <MudSpacer />
 
-            @* Running timer indicator on mobile *@
-            @if (_timerState.IsRunning && !IsReadOnlyOrRestricted && _currentUser?.HasPermission(AppPermissions.Timesheets.AccessTimesheet) == true)
+            @foreach (var widgetType in activeLayoutProviders.SelectMany(p => p.MobileToolbarIndicatorComponents))
             {
-                <div class="d-flex align-center gap-1 mr-2" @onclick="StopTimerFromMenu">
-                    <MudIcon Icon="@Icons.Material.Filled.FiberManualRecord" Color="Color.Error" Size="Size.Small"
-                        Class="timer-pulse" />
-                    <MudText Typo="Typo.body2" Style="font-family: monospace; font-weight: 600;">
-                        @_timerElapsed.ToString(@"hh\:mm\:ss")
-                    </MudText>
-                </div>
+                <DynamicComponent Type="@widgetType" Parameters="@GetLayoutWidgetParameters()" />
             }
 
             <AuthorizeView>
@@ -145,41 +137,12 @@
 
             <LazyMudMenu Icon="@Icons.Material.Filled.MoreVert" Color="Color.Inherit"
                 AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" Class="mr-n5"
-                ContentVersion="@HashCode.Combine(IsFriendEdition, IsReadOnlyOrRestricted, _timerState.IsRunning, _isDarkMode, _currentUser?.Id, _currentUser?.AvatarVersion)"
+                ContentVersion="@HashCode.Combine(IsFriendEdition, IsReadOnlyOrRestricted, _isDarkMode, _currentUser?.Id, _currentUser?.AvatarVersion)"
                 Context="closeMenu">
 
-                @if (!IsFriendEdition)
+                @foreach (var menuType in activeLayoutProviders.SelectMany(p => p.MobileMenuComponents))
                 {
-                    @* New Project *@
-                    <MudListItem T="string" Class="mud-menu-item" Icon="@Icons.Material.Filled.Add" OnClick="@(() => { closeMenu(); Nav.NavigateTo("/projects/new"); })">
-                        @BizLoc["New Project"]
-                    </MudListItem>
-
-                    @* Start/Stop Timer *@
-                    @if (!IsReadOnlyOrRestricted && _currentUser?.HasPermission(AppPermissions.Timesheets.AccessTimesheet) == true)
-                    {
-                        @if (_timerState.IsRunning)
-                        {
-                            <MudListItem T="string" Class="mud-menu-item" Icon="@Icons.Material.Filled.Stop" IconColor="Color.Error" OnClick="@(async () => { closeMenu(); await StopTimerFromMenu(); })">
-                                @BizLoc["Stop Timer"]
-                            </MudListItem>
-                        }
-                        else
-                        {
-                            <MudListItem T="string" Class="mud-menu-item" Icon="@Icons.Material.Filled.PlayArrow" IconColor="Color.Success"
-                                         OnClick="@(async () => { closeMenu(); await StartTimerFromMenu(); })">
-                                @BizLoc["Start Timer"]
-                            </MudListItem>
-                        }
-                    }
-                }
-                
-                @if (!IsFriendEdition)
-                {
-                    @* Search *@
-                    <MudListItem T="string" Class="mud-menu-item" Icon="@Icons.Material.Filled.Search" OnClick="@(async () => { closeMenu(); await FocusMobileSearch(); })">
-                        @Loc["Search"]
-                    </MudListItem>
+                    <DynamicComponent Type="@menuType" Parameters="@GetMobileMenuWidgetParameters(closeMenu)" />
                 }
                 
 
@@ -234,26 +197,29 @@
         }
         <MudPaper Class="mb-2 d-flex flex-grow-1 flex-column" Elevation="0" Style="background-color: transparent;">
             <MudPaper Class="py-2 flex-grow-1" Height="16" Elevation="0" Style="background-color: transparent;" />
-			@if (_drawerOpen)
+            @if (_hasRenderedDrawerFooter || _drawerOpen)
             {
-                @if (!IsFriendEdition)
-                {
-                    <MudPaper Class="d-flex flex-row" Elevation="0" Style="background-color: transparent;">
-                        <MudSpacer></MudSpacer>
-                        <MudSwitch @bind-Value="_isEditingFavorites" Size="Size.Small" ThumbIcon="@(_isEditingFavorites == true ? Icons.Material.Filled.Edit : Icons.Material.Filled.EditOff)" ThumbIconColor="@(_isEditingFavorites == true ? Color.Success : Color.Default)">@Loc["Edit"] @AppLabels.Favorites</MudSwitch>
-                        <MudSpacer></MudSpacer>
-                    </MudPaper>
-                }
+                _hasRenderedDrawerFooter = true;
+                <div class="@(_drawerOpen ? "d-flex flex-column" : "d-none")">
+                    @if (!IsFriendEdition)
+                    {
+                        <MudPaper Class="d-flex flex-row" Elevation="0" Style="background-color: transparent;">
+                            <MudSpacer></MudSpacer>
+                            <MudSwitch @bind-Value="_isEditingFavorites" Size="Size.Small" ThumbIcon="@(_isEditingFavorites == true ? Icons.Material.Filled.Edit : Icons.Material.Filled.EditOff)" ThumbIconColor="@(_isEditingFavorites == true ? Color.Success : Color.Default)">@Loc["Edit"] @AppLabels.Favorites</MudSwitch>
+                            <MudSpacer></MudSpacer>
+                        </MudPaper>
+                    }
 
-                <MudText Typo="Typo.caption" Align="Align.Center"
-                         Style="color: var(--mud-palette-text-disabled); font-size: 0.7rem;">
-                    @_appVersion
-                </MudText>
+                    <MudText Typo="Typo.caption" Align="Align.Center"
+                             Style="color: var(--mud-palette-text-disabled); font-size: 0.7rem;">
+                        @_appVersion
+                    </MudText>
+                </div>
             }
         </MudPaper>
     </MudDrawer>
 
-    <MudMainContent Class="@($"d-flex flex-column{(_isChatChannelOpen ? " chat-channel-open" : "")} print-layout")" Style="height: 100vh; overflow: hidden;">
+    <MudMainContent Class="@($"d-flex flex-column{(_isChatChannelOpen ? " chat-channel-open" : "")} print-layout")">
         @if (_currentUser != null && (_currentUser.IsAdmin || _currentUser.HasPermission(AppPermissions.Admin.ManageSettings)))
         {
             var storageStatus = StorageHealth.Status;
@@ -267,7 +233,7 @@
                     <div class="d-flex align-center flex-wrap flex-grow-1">
                         <MudIcon Icon="@Icons.Material.Filled.Error" Color="Color.Inherit" Size="Size.Small" Class="mr-2" />
                         <MudText Typo="Typo.body2">
-                            <b>@Loc["CriticalStorageFull"] (@(StorageHealth.AvailableFreeMegabytes) MB free):</b> @Loc["StorageFullDescription"]
+                            <b>@Loc["Critical Storage Full"] (@(StorageHealth.AvailableFreeMegabytes) MB free):</b> @Loc["Server storage is almost full. Please free up disk space immediately."]
                         </MudText>
                     </div>
                 </MudAlert>
@@ -282,7 +248,7 @@
                     <div class="d-flex align-center flex-wrap flex-grow-1">
                         <MudIcon Icon="@Icons.Material.Filled.Warning" Color="Color.Inherit" Size="Size.Small" Class="mr-2" />
                         <MudText Typo="Typo.body2">
-                            <b>@Loc["StorageWarning"]:</b> @string.Format(Loc["StorageWarningDescription"].Value, StorageHealth.AvailableFreeMegabytes)
+                            <b>@Loc["Storage Warning"] (@(StorageHealth.AvailableFreeMegabytes) MB free):</b> @Loc["Available disk space is running low. Please free up disk space soon."]
                         </MudText>
                     </div>
                 </MudAlert>
@@ -314,16 +280,17 @@
                 </div>
             </MudAlert>
         }
+        <Spokes_Server.Components.Shared.VoiceSessionHost />
         <Spokes_Server.Components.Shared.GlobalVoiceBar />
         <Spokes_Server.Components.Shared.VoicePipOverlay />
-        <div class="flex-grow-1 d-flex flex-column overflow-auto print-scroll" style="position: relative; min-height: 0;">
+        <div id="spokes-main-scroll" class="flex-grow-1 d-flex flex-column overflow-auto print-scroll" style="position: relative; min-height: 0;">
             @Body
         </div>
     </MudMainContent>
 </MudLayout>
 
 <div id="blazor-error-ui" data-nosnippet>
-    @Loc["UnhandledErrorOccurred"]
+    @Loc["An unhandled error has occurred."]
     <a href="." class="reload">@Loc["Reload"]</a>
     <span class="dismiss">🗙</span>
 </div>
@@ -336,19 +303,30 @@
     private bool _isDesktopSession = false;
     private bool _isEditingFavorites = false;
     private bool _drawerOpen = true;
+    private bool _hasRenderedDrawerFooter = false;
     private DrawerVariant _drawerVariant = DrawerVariant.Responsive;
     private bool _isDarkMode = true;
     private MudTheme? _theme = null;
     private Employee? _currentUser;
     private CompanyProfile? Profile;
     private DotNetObjectReference<MainLayout>? _dotNetRef;
-    private Spokes_Server.Components.Shared.GlobalSearchBar? _searchBar;
     private bool IsFriendEdition => Db.CompanyProfile.Get()?.Edition == "Family";
 
-    // Timer State
-    private TimerState _timerState = new();
-    private TimeSpan _timerElapsed;
-    private System.Timers.Timer? _uiTimer;
+    private IReadOnlyList<ILayoutContributionProvider> GetActiveLayoutProviders() =>
+        LayoutProviders.Where(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services)).ToList();
+
+    private Dictionary<string, object?> GetLayoutWidgetParameters() => new()
+    {
+        ["CurrentUser"] = _currentUser,
+        ["IsReadOnlyOrRestricted"] = IsReadOnlyOrRestricted
+    };
+
+    private Dictionary<string, object?> GetMobileMenuWidgetParameters(Action closeMenu) => new()
+    {
+        ["CurrentUser"] = _currentUser,
+        ["IsReadOnlyOrRestricted"] = IsReadOnlyOrRestricted,
+        ["CloseMenu"] = closeMenu
+    };
 
     // Notification / Presence State
     private string? _currentSubscriptionEndpoint;
@@ -358,6 +336,7 @@
     private bool _pushPromptEvaluated = false;
     private bool _isChatPage;
     private bool _isChatChannelOpen;
+    private string _lastRoutePath = string.Empty;
     private bool _hideLicenseBanner = false;
     private bool IsReadOnlyOrRestricted => _currentUser == null || !_currentUser.IsActive || _currentUser.IsBanned || _currentUser.IsSuspended;
 
@@ -402,6 +381,7 @@
         if (StartupTimings.IsChatProfilerEnabled) StartupTimings.AddChatTransition($"Server: MainLayout[{_diagTag}] OnInitialized");
         _isChatPage = IsChatPageUrl(Nav.Uri);
         _isChatChannelOpen = IsChatChannelUrl(Nav.Uri);
+        _lastRoutePath = ExtractNormalizedPath(Nav.Uri);
         Nav.LocationChanged += HandleLocationChanged;
         CircuitContext.OnChatChannelOpenChanged += HandleChatChannelOpenChanged;
         
@@ -514,11 +494,6 @@
         _currentUser is { IsActive: true, IsBanned: false } &&
         _currentUser.HasEffectivePermission(AppPermissions.Chat.Use, allowSuspended: true);
 
-    private bool IsEmailNotificationEligible =>
-        !IsFriendEdition &&
-        _currentUser is { IsActive: true, IsBanned: false } &&
-        _currentUser.HasPermission(AppPermissions.Email.Use);
-
     private bool IsCalendarNotificationEligible =>
         _currentUser is { IsActive: true, IsBanned: false } &&
         (Spokes_Server.Core.Services.HR.CalendarService.HasCalendarViewAccess(_currentUser)
@@ -552,31 +527,11 @@
         }
     }
 
-    private async Task SyncEmailNotificationsAsync()
-    {
-        try
-        {
-            var userId = _currentUser?.Id;
-            if (!string.IsNullOrEmpty(userId) && IsEmailNotificationEligible)
-            {
-                await Task.Run(() => EmailNotifications.InitializeAsync(userId));
-            }
-            else
-            {
-                await EmailNotifications.DisposeAsync();
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "[MainLayout] Error syncing email notifications");
-        }
-    }
-
     private async Task DisposeAllCircuitNotificationSubscriptionsAsync()
     {
         try { await ChatNotifications.DisposeAsync(); } catch { }
-        try { await EmailNotifications.DisposeAsync(); } catch { }
         try { await CalendarNotifications.DisposeAsync(); } catch { }
+        try { await CircuitContext.InvokeCircuitNotificationsDisposeRequestedAsync(); } catch { }
     }
 
     private void HandleEmployeeSaved(Employee savedEmployee)
@@ -586,7 +541,6 @@
 
         _currentUser = Db.Employees.GetById(_currentUser.Id) ?? savedEmployee;
         _ = SyncChatAndCalendarNotificationsAsync();
-        _ = SyncEmailNotificationsAsync();
     }
 
     private void HandleCompanyProfileSaved(CompanyProfile profile)
@@ -598,7 +552,6 @@
         {
             _currentUser = Db.Employees.GetById(_currentUser.Id) ?? _currentUser;
             _ = SyncChatAndCalendarNotificationsAsync();
-            _ = SyncEmailNotificationsAsync();
         }
     }
 
@@ -661,16 +614,46 @@
         });
     }
 
+    private static string ExtractNormalizedPath(string uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri)) return "/";
+        try
+        {
+            var path = new Uri(uri, UriKind.RelativeOrAbsolute) is { IsAbsoluteUri: true } abs
+                ? abs.AbsolutePath
+                : uri.Split('?', '#')[0];
+            return string.IsNullOrEmpty(path) ? "/" : path.TrimEnd('/').ToLowerInvariant();
+        }
+        catch
+        {
+            return "/";
+        }
+    }
+
+    private static bool IsAlbumsRoute(string normalizedPath) =>
+        normalizedPath == "/albums" || normalizedPath.StartsWith("/albums/", StringComparison.Ordinal);
+
     private void HandleLocationChanged(object? sender, LocationChangedEventArgs e)
     {
+        var previousPath = _lastRoutePath;
+        var nextPath = ExtractNormalizedPath(e.Location);
+        bool pathChanged = !string.Equals(previousPath, nextPath, StringComparison.Ordinal);
+        _lastRoutePath = nextPath;
+
         var newIsChatPage = IsChatPageUrl(e.Location);
         var newIsChatChannelOpen = IsChatChannelUrl(e.Location);
-        bool layoutStateChanged = _isChatPage != newIsChatPage || _isChatChannelOpen != newIsChatChannelOpen;
+        bool layoutStateChanged = _isChatChannelOpen != newIsChatChannelOpen;
+        bool wasChatPage = _isChatPage;
         _isChatPage = newIsChatPage;
         _isChatChannelOpen = newIsChatChannelOpen;
         if (StartupTimings.IsChatProfilerEnabled)
         {
             StartupTimings.AddChatTransition($"Server: MainLayout[{_diagTag}].HandleLocationChanged (_isChatChannelOpen={_isChatChannelOpen}, changed={layoutStateChanged}, intercepted={e.IsNavigationIntercepted}, location={new Uri(e.Location).PathAndQuery})");
+        }
+
+        if (pathChanged && !(wasChatPage && newIsChatPage) && !(IsAlbumsRoute(previousPath) && IsAlbumsRoute(nextPath)))
+        {
+            _ = JS.InvokeVoidSafeAsync("spokesMainScroll.scrollToTop");
         }
         
         if (_currentUser != null)
@@ -773,23 +756,17 @@
             else
             {
                 await SyncChatAndCalendarNotificationsAsync();
-                _ = SyncEmailNotificationsAsync();
             }
 
             if (_currentUser.IsSuspended)
             {
-                Snackbar.Add("Your account has been suspended. You are in read-only mode.", Severity.Warning, config =>
+                Snackbar.Add(Loc["Your account has been suspended. You are in read-only mode."].Value, Severity.Warning, config =>
                 {
                     config.VisibleStateDuration = int.MaxValue;
                 });
             }
 
             _isDarkMode = _currentUser.IsDarkMode;
-
-            // Init Timer
-            _timerState = TimerService.GetState(_currentUser.Id);
-            TimerService.OnTimerChanged += OnTimerChanged;
-            if (_timerState.IsRunning) StartUiTimer();
             
             // Verify License
             var result = LicenseValidationService.ValidateLicense(Profile?.LicensePayload, Db.ServerConfigs.GetOrCreateGlobalConfig());
@@ -981,9 +958,9 @@
                 {
                     if (_currentUser.LastSeenUpdateVersion != ServerUpdateService.LatestVersion)
                     {
-                        Snackbar.Add($"A new server update is available (v{ServerUpdateService.LatestVersion})", Severity.Info, config =>
+                        Snackbar.Add(string.Format(Loc["A new server update is available ({0})"].Value, ServerUpdateService.LatestVersion), Severity.Info, config =>
                         {
-                            config.Action = "More Info";
+                            config.Action = Loc["Info"].Value;
                             config.ActionColor = Color.Primary;
                             config.OnClick = snackbar =>
                             {
@@ -1157,8 +1134,6 @@
         catch (ObjectDisposedException) { }
         catch (InvalidOperationException) { }
 
-        TimerService.OnTimerChanged -= OnTimerChanged;
-        StopUiTimer();
         Nav.LocationChanged -= HandleLocationChanged;
         CircuitContext.OnChatChannelOpenChanged -= HandleChatChannelOpenChanged;
         SessionService.OnSessionRevoked -= HandleSessionRevoked;
@@ -1174,8 +1149,7 @@
     [JSInvokable]
     public async Task OnCtrlK()
     {
-        if (_searchBar != null)
-            await _searchBar.FocusSearchField();
+        await CircuitContext.InvokeGlobalSearchRequestedAsync();
     }
 
     private string PreserveMobileQuery(string url)
@@ -1242,10 +1216,7 @@
             // Heal any desynced unread counters BEFORE NotifyFocusChanged so an actively
             // viewed open chat channel clears its own unread badge immediately afterward.
             ChatNotifications.ReloadUnreadCounts();
-            if (IsEmailNotificationEligible)
-            {
-                EmailNotifications.LoadUnreadCount();
-            }
+            CircuitContext.NotifyFocusHealed();
         }
 
         // Notify subscribers AFTER PresenceState and unread counts are updated so
@@ -1334,19 +1305,6 @@
         }
     }
 
-    // --- Search ---
-    private async Task FocusMobileSearch()
-    {
-        var options = new DialogOptions
-            {
-                MaxWidth = MaxWidth.Medium,
-                FullWidth = true,
-                NoHeader = true,
-                CloseOnEscapeKey = true
-            };
-        await DialogService.ShowAsync<GlobalSearchDialog>("", options);
-    }
-
     // --- Drawer & Theme ---
     private void DrawerToggle()
     {
@@ -1414,77 +1372,6 @@
             _currentUser = updatedEmployee;
             StateHasChanged();
         }
-    }
-
-    // --- Timer Logic ---
-    private async Task StartTimerFromMenu()
-    {
-        if (IsReadOnlyOrRestricted) return;
-        var liveUser = await UserService.GetEmployeeAsync();
-        _currentUser = liveUser;
-        if (liveUser == null || !liveUser.HasPermission(AppPermissions.Timesheets.AccessTimesheet)) return;
-        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true };
-        var dialog = await DialogService.ShowAsync<StartTimerDialog>("Start Timer", options);
-        // The dialog handles the actual starting through TimerService
-    }
-
-    private async Task StopTimerFromMenu()
-    {
-        if (IsReadOnlyOrRestricted) return;
-        var liveUser = await UserService.GetEmployeeAsync();
-        _currentUser = liveUser;
-        if (liveUser == null || !liveUser.HasPermission(AppPermissions.Timesheets.AccessTimesheet)) return;
-        var result = TimerService.Stop(liveUser.Id);
-        if (result.IsSuccess)
-        {
-            var elapsed = result.Value;
-            if (elapsed.TotalMinutes >= 1)
-            {
-                Snackbar.Add($"Logged {elapsed.Hours}h {elapsed.Minutes}m", Severity.Success);
-            }
-            else
-            {
-                Snackbar.Add("Timer < 1 min - discarded", Severity.Warning);
-            }
-        }
-        else
-        {
-            Snackbar.Add(result.ErrorMessage ?? "Cannot stop timer.", Severity.Error);
-        }
-    }
-
-    private void OnTimerChanged()
-    {
-        if (_currentUser == null) return;
-        _timerState = TimerService.GetState(_currentUser.Id);
-
-        if (_timerState.IsRunning) StartUiTimer();
-        else StopUiTimer();
-
-        InvokeAsync(StateHasChanged);
-    }
-
-    private void StartUiTimer()
-    {
-        _uiTimer?.Dispose();
-        _uiTimer = new System.Timers.Timer(1000);
-        _uiTimer.Elapsed += (_, _) =>
-        {
-            if (_timerState.IsRunning && _timerState.StartedAt.HasValue)
-            {
-                _timerElapsed = DateTime.UtcNow - _timerState.StartedAt.Value;
-                InvokeAsync(StateHasChanged);
-            }
-        };
-        _uiTimer.Start();
-        if (_timerState.StartedAt.HasValue)
-            _timerElapsed = DateTime.UtcNow - _timerState.StartedAt.Value;
-    }
-
-    private void StopUiTimer()
-    {
-        _uiTimer?.Dispose();
-        _uiTimer = null;
     }
 
     // --- User Settings Dialog ---
@@ -1615,6 +1502,9 @@
 
             var sessionBeforeProbe = !string.IsNullOrEmpty(_currentSessionId) ? Db.DeviceSessions.GetById(_currentSessionId) : null;
 
+            bool isNativePushLicensed = _licenseStatus != Spokes_Server.Core.Services.Licensing.LicenseStatus.HardLock &&
+                                        _licenseStatus != Spokes_Server.Core.Services.Licensing.LicenseStatus.Expired;
+
             PushProbeResult? pushProbe = null;
             try
             {
@@ -1622,7 +1512,8 @@
                 {
                     isCapacitorApp = _isCapacitorApp,
                     hasServerPush = sessionBeforeProbe is { HasPush: true, PushExplicitlyDisabled: false },
-                    pushExplicitlyDisabled = sessionBeforeProbe?.PushExplicitlyDisabled == true
+                    pushExplicitlyDisabled = sessionBeforeProbe?.PushExplicitlyDisabled == true,
+                    isNativePushLicensed = isNativePushLicensed
                 });
             }
             catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
@@ -1653,22 +1544,29 @@
                 _currentSubscriptionEndpoint = endpoint;
                 var sub = Db.DeviceSessions.GetByPushEndpoint(_currentSubscriptionEndpoint);
                 var incomingPubKey = ExtractDictString(existingSub, "publicKey");
+                var incomingP256dh = ExtractDictString(existingSub, "p256dh");
+                var incomingAuth = ExtractDictString(existingSub, "auth");
                 var subType = ExtractDictString(existingSub, "subscriptionType");
-                bool isExistingRelay = string.Equals(subType, "NativeRelay", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(currentSession?.PushSubscriptionType, "NativeRelay", StringComparison.OrdinalIgnoreCase)
-                    || isNativeApp || isDesktopClient || (clientInit?.RequiresPushRelay ?? false);
-                bool pubKeyMatches = isExistingRelay
+                bool isExistingUnifiedPush = string.Equals(subType, PushSubscriptionType.UnifiedPush, StringComparison.OrdinalIgnoreCase);
+                bool isExistingRelay = !isExistingUnifiedPush && (
+                    string.Equals(subType, PushSubscriptionType.NativeRelay, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(currentSession?.PushSubscriptionType, PushSubscriptionType.NativeRelay, StringComparison.OrdinalIgnoreCase)
+                    || isNativeApp || isDesktopClient || (clientInit?.RequiresPushRelay ?? false));
+                bool keysMatch = isExistingRelay
                     ? (!string.IsNullOrEmpty(incomingPubKey) && currentSession?.PushPublicKey == incomingPubKey)
-                    : (string.IsNullOrEmpty(incomingPubKey) || currentSession?.PushPublicKey == incomingPubKey);
+                    : (isExistingUnifiedPush
+                        ? (string.Equals(currentSession?.PushSubscriptionType, PushSubscriptionType.UnifiedPush, StringComparison.OrdinalIgnoreCase)
+                           && currentSession?.PushP256dh == incomingP256dh
+                           && currentSession?.PushAuth == incomingAuth)
+                        : (string.IsNullOrEmpty(incomingPubKey) || currentSession?.PushPublicKey == incomingPubKey));
 
-                if (sub != null && sub.Id == currentSession?.Id && currentSession.HasPush && pubKeyMatches)
+                if (sub != null && sub.Id == currentSession?.Id && currentSession.HasPush && keysMatch)
                 {
                     hasPushEnabled = currentSession.PushEnabled;
                 }
                 else
                 {
-                    bool isNativePushBlocked = _licenseStatus == Spokes_Server.Core.Services.Licensing.LicenseStatus.HardLock ||
-                                               _licenseStatus == Spokes_Server.Core.Services.Licensing.LicenseStatus.Expired;
+                    bool isNativePushBlocked = !isNativePushLicensed;
 
                     if (!isExistingRelay || !isNativePushBlocked)
                     {
@@ -1690,9 +1588,9 @@
 
             if ((pushProbe?.IosSoundDisabled == true || clientInit?.IosSoundDisabled == true) && hasPushEnabled)
             {
-                Snackbar.Add("Notification sounds are disabled for Spokes in your iPhone Settings.", Severity.Warning, config =>
+                Snackbar.Add(Loc["Notification sounds are disabled for Spokes in your iPhone Settings."].Value, Severity.Warning, config =>
                 {
-                    config.Action = "Open Settings";
+                    config.Action = Loc["Open Settings"].Value;
                     config.ActionColor = Color.Warning;
                     config.OnClick = _ => JS.InvokeVoidAsync("pushNotifications.openAppSettings").AsTask();
                     config.RequireInteraction = true;
@@ -1718,16 +1616,18 @@
                 if (!string.IsNullOrEmpty(vapidPublicKey))
                 {
                     var permStatus = pushProbe?.PermissionStatus ?? clientInit?.PermissionStatus ?? "default";
-                    bool requiresRelay = isNativeApp || isDesktopClient || (clientInit?.RequiresPushRelay ?? false);
+                    var effectiveTransport = pushProbe?.EffectiveTransport;
+                    bool isTransportUnavailable = string.Equals(effectiveTransport, "no_distributor", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(effectiveTransport, "gms_unavailable", StringComparison.OrdinalIgnoreCase);
+                    bool requiresRelay = pushProbe?.RequiresPushRelay ?? (isNativeApp || isDesktopClient || (clientInit?.RequiresPushRelay ?? false));
 
-                    if (permStatus == "granted" && !requiresRelay)
+                    if (!isTransportUnavailable && permStatus == "granted" && !requiresRelay)
                     {
-                        await TriggerAutoPushRegistration(vapidPublicKey, isSilent: true, clientInit);
+                        await TriggerAutoPushRegistration(vapidPublicKey, isSilent: true, clientInit, requiresRelayOverride: requiresRelay);
                     }
-                    else if ((permStatus is "default" or "prompt" or "prompt-with-rationale" || (permStatus == "granted" && requiresRelay)) && clientInit is { HasBeenPromptedForPush: false, IsPushSupported: true })
+                    else if (!isTransportUnavailable && (permStatus is "default" or "prompt" or "prompt-with-rationale" || (permStatus == "granted" && requiresRelay)) && clientInit is { HasBeenPromptedForPush: false, IsPushSupported: true })
                     {
-                        bool isNativePushBlocked = _licenseStatus == Spokes_Server.Core.Services.Licensing.LicenseStatus.HardLock ||
-                                                   _licenseStatus == Spokes_Server.Core.Services.Licensing.LicenseStatus.Expired;
+                        bool isNativePushBlocked = !isNativePushLicensed;
 
                         if (requiresRelay && isNativePushBlocked)
                         {
@@ -1737,13 +1637,13 @@
                         {
                             await JS.InvokeVoidAsync("pushNotifications.setPushPrompted", vapidPublicKey);
 
-                            Snackbar.Add("Would you like to enable push notifications for this server?", Severity.Info, config =>
+                            Snackbar.Add(string.Format(Loc["Would you like to enable push notifications for this {0}?"].Value, AppLabels.Company.ToLower()), Severity.Info, config =>
                             {
-                                config.Action = "Enable";
+                                config.Action = Loc["Enable"].Value;
                                 config.ActionColor = Color.Success;
                                 config.OnClick = snackbar =>
                                 {
-                                    _ = TriggerAutoPushRegistration(vapidPublicKey, isSilent: false, clientInit);
+                                    _ = TriggerAutoPushRegistration(vapidPublicKey, isSilent: false, clientInit, requiresRelayOverride: requiresRelay);
                                     return Task.CompletedTask;
                                 };
                                 config.ShowCloseIcon = true;
@@ -1908,14 +1808,16 @@
     internal static bool IsChatChannelUrl(string url) => ExtractChatChannelId(url) != null;
 
 
-    private async Task TriggerAutoPushRegistration(string vapidPublicKey, bool isSilent = false, LayoutClientInitResult? clientInit = null)
+    private async Task TriggerAutoPushRegistration(string vapidPublicKey, bool isSilent = false, LayoutClientInitResult? clientInit = null, bool? requiresRelayOverride = null)
     {
         if (IsReadOnlyOrRestricted) return;
         try
         {
-            var requiresRelay = clientInit?.RequiresPushRelay ?? await JS.InvokeAsync<bool>("pushNotifications.requiresPushRelay");
-            bool isNativePushBlocked = _licenseStatus == Spokes_Server.Core.Services.Licensing.LicenseStatus.HardLock || 
+            bool isNativePushBlocked = _licenseStatus == Spokes_Server.Core.Services.Licensing.LicenseStatus.HardLock ||
                                        _licenseStatus == Spokes_Server.Core.Services.Licensing.LicenseStatus.Expired;
+            bool isNativePushLicensed = !isNativePushBlocked;
+            var requiresRelay = requiresRelayOverride
+                ?? await JS.InvokeAsync<bool>("pushNotifications.requiresPushRelayAsync", isNativePushLicensed);
             if (requiresRelay && isNativePushBlocked)
             {
                 return;
@@ -1934,7 +1836,12 @@
                 if (swSuccess)
                 {
                     // 3. Subscribe to push
-                    var subscription = await JS.InvokeAsync<Dictionary<string, object>>("pushNotifications.subscribe", vapidPublicKey, _dotNetRef);
+                    var serverName = Db.CompanyProfile.Get()?.CompanyName;
+                    var subscription = await JS.InvokeAsync<Dictionary<string, object>>(
+                        "pushNotifications.subscribe",
+                        vapidPublicKey,
+                        _dotNetRef,
+                        new { isNativePushLicensed = isNativePushLicensed, serverName = serverName });
                     var subEndpoint = ExtractDictString(subscription, "endpoint");
                     
                     if (subscription != null && !string.IsNullOrEmpty(subEndpoint))
@@ -1949,13 +1856,13 @@
                         {
                             if (!isSilent)
                             {
-                                Snackbar.Add("Push notifications enabled!", Severity.Success);
+                                Snackbar.Add(Loc["Push notifications enabled!"].Value, Severity.Success);
                             }
                             if (string.Equals(ExtractDictString(permResult, "soundDisabled"), "True", StringComparison.OrdinalIgnoreCase))
                             {
-                                Snackbar.Add("Notification sounds are disabled for Spokes in your iPhone Settings.", Severity.Warning, config =>
+                                Snackbar.Add(Loc["Notification sounds are disabled for Spokes in your iPhone Settings."].Value, Severity.Warning, config =>
                                 {
-                                    config.Action = "Open Settings";
+                                    config.Action = Loc["Open Settings"].Value;
                                     config.ActionColor = Color.Warning;
                                     config.OnClick = _ => JS.InvokeVoidAsync("pushNotifications.openAppSettings").AsTask();
                                     config.RequireInteraction = true;
@@ -2031,6 +1938,8 @@
     {
         public Dictionary<string, object>? ExistingSubscription { get; set; }
         public bool IosSoundDisabled { get; set; } public string? PermissionStatus { get; set; }
+        public bool? RequiresPushRelay { get; set; }
+        public string? EffectiveTransport { get; set; }
     }
 
     private async Task SubscribeViewportResizeAsync()

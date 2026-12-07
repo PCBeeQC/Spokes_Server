@@ -73,10 +73,6 @@
     private static readonly Regex MentionRegex = new(@"@\[([^\]]+)\]", RegexOptions.Compiled);
     // Matches @everyone
     private static readonly Regex EveryoneMentionRegex = new(@"@everyone\b", RegexOptions.Compiled);
-    // Matches #[Title](type:Id)
-    private static readonly Regex EntityTagRegex = new(@"#\[([^\]]+)\]\(([a-zA-Z0-9_-]+):[^\)]+\)", RegexOptions.Compiled);
-    // Matches ANY image to parse optional #ar= fragment for skeleton loading, and checks for klipy
-    private static readonly Regex ImgRegex = new(@"<img([^>]+)src=""([^""]+)""([^>]*)>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     // Strictly anchored same-origin relative chat file path: /spokesapi/files/chat/{contextId}/{fileName}
     private static readonly Regex SameOriginChatFilePathRegex = new(@"^/spokesapi/files/(chat)/([^/]+)/([^/?#]+)$", RegexOptions.Compiled);
 
@@ -175,8 +171,6 @@
 
     // Matches [code]...[/code] and [code=language]...[/code]
     public static readonly Regex CodeBlockRegex = new(@"\[code(?:=([^\]]+))?\](.*?)\[/code\]", RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase);
-    private static readonly Regex PreBlockRegex = new(@"<pre>(.*?)</pre>", RegexOptions.Compiled | RegexOptions.Singleline);
-    private static readonly Regex SpokesMarkerRegex = new(@"SPOKES_MARKER_([a-zA-Z0-9]+)", RegexOptions.Compiled);
 
     private string RenderMarkdown(string content)
     {
@@ -249,7 +243,7 @@
             // Replace #[Title](type:Id) with styled pill
             if (processed.Contains("#[", StringComparison.Ordinal))
             {
-                processed = EntityTagRegex.Replace(processed, match =>
+                processed = ChatEntityTagHelper.EntityTagRegex.Replace(processed, match =>
                 {
                     var title = System.Net.WebUtility.HtmlEncode(match.Groups[1].Value);
                     var type = match.Groups[2].Value.ToLowerInvariant();
@@ -273,93 +267,23 @@
 
             var html = MarkdownSanitizer.RenderSanitizedHtml(processed);
 
-            // Apply GIF Aspect Ratio Skeletons and Klipy Watermarks
-            if (html.Contains("<img", StringComparison.OrdinalIgnoreCase))
-            {
-                html = ImgRegex.Replace(html, match =>
-                {
-                    var beforeSrc = match.Groups[1].Value;
-                    var rawUrl = match.Groups[2].Value;
-                    var afterSrc = match.Groups[3].Value;
-
-                    var signedUrl = TrySignChatFileUrl(
-                        rawUrl,
-                        ChannelId,
-                        CurrentUserId,
-                        SessionId ?? CircuitContext?.SessionId,
-                        ChannelKey,
-                        FileTokens);
-
-                    bool isSignedSameOriginChatFile = !string.Equals(signedUrl, rawUrl, StringComparison.Ordinal)
-                        || (signedUrl.StartsWith("/spokesapi/files/chat/", StringComparison.Ordinal) && signedUrl.Contains("t=", StringComparison.Ordinal));
-                    rawUrl = signedUrl;
-
-                    bool isKlipy = rawUrl.Contains("klipy.com", StringComparison.OrdinalIgnoreCase) || rawUrl.Contains("klipy.co", StringComparison.OrdinalIgnoreCase);
-                    string watermarkHtml = isKlipy ? @"<img src=""/Klipy/KLIPY Light with logo.svg"" class=""klipy-watermark"" alt=""Klipy Watermark"" />" : "";
-
-                    var fragmentMatch = Regex.Match(rawUrl, @"#ar=([0-9.]+)");
-                    if (fragmentMatch.Success)
-                    {
-                        var arStr = fragmentMatch.Groups[1].Value;
-                        var cleanUrl = rawUrl.Replace(fragmentMatch.Value, "");
-                        if (isSignedSameOriginChatFile)
-                        {
-                            var encAttr = !string.IsNullOrEmpty(ChannelKey) ? @" data-media-encrypted=""true""" : "";
-                            return $@"<span class=""gif-container"" style=""aspect-ratio: {arStr};""><img{beforeSrc}data-media-src=""{cleanUrl}"" data-media-priority=""chat""{encAttr}{afterSrc} onload=""this.style.opacity='1'; this.parentElement.style.backgroundColor='transparent';"">{watermarkHtml}</span>";
-                        }
-                        return $@"<span class=""gif-container"" style=""aspect-ratio: {arStr};""><img{beforeSrc}src=""{cleanUrl}""{afterSrc} onload=""this.style.opacity='1'; this.parentElement.style.backgroundColor='transparent';"">{watermarkHtml}</span>";
-                    }
-                    else if (isKlipy)
-                    {
-                        // Fallback for legacy klipy GIFs without aspect ratio
-                        return $@"<span class=""klipy-gif-container""><img{beforeSrc}src=""{rawUrl}""{afterSrc}>{watermarkHtml}</span>";
-                    }
-
-                    if (isSignedSameOriginChatFile)
-                    {
-                        var encAttr = !string.IsNullOrEmpty(ChannelKey) ? @" data-media-encrypted=""true""" : "";
-                        return $@"<img{beforeSrc}data-media-src=""{rawUrl}"" data-media-priority=""chat""{encAttr}{afterSrc}>";
-                    }
-
-                    return $@"<img{beforeSrc}src=""{rawUrl}""{afterSrc}>";
-                });
-            }
-
-            // Wrap <pre> blocks with a modern container and a declarative Copy button
-            // (click handling is delegated globally by window.spokesCopyCodeButton in spokesbridge.js).
-            if (html.Contains("<pre>", StringComparison.Ordinal))
-            {
-                var copyLabel = System.Net.WebUtility.HtmlEncode(Loc["Copy"].Value);
-                var copiedLabel = System.Net.WebUtility.HtmlEncode(Loc["Copied"].Value);
-                html = PreBlockRegex.Replace(html, match =>
-                {
-                    var preContent = match.Groups[1].Value;
-                    string rawCodeAttr = "";
-                    if (codeMap is { Count: > 0 } && preContent.Contains("SPOKES_MARKER_", StringComparison.Ordinal))
-                    {
-                        var markerMatch = SpokesMarkerRegex.Match(preContent);
-                        if (markerMatch.Success)
-                        {
-                            var id = markerMatch.Groups[1].Value;
-                            if (codeMap.TryGetValue(id, out var mappedEntry) && !string.IsNullOrEmpty(mappedEntry.Code))
-                            {
-                                if (mappedEntry.Code.Length <= MaxInlineRawCodeChars)
-                                {
-                                    rawCodeAttr = $@" data-raw-code=""{System.Net.WebUtility.HtmlEncode(mappedEntry.Code)}""";
-                                }
-                                else if (!string.IsNullOrEmpty(MessageId))
-                                {
-                                    rawCodeAttr = $@" data-copy-msg-id=""{System.Net.WebUtility.HtmlEncode(MessageId)}"" data-copy-code-idx=""{mappedEntry.BlockIndex}""";
-                                }
-                            }
-                            preContent = Regex.Replace(preContent, $@"<span[^>]*>SPOKES_MARKER_{id}</span>\r?\n?", "");
-                            preContent = Regex.Replace(preContent, $@"SPOKES_MARKER_{id}\r?\n?", "");
-                        }
-                    }
-
-                    return $@"<div class=""code-block-wrapper""><button type=""button"" class=""copy-code-btn"" data-copied-label=""{copiedLabel}""{rawCodeAttr}><svg class=""copy-code-icon"" viewBox=""0 0 24 24"" aria-hidden=""true""><use href=""#spokes-icon-copy"" /></svg>{copyLabel}</button><pre>{preContent}</pre></div>";
-                });
-            }
+            // Apply GIF Aspect Ratio Skeletons, signed same-origin image tokens, Klipy Watermarks,
+            // and <pre> Copy buttons in a single AngleSharp DOM pass (eliminating regex HTML parsing).
+            html = ChatMarkdownHtmlPostProcessor.ProcessRenderedHtml(
+                html,
+                rawUrl => TrySignChatFileUrl(
+                    rawUrl,
+                    ChannelId,
+                    CurrentUserId,
+                    SessionId ?? CircuitContext?.SessionId,
+                    ChannelKey,
+                    FileTokens),
+                ChannelKey,
+                codeMap,
+                MessageId,
+                MaxInlineRawCodeChars,
+                Loc["Copy"].Value,
+                Loc["Copied"].Value);
 
             if (IsEdited)
             {

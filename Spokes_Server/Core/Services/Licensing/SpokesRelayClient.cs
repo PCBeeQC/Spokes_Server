@@ -184,12 +184,22 @@ public class SpokesRelayClient
     public virtual async Task<SpokesRelayResponse> GetAsync(
         string url,
         CancellationToken cancellationToken = default,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null,
+        bool includeRelayKey = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
 
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+        if (includeRelayKey)
+        {
+            string relayKey = ResolveRelayKey();
+            if (!string.IsNullOrEmpty(relayKey))
+            {
+                request.Headers.TryAddWithoutValidation(RelayKeyHeaderName, relayKey);
+            }
+        }
 
         return await SendAndParseAsync(request, cancellationToken, timeout);
     }

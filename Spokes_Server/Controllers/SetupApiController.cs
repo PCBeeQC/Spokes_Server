@@ -40,15 +40,6 @@ public class SetupApiController : SpokesControllerBase
         return null;
     }
 
-    private IActionResult MapUploadError(string? message, string? code) => code switch
-    {
-        "SESSION_NOT_FOUND" => NotFoundError(message ?? "Upload session not found.", code),
-        "SESSION_FORBIDDEN" => ForbiddenError(message ?? "Upload session forbidden.", code),
-        "INSUFFICIENT_STORAGE" => StatusCodeError(StatusCodes.Status507InsufficientStorage, message ?? "Insufficient storage.", code),
-        "TOO_MANY_UPLOADS" => StatusCodeError(StatusCodes.Status429TooManyRequests, message ?? "Another upload is already in progress.", code),
-        _ => BadRequestError(message ?? "Backup upload failed.", code)
-    };
-
     [HttpPost("restore-upload/init")]
     public IActionResult InitRestoreUpload([FromBody] BackupUploadInitRequest? request)
     {
@@ -57,14 +48,9 @@ public class SetupApiController : SpokesControllerBase
         if (request == null) return BadRequestError("Upload initialization payload is required.");
 
         var result = _uploadService.InitSession(request.FileName, request.TotalBytes, request.ChunkSizeBytes, BackupUploadScope.Setup, null);
-        if (!result.Success) return MapUploadError(result.ErrorMessage, result.ErrorCode);
+        if (!result.Success) return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
 
-        return Ok(new
-        {
-            uploadId = result.UploadId,
-            chunkSizeBytes = result.ChunkSizeBytes,
-            totalChunks = result.TotalChunks
-        });
+        return Ok(new BackupUploadInitResponse(result.UploadId, result.ChunkSizeBytes, result.TotalChunks));
     }
 
     [HttpPut("restore-upload/{uploadId}/chunks/{chunkIndex:int}")]
@@ -86,15 +72,10 @@ public class SetupApiController : SpokesControllerBase
         if (!result.Success)
         {
             _logger.LogWarning("Setup chunked restore upload {UploadId} chunk {ChunkIndex} rejected: {Error}", uploadId, chunkIndex, result.ErrorMessage);
-            return MapUploadError(result.ErrorMessage, result.ErrorCode);
+            return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
         }
 
-        return Ok(new
-        {
-            chunkIndex = result.ChunkIndex,
-            bytesReceived = result.BytesReceived,
-            expectedTotalBytes = result.ExpectedTotalBytes
-        });
+        return Ok(new BackupUploadChunkResponse(result.ChunkIndex, result.BytesReceived, result.ExpectedTotalBytes));
     }
 
     [HttpPost("restore-upload/{uploadId}/complete")]
@@ -104,14 +85,9 @@ public class SetupApiController : SpokesControllerBase
         if (setupError != null) return setupError;
 
         var result = await _uploadService.CompleteSessionAsync(uploadId, BackupUploadScope.Setup, null, ct);
-        if (!result.Success) return MapUploadError(result.ErrorMessage, result.ErrorCode);
+        if (!result.Success) return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
 
-        return Ok(new
-        {
-            uploadId = result.UploadId,
-            fileName = result.FileName,
-            fileSizeBytes = result.FileSizeBytes
-        });
+        return Ok(new BackupUploadCompleteResponse(result.UploadId, result.FileName, result.FileSizeBytes));
     }
 
     [HttpDelete("restore-upload/{uploadId}")]

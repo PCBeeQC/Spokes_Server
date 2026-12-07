@@ -69,12 +69,7 @@ public static class ModerationAuthorizationHelper
             moderator,
             report,
             channel,
-            channelAccess switch
-            {
-                IChatAuthorizationService auth => auth.CanUserAccessChannel,
-                not null => (ch, user) => channelAccess.GetChannelsForUser(user.Id).Any(c => string.Equals(c.Id, ch.Id, StringComparison.Ordinal)),
-                null => null
-            });
+            channelAccess != null ? channelAccess.CanUserAccessChannel : null);
 
     public static bool CanViewReport(
         Employee? moderator,
@@ -119,16 +114,54 @@ public static class ModerationAuthorizationHelper
             return false;
         }
 
-        if (moderator!.IsAdmin)
-        {
-            return true;
-        }
+        return CanModerateMessageAuthor(moderator!, report!.ReportedUserId, reportedUser);
+    }
 
-        if (string.Equals(moderator.Id, report!.ReportedUserId, StringComparison.Ordinal))
+    /// <summary>
+    /// Verifies that a moderator may act on a message/report authored by <paramref name="authorUserId"/>,
+    /// allowing guest identities while enforcing <see cref="UserService.CanModerateUserTarget"/> for members.
+    /// </summary>
+    public static bool CanModerateMessageAuthor(
+        Employee? moderator,
+        string? authorUserId,
+        Spokes_Server.Core.Data.Repositories.HR.EmployeeRepository employees)
+    {
+        if (moderator is not { IsActiveUnsuspended: true })
         {
             return false;
         }
 
-        return reportedUser != null && UserService.CanModerateUserTarget(moderator, reportedUser);
+        if (moderator.IsAdmin)
+        {
+            return true;
+        }
+
+        if (Spokes_Server.Core.Services.Communication.Voice.LiveKitService.IsGuestParticipantIdentity(authorUserId))
+        {
+            return true;
+        }
+
+        var target = string.IsNullOrWhiteSpace(authorUserId) ? null : employees.GetById(authorUserId);
+        return target != null && CanModerateMessageAuthor(moderator, authorUserId, target);
+    }
+
+    public static bool CanModerateMessageAuthor(Employee moderator, string? authorUserId, Employee? author)
+    {
+        if (moderator.IsAdmin)
+        {
+            return true;
+        }
+
+        if (string.Equals(moderator.Id, authorUserId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (Spokes_Server.Core.Services.Communication.Voice.LiveKitService.IsGuestParticipantIdentity(authorUserId))
+        {
+            return true;
+        }
+
+        return author != null && UserService.CanModerateUserTarget(moderator, author);
     }
 }

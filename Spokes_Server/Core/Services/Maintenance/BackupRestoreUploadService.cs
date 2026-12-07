@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -42,6 +43,21 @@ public sealed record BackupUploadCompleteResult(
     long FileSizeBytes,
     string? ErrorMessage,
     string? ErrorCode = null);
+
+public sealed record BackupUploadInitResponse(
+    [property: JsonPropertyName("uploadId")] string? UploadId,
+    [property: JsonPropertyName("chunkSizeBytes")] int ChunkSizeBytes,
+    [property: JsonPropertyName("totalChunks")] int TotalChunks);
+
+public sealed record BackupUploadChunkResponse(
+    [property: JsonPropertyName("chunkIndex")] int ChunkIndex,
+    [property: JsonPropertyName("bytesReceived")] long BytesReceived,
+    [property: JsonPropertyName("expectedTotalBytes")] long ExpectedTotalBytes);
+
+public sealed record BackupUploadCompleteResponse(
+    [property: JsonPropertyName("uploadId")] string? UploadId,
+    [property: JsonPropertyName("fileName")] string? FileName,
+    [property: JsonPropertyName("fileSizeBytes")] long FileSizeBytes);
 
 /// <summary>
 /// Canonical chunked HTTP backup upload &amp; staging service shared by Admin backup restores

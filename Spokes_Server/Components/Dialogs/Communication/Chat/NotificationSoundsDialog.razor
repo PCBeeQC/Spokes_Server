@@ -3,7 +3,7 @@
 @using Spokes_Server.Core.Models.HR
 @using Spokes_Server.Core.Services.Communication.Notifications
 @using Spokes_Server.Core.Services.UI
-@implements IAsyncDisposable
+@inherits SpokesComponentBase
 @inject Database Db
 @inject UserService UserService
 @inject ISoundService SoundService
@@ -72,7 +72,7 @@
                             <MudSelect T="string"
                                        Value="@currentSoundId"
                                        ValueChanged="@(v => OnSoundChanged(catId, v))"
-                                       ToStringFunc="@(id => Loc[NotificationSoundCatalog.GetSoundDisplayName(catId, id)].Value)"
+                                       ToStringFunc="@(id => NotificationSoundCatalog.GetSoundDisplayName(catId, id, Loc))"
                                        Variant="Variant.Outlined"
                                        Margin="Margin.Dense"
                                        Dense="true"
@@ -81,7 +81,7 @@
                                        TransformOrigin="Origin.TopLeft">
                                 @foreach (var sound in availableSounds)
                                 {
-                                    <MudSelectItem T="string" Value="@sound.Id">@Loc[sound.DisplayName]</MudSelectItem>
+                                    <MudSelectItem T="string" Value="@sound.Id">@NotificationSoundCatalog.GetLocalizedSoundDisplayName(sound, Loc)</MudSelectItem>
                                 }
                             </MudSelect>
 
@@ -123,7 +123,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _categories = NotificationCategoryRegistry.GetAllCategories(isBusinessEdition: !IsFriendEdition);
+        _categories = NotificationCategoryRegistry.GetAllCategories(includeModuleCategories: !IsFriendEdition);
 
         if (Employee != null)
         {
@@ -134,67 +134,37 @@
             _currentUser = await UserService.GetEmployeeAsync();
         }
 
-        try
+        var isNative = await JS.InvokeSafeAsync("pushNotifications.isNativePlatform", false);
+        if (isNative)
         {
-            var isNative = await JS.InvokeAsync<bool>("pushNotifications.isNativePlatform");
-            if (isNative)
+            var settings = await JS.InvokeSafeAsync<Dictionary<string, object>?>("pushNotifications.getNativeSettings", null);
+            if (settings != null && settings.TryGetValue("soundEnabled", out var se) && se?.ToString()?.Equals("False", StringComparison.OrdinalIgnoreCase) == true)
             {
-                var settings = await JS.InvokeAsync<Dictionary<string, object>>("pushNotifications.getNativeSettings");
-                if (settings != null)
-                {
-                    if (settings.TryGetValue("soundEnabled", out var se) && se?.ToString()?.Equals("False", StringComparison.OrdinalIgnoreCase) == true)
-                    {
-                        _iosSoundDisabled = true;
-                    }
-                }
+                _iosSoundDisabled = true;
             }
         }
-        catch { }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender)
         {
-            try
-            {
-                var soundFileNames = NotificationSoundCatalog.GetAllSounds()
-                    .Where(s => !s.IsSpecial && !string.IsNullOrEmpty(s.FileName))
-                    .Select(s => s.FileName!)
-                    .Distinct()
-                    .ToArray();
-                await JS.InvokeVoidAsync("SoundManager.preloadSounds", (object)soundFileNames);
-            }
-            catch { }
+            var soundFileNames = NotificationSoundCatalog.GetAllSounds()
+                .Where(s => !s.IsSpecial && !string.IsNullOrEmpty(s.FileName))
+                .Select(s => s.FileName!)
+                .Distinct()
+                .ToArray();
+            await JS.InvokeVoidSafeAsync("SoundManager.preloadSounds", (object)soundFileNames);
         }
     }
 
-    private async Task OpenIosSettings()
-    {
-        try
-        {
-            await JS.InvokeVoidAsync("pushNotifications.openAppSettings");
-        }
-        catch { }
-    }
+    private Task OpenIosSettings() => JS.InvokeVoidSafeAsync("pushNotifications.openAppSettings").AsTask();
 
-    private string GetCategoryDisplayName(NotificationCategoryDefinition category)
-    {
-        return category.Id switch
-        {
-            NotificationCategories.Email => BizLoc["Incoming Emails"].Value,
-            _ => Loc[category.DisplayName].Value
-        };
-    }
+    private string GetCategoryDisplayName(NotificationCategoryDefinition category) =>
+        NotificationCategoryRegistry.GetLocalizedDisplayName(category, Loc);
 
-    private string GetCategoryDescription(NotificationCategoryDefinition category)
-    {
-        return category.Id switch
-        {
-            NotificationCategories.Email => BizLoc["Notifications for new incoming email messages."].Value,
-            _ => Loc[category.Description].Value
-        };
-    }
+    private string GetCategoryDescription(NotificationCategoryDefinition category) =>
+        NotificationCategoryRegistry.GetLocalizedDescription(category, Loc);
 
     private string GetCurrentSoundId(string categoryId) =>
         NotificationSoundCatalog.NormalizeSoundIdForCategory(categoryId, _currentUser?.GetNotificationSound(categoryId));
@@ -222,9 +192,9 @@
             }
 
             var cat = NotificationCategoryRegistry.GetCategory(categoryId);
-            var soundName = NotificationSoundCatalog.GetSoundDisplayName(categoryId, soundId);
+            var soundName = NotificationSoundCatalog.GetSoundDisplayName(categoryId, soundId, Loc);
             var catName = cat != null ? GetCategoryDisplayName(cat) : categoryId;
-            Snackbar.Add(string.Format(Loc["Updated {0} sound to {1}."].Value, catName, Loc[soundName].Value), Severity.Success);
+            Snackbar.Add(string.Format(Loc["Updated {0} sound to {1}."].Value, catName, soundName), Severity.Success);
         }
     }
 
@@ -240,18 +210,24 @@
         await SoundService.StopPreviewAsync();
         _playingCategoryId = categoryId;
 
-        try { await JS.InvokeVoidAsync("SoundManager.unlock"); } catch { }
+        await JS.InvokeVoidSafeAsync("SoundManager.unlock");
         await SoundService.PlayNotificationSoundAsync(categoryId, soundId, isPreview: true);
 
         var currentCat = categoryId;
         _ = Task.Run(async () =>
         {
             var delayMs = categoryId == NotificationCategories.Call ? 10000 : 3000;
-            await Task.Delay(delayMs);
-            if (_playingCategoryId == currentCat)
+            try
             {
-                _playingCategoryId = null;
-                await InvokeAsync(StateHasChanged);
+                await Task.Delay(delayMs, DisposalToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            if (!IsDisposed && _playingCategoryId == currentCat)
+            {
+                await SafeInvokeAsync(() => { _playingCategoryId = null; });
             }
         });
     }
@@ -263,12 +239,13 @@
         MudDialog.Close(DialogResult.Ok(true));
     }
 
-    public async ValueTask DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         try
         {
             await SoundService.StopPreviewAsync();
         }
         catch { }
+        await base.DisposeAsync();
     }
 }

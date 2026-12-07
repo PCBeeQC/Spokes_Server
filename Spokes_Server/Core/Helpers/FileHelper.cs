@@ -55,24 +55,57 @@ public static class FileHelper
         return ext is ".mp3" or ".wav" or ".webm" or ".weba" or ".ogg" or ".m4a" or ".aac";
     }
 
-    public static bool IsMediaFile(string? fileName, string? contentType = null)
+    private static bool IsGenericContentType(string? contentType) =>
+        string.IsNullOrWhiteSpace(contentType) ||
+        contentType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsVoiceMemoFileName(string? fileName) =>
+        !string.IsNullOrWhiteSpace(fileName) &&
+        Path.GetFileName(fileName).StartsWith("VoiceMessage_", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsImageMedia(string? fileName, string? contentType = null)
     {
-        if (!string.IsNullOrEmpty(contentType))
+        if (!string.IsNullOrWhiteSpace(contentType))
         {
-            if (contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
-                contentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
+            if (contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
+
+            if (!IsGenericContentType(contentType))
+            {
+                return false;
+            }
         }
 
-        if (!string.IsNullOrEmpty(fileName))
-        {
-            return IsImageFile(fileName) || IsVideoFile(fileName);
-        }
-
-        return false;
+        return !string.IsNullOrEmpty(fileName) && IsImageFile(fileName);
     }
+
+    public static bool IsVideoMedia(string? fileName, string? contentType = null)
+    {
+        if (IsVoiceMemoFileName(fileName))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(contentType))
+        {
+            if (contentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!IsGenericContentType(contentType))
+            {
+                return false;
+            }
+        }
+
+        return !string.IsNullOrEmpty(fileName) && IsVideoFile(fileName);
+    }
+
+    public static bool IsMediaFile(string? fileName, string? contentType = null) =>
+        IsImageMedia(fileName, contentType) || IsVideoMedia(fileName, contentType);
 
     public static string GetContentType(string fileName, string? fallbackContentType = null)
     {

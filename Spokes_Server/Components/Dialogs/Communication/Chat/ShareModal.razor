@@ -4,10 +4,10 @@
 
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">Share to Spokes</MudText>
+        <MudText Typo="Typo.h6">@Loc["Share to Spokes"]</MudText>
     </TitleContent>
     <DialogContent>
-        <MudText Typo="Typo.subtitle2" Class="mb-1">Destination Channel</MudText>
+        <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Destination Channel"]</MudText>
         <div style="height: 450px; border: 1px solid var(--mud-palette-lines-default); border-radius: 4px; overflow: hidden; margin-bottom: 8px;">
             <ChatSidebar 
                 Channels="Channels" 
@@ -24,16 +24,16 @@
             {
                 <div class="d-flex align-center gap-2 mb-4 pa-2" style="background: var(--mud-palette-background); border-radius: 4px; border: 1px solid var(--mud-palette-lines-default);">
                     <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Size="Size.Small" />
-                    <MudText Typo="Typo.body2">Sharing to: <strong>@GetChannelDisplayName(selectedChannel)</strong></MudText>
+                    <MudText Typo="Typo.body2">@Loc["Sharing to:"] <strong>@GetChannelDisplayName(selectedChannel)</strong></MudText>
                 </div>
             }
         }
 
     </DialogContent>
     <DialogActions>
-        <MudButton OnClick="Close">Close</MudButton>
+        <MudButton OnClick="Close">@Loc["Close"]</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="ProceedToChannel" Disabled="@(string.IsNullOrEmpty(SelectedChannelId))">
-            <span>Go to channel</span>
+            <span>@Loc["Go to channel"]</span>
         </MudButton>
     </DialogActions>
 </MudDialog>
@@ -44,6 +44,7 @@
     [Inject] private Database Db { get; set; } = default!;
     [Inject] private UserService UserService { get; set; } = default!;
     [Inject] private IChatChannelAccessService ChatAccess { get; set; } = default!;
+    [Inject] private IUserPrivacyService PrivacyService { get; set; } = default!;
 
     private string? SelectedChannelId { get; set; }
     private List<ChatChannel> Channels { get; set; } = new();
@@ -52,10 +53,19 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _employees = Db.Employees.GetAll().Where(e => e.IsActive).ToList();
-        
         var employee = await UserService.GetEmployeeAsync();
         _currentUserId = employee?.Id;
+
+        var activeEmployees = Db.Employees.GetAll()
+            .Where(e => e.IsActive && !e.IsBanned && !e.IsSystem)
+            .ToList();
+        var filtered = PrivacyService.FilterDiscoverableEmployees(employee, activeEmployees);
+        if (employee is { IsActive: true, IsBanned: false, IsSystem: false } &&
+            !filtered.Any(e => string.Equals(e.Id, employee.Id, StringComparison.Ordinal)))
+        {
+            filtered.Add(employee);
+        }
+        _employees = filtered;
         
         if (employee != null &&
             employee.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Chat.Use) &&
@@ -86,7 +96,7 @@
         MudDialog.Close(DialogResult.Ok(new ShareResult { ChannelId = SelectedChannelId }));
     }
 
-    private string GetChannelDisplayName(ChatChannel channel) => ChatChannelFormatter.GetDisplayName(channel, _currentUserId, _employees);
+    private string GetChannelDisplayName(ChatChannel channel) => ChatChannelFormatter.GetDisplayName(channel, _currentUserId, _employees, loc: Loc);
 
     public class ShareResult
     {

@@ -58,16 +58,18 @@ public class FileControllerAttachmentTests : TestDataTestBase
         _employeeRepo = new EmployeeRepository(writer, _mockConfig.Object);
         _openIdAccountRepo = new OpenIdAccountRepository(writer, _mockConfig.Object);
         _companyProfiles = new CompanyProfileRepository(writer, _mockConfig.Object);
+        _companyProfiles.Save(new CompanyProfile { Edition = "Family" });
         _albums = new AlbumRepository(writer, _mockConfig.Object);
         _deviceSessions = new DeviceSessionRepository(writer, _mockConfig.Object);
         _chatAuth = new ChatAuthorizationService(
-            _channelsRepo,
-            new Spokes_Server.Core.Data.Repositories.Projects.ProjectRepository(writer, _mockConfig.Object),
-            new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(writer, _mockConfig.Object),
-            _employeeRepo);
+            new Spokes_Server.Aggregate.Contexts.CommunicationContext(_channelsRepo, null!, null!, null!, null!, _albums, null!, null!, null!, null!),
+            new Spokes_Server.Aggregate.Contexts.HrContext(_employeeRepo, new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(writer, _mockConfig.Object), null!));
 
         var mockAuthStateProvider = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
-        _userService = new UserService(mockAuthStateProvider.Object, _employeeRepo, _openIdAccountRepo);
+        _userService = new UserService(
+            mockAuthStateProvider.Object,
+            new Spokes_Server.Aggregate.Contexts.HrContext(_employeeRepo, null!, null!),
+            new Spokes_Server.Aggregate.Contexts.CoreContext(_companyProfiles, _openIdAccountRepo, null!, null!, null!, null!));
 
         // Setup DI services for DataProtection and Keystore
         var services = new ServiceCollection();
@@ -92,7 +94,7 @@ public class FileControllerAttachmentTests : TestDataTestBase
             IsSuspended = false,
             IsBanned = false,
             IsAdmin = false,
-            Permissions = [AppPermissions.Email.Use, AppPermissions.Chat.Use]
+            Permissions = [AppPermissions.Chat.Use]
         };
         _employeeRepo.Save(_defaultUser);
         _openIdAccountRepo.Save(new OpenIdAccount { Id = "link-user1", Sub = "user1", LinkedEmployeeId = "user1" });
@@ -107,23 +109,15 @@ public class FileControllerAttachmentTests : TestDataTestBase
         _employeeRepo.Save(new Employee { Id = "inactive1", FirstName = "Inactive", LastName = "User", IsActive = false });
         _openIdAccountRepo.Save(new OpenIdAccount { Id = "link-inactive1", Sub = "inactive1", LinkedEmployeeId = "inactive1" });
 
-        _employeeRepo.Save(new Employee { Id = "suspended1", FirstName = "Suspended", LastName = "User", IsActive = true, IsSuspended = true, Permissions = [AppPermissions.Email.Use, AppPermissions.Chat.Use] });
+        _employeeRepo.Save(new Employee { Id = "suspended1", FirstName = "Suspended", LastName = "User", IsActive = true, IsSuspended = true, Permissions = [AppPermissions.Chat.Use] });
         _openIdAccountRepo.Save(new OpenIdAccount { Id = "link-suspended1", Sub = "suspended1", LinkedEmployeeId = "suspended1" });
 
         _employeeRepo.Save(new Employee { Id = "banned1", FirstName = "Banned", LastName = "User", IsActive = true, IsBanned = true });
         _openIdAccountRepo.Save(new OpenIdAccount { Id = "link-banned1", Sub = "banned1", LinkedEmployeeId = "banned1" });
 
-        // Default chat & email provider setup
-        var emailInboxMock = new Mock<Spokes_Server.Core.Services.Communication.Email.IEmailInboxService>();
-        emailInboxMock
-            .Setup(s => s.CanUserAccessEmailMessage(It.IsAny<Employee>(), It.IsAny<string>(), It.IsAny<string>()))
-            .Returns((Employee u, string acctId, string _) =>
-                FileAccessPermissionHelper.IsReadableUser(u) &&
-                FileAccessPermissionHelper.HasAssignedPermission(u, AppPermissions.Email.Use) &&
-                (u.IsAdmin || u.Id.Equals(acctId, StringComparison.OrdinalIgnoreCase)));
-
+        // Default chat provider setup
         var chatProvider = new ChatFileAccessProvider(_chatAuth, _channelsRepo);
-        _providers = new List<IFileAccessProvider> { chatProvider, new EmailFileAccessProvider(emailInboxMock.Object) };
+        _providers = new List<IFileAccessProvider> { chatProvider };
 
         _controller = CreateController();
     }
@@ -141,7 +135,7 @@ public class FileControllerAttachmentTests : TestDataTestBase
         var db = TestDatabaseFactory.Create(_deviceSessions, _employeeRepo);
         var escrow = new ServerEscrowService(db.CompanyProfile, db.ServerConfigs, activeCrypto);
         var imageService = new ImageProcessingService();
-        var albumService = new AlbumService(_albums, _channelsRepo, activeCrypto, escrow, _employeeRepo, _chatAuth);
+        var albumService = new AlbumService(new Spokes_Server.Aggregate.Contexts.CommunicationContext(_channelsRepo, null!, null!, null!, null!, _albums, null!, null!, null!, null!), new Spokes_Server.Aggregate.Contexts.HrContext(_employeeRepo, null!, null!), activeCrypto, escrow, _chatAuth);
         var keyResolvers = new IFileKeyResolver[]
         {
             new ChatFileKeyResolver(_channelsRepo, _keystore, activeCrypto),
@@ -149,7 +143,8 @@ public class FileControllerAttachmentTests : TestDataTestBase
         };
         var fileAuthService = new FileAuthorizationService(
             providers ?? _providers,
-            keyResolvers);
+            keyResolvers,
+            _companyProfiles);
 
         var controller = new FileController(
             fileService,
@@ -200,15 +195,6 @@ public class FileControllerAttachmentTests : TestDataTestBase
         var dir = Path.Combine(_testDataPath, "Attachments", channelId);
         Directory.CreateDirectory(dir);
         var fullPath = Path.Combine(dir, fileName);
-        File.WriteAllText(fullPath, content);
-        return fullPath;
-    }
-
-    private string CreateEmailAttachment(string employeeId, string messageId, string attachmentId, string content = "email-content")
-    {
-        var dir = Path.Combine(_testDataPath, "EmailAccounts", employeeId, "Attachments", messageId);
-        Directory.CreateDirectory(dir);
-        var fullPath = Path.Combine(dir, attachmentId);
         File.WriteAllText(fullPath, content);
         return fullPath;
     }
@@ -593,269 +579,6 @@ public class FileControllerAttachmentTests : TestDataTestBase
         Assert.IsType<NotFoundObjectResult>(result);
     }
 
-    // =========================================================================
-    // GetEmailAttachment & Authentication / User State Validation
-    // =========================================================================
-
-    [Fact]
-    public void GetEmailAttachment_UserNotAuthenticated_ReturnsUnauthorized()
-    {
-        var unauthController = CreateController(principal: new ClaimsPrincipal(new ClaimsIdentity()));
-        var result = unauthController.GetEmailAttachment("msg1", "att1", "user1", null, null);
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_UserIsInactive_ReturnsUnauthorized()
-    {
-        var inactiveController = CreateController(principal: CreateClaimsPrincipal("inactive1"));
-        var result = inactiveController.GetEmailAttachment("msg1", "att1", "inactive1", null, null);
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_UserIsSuspended_AllowsReadOnlyDownload()
-    {
-        var fullPath = CreateEmailAttachment("suspended1", "msg1", "att1.pdf");
-        var suspendedController = CreateController(principal: CreateClaimsPrincipal("suspended1"));
-        var result = suspendedController.GetEmailAttachment("msg1", "att1.pdf", "suspended1", null, null);
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal(fullPath, fileResult.FileName);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_UserIsBanned_ReturnsUnauthorized()
-    {
-        var bannedController = CreateController(principal: CreateClaimsPrincipal("banned1"));
-        var result = bannedController.GetEmailAttachment("msg1", "att1", "banned1", null, null);
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    // =========================================================================
-    // GetEmailAttachment & Parameter Validation / Path Traversal
-    // =========================================================================
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    public void GetEmailAttachment_EmployeeIdIsNullOrEmpty_ReturnsBadRequest(string? employeeId)
-    {
-        var result = _controller.GetEmailAttachment("msg1", "att1", employeeId!, null, null);
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        var spokesResult = Assert.IsType<SpokesResult>(badRequest.Value);
-        Assert.False(spokesResult.IsSuccess);
-        Assert.Equal("employeeId is required", spokesResult.ErrorMessage);
-    }
-
-    [Theory]
-    [InlineData("..")]
-    [InlineData("../secret")]
-    [InlineData("msg/sub")]
-    [InlineData("msg\\sub")]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void GetEmailAttachment_MessageIdContainsPathTraversalOrInvalidChars_ReturnsBadRequest(string messageId)
-    {
-        var result = _controller.GetEmailAttachment(messageId, "att1", "user1", null, null);
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        var spokesResult = Assert.IsType<SpokesResult>(badRequest.Value);
-        Assert.False(spokesResult.IsSuccess);
-        Assert.Equal("Invalid path parameters", spokesResult.ErrorMessage);
-    }
-
-    [Theory]
-    [InlineData("..")]
-    [InlineData("../secret")]
-    [InlineData("att/sub")]
-    [InlineData("att\\sub")]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void GetEmailAttachment_AttachmentIdContainsPathTraversalOrInvalidChars_ReturnsBadRequest(string attachmentId)
-    {
-        var result = _controller.GetEmailAttachment("msg1", attachmentId, "user1", null, null);
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        var spokesResult = Assert.IsType<SpokesResult>(badRequest.Value);
-        Assert.False(spokesResult.IsSuccess);
-        Assert.Equal("Invalid path parameters", spokesResult.ErrorMessage);
-    }
-
-    [Theory]
-    [InlineData("..")]
-    [InlineData("../user1")]
-    [InlineData("user1/sub")]
-    [InlineData("user1\\sub")]
-    [InlineData("user1:injected_msg")]
-    public void GetEmailAttachment_EmployeeIdContainsPathTraversalOrInvalidChars_ReturnsBadRequest(string employeeId)
-    {
-        // Admin user to bypass the ownership check first
-        var adminController = CreateController(principal: CreateClaimsPrincipal("admin1"));
-        var result = adminController.GetEmailAttachment("msg1", "att1", employeeId, null, null);
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        var spokesResult = Assert.IsType<SpokesResult>(badRequest.Value);
-        Assert.False(spokesResult.IsSuccess);
-        Assert.Equal("Invalid path parameters", spokesResult.ErrorMessage);
-    }
-
-    // =========================================================================
-    // GetEmailAttachment & Ownership / Admin Authorization
-    // =========================================================================
-
-    [Fact]
-    public void GetEmailAttachment_NonAdminRequestsOtherEmployeeAttachment_ReturnsForbid()
-    {
-        // Default user is user1 (non-admin). Requesting user2's attachment
-        var result = _controller.GetEmailAttachment("msg1", "att1", "user2", null, null);
-        var forbidden = Assert.IsType<ObjectResult>(result);
-        Assert.Equal(403, forbidden.StatusCode);
-        var payload = Assert.IsType<SpokesResult>(forbidden.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_NonAdminRequestsOwnAttachment_ReturnsPhysicalFile()
-    {
-        CreateEmailAttachment("user1", "msg1", "att1.pdf");
-
-        var result = _controller.GetEmailAttachment("msg1", "att1.pdf", "user1", null, null);
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal("application/pdf", fileResult.ContentType);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_AdminRequestsOtherEmployeeAttachment_ReturnsPhysicalFile()
-    {
-        CreateEmailAttachment("user2", "msg1", "att1.png");
-
-        var adminController = CreateController(principal: CreateClaimsPrincipal("admin1"));
-        var result = adminController.GetEmailAttachment("msg1", "att1.png", "user2", null, null);
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal("image/png", fileResult.ContentType);
-    }
-
-    // =========================================================================
-    // GetEmailAttachment & File Serving, Content-Type, Filename, and Download Headers
-    // =========================================================================
-
-    [Fact]
-    public void GetEmailAttachment_FileDoesNotExist_ReturnsNotFound()
-    {
-        var result = _controller.GetEmailAttachment("msg1", "missing.pdf", "user1", null, null);
-        Assert.IsType<NotFoundObjectResult>(result);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_SafeInlineContentType_ServesInline()
-    {
-        CreateEmailAttachment("user1", "msg1", "photo_blob");
-
-        var controller = CreateController();
-        var result = controller.GetEmailAttachment("msg1", "photo_blob", "user1", ct: "image/png", fn: "avatar.png");
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-
-        Assert.Equal("image/png", fileResult.ContentType);
-        Assert.True(string.IsNullOrEmpty(fileResult.FileDownloadName));
-
-        var disposition = controller.Response.Headers.ContentDisposition.ToString();
-        Assert.Equal("inline; filename=\"avatar.png\"; filename*=UTF-8''avatar.png", disposition);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_NonAsciiFileName_SetsAsciiSafeAndRfc5987ContentDisposition()
-    {
-        CreateEmailAttachment("user1", "msg1", "doc_blob");
-
-        var controller = CreateController();
-        var result = controller.GetEmailAttachment("msg1", "doc_blob", "user1", ct: "application/pdf", fn: "données.pdf");
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-
-        Assert.True(string.IsNullOrEmpty(fileResult.FileDownloadName));
-        var disposition = controller.Response.Headers.ContentDisposition.ToString();
-        Assert.Equal("inline; filename=\"donn_es.pdf\"; filename*=UTF-8''donn%C3%A9es.pdf", disposition);
-    }
-
-    [Theory]
-    [InlineData("file.pdf", "application/pdf")]
-    [InlineData("file.png", "image/png")]
-    [InlineData("file.jpg", "image/jpeg")]
-    [InlineData("file.txt", "text/plain")]
-    [InlineData("file.unknown", "application/octet-stream")]
-    public void GetEmailAttachment_CtIsNullOrEmpty_FallsBackToExtensionContentType(string fileName, string expectedContentType)
-    {
-        CreateEmailAttachment("user1", "msg1", fileName);
-
-        var controller = CreateController();
-        var result = controller.GetEmailAttachment("msg1", fileName, "user1", ct: null, fn: fileName);
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-
-        Assert.Equal(expectedContentType, fileResult.ContentType);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_FnIsNullOrEmpty_FallsBackToAttachmentIdAsFileName()
-    {
-        CreateEmailAttachment("user1", "msg1", "fallback_named_file.pdf");
-
-        var controller = CreateController();
-        var result = controller.GetEmailAttachment("msg1", "fallback_named_file.pdf", "user1", ct: null, fn: null);
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-
-        Assert.True(string.IsNullOrEmpty(fileResult.FileDownloadName));
-        var disposition = controller.Response.Headers.ContentDisposition.ToString();
-        Assert.Contains("filename=\"fallback_named_file.pdf\"", disposition);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_DownloadQueryParamPresent_ForcesDownload()
-    {
-        CreateEmailAttachment("user1", "msg1", "image.png");
-
-        var controller = CreateController(query: new Dictionary<string, StringValues> { ["download"] = "true" });
-        var result = controller.GetEmailAttachment("msg1", "image.png", "user1", ct: "image/png", fn: "image.png");
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-
-        Assert.Equal("image.png", fileResult.FileDownloadName);
-    }
-
-    [Theory]
-    [InlineData("script.html")]
-    [InlineData("page.htm")]
-    [InlineData("icon.svg")]
-    [InlineData("feed.xml")]
-    [InlineData("doc.xhtml")]
-    public void GetEmailAttachment_ForceDownloadExtensions_ForcesDownload(string fileName)
-    {
-        CreateEmailAttachment("user1", "msg1", fileName);
-
-        var controller = CreateController();
-        var result = controller.GetEmailAttachment("msg1", fileName, "user1", ct: null, fn: fileName);
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-
-        Assert.Equal(fileName, fileResult.FileDownloadName);
-    }
-
-    [Theory]
-    [InlineData("text/plain")]
-    [InlineData("text/csv")]
-    [InlineData("application/zip")]
-    [InlineData("application/octet-stream")]
-    public void GetEmailAttachment_UnsafeContentType_ForcesDownload(string contentType)
-    {
-        CreateEmailAttachment("user1", "msg1", "data.bin");
-
-        var controller = CreateController();
-        var result = controller.GetEmailAttachment("msg1", "data.bin", "user1", ct: contentType, fn: "data.bin");
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-
-        Assert.Equal("data.bin", fileResult.FileDownloadName);
-        Assert.Equal(contentType, fileResult.ContentType);
-    }
-
     [Fact]
     public async Task GetAttachment_ModernPathFallback_ServesFile()
     {
@@ -940,78 +663,6 @@ public class FileControllerAttachmentTests : TestDataTestBase
         var result = await _controller.GetLegacyAttachmentThumb("chan-legacy-thumb", "legacy-pic.jpg", ChatToken("chan-legacy-thumb", "legacy-pic.jpg", isThumbnail: true));
         var fileResult = Assert.IsType<PhysicalFileResult>(result);
         Assert.Equal(thumbPath, fileResult.FileName);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_PassesScopedAccountAndMessageIdToEmailAccessProvider()
-    {
-        CreateEmailAttachment("acct_shared", "msg_42", "invoice.pdf");
-
-        var mockEmailProvider = new Mock<IFileAccessProvider>();
-        mockEmailProvider.Setup(p => p.Category).Returns("email");
-        mockEmailProvider.Setup(p => p.CanAccess(It.Is<Employee>(e => e.Id == "user1"), "acct_shared:msg_42")).Returns(false);
-
-        var deniedController = CreateController(providers: new[] { mockEmailProvider.Object });
-        var deniedResult = deniedController.GetEmailAttachment("msg_42", "invoice.pdf", "acct_shared", null, null);
-        var forbidden = Assert.IsType<ObjectResult>(deniedResult);
-        Assert.Equal(403, forbidden.StatusCode);
-        mockEmailProvider.Verify(p => p.CanAccess(It.Is<Employee>(e => e.Id == "user1"), "acct_shared:msg_42"), Times.Once);
-
-        mockEmailProvider.Setup(p => p.CanAccess(It.Is<Employee>(e => e.Id == "user1"), "acct_shared:msg_42")).Returns(true);
-        var allowedController = CreateController(providers: new[] { mockEmailProvider.Object });
-        var allowedResult = allowedController.GetEmailAttachment("msg_42", "invoice.pdf", "acct_shared", null, null);
-        Assert.IsType<PhysicalFileResult>(allowedResult);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_MimeExtraction_RequiresExactFnMatchAndNeverFallsBackToFirstAttachment()
-    {
-        var mimeDir = Path.Combine(_testDataPath, "EmailAccounts", "user1", "Mime");
-        Directory.CreateDirectory(mimeDir);
-        var mimePath = Path.Combine(mimeDir, "msg_mime.eml");
-
-        var message = new MimeKit.MimeMessage();
-        message.From.Add(new MimeKit.MailboxAddress("Sender", "sender@example.com"));
-        message.To.Add(new MimeKit.MailboxAddress("User 1", "user1@example.com"));
-        message.Subject = "MIME Test";
-
-        var attachment = new MimeKit.MimePart("application", "pdf")
-        {
-            Content = new MimeKit.MimeContent(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("PDF-BYTES"))),
-            ContentDisposition = new MimeKit.ContentDisposition(MimeKit.ContentDisposition.Attachment),
-            ContentTransferEncoding = MimeKit.ContentEncoding.Base64,
-            FileName = "expected_report.pdf"
-        };
-        var multipart = new MimeKit.Multipart("mixed")
-        {
-            new MimeKit.TextPart("plain") { Text = "Hello" },
-            attachment
-        };
-        message.Body = multipart;
-        message.WriteTo(mimePath);
-
-        // Missing fn -> must NOT blindly extract first attachment
-        var missingFnResult = _controller.GetEmailAttachment("msg_mime", "att_blob", "user1", ct: "application/pdf", fn: null);
-        Assert.IsType<NotFoundObjectResult>(missingFnResult);
-
-        // Mismatched fn -> must NOT blindly extract first attachment
-        var mismatchedFnResult = _controller.GetEmailAttachment("msg_mime", "att_blob", "user1", ct: "application/pdf", fn: "wrong_name.pdf");
-        Assert.IsType<NotFoundObjectResult>(mismatchedFnResult);
-
-        // Exact fn match -> extracts and serves attachment
-        var matchedFnResult = _controller.GetEmailAttachment("msg_mime", "att_blob", "user1", ct: "application/pdf", fn: "expected_report.pdf");
-        Assert.IsType<PhysicalFileResult>(matchedFnResult);
-    }
-
-    [Fact]
-    public void GetEmailAttachment_UserWithoutEmailUsePermission_ReturnsForbid()
-    {
-        CreateEmailAttachment("user2", "msg_perm", "secret.pdf");
-
-        var deniedController = CreateController(principal: CreateClaimsPrincipal("user2"));
-        var result = deniedController.GetEmailAttachment("msg_perm", "secret.pdf", "user2", ct: "application/pdf", fn: "secret.pdf");
-        var forbidden = Assert.IsType<ObjectResult>(result);
-        Assert.Equal(403, forbidden.StatusCode);
     }
 
     [Fact]

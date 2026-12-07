@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+using Microsoft.AspNetCore.Components;
 using Spokes_Server.Core.Services.Communication.Notifications.InApp;
 
 namespace Spokes_Server.Core.Services.Communication.Notifications.Presentation;
@@ -9,8 +12,9 @@ public interface IUiNotificationPresenter
 {
     void ShowChatNotification(InAppNotification notification);
     void ShowModerationAlert(string reporterName, string reason);
-    void ShowEmailNotification(string fromName, string subject, string snippet);
     void ShowCalendarNotification(CalendarNotificationModel notification);
+    void ShowComponentNotification<TComponent>(Dictionary<string, object> parameters, int visibleStateDuration, string navigateUrl)
+        where TComponent : IComponent;
     bool IsOnChatChannel(string channelId);
-    bool IsOnEmailPage();
+    bool IsOnRoute(string routePrefix);
 }

@@ -47,26 +47,8 @@ public class HrContextTests : TestDataTestBase
     public void Resolution_FromServiceProvider_ResolvesAndPopulatesAllRepositories()
     {
         Assert.NotNull(_context.Employees);
-        Assert.NotNull(_context.Timesheets);
-        Assert.NotNull(_context.HourBankAdjustments);
-        Assert.NotNull(_context.WeeklyPlans);
         Assert.NotNull(_context.Teams);
         Assert.NotNull(_context.CalendarEvents);
-    }
-
-    [Fact]
-    public void Config_WhenProfilePresent_DelegatesToCompanyProfile()
-    {
-        var profile = _companyProfileRepo.GetOrCreate();
-        profile.HRConfig.DailyOvertimeThreshold = 7.5m;
-        profile.TimesheetConfig.LockTimesheetsOlderThanDays = 45;
-        _companyProfileRepo.Save(profile);
-
-        Assert.Equal(7.5m, _context.GetHRSettings().DailyOvertimeThreshold);
-        Assert.Equal(7.5m, _context.HRConfig.DailyOvertimeThreshold);
-
-        Assert.Equal(45, _context.GetTimesheetSettings().LockTimesheetsOlderThanDays);
-        Assert.Equal(45, _context.TimesheetConfig.LockTimesheetsOlderThanDays);
     }
 
     [Fact]
@@ -77,20 +59,15 @@ public class HrContextTests : TestDataTestBase
     }
 
     [Fact]
-    public void Constructor_WhenCompanyProfileNull_ReturnsDefaultConfigs()
+    public void Constructor_WiresRepositories()
     {
         var manualContext = new HrContext(
             _context.Employees,
-            _context.Timesheets,
-            _context.HourBankAdjustments,
-            _context.WeeklyPlans,
             _context.Teams,
-            _context.CalendarEvents,
-            companyProfile: null);
+            _context.CalendarEvents);
 
-        Assert.NotNull(manualContext.GetHRSettings());
-        Assert.NotNull(manualContext.HRConfig);
-        Assert.NotNull(manualContext.GetTimesheetSettings());
-        Assert.NotNull(manualContext.TimesheetConfig);
+        Assert.Same(_context.Employees, manualContext.Employees);
+        Assert.Same(_context.Teams, manualContext.Teams);
+        Assert.Same(_context.CalendarEvents, manualContext.CalendarEvents);
     }
 }

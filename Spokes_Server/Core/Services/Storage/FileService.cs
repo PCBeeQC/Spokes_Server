@@ -554,74 +554,50 @@ public class FileService : IFileService
         try
         {
             var fileInfo = new FileInfo(physicalPath);
-            // AES-CBC files encrypted by CryptoService have 16-byte IV + N 16-byte ciphertext blocks
+
+            using var fs = new FileStream(physicalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var header = new byte[8];
+            int read = fs.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+
+            // Check SPKSTR02 authenticated stream format first (arbitrary ciphertext length, not % 16)
+            if (fileInfo.Length >= CryptoService.StreamV2HeaderLength + CryptoService.StreamV2TagLength &&
+                read == CryptoService.StreamV2Magic.Length &&
+                header.AsSpan().SequenceEqual(CryptoService.StreamV2Magic))
+            {
+                if (string.IsNullOrEmpty(expectedKey))
+                {
+                    return true;
+                }
+
+                fs.Position = 0;
+                using var verifier = new SeekableAesStream(fs, Convert.FromBase64String(expectedKey));
+                return true;
+            }
+
+            // Legacy AES-CBC files encrypted by CryptoService have 16-byte IV + N 16-byte ciphertext blocks
             if (fileInfo.Length < 32 || fileInfo.Length % 16 != 0)
             {
                 return false;
             }
 
             // Check if file starts with common unencrypted magic numbers
-            using (var fs = new FileStream(physicalPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            if (read >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF) return false; // JPEG
+            if (read >= 8 &&
+                header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47 &&
+                header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A) return false; // PNG
+            if (read >= 4)
             {
-                var header = new byte[8];
-                int read = fs.Read(header, 0, 8);
-                if (read >= 3)
-                {
-                    // JPEG: FF D8 FF
-                    if (header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF) return false;
-                }
-                if (read >= 8)
-                {
-                    // PNG: 89 50 4E 47 0D 0A 1A 0A
-                    if (header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47 &&
-                        header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A) return false;
-                }
-                if (read >= 4)
-                {
-                    // GIF: GIF8
-                    if (header[0] == 0x47 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x38) return false;
-                    // PDF: %PDF
-                    if (header[0] == 0x25 && header[1] == 0x50 && header[2] == 0x44 && header[3] == 0x46) return false;
-                    // ZIP: PK\x03\x04
-                    if (header[0] == 0x50 && header[1] == 0x4B && header[2] == 0x03 && header[3] == 0x04) return false;
-                    // WebP: RIFF (bytes 0-3)
-                    if (header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46) return false;
-                }
+                if (header[0] == 0x47 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x38) return false; // GIF
+                if (header[0] == 0x25 && header[1] == 0x50 && header[2] == 0x44 && header[3] == 0x46) return false; // PDF
+                if (header[0] == 0x50 && header[1] == 0x4B && header[2] == 0x03 && header[3] == 0x04) return false; // ZIP
+                if (header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46) return false; // WebP
+            }
 
-                // If an expected AES key was provided, verify by testing PKCS7 padding on the last block
-                if (!string.IsNullOrEmpty(expectedKey))
-                {
-                    fs.Seek(-32, SeekOrigin.End);
-                    var lastTwoBlocks = new byte[32];
-                    int bytesRead = 0;
-                    while (bytesRead < 32)
-                    {
-                        int r = fs.Read(lastTwoBlocks, bytesRead, 32 - bytesRead);
-                        if (r == 0) break;
-                        bytesRead += r;
-                    }
-                    if (bytesRead < 32) return false;
-
-                    var ivForLastBlock = new byte[16];
-                    Buffer.BlockCopy(lastTwoBlocks, 0, ivForLastBlock, 0, 16);
-                    var lastCipherBlock = new byte[16];
-                    Buffer.BlockCopy(lastTwoBlocks, 16, lastCipherBlock, 0, 16);
-
-                    using var aes = System.Security.Cryptography.Aes.Create();
-                    aes.Key = Convert.FromBase64String(expectedKey);
-                    aes.IV = ivForLastBlock;
-                    aes.Mode = System.Security.Cryptography.CipherMode.CBC;
-                    aes.Padding = System.Security.Cryptography.PaddingMode.None;
-
-                    using var decryptor = aes.CreateDecryptor();
-                    var plainBlock = decryptor.TransformFinalBlock(lastCipherBlock, 0, 16);
-                    int paddingLen = plainBlock[15];
-                    if (paddingLen < 1 || paddingLen > 16) return false;
-                    for (int i = 16 - paddingLen; i < 16; i++)
-                    {
-                        if (plainBlock[i] != paddingLen) return false;
-                    }
-                }
+            // If an expected AES key was provided, delegate legacy CBC PKCS7 verification to SeekableAesStream
+            if (!string.IsNullOrEmpty(expectedKey))
+            {
+                fs.Position = 0;
+                using var verifier = new SeekableAesStream(fs, Convert.FromBase64String(expectedKey));
             }
 
             return true;
@@ -796,49 +772,8 @@ public class FileService : IFileService
         }
     }
 
-    private void CleanupCompanionThumbnailsAndEmptyDir(string physicalPath)
-    {
-        _thumbnailCache?.InvalidateFileAndThumbnails(physicalPath);
-        var dir = Path.GetDirectoryName(physicalPath);
-        var fileName = Path.GetFileName(physicalPath);
-        var fileNameNoExt = Path.GetFileNameWithoutExtension(physicalPath);
-        if (!string.IsNullOrEmpty(dir) &&
-            !fileName.EndsWith("_thumb.jpg", StringComparison.OrdinalIgnoreCase) &&
-            !fileName.EndsWith("_thumb_sm.jpg", StringComparison.OrdinalIgnoreCase) &&
-            !fileNameNoExt.EndsWith("_thumb", StringComparison.OrdinalIgnoreCase) &&
-            !fileNameNoExt.EndsWith("_thumb_sm", StringComparison.OrdinalIgnoreCase))
-        {
-            var thumbPath = Path.Combine(dir, GetThumbnailFileName(fileName));
-            if (File.Exists(thumbPath))
-            {
-                try { File.Delete(thumbPath); } catch { /* Ignore thumbnail delete error */ }
-            }
-
-            var smallThumbPath = Path.Combine(dir, GetThumbnailFileName(fileName, small: true));
-            if (File.Exists(smallThumbPath))
-            {
-                try { File.Delete(smallThumbPath); } catch { /* Ignore thumbnail delete error */ }
-            }
-
-            var legacyThumbPath = Path.Combine(dir, $"{fileNameNoExt}_thumb.jpg");
-            if (File.Exists(legacyThumbPath))
-            {
-                try { File.Delete(legacyThumbPath); } catch { /* Ignore thumbnail delete error */ }
-            }
-        }
-
-        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-        {
-            var fullDirPath = Path.GetFullPath(dir);
-            var fullBasePath = Path.GetFullPath(_basePath);
-            if (fullDirPath.StartsWith(fullBasePath, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(fullDirPath, fullBasePath, StringComparison.OrdinalIgnoreCase) &&
-                !Directory.EnumerateFileSystemEntries(fullDirPath).Any())
-            {
-                try { Directory.Delete(fullDirPath); } catch { /* Ignore */ }
-            }
-        }
-    }
+    private void CleanupCompanionThumbnailsAndEmptyDir(string physicalPath) =>
+        StoredFileCleanupHelper.CleanupCompanionThumbnailsAndEmptyDir(physicalPath, _basePath, _thumbnailCache);
 
     private static void ValidatePathSegment(string? segment, string paramName = "path")
     {

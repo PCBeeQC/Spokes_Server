@@ -22,7 +22,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null);
@@ -38,7 +37,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null);
@@ -61,7 +59,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null);
@@ -78,7 +75,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null);
@@ -100,7 +96,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null);
@@ -116,7 +111,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null);
@@ -140,7 +134,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: readers,
             linkPreviewsCount: 1,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null);
@@ -156,7 +149,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: readers,
             linkPreviewsCount: 1,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null);
@@ -178,7 +170,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null,
@@ -195,7 +186,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: false,
             currentVoiceChannelId: null,
@@ -218,7 +208,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: null,
             currentVoiceChannelId: null,
@@ -236,7 +225,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: null,
             currentVoiceChannelId: null,
@@ -260,7 +248,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: null,
             currentVoiceChannelId: null,
@@ -280,7 +267,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: null,
             currentVoiceChannelId: null,
@@ -307,7 +293,6 @@ public class MessageBubbleRenderFingerprintTests
             readReceiptUserIds: null,
             linkPreviewsCount: 0,
             skeletonCount: 0,
-            showEmojiPicker: false,
             isExpanded: false,
             isInVoiceCall: null,
             currentVoiceChannelId: null);

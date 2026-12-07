@@ -58,4 +58,5 @@ public interface IVoiceJsInteropService : IAsyncDisposable
     Task SetParticipantFullscreenRotationAsync(int rotationDeg) => Task.CompletedTask;
     Task ResetParticipantFullscreenZoomAsync() => Task.CompletedTask;
     Task ExitParticipantFullscreenAsync(bool goBack = true) => Task.CompletedTask;
+    Task<bool> SendMeetingChatAsync(string text, string senderName) => Task.FromResult(false);
 }

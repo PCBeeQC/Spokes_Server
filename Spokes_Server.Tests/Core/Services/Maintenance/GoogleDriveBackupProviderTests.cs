@@ -116,6 +116,39 @@ public class GoogleDriveBackupProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task GetRelayAuthUrlAsync_WhenTrialActive_AttachesRelayKeyHeader()
+    {
+        var serverConfig = _serverConfigs.GetOrCreateGlobalConfig();
+        serverConfig.DatabaseCreationVersion = $"{DateTime.UtcNow.Year}.{DateTime.UtcNow.Month}.0";
+        _serverConfigs.Save(serverConfig);
+
+        HttpRequestMessage? capturedRequest = null;
+        var handlerMock = new Mock<HttpMessageHandler>();
+        handlerMock
+            .Protected()
+            .Setup<Task<HttpResponseMessage>>(
+                "SendAsync",
+                ItExpr.IsAny<HttpRequestMessage>(),
+                ItExpr.IsAny<CancellationToken>())
+            .Callback<HttpRequestMessage, CancellationToken>((req, _) => capturedRequest = req)
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"authUrl\":\"https://accounts.google.com/o/oauth2/v2/auth\"}", Encoding.UTF8, "application/json")
+            });
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        factoryMock.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(new HttpClient(handlerMock.Object));
+        var provider = new GoogleDriveBackupProvider(_profiles, _serverConfigs, _licenseValidation, factoryMock.Object, new SpokesRelayClient(factoryMock.Object, configuration: _config), _config);
+
+        var authUrl = await provider.GetRelayAuthUrlAsync("https://spokes.acme.test/admin/company-settings");
+
+        Assert.Equal("https://accounts.google.com/o/oauth2/v2/auth", authUrl);
+        Assert.NotNull(capturedRequest);
+        Assert.True(capturedRequest!.Headers.TryGetValues(SpokesRelayClient.RelayKeyHeaderName, out var keys));
+        Assert.Contains("test-relay-key", keys);
+    }
+
+    [Fact]
     public async Task GetFreshAccessTokenAsync_WhenRefreshTokenMissing_ReturnsNull()
     {
         var profile = _profiles.Get();

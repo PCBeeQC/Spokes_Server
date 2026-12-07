@@ -176,11 +176,11 @@ public class SlideshowCastServiceTests : IDisposable
         Assert.Equal("cast-relay-key-999", relayKeys.Single());
         Assert.NotNull(capturedBody);
         Assert.Contains("lic-secret", capturedBody!, StringComparison.Ordinal);
+        Assert.DoesNotContain("databaseCreationVersion", capturedBody!, StringComparison.OrdinalIgnoreCase);
 
         Assert.Equal("5AF5A068", payload.AppId);
         Assert.Equal("srv_cast_exchange", payload.ServerId);
         Assert.Equal("https://spokes.test.lan", payload.ServerUrl);
-        Assert.Equal("2026.11.0", payload.DatabaseCreationVersion);
         Assert.Equal(fp, payload.ServerFingerprint);
         Assert.Equal("ct1.signedpayload.signedsig", payload.CastTicket);
         Assert.Null(payload.AuthorizationError);

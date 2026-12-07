@@ -48,6 +48,10 @@
     const pendingTouches = new Map();
     let touchFlushTimer = null;
 
+    /** @type {Map<string, Array<(record: any) => void>>} */
+    const pendingDiskReads = new Map();
+    let diskReadFlushScheduled = false;
+
     let seqCounter = 0;
     let pumpScheduled = false;
     let visibleObserver = null;
@@ -163,6 +167,21 @@
         }
     }
 
+    function clearPendingDiskReads() {
+        diskReadFlushScheduled = false;
+        if (pendingDiskReads.size === 0) return;
+        const resolvers = [];
+        for (const list of pendingDiskReads.values()) {
+            for (let i = 0; i < list.length; i++) {
+                resolvers.push(list[i]);
+            }
+        }
+        pendingDiskReads.clear();
+        for (let i = 0; i < resolvers.length; i++) {
+            try { resolvers[i](null); } catch (_) { }
+        }
+    }
+
     function openMediaDb() {
         if (!canUseIndexedDb()) return Promise.resolve(null);
         reconcileSession();
@@ -214,6 +233,7 @@
 
     function closeCurrentDb() {
         clearPendingTouches();
+        clearPendingDiskReads();
         const current = dbPromise;
         dbPromise = null;
         diskApproxBytes = null;
@@ -282,28 +302,62 @@
         }
     }
 
-    function idbGet(key) {
-        return openMediaDb().then(db => {
-            if (!db) return null;
-            return new Promise((resolve) => {
-                let settled = false;
-                const finish = (val) => {
-                    if (settled) return;
-                    settled = true;
-                    resolve(val);
-                };
-                try {
-                    const tx = db.transaction([STORE_BLOBS, STORE_META], 'readonly');
+    function flushPendingDiskReads() {
+        diskReadFlushScheduled = false;
+        if (pendingDiskReads.size === 0) return;
+
+        const batch = Array.from(pendingDiskReads.entries());
+        pendingDiskReads.clear();
+
+        const resolveAllNull = () => {
+            for (let i = 0; i < batch.length; i++) {
+                const callbacks = batch[i][1];
+                for (let j = 0; j < callbacks.length; j++) {
+                    try { callbacks[j](null); } catch (_) { }
+                }
+            }
+        };
+
+        openMediaDb().then(db => {
+            if (!db) {
+                resolveAllNull();
+                return;
+            }
+
+            const settled = new Array(batch.length).fill(false);
+            const settleIndex = (idx, val) => {
+                if (settled[idx]) return;
+                settled[idx] = true;
+                const callbacks = batch[idx][1];
+                for (let j = 0; j < callbacks.length; j++) {
+                    try { callbacks[j](val); } catch (_) { }
+                }
+            };
+            const settleRemainingNull = () => {
+                for (let i = 0; i < batch.length; i++) {
+                    settleIndex(i, null);
+                }
+            };
+
+            try {
+                // Single readonly transaction for all images mounted in the same microtask/RenderBatch.
+                const tx = db.transaction([STORE_BLOBS, STORE_META], 'readonly');
+                const blobStore = tx.objectStore(STORE_BLOBS);
+                const metaStore = tx.objectStore(STORE_META);
+
+                for (let i = 0; i < batch.length; i++) {
+                    const key = batch[i][0];
+                    const idx = i;
                     let blobRec = null;
                     let metaRec = null;
                     let completedParts = 0;
                     const onPart = () => {
                         if (++completedParts < 2) return;
                         if (!blobRec || !blobRec.blob) {
-                            finish(null);
+                            settleIndex(idx, null);
                             return;
                         }
-                        finish({
+                        settleIndex(idx, {
                             key,
                             blob: blobRec.blob,
                             contentType: blobRec.contentType || 'image/jpeg',
@@ -315,18 +369,35 @@
                             lastAccessedAt: metaRec ? metaRec.lastAccessedAt : 0
                         });
                     };
-                    const blobReq = tx.objectStore(STORE_BLOBS).get(key);
+                    const blobReq = blobStore.get(key);
                     blobReq.onsuccess = () => { blobRec = blobReq.result || null; onPart(); };
                     blobReq.onerror = () => onPart();
-                    const metaReq = tx.objectStore(STORE_META).get(key);
+                    const metaReq = metaStore.get(key);
                     metaReq.onsuccess = () => { metaRec = metaReq.result || null; onPart(); };
                     metaReq.onerror = () => onPart();
-                    tx.onerror = () => finish(null);
-                    tx.onabort = () => finish(null);
-                } catch (_) {
-                    finish(null);
                 }
-            });
+
+                tx.onerror = settleRemainingNull;
+                tx.onabort = settleRemainingNull;
+            } catch (_) {
+                settleRemainingNull();
+            }
+        }, resolveAllNull);
+    }
+
+    function idbGet(key) {
+        if (!canUseIndexedDb() || !key) return Promise.resolve(null);
+        return new Promise((resolve) => {
+            let list = pendingDiskReads.get(key);
+            if (!list) {
+                list = [];
+                pendingDiskReads.set(key, list);
+            }
+            list.push(resolve);
+            if (!diskReadFlushScheduled) {
+                diskReadFlushScheduled = true;
+                queueMicrotask(flushPendingDiskReads);
+            }
         });
     }
 
@@ -680,15 +751,7 @@
             }
         } catch (_) { }
 
-        try {
-            const isCoarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-            const isMobileUa = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-            if (isCoarse || isMobileUa) {
-                return 4;
-            }
-        } catch (_) { }
-
-        return 3;
+        return 4;
     }
 
     function markLoaded(img, instant) {
@@ -1383,7 +1446,7 @@
         queueMicrotask(pump);
     }
 
-    function probeInitialGeometry(entry) {
+    function probeInitialGeometry(entry, cachedViewport) {
         if (entry.priority === 'lightbox') {
             entry.visible = true;
             entry.near = true;
@@ -1394,8 +1457,8 @@
             if (rect.width === 0 && rect.height === 0) {
                 return;
             }
-            const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
-            const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+            const vw = cachedViewport ? cachedViewport.vw : (window.innerWidth || (document && document.documentElement && document.documentElement.clientWidth) || 1280);
+            const vh = cachedViewport ? cachedViewport.vh : (window.innerHeight || (document && document.documentElement && document.documentElement.clientHeight) || 800);
             const horizOk = rect.right > 0 && rect.left < vw;
             if (horizOk && rect.bottom > 0 && rect.top < vh) {
                 entry.visible = true;
@@ -1406,131 +1469,213 @@
         } catch (_) { }
     }
 
-    function registerImage(img) {
-        if (!(img instanceof HTMLImageElement)) return;
-        const src = img.getAttribute('data-media-src');
-        if (!src) return;
+    /**
+     * Registers a batch of <img> elements in two phases (read-only geometry probing before any
+     * DOM writes such as img.src / classList.add) to prevent O(N) forced synchronous layout
+     * thrashing when Blazor mounts a channel or album grid in a single RenderBatch.
+     */
+    function registerImagesBatch(imgList) {
+        if (!imgList || imgList.length === 0) return;
 
         reconcileSession();
 
-        const priority = img.getAttribute('data-media-priority') || 'chat';
-        const parsedOrder = parseInt(img.getAttribute('data-media-order') || '0', 10);
-        const order = Number.isFinite(parsedOrder) ? parsedOrder : 0;
-        const hintEncrypted = img.getAttribute('data-media-encrypted') === 'true';
-        const spokesMeta = parseSpokesMediaUrl(src);
-
-        const existing = entries.get(img);
-        if (existing) {
-            if (existing.src === src) {
-                existing.priority = priority;
-                existing.order = order;
-                if (existing.state === 'pending' && (existing.priority === 'lightbox' || existing.visible || existing.near)) {
-                    schedulePump();
-                }
-                return;
-            }
-            // If only the ephemeral ?t= token rotated while the exact same immutable file is already loaded,
-            // keep the rendered image intact without resetting or flashing.
-            if (existing.state === 'loaded' &&
-                spokesMeta &&
-                existing.spokesMeta &&
-                existing.spokesMeta.key === spokesMeta.key) {
-                existing.src = src;
-                existing.effectiveUrl = src;
-                existing.priority = priority;
-                existing.order = order;
-                return;
-            }
-            cancelEntry(existing, true);
-            clearLoaded(img);
-        }
-
         const regTs = perfNow();
         const viewKey = (typeof location !== 'undefined' && location.pathname) ? location.pathname : '/';
-        const entry = {
-            img,
-            src,
-            effectiveUrl: src,
-            spokesMeta,
-            hintEncrypted,
-            priority,
-            order,
-            seq: ++seqCounter,
-            view: viewKey,
-            registeredAt: regTs,
-            visibleAt: null,
-            startedAt: null,
-            finishedAt: null,
-            memoryCacheHit: false,
-            visible: false,
-            near: false,
-            diskProbed: false,
-            state: 'pending',
-            retried: false,
-            forceNetworkNoStore: false,
-            retryTimer: null,
-            onLoad: null,
-            onError: null,
-            inFlightKey: null,
-            memRef: null,
-            networkMeta: null
-        };
+        const fetchCacheAvailable = canUseFetchCache();
+        const diskCacheReady = fetchCacheAvailable && canUseIndexedDb() && Boolean(activeDbName);
 
-        entries.set(img, entry);
+        const emptySrcErrors = [];
+        const ramHits = [];
+        const directAlreadyLoaded = [];
+        const needsObserve = [];
+        const needsGeometryRead = [];
+        let shouldSchedulePump = false;
 
-        // Tier 1 synchronous RAM ObjectURL LRU hit: paint on frame 1 with 0 network & 0 queue wait
-        if (spokesMeta && canUseFetchCache()) {
-            const memHit = getMemEntry(spokesMeta.key);
-            if (memHit) {
+        // Phase 1A: Parse attributes, reconcile existing entries, and classify (no layout-invalidating DOM writes for new mounts)
+        for (let i = 0; i < imgList.length; i++) {
+            const img = imgList[i];
+            if (!(img instanceof HTMLImageElement)) continue;
+            const src = (img.getAttribute('data-media-src') || '').trim();
+            if (!src) {
+                if (img.hasAttribute('data-media-src')) {
+                    emptySrcErrors.push(img);
+                }
+                continue;
+            }
+
+            const priority = img.getAttribute('data-media-priority') || 'chat';
+            const parsedOrder = parseInt(img.getAttribute('data-media-order') || '0', 10);
+            const order = Number.isFinite(parsedOrder) ? parsedOrder : 0;
+            const hintEncrypted = img.getAttribute('data-media-encrypted') === 'true';
+            const spokesMeta = parseSpokesMediaUrl(src);
+
+            const existing = entries.get(img);
+            if (existing) {
+                if (existing.src === src) {
+                    existing.priority = priority;
+                    existing.order = order;
+                    if (existing.state === 'pending' && (existing.priority === 'lightbox' || existing.visible || existing.near)) {
+                        shouldSchedulePump = true;
+                    }
+                    continue;
+                }
+                // If only the ephemeral ?t= token rotated while the exact same immutable file is already loaded,
+                // keep the rendered image intact without resetting or flashing.
+                if (existing.state === 'loaded' &&
+                    spokesMeta &&
+                    existing.spokesMeta &&
+                    existing.spokesMeta.key === spokesMeta.key) {
+                    existing.src = src;
+                    existing.effectiveUrl = src;
+                    existing.priority = priority;
+                    existing.order = order;
+                    continue;
+                }
+                cancelEntry(existing, true);
+                clearLoaded(img);
+            }
+
+            const entry = {
+                img,
+                src,
+                effectiveUrl: src,
+                spokesMeta,
+                hintEncrypted,
+                priority,
+                order,
+                seq: ++seqCounter,
+                view: viewKey,
+                registeredAt: regTs,
+                visibleAt: null,
+                startedAt: null,
+                finishedAt: null,
+                memoryCacheHit: false,
+                visible: false,
+                near: false,
+                diskProbed: false,
+                state: 'pending',
+                retried: false,
+                forceNetworkNoStore: false,
+                retryTimer: null,
+                onLoad: null,
+                onError: null,
+                inFlightKey: null,
+                memRef: null,
+                networkMeta: null
+            };
+
+            entries.set(img, entry);
+
+            // Tier 1 synchronous RAM ObjectURL LRU hit: defer DOM write to Phase 2 so geometry reads stay thrash-free
+            if (spokesMeta && fetchCacheAvailable) {
+                const memHit = getMemEntry(spokesMeta.key);
+                if (memHit) {
+                    entry.visible = true;
+                    entry.near = true;
+                    entry.visibleAt = regTs;
+                    entry.startedAt = regTs;
+                    ramHits.push({ entry, memHit });
+                    continue;
+                }
+            }
+
+            // Non-Spokes already loaded with exact URL (e.g. DOM move)
+            if (!spokesMeta && img.getAttribute('src') === src && img.complete && img.naturalWidth > 0) {
+                entry.state = 'loaded';
                 entry.visible = true;
                 entry.near = true;
                 entry.visibleAt = regTs;
                 entry.startedAt = regTs;
-                emitMediaPerf('registered', entry);
-                applyCachedMemEntry(entry, memHit, 'memory');
-                return;
+                entry.finishedAt = regTs;
+                entry.memoryCacheHit = true;
+                directAlreadyLoaded.push(entry);
+                continue;
+            }
+
+            needsObserve.push(entry);
+            if (visibleObserver && priority !== 'lightbox') {
+                needsGeometryRead.push(entry);
+            } else {
+                entry.visible = true;
+                entry.near = true;
             }
         }
 
-        // Non-Spokes already loaded with exact URL (e.g. DOM move)
-        if (!spokesMeta && img.getAttribute('src') === src && img.complete && img.naturalWidth > 0) {
-            entry.state = 'loaded';
-            entry.visible = true;
-            entry.near = true;
-            entry.visibleAt = regTs;
-            entry.startedAt = regTs;
-            entry.finishedAt = regTs;
-            entry.memoryCacheHit = true;
-            markLoaded(img, true);
+        // Phase 1B: Batch all getBoundingClientRect() layout reads before ANY DOM writes
+        if (needsGeometryRead.length > 0) {
+            const cachedViewport = {
+                vw: window.innerWidth || (document && document.documentElement && document.documentElement.clientWidth) || 1280,
+                vh: window.innerHeight || (document && document.documentElement && document.documentElement.clientHeight) || 800
+            };
+            for (let i = 0; i < needsGeometryRead.length; i++) {
+                probeInitialGeometry(needsGeometryRead[i], cachedViewport);
+            }
+        }
+
+        // Phase 2: Perform all DOM writes, observer registrations, RAM paints, and batched disk/network scheduling
+        for (let i = 0; i < emptySrcErrors.length; i++) {
+            markError(emptySrcErrors[i]);
+        }
+
+        for (let i = 0; i < ramHits.length; i++) {
+            const hit = ramHits[i];
+            emitMediaPerf('registered', hit.entry);
+            applyCachedMemEntry(hit.entry, hit.memHit, 'memory');
+        }
+
+        for (let i = 0; i < directAlreadyLoaded.length; i++) {
+            const entry = directAlreadyLoaded[i];
+            markLoaded(entry.img, true);
             emitMediaPerf('registered', entry);
             emitMediaPerf('loaded', entry, { memoryCacheHit: true, cacheHit: true, cacheTier: 'memory', transferSize: 0 });
-            return;
         }
 
-        if (visibleObserver && priority !== 'lightbox') {
-            visibleObserver.observe(img);
-            nearObserver.observe(img);
-            probeInitialGeometry(entry);
-        } else {
-            entry.visible = true;
-            entry.near = true;
-        }
-
-        if (entry.visible) {
-            entry.visibleAt = regTs;
-        }
-        emitMediaPerf('registered', entry);
-
-        // Tier 2 persistent IndexedDB lookup (bypasses 3-slot WAN network cap)
-        if (spokesMeta && canUseFetchCache() && canUseIndexedDb() && activeDbName) {
-            if (entry.visible || entry.near) {
-                probeDiskCache(entry);
+        for (let i = 0; i < needsObserve.length; i++) {
+            const entry = needsObserve[i];
+            if (visibleObserver && entry.priority !== 'lightbox') {
+                visibleObserver.observe(entry.img);
+                nearObserver.observe(entry.img);
             }
-            return;
+            if (entry.visible) {
+                entry.visibleAt = regTs;
+            }
+            emitMediaPerf('registered', entry);
+
+            // Tier 2 persistent IndexedDB lookup (microtask-batched into 1 readonly transaction)
+            if (entry.spokesMeta && diskCacheReady) {
+                if (entry.visible || entry.near) {
+                    probeDiskCache(entry);
+                }
+                continue;
+            }
+
+            if (entry.visible || entry.near) {
+                shouldSchedulePump = true;
+            }
         }
 
-        if (entry.visible || entry.near) {
+        if (shouldSchedulePump) {
             schedulePump();
+        }
+    }
+
+    function registerImage(img) {
+        if (!(img instanceof HTMLImageElement)) return;
+        registerImagesBatch([img]);
+    }
+
+    function collectMediaImages(node, outSet) {
+        if (!node || node.nodeType !== 1) return;
+        const el = /** @type {Element} */ (node);
+        if (el.tagName === 'IMG' && el.hasAttribute('data-media-src')) {
+            outSet.add(/** @type {HTMLImageElement} */ (el));
+            return;
+        }
+        if (el.querySelectorAll) {
+            const imgs = el.querySelectorAll('img[data-media-src]');
+            for (let i = 0; i < imgs.length; i++) {
+                outSet.add(/** @type {HTMLImageElement} */ (imgs[i]));
+            }
         }
     }
 
@@ -1538,13 +1683,13 @@
         if (!node || node.nodeType !== 1) return;
         const el = /** @type {Element} */ (node);
         if (el.tagName === 'IMG' && el.hasAttribute('data-media-src')) {
-            registerImage(/** @type {HTMLImageElement} */ (el));
+            registerImagesBatch([/** @type {HTMLImageElement} */ (el)]);
             return;
         }
         if (el.querySelectorAll) {
             const imgs = el.querySelectorAll('img[data-media-src]');
-            for (let i = 0; i < imgs.length; i++) {
-                registerImage(/** @type {HTMLImageElement} */ (imgs[i]));
+            if (imgs.length > 0) {
+                registerImagesBatch(imgs);
             }
         }
     }
@@ -1603,11 +1748,12 @@
         if (typeof MutationObserver !== 'undefined' && document.body) {
             mutationObserver = new MutationObserver((mutations) => {
                 let removedAny = false;
+                const batchImgs = new Set();
                 for (let i = 0; i < mutations.length; i++) {
                     const m = mutations[i];
                     if (m.type === 'attributes') {
                         if (m.target && m.target.tagName === 'IMG') {
-                            registerImage(/** @type {HTMLImageElement} */ (m.target));
+                            batchImgs.add(/** @type {HTMLImageElement} */ (m.target));
                         }
                         continue;
                     }
@@ -1616,9 +1762,12 @@
                     }
                     if (m.addedNodes && m.addedNodes.length > 0) {
                         for (let j = 0; j < m.addedNodes.length; j++) {
-                            scanNode(m.addedNodes[j]);
+                            collectMediaImages(m.addedNodes[j], batchImgs);
                         }
                     }
+                }
+                if (batchImgs.size > 0) {
+                    registerImagesBatch(Array.from(batchImgs));
                 }
                 if (removedAny) {
                     pruneDetached();

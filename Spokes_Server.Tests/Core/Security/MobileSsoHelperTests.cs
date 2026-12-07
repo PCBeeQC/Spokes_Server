@@ -48,8 +48,10 @@ public class MobileSsoHelperTests
 
         // Assert
         Assert.NotNull(html);
-        Assert.Contains("https://spokes.company.com/sso/mobile-logout-post?reqId=req-456-test", html);
-        Assert.Contains("window.location.href = 'https://spokes.company.com/sso/login/auto?client=mobile';", html);
+        Assert.Contains("data-spokes-mobile-mode='idp-logout'", html);
+        Assert.Contains("data-spokes-logout-post-url='https://spokes.company.com/sso/mobile-logout-post?reqId=req-456-test'", html);
+        Assert.Contains("data-spokes-post-logout-login-url='https://spokes.company.com/sso/login/auto?client=mobile'", html);
+        Assert.Contains("/js/spokes-mobile-sso.js", html);
     }
 
     [Fact]
@@ -66,68 +68,27 @@ public class MobileSsoHelperTests
 
         // Assert
         Assert.NotNull(html);
-        Assert.Contains("http://localhost:5000/sso/mobile-logout-post?reqId=req-local-789", html);
-        Assert.Contains("window.location.href = 'http://localhost:5000/sso/login/auto?client=mobile';", html);
+        Assert.Contains("data-spokes-logout-post-url='http://localhost:5000/sso/mobile-logout-post?reqId=req-local-789'", html);
+        Assert.Contains("data-spokes-post-logout-login-url='http://localhost:5000/sso/login/auto?client=mobile'", html);
     }
 
     [Fact]
-    public void CreateMobileLogoutPage_IncludesCapacitorPreferencesCleanup()
+    public void ExternalizedMobileSsoScript_IncludesPreferencesCookiesAndExplicitLogoutCleanup()
     {
-        // Arrange
-        var context = new DefaultHttpContext();
-        context.Request.Scheme = "https";
-        context.Request.Host = new HostString("spokes.company.com");
-        var reqId = "req-pref-test";
+        var scriptPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory,
+            "..", "..", "..", "..", "Spokes_Server", "wwwroot", "js", "spokes-mobile-sso.js"));
+        Assert.True(File.Exists(scriptPath), $"Expected script at {scriptPath}");
+        var script = File.ReadAllText(scriptPath);
 
-        // Act
-        var html = MobileSsoHelper.CreateMobileLogoutPage(context, reqId);
-
-        // Assert
-        Assert.Contains("const origin = window.location.origin.toLowerCase();", html);
-        Assert.Contains("'spokes_refresh::' + origin", html);
-        Assert.Contains("'chat_vault_key::' + origin", html);
-        Assert.Contains("'spokes_refresh_' + window.location.hostname", html);
-        Assert.Contains("'chat_vault_key_' + window.location.hostname", html);
-        Assert.Contains("'spokes_refresh'", html);
-        Assert.Contains("'chat_vault_key'", html);
-        Assert.Contains("await window.Capacitor.Plugins.Preferences.remove({ key: key });", html);
-    }
-
-    [Fact]
-    public void CreateMobileLogoutPage_IncludesCapacitorCookiesCleanup()
-    {
-        // Arrange
-        var context = new DefaultHttpContext();
-        context.Request.Scheme = "https";
-        context.Request.Host = new HostString("spokes.company.com");
-        var reqId = "req-cookies-test";
-
-        // Act
-        var html = MobileSsoHelper.CreateMobileLogoutPage(context, reqId);
-
-        // Assert
-        Assert.Contains("'Spokes_Refresh'", html);
-        Assert.Contains("'Spokes_Session'", html);
-        Assert.Contains("'Spokes_Session_v2'", html);
-        Assert.Contains("'Spokes_Session_v3'", html);
-        Assert.Contains("'Spokes_Session_Ready'", html);
-        Assert.Contains("'chat_vault_key'", html);
-        Assert.Contains("window.Capacitor.Plugins.CapacitorCookies.deleteCookie", html);
-    }
-
-    [Fact]
-    public void CreateMobileLogoutPage_SetsExplicitLogoutFlag()
-    {
-        // Arrange
-        var context = new DefaultHttpContext();
-        context.Request.Scheme = "https";
-        context.Request.Host = new HostString("spokes.company.com");
-        var reqId = "req-flag-test";
-
-        // Act
-        var html = MobileSsoHelper.CreateMobileLogoutPage(context, reqId);
-
-        // Assert
-        Assert.Contains("localStorage.setItem('spokes_explicit_logout', 'true');", html);
+        Assert.Contains("'spokes_refresh::' + origin", script);
+        Assert.Contains("'chat_vault_key::' + origin", script);
+        Assert.Contains("'spokes_refresh_' + window.location.hostname", script);
+        Assert.Contains("'chat_vault_key_' + window.location.hostname", script);
+        Assert.Contains("window.Capacitor.Plugins.Preferences.remove", script);
+        Assert.Contains("'Spokes_Refresh'", script);
+        Assert.Contains("'Spokes_Session_v3'", script);
+        Assert.Contains("window.Capacitor.Plugins.CapacitorCookies.deleteCookie", script);
+        Assert.Contains("localStorage.setItem('spokes_explicit_logout', 'true');", script);
     }
 }

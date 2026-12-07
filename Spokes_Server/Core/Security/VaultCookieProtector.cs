@@ -49,6 +49,9 @@ internal static class VaultCookieProtector
     public static void AppendVaultCookie(HttpResponse response, string protectedValue) =>
         response.Cookies.Append(VaultCookieName, protectedValue, CreateVaultCookieOptions(DateTimeOffset.UtcNow.Add(CookieLifetime)));
 
+    public static void AppendRefreshCookie(HttpContext context, string refreshToken) =>
+        context.Response.Cookies.Append(RefreshCookieName, refreshToken, CreateRefreshCookieOptions(context.Request.IsHttps, DateTimeOffset.UtcNow.Add(CookieLifetime)));
+
     public static void DeleteVaultCookie(HttpResponse response) =>
         response.Cookies.Delete(VaultCookieName, CreateVaultCookieOptions());
 

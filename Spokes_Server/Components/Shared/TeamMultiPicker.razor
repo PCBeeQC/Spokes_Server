@@ -1,8 +1,9 @@
 @using Spokes_Server.Core.Data.Repositories.HR
 @inject TeamRepository TeamRepo
+@inject AppLabelService AppLabels
 
 <div class="d-flex flex-column gap-2 @Class" style="@Style">
-    <TeamAutocomplete Label="@Label"
+    <TeamAutocomplete Label="@EffectiveLabel"
                       Placeholder="@Placeholder"
                       Teams="@Teams"
                       ExcludedIds="@EffectiveExcludedIds"
@@ -37,7 +38,7 @@
                              Size="@Size"
                              Disabled="@Disabled"
                              OnClose="@(() => RemoveTeam(teamId))">
-                        @Loc["Deleted Team"]
+                        @string.Format(Loc["Deleted {0}"].Value, AppLabels.Team)
                     </MudChip>
                 }
             }
@@ -50,7 +51,7 @@
     [Parameter] public EventCallback<List<string>> SelectedTeamIdsChanged { get; set; }
     [Parameter] public IEnumerable<Team>? Teams { get; set; }
     [Parameter] public IEnumerable<string>? ExcludedIds { get; set; }
-    [Parameter] public string Label { get; set; } = "Add Team";
+    [Parameter] public string? Label { get; set; }
     [Parameter] public string? Placeholder { get; set; }
     [Parameter] public Variant Variant { get; set; } = Variant.Outlined;
     [Parameter] public Margin Margin { get; set; } = Margin.Dense;
@@ -65,6 +66,10 @@
 
     [Parameter] public EventCallback<Team> OnTeamAdded { get; set; }
     [Parameter] public EventCallback<string> OnTeamRemoved { get; set; }
+
+    private string EffectiveLabel => string.IsNullOrWhiteSpace(Label)
+        ? string.Format(Loc["Add {0}"].Value, AppLabels.Team)
+        : Label;
 
     private IEnumerable<string> EffectiveExcludedIds
     {

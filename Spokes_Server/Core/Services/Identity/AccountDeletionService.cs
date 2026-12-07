@@ -1,15 +1,20 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication;
 using Spokes_Server.Core.Services.Communication.Chat;
+using Spokes_Server.Core.Services.Communication.Voice;
 using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Security.ExternalShare;
 using Spokes_Server.Core.Services.Storage;
 
 namespace Spokes_Server.Core.Services.Identity;
@@ -19,11 +24,12 @@ public class AccountDeletionService
     private readonly HrContext _hr;
     private readonly CoreContext _core;
     private readonly CommunicationContext _communication;
-    private readonly ProjectsContext _projects;
-    private readonly SessionService? _sessionService;
-    private readonly GlobalKeystoreService? _globalKeystore;
-    private readonly FileTokenService? _fileTokenService;
-    private readonly IFileService? _fileService;
+    private readonly SessionService _sessionService;
+    private readonly FileTokenService _fileTokenService;
+    private readonly IFileService _fileService;
+    private readonly VoiceChannelService _voiceChannelService;
+    private readonly ExternalShareService _externalShareService;
+    private readonly IReadOnlyList<IUserLifecycleHook> _lifecycleHooks;
     private readonly string _dataPath;
     private readonly ILogger<AccountDeletionService>? _logger;
 
@@ -31,34 +37,76 @@ public class AccountDeletionService
         HrContext hr,
         CoreContext core,
         CommunicationContext communication,
-        ProjectsContext projects,
         IConfiguration config,
-        SessionService? sessionService = null,
-        ILogger<AccountDeletionService>? logger = null,
-        GlobalKeystoreService? globalKeystore = null,
-        FileTokenService? fileTokenService = null,
-        IFileService? fileService = null)
+        SessionService sessionService,
+        IFileService fileService,
+        FileTokenService fileTokenService,
+        VoiceChannelService voiceChannelService,
+        ExternalShareService externalShareService,
+        IEnumerable<IUserLifecycleHook>? lifecycleHooks = null,
+        ILogger<AccountDeletionService>? logger = null)
     {
-        _hr = hr;
-        _core = core;
-        _communication = communication;
-        _projects = projects;
-        _sessionService = sessionService;
-        _globalKeystore = globalKeystore;
-        _fileTokenService = fileTokenService;
-        _fileService = fileService;
-        _dataPath = config["DataPath"] ?? "Data";
+        _hr = hr ?? throw new ArgumentNullException(nameof(hr));
+        _core = core ?? throw new ArgumentNullException(nameof(core));
+        _communication = communication ?? throw new ArgumentNullException(nameof(communication));
+        _sessionService = sessionService ?? throw new ArgumentNullException(nameof(sessionService));
+        _fileService = fileService ?? throw new ArgumentNullException(nameof(fileService));
+        _fileTokenService = fileTokenService ?? throw new ArgumentNullException(nameof(fileTokenService));
+        _voiceChannelService = voiceChannelService ?? throw new ArgumentNullException(nameof(voiceChannelService));
+        _externalShareService = externalShareService ?? throw new ArgumentNullException(nameof(externalShareService));
+        _lifecycleHooks = lifecycleHooks?.ToList() ?? [];
+        _dataPath = (config ?? throw new ArgumentNullException(nameof(config)))["DataPath"] ?? "Data";
         _logger = logger;
     }
 
     public const string SystemDeletedUserId = "system-deleted-user";
 
-    public void DeleteAccount(string employeeId, string? excludeSessionId = null)
+    public async Task DeleteAccountAsync(string employeeId, string? excludeSessionId = null, CancellationToken cancellationToken = default)
     {
         if (UserService.IsSoleActiveAdmin(_hr.Employees, employeeId))
         {
             throw new InvalidOperationException("Cannot delete the sole active administrator account. Promote another active administrator first.");
         }
+
+        try
+        {
+            await _voiceChannelService.EvictUserFromAllVoiceChannelsAsync(employeeId, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Error evicting employee {EmployeeId} from voice channels during account deletion", employeeId);
+        }
+
+        try
+        {
+            await _externalShareService.RevokeAllActiveGrantsForCreatorAsync(employeeId, "AccountDeleted", cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Error revoking external share grants during deletion of employee {EmployeeId}", employeeId);
+        }
+
+        var targetEmployee = _hr.Employees.GetById(employeeId);
+        if (targetEmployee != null)
+        {
+            foreach (var hook in _lifecycleHooks)
+            {
+                try
+                {
+                    await hook.OnUserDeletingAsync(targetEmployee, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogError(ex, "Error executing user lifecycle deletion hook {ModuleId} for employee {EmployeeId}", hook.ModuleId, employeeId);
+                }
+            }
+        }
+
+        DeleteAccountCore(employeeId, excludeSessionId);
+    }
+
+    private void DeleteAccountCore(string employeeId, string? excludeSessionId)
+    {
 
         _logger?.LogInformation("Starting account deletion workflow for employee {EmployeeId}", employeeId);
 
@@ -95,8 +143,7 @@ public class AccountDeletionService
         // 2. Revoke Access, Vault Keys & Devices
         try
         {
-            _globalKeystore?.LockVault(employeeId);
-            _fileTokenService?.InvalidateUserEncryptedTokens(employeeId);
+            _sessionService.RevokeUserTransientSecurityState(employeeId);
 
             var sessions = _core.DeviceSessions.GetAll().Where(s => s.EmployeeId == employeeId).ToList();
             foreach (var session in sessions)
@@ -106,8 +153,7 @@ public class AccountDeletionService
                     // Keep the current session briefly for the final logout redirect, 
                     // but anonymize it, clear push credentials, and mark it revoked.
                     session.EmployeeId = SystemDeletedUserId;
-                    session.HasVaultCookie = false;
-                    session.VaultNonce = Guid.NewGuid().ToString("N");
+                    session.RotateVaultNonce(hasVaultCookie: false);
                     session.RevokedAt = DateTime.UtcNow;
                     if (session.HasPush)
                     {
@@ -169,6 +215,32 @@ public class AccountDeletionService
                     _logger?.LogError(ex, "Failed to save anonymized chat message {MessageId}", msg.Id);
                 }
             }
+
+            // Scrub deleted user from reactions and read receipts on remaining messages
+            var reactionSuffix = $":{employeeId}";
+            foreach (var msg in _communication.ChatMessages.GetAll())
+            {
+                bool scrubbed = false;
+                if (msg.Reactions != null && msg.Reactions.RemoveAll(r => r.EndsWith(reactionSuffix, StringComparison.Ordinal)) > 0)
+                {
+                    scrubbed = true;
+                }
+                if (msg.ReadBy != null && msg.ReadBy.RemoveAll(id => string.Equals(id, employeeId, StringComparison.Ordinal)) > 0)
+                {
+                    scrubbed = true;
+                }
+                if (scrubbed)
+                {
+                    try
+                    {
+                        _communication.ChatMessages.Save(msg);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogError(ex, "Failed to save reaction/read-state scrubbed message {MessageId}", msg.Id);
+                    }
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -190,6 +262,10 @@ public class AccountDeletionService
                 {
                     modified = true;
                 }
+                if (ch.RemoveUserKeysFromAllEpochs(employeeId))
+                {
+                    modified = true;
+                }
                 if (modified)
                 {
                     _communication.ChatChannels.Save(ch);
@@ -201,20 +277,7 @@ public class AccountDeletionService
             _logger?.LogError(ex, "Error updating channel memberships for employee {EmployeeId}", employeeId);
         }
 
-        // 5. Re-parent Other Shared Data
-        try
-        {
-            var notes = _projects.ProjectNotes.GetAll().Where(n => n.CreatedBy == employeeId).ToList();
-            foreach (var note in notes)
-            {
-                note.CreatedBy = SystemDeletedUserId;
-                _projects.ProjectNotes.Save(note);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "Error reparenting project notes for employee {EmployeeId}", employeeId);
-        }
+        // 5. Re-parent Other Shared Data (module-owned data handled via IUserLifecycleHook above)
 
         try
         {
@@ -297,58 +360,7 @@ public class AccountDeletionService
             _logger?.LogError(ex, "Error anonymizing chat polls for employee {EmployeeId}", employeeId);
         }
 
-        // 6. Hard-delete Private Data
-        try
-        {
-            CleanupOwnedOrSharedResources(
-                _communication.EmailAccounts.GetAll().ToList(),
-                employeeId,
-                a => a.OwnerEmployeeId,
-                a => a.AllowedUserIds,
-                a => a.AllowedTeamIds,
-                a =>
-                {
-                    _communication.EmailFolders.DeleteByAccount(a.Id);
-                    _communication.EmailMessages.DeleteByAccount(a.Id);
-                    _communication.EmailAccounts.Delete(a.Id);
-                },
-                a => _communication.EmailAccounts.Save(a));
-
-            _communication.EmailFolders.DeleteByAccount(employeeId);
-            _communication.EmailMessages.DeleteByAccount(employeeId);
-
-            CleanupOwnedOrSharedResources(
-                _communication.EmailInboxes.GetAll().ToList(),
-                employeeId,
-                i => i.OwnerEmployeeId,
-                i => i.AllowedUserIds,
-                i => i.AllowedTeamIds,
-                i => _communication.EmailInboxes.Delete(i.Id),
-                i => _communication.EmailInboxes.Save(i));
-
-            CleanupOwnedOrSharedResources(
-                _communication.EmailSendingIdentities.GetAll().ToList(),
-                employeeId,
-                id => id.OwnerEmployeeId,
-                id => id.AllowedUserIds,
-                id => id.AllowedTeamIds,
-                id => _communication.EmailSendingIdentities.Delete(id.Id),
-                id => _communication.EmailSendingIdentities.Save(id));
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "Error deleting email accounts/folders/messages for employee {EmployeeId}", employeeId);
-        }
-
-        try
-        {
-            var contacts = _communication.PrivateContacts.GetAllForEmployee(employeeId).ToList();
-            foreach (var contact in contacts) _communication.PrivateContacts.Delete(employeeId, contact.Id);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "Error deleting private contacts for employee {EmployeeId}", employeeId);
-        }
+        // 6. Hard-delete Private Data (Albums, etc.)
 
         try
         {
@@ -398,6 +410,36 @@ public class AccountDeletionService
             _logger?.LogError(ex, "Error cleaning up albums for employee {EmployeeId}", employeeId);
         }
 
+        try
+        {
+            if (_hr.CalendarEvents != null)
+            {
+                foreach (var evt in _hr.CalendarEvents.GetAll().ToList())
+                {
+                    if (string.Equals(evt.EmployeeId, employeeId, StringComparison.Ordinal))
+                    {
+                        _hr.CalendarEvents.Delete(evt.Id);
+                    }
+                    else
+                    {
+                        bool modified = evt.Attendees != null && evt.Attendees.RemoveAll(id => string.Equals(id, employeeId, StringComparison.Ordinal)) > 0;
+                        if (evt.UserReminderPreferences != null && evt.UserReminderPreferences.Remove(employeeId))
+                        {
+                            modified = true;
+                        }
+                        if (modified)
+                        {
+                            _hr.CalendarEvents.Save(evt);
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError(ex, "Error cleaning up calendar events for employee {EmployeeId}", employeeId);
+        }
+
         // 7. Delete User Records
         try
         {
@@ -422,13 +464,23 @@ public class AccountDeletionService
             throw;
         }
 
-        // 8. Physical Directory Wipe
+        // 8. Physical Directory & Upload Wipe
         try
         {
-            var employeeDir = Path.Combine(_dataPath, "Employees", employeeId);
-            if (Directory.Exists(employeeDir))
+            _fileTokenService?.InvalidateContextTokens("avatars", employeeId);
+            _fileTokenService?.InvalidateContextTokens("signatures", employeeId);
+
+            foreach (var dir in new[]
             {
-                Directory.Delete(employeeDir, true);
+                Path.Combine(_dataPath, "Employees", employeeId),
+                Path.Combine(_dataPath, "Uploads", "avatars", employeeId),
+                Path.Combine(_dataPath, "Uploads", "signatures", employeeId)
+            })
+            {
+                if (Directory.Exists(dir))
+                {
+                    Directory.Delete(dir, true);
+                }
             }
         }
         catch (Exception ex)

@@ -8,7 +8,7 @@
         }
         else if (!_mediaFiles.Any())
         {
-            <MudAlert Severity="Severity.Warning">No sample media found. An admin needs to upload sample media in Demo Settings first.</MudAlert>
+            <MudAlert Severity="Severity.Warning">@Loc["No sample media found. An admin needs to upload sample media in Demo Settings first."]</MudAlert>
         }
         else
         {
@@ -26,7 +26,7 @@
         }
     </DialogContent>
     <DialogActions>
-        <MudButton OnClick="Cancel">Cancel</MudButton>
+        <MudButton OnClick="Cancel">@Loc["Cancel"]</MudButton>
     </DialogActions>
 </MudDialog>
 

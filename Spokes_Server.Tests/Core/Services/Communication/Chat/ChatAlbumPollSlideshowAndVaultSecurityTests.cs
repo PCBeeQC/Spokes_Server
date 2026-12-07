@@ -22,7 +22,7 @@ using Spokes_Server.Core.Exceptions;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Communication;
 using Spokes_Server.Core.Services.Communication.Chat;
@@ -209,27 +209,27 @@ public sealed class ChatAlbumPollSlideshowAndVaultSecurityTests : IDisposable
         return (employee, privKey, password);
     }
 
-    private ChatAuthorizationService CreateChatAuth(IUserPrivacyService? privacy = null) =>
-        new(_db.ChatChannels, _db.Projects, _db.Teams, _db.Employees, privacy);
+    private ChatAuthorizationService CreateChatAuth(
+        IUserPrivacyService? privacy = null,
+        IChatProjectAccessProvider? projectAccess = null) =>
+        new(_db.CommunicationContext, _db.HrContext, privacy, projectAccess);
 
     private AlbumService CreateAlbumService(IChatAuthorizationService? chatAuth = null) =>
-        new(_db.Albums,
-            _db.ChatChannels,
+        new(_db.CommunicationContext,
+            _db.HrContext,
             _crypto,
             _escrow,
-            _db.Employees,
             chatAuth ?? CreateChatAuth(),
             NullLogger<AlbumService>.Instance,
             _fileTokenService,
-            _mockFileService.Object,
-            _db.ChatMessages);
+            _mockFileService.Object);
 
     private ChatService CreateChatService(
         IChatAuthorizationService? chatAuth = null,
-        IUserPrivacyService? privacy = null) =>
+        IUserPrivacyService? privacy = null,
+        IChatProjectAccessProvider? projectAccess = null) =>
         new(_db.CommunicationContext,
             _db.HrContext,
-            _db.ProjectsContext,
             _chatState,
             _notificationRouting,
             _presenceState,
@@ -237,10 +237,11 @@ public sealed class ChatAlbumPollSlideshowAndVaultSecurityTests : IDisposable
             _mockModeration.Object,
             CreateAlbumService(chatAuth),
             NullLogger<ChatService>.Instance,
-            chatAuth: chatAuth ?? CreateChatAuth(privacy),
+            chatAuth: chatAuth ?? CreateChatAuth(privacy, projectAccess),
             crypto: _crypto,
             privacyService: privacy,
-            fileTokenService: _fileTokenService);
+            fileTokenService: _fileTokenService,
+            projectAccess: projectAccess);
 
     private ChatSecurityService CreateChatSecurityService(IChatAuthorizationService? chatAuth = null) =>
         new(_db.Employees,
@@ -257,7 +258,6 @@ public sealed class ChatAlbumPollSlideshowAndVaultSecurityTests : IDisposable
     private PollService CreatePollService(IChatAuthorizationService? chatAuth = null) =>
         new(_db.CommunicationContext,
             _db.HrContext,
-            _db.ProjectsContext,
             chatAuth: chatAuth ?? CreateChatAuth(),
             chatState: _chatState,
             crypto: _crypto,
@@ -274,7 +274,7 @@ public sealed class ChatAlbumPollSlideshowAndVaultSecurityTests : IDisposable
         ], "TestAuth");
         var mockAuth = new Mock<AuthenticationStateProvider>();
         mockAuth.Setup(a => a.GetAuthenticationStateAsync()).ReturnsAsync(new AuthenticationState(new ClaimsPrincipal(identity)));
-        return new UserService(mockAuth.Object, _db.Employees, _db.OpenIdAccounts, _db.CoreContext.CompanyProfile, _db.Teams);
+        return new UserService(mockAuth.Object, _db.HrContext, _db.CoreContext);
     }
 
     // -------------------------------------------------------------------------
@@ -286,18 +286,16 @@ public sealed class ChatAlbumPollSlideshowAndVaultSecurityTests : IDisposable
     {
         _db.Teams.Save(new Team { Id = "team-a", Name = "Alpha" });
         _db.Teams.Save(new Team { Id = "team-b", Name = "Beta" });
-        _db.Projects.Save(new Project
-        {
-            Id = "proj-restricted",
-            Name = "Restricted",
-            AccessPolicy = ProjectAccessPolicy.Restricted,
-            AllowedUserIds = ["owner-only"]
-        });
 
         var alice = SaveEmployee("alice-106", teamId: "team-a", permissions: AppPermissions.Chat.Use);
         var bob = SaveEmployee("bob-106", teamId: "team-a", permissions: AppPermissions.Chat.Use);
         var noChat = SaveEmployee("nochat-106", teamId: "team-a");
-        var creator = SaveEmployee("creator-106", teamId: "team-a", permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.CreateChannels, AppPermissions.Projects.View]);
+        var creator = SaveEmployee("creator-106", teamId: "team-a", permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.CreateChannels]);
+
+        var projectAccessMock = new Mock<IChatProjectAccessProvider>();
+        projectAccessMock
+            .Setup(p => p.CanUserAccessProject(It.IsAny<Employee>(), "proj-restricted", It.IsAny<IEnumerable<string>?>()))
+            .Returns((Employee emp, string _, IEnumerable<string>? _) => emp.Id == "owner-only");
 
         var privacyMock = new Mock<IUserPrivacyService>();
         privacyMock.Setup(p => p.CanCreatePublicChannels(It.IsAny<Employee?>())).Returns(true);
@@ -307,8 +305,8 @@ public sealed class ChatAlbumPollSlideshowAndVaultSecurityTests : IDisposable
         privacyMock.Setup(p => p.CanDiscoverUser(alice, bob)).Returns(false);
         privacyMock.Setup(p => p.CanDiscoverUser(creator, bob)).Returns(true);
 
-        var chatAuth = CreateChatAuth(privacyMock.Object);
-        var chatService = CreateChatService(chatAuth, privacyMock.Object);
+        var chatAuth = CreateChatAuth(privacyMock.Object, projectAccessMock.Object);
+        var chatService = CreateChatService(chatAuth, privacyMock.Object, projectAccessMock.Object);
 
         // Missing Chat.Use
         Assert.Throws<UnauthorizedAccessException>(() =>
@@ -395,11 +393,11 @@ public sealed class ChatAlbumPollSlideshowAndVaultSecurityTests : IDisposable
     }
 
     [Fact]
-    public async Task ToggleChannelEncryptionAsync_EnforcesManagerOrOneToOneDmCreator()
+    public async Task ToggleChannelEncryptionAsync_EnforcesManagerOrOneToOneDmParticipant()
     {
         var member = SaveEmployee("member-106", encryptedPrivateKey: "enc-1", permissions: AppPermissions.Chat.Use);
         var creator = SaveEmployee("creator-106b", encryptedPrivateKey: "enc-2", permissions: AppPermissions.Chat.Use);
-        var other = SaveEmployee("other-106", encryptedPrivateKey: "enc-3", permissions: AppPermissions.Chat.Use);
+        var outsider = SaveEmployee("other-106", encryptedPrivateKey: "enc-3", permissions: AppPermissions.Chat.Use);
 
         var general = new ChatChannel
         {
@@ -425,12 +423,12 @@ public sealed class ChatAlbumPollSlideshowAndVaultSecurityTests : IDisposable
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             secService.ToggleChannelEncryptionAsync(general.Id, true, member.Id, privateKeyContext: "priv"));
 
-        // Non-creator DM participant cannot toggle DM encryption (only 1:1 creator or channel manager)
+        // Outsider (non-participant) cannot toggle DM encryption
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            secService.ToggleChannelEncryptionAsync(dm.Id, true, other.Id, privateKeyContext: "priv"));
+            secService.ToggleChannelEncryptionAsync(dm.Id, true, outsider.Id, privateKeyContext: "priv"));
 
-        // 1:1 DM creator can enable encryption even without ManageChannels permission
-        await secService.ToggleChannelEncryptionAsync(dm.Id, true, creator.Id, privateKeyContext: "priv");
+        // Any active 1:1 DM participant (including non-creator) can enable encryption
+        await secService.ToggleChannelEncryptionAsync(dm.Id, true, member.Id, privateKeyContext: "priv");
         Assert.True(_db.ChatChannels.GetById(dm.Id)?.IsEncrypted);
     }
 

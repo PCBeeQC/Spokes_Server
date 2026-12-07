@@ -8,12 +8,12 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Exceptions;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
@@ -77,8 +77,10 @@ public class ChatSecurityServiceTests : IDisposable
                      .Returns(true);
         _mockChatAuth.Setup(a => a.CanUserManageChannel(It.IsAny<ChatChannel>(), It.IsAny<Employee>(), It.IsAny<bool>()))
                      .Returns(true);
+        _mockChatAuth.Setup(a => a.CanUserManageChannelEncryption(It.IsAny<ChatChannel>(), It.IsAny<Employee>(), It.IsAny<bool>()))
+                     .Returns(true);
 
-        _albumService = new AlbumService(_albums, _channels, _mockCrypto.Object, _escrowService, _employees, _mockChatAuth.Object);
+        _albumService = new AlbumService(new CommunicationContext(_channels, null!, _messages, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), _mockCrypto.Object, _escrowService, _mockChatAuth.Object);
 
         _chatState = new ChatStateService();
         _mockFileService = new Mock<IFileService>();
@@ -857,9 +859,11 @@ public class ChatSecurityServiceTests : IDisposable
         _employees.Save(eve);
 
         var teams = new TeamRepository(_persistence, _config);
-        var chatAuth = new ChatAuthorizationService(_channels, new ProjectRepository(_persistence, _config), teams, _employees);
+        var epochComm = new CommunicationContext(_channels, null!, _messages, null!, null!, _albums, null!, null!, null!, null!);
+        var epochHr = new HrContext(_employees, teams, null!);
+        var chatAuth = new ChatAuthorizationService(epochComm, epochHr);
         var escrowService = new ServerEscrowService(_companyProfiles, new ServerConfigRepository(_persistence, _config), crypto);
-        var realAlbumService = new AlbumService(_albums, _channels, crypto, escrowService, _employees, chatAuth);
+        var realAlbumService = new AlbumService(epochComm, epochHr, crypto, escrowService, chatAuth);
         var service = new ChatSecurityService(
             _employees,
             _channels,
@@ -978,7 +982,7 @@ public class ChatSecurityServiceTests : IDisposable
         ChatChannel? notified = null;
         chatState.ChannelUpdated += ch => notified = ch;
 
-        var albumService = new AlbumService(_albums, _channels, realCrypto, escrowService, _employees, _mockChatAuth.Object);
+        var albumService = new AlbumService(new CommunicationContext(_channels, null!, _messages, null!, null!, _albums, null!, null!, null!, null!), new HrContext(_employees, null!, null!), realCrypto, escrowService, _mockChatAuth.Object);
         var service = new ChatSecurityService(
             _employees,
             _channels,
@@ -1069,5 +1073,241 @@ public class ChatSecurityServiceTests : IDisposable
 
         Assert.NotNull(notified);
         Assert.Equal("chan-media-notify", notified!.Id);
+    }
+
+    [Fact]
+    public async Task SecureSearchMessagesAsync_SuspendedUserCannotUseServerMasterEscrowFallback()
+    {
+        var sender = new Employee { Id = "emp-sec-send", FirstName = "Alex", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+        var suspendedUser = new Employee
+        {
+            Id = "emp-sec-susp",
+            FirstName = "Sam",
+            IsActive = true,
+            IsSuspended = true,
+            EncryptedPrivateKey = "vault-sam",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(sender);
+        _employees.Save(suspendedUser);
+
+        var encChannel = new ChatChannel
+        {
+            Id = "chan-escrow-susp",
+            Name = "Encrypted Room",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = true,
+            CurrentKeyEpoch = 0,
+            EncryptedChannelKeys = new Dictionary<string, string> { ["ServerMaster"] = "escrow-wrapped-key" }
+        };
+        _channels.Save(encChannel);
+        _messages.Save(new ChatMessage
+        {
+            Id = "msg-escrow-1",
+            ChannelId = encChannel.Id,
+            SenderId = sender.Id,
+            Content = "aes_enc(secret payroll note)",
+            IsEncrypted = true,
+            SentAt = DateTime.UtcNow
+        });
+
+        _escrowService.EscrowPublicKey = "escrow-pub-key";
+        _escrowService.DecryptedEscrowPrivateKey = "escrow-priv-key";
+        var results = await _service.SecureSearchMessagesAsync(encChannel.Id, "secret", suspendedUser.Id, "sam-priv-key");
+        Assert.Empty(results);
+    }
+
+    [Fact]
+    public async Task ToggleChannelEncryptionAsync_DirectChannel_AllowsNonCreatorAndLegacyDmParticipant_RejectsOutsiderAdmin()
+    {
+        var initiator = new Employee
+        {
+            Id = "emp-dm-init",
+            FirstName = "Alex",
+            LastName = "Tremblay",
+            IsActive = true,
+            EncryptedPrivateKey = "vault-alex",
+            PublicKey = "pk-alex",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        var peer = new Employee
+        {
+            Id = "emp-dm-peer",
+            FirstName = "Sophie",
+            LastName = "Martin",
+            IsActive = true,
+            EncryptedPrivateKey = "vault-sophie",
+            PublicKey = "pk-sophie",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        var outsiderAdmin = new Employee
+        {
+            Id = "emp-dm-outsider-admin",
+            FirstName = "Jordan",
+            LastName = "Admin",
+            IsActive = true,
+            IsAdmin = true,
+            EncryptedPrivateKey = "vault-jordan",
+            PublicKey = "pk-jordan",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(initiator);
+        _employees.Save(peer);
+        _employees.Save(outsiderAdmin);
+
+        var teams = new TeamRepository(_persistence, _config);
+        var realAuth = new ChatAuthorizationService(
+            new CommunicationContext(_channels, null!, _messages, null!, null!, _albums, null!, null!, null!, null!),
+            new HrContext(_employees, teams, null!));
+        var service = new ChatSecurityService(
+            _employees, _channels, _messages, _escrowService, _mockCrypto.Object, _albumService,
+            _chatState, realAuth, _mockFileService.Object, new Mock<ILogger<ChatSecurityService>>().Object);
+
+        var dm = new ChatChannel
+        {
+            Id = "dm-peer-convert",
+            ChannelType = ChatChannelType.Direct,
+            CreatedById = initiator.Id,
+            ParticipantIds = [initiator.Id, peer.Id]
+        };
+        var legacyDm = new ChatChannel
+        {
+            Id = "dm-legacy-convert",
+            ChannelType = ChatChannelType.Direct,
+            CreatedById = string.Empty,
+            ParticipantIds = [initiator.Id, peer.Id]
+        };
+        _channels.Save(dm);
+        _channels.Save(legacyDm);
+
+        // Outsider admin must be rejected even on a DM
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.ToggleChannelEncryptionAsync(dm.Id, true, outsiderAdmin.Id, privateKeyContext: "priv-jordan"));
+        Assert.False(_channels.GetById(dm.Id)!.IsEncrypted);
+
+        // Non-creator participant can convert 1-on-1 DM to encrypted
+        await service.ToggleChannelEncryptionAsync(dm.Id, true, peer.Id, privateKeyContext: "priv-sophie");
+        var refreshedDm = _channels.GetById(dm.Id)!;
+        Assert.True(refreshedDm.IsEncrypted);
+        Assert.True(refreshedDm.EncryptedChannelKeys.ContainsKey(initiator.Id));
+        Assert.True(refreshedDm.EncryptedChannelKeys.ContainsKey(peer.Id));
+
+        // Legacy DM with empty CreatedById can also be converted by either participant
+        await service.ToggleChannelEncryptionAsync(legacyDm.Id, true, peer.Id, privateKeyContext: "priv-sophie");
+        var refreshedLegacy = _channels.GetById(legacyDm.Id)!;
+        Assert.True(refreshedLegacy.IsEncrypted);
+        Assert.True(refreshedLegacy.EncryptedChannelKeys.ContainsKey(initiator.Id));
+        Assert.True(refreshedLegacy.EncryptedChannelKeys.ContainsKey(peer.Id));
+    }
+
+    [Fact]
+    public void GetEncryptionReadiness_EvaluatesCurrentUserAndDmGroupParticipants()
+    {
+        var readyUser = new Employee
+        {
+            Id = "emp-ready-1",
+            FirstName = "Alex",
+            LastName = "Tremblay",
+            IsActive = true,
+            EncryptedPrivateKey = "vault-alex",
+            PublicKey = "pk-alex",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        var noVaultUser = new Employee
+        {
+            Id = "emp-novault-2",
+            FirstName = "Sophie",
+            LastName = "Martin",
+            IsActive = true,
+            EncryptedPrivateKey = null,
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(readyUser);
+        _employees.Save(noVaultUser);
+
+        var dm = new ChatChannel
+        {
+            Id = "dm-readiness",
+            ChannelType = ChatChannelType.Direct,
+            ParticipantIds = [readyUser.Id, noVaultUser.Id]
+        };
+        var publicChannel = new ChatChannel
+        {
+            Id = "gen-readiness",
+            ChannelType = ChatChannelType.General
+        };
+
+        // DM with missing peer vault
+        var dmFromReady = _service.GetEncryptionReadiness(dm, readyUser);
+        Assert.False(dmFromReady.IsReady);
+        Assert.False(dmFromReady.CurrentUserMissingVault);
+        Assert.Equal(["Sophie Martin"], dmFromReady.MissingParticipantNames);
+
+        // DM viewed by the user missing a vault: flags self without duplicating in MissingParticipantNames
+        var dmFromNoVault = _service.GetEncryptionReadiness(dm, noVaultUser);
+        Assert.False(dmFromNoVault.IsReady);
+        Assert.True(dmFromNoVault.CurrentUserMissingVault);
+        Assert.Empty(dmFromNoVault.MissingParticipantNames);
+
+        // Public channel only depends on actor having a vault
+        var pubFromReady = _service.GetEncryptionReadiness(publicChannel, readyUser);
+        Assert.True(pubFromReady.IsReady);
+        Assert.False(pubFromReady.CurrentUserMissingVault);
+        Assert.Empty(pubFromReady.MissingParticipantNames);
+
+        // Once peer sets up vault, DM becomes ready
+        noVaultUser.EncryptedPrivateKey = "vault-sophie";
+        _employees.Save(noVaultUser);
+        var dmReadyNow = _service.GetEncryptionReadiness(dm, readyUser);
+        Assert.True(dmReadyNow.IsReady);
+        Assert.Empty(dmReadyNow.MissingParticipantNames);
+    }
+
+    [Fact]
+    public async Task ToggleChannelEncryptionAsync_WhenEncryptionFailsMidFlight_PropagatesAndRollsBackChannelState()
+    {
+        var user = new Employee
+        {
+            Id = "emp-fail-1",
+            FirstName = "Alex",
+            LastName = "Tremblay",
+            IsActive = true,
+            EncryptedPrivateKey = "vault-alex",
+            PublicKey = "pk-alex",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(user);
+
+        var channel = new ChatChannel
+        {
+            Id = "chan-fail-rollback",
+            Name = "Rollback Test",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = false
+        };
+        _channels.Save(channel);
+
+        _messages.Save(new ChatMessage
+        {
+            Id = "msg-fail-1",
+            ChannelId = channel.Id,
+            SenderId = user.Id,
+            Content = "Hello before failure",
+            IsEncrypted = false,
+            SentAt = DateTime.UtcNow
+        });
+
+        _mockCrypto.Setup(c => c.EncryptAes(It.IsAny<string>(), It.IsAny<string>()))
+                   .Throws(new InvalidOperationException("Simulated crypto failure"));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.ToggleChannelEncryptionAsync(channel.Id, true, user.Id, privateKeyContext: "priv-alex"));
+        Assert.Contains("Simulated crypto failure", ex.Message);
+
+        // Channel remains unencrypted with zero partial keys in repository and on disk
+        var reloaded = _channels.GetById(channel.Id)!;
+        Assert.False(reloaded.IsEncrypted);
+        Assert.Empty(reloaded.EncryptedChannelKeys);
+        Assert.Empty(reloaded.EncryptedEpochKeys);
     }
 }

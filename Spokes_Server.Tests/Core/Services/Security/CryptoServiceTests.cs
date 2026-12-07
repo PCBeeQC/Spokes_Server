@@ -163,4 +163,50 @@ public class CryptoServiceTests
         Assert.Equal(key1a, key1b); // Deterministic with same password & salt
         Assert.NotEqual(key1a, key2); // Different salt yields different key
     }
+
+    [Fact]
+    public async Task EncryptAesAndStream_UseAeadAndRejectTamperedCiphertext_WhileSupportingLegacyCbc()
+    {
+        var keyB64 = _sut.GenerateAesKeyBase64();
+        var keyBytes = Convert.FromBase64String(keyB64);
+
+        // SPKMSG02 rejects ciphertext bit flip
+        var cipher = _sut.EncryptAes("Authenticated secret message", keyB64);
+        var raw = Convert.FromBase64String(cipher);
+        Assert.Equal("SPKMSG02"u8.ToArray(), raw[..8]);
+        raw[^1] ^= 0x01;
+        Assert.ThrowsAny<CryptographicException>(() => _sut.DecryptAes(Convert.ToBase64String(raw), keyB64));
+
+        // Legacy AES-CBC string still decrypts
+        string legacyCipherB64;
+        using (var aes = Aes.Create())
+        {
+            aes.Key = keyBytes;
+            aes.GenerateIV();
+            using var ms = new MemoryStream();
+            ms.Write(aes.IV);
+            using (var cs = new CryptoStream(ms, aes.CreateEncryptor(), CryptoStreamMode.Write))
+            using (var sw = new StreamWriter(cs))
+                sw.Write("Legacy secret");
+            legacyCipherB64 = Convert.ToBase64String(ms.ToArray());
+        }
+        Assert.Equal("Legacy secret", _sut.DecryptAes(legacyCipherB64, keyB64));
+
+        // SPKSTR02 multi-chunk (> 64 KiB) stream rejects bit flip & truncation
+        var payload = new byte[(64 * 1024) + 500];
+        RandomNumberGenerator.Fill(payload);
+        using var encOut = new MemoryStream();
+        await _sut.EncryptStreamAsync(new MemoryStream(payload), encOut, keyB64);
+        var encBytes = encOut.ToArray();
+        Assert.Equal("SPKSTR02"u8.ToArray(), encBytes[..8]);
+
+        var tampered = (byte[])encBytes.Clone();
+        tampered[40] ^= 0x80;
+        await Assert.ThrowsAnyAsync<CryptographicException>(() =>
+            _sut.DecryptStreamAsync(new MemoryStream(tampered), new MemoryStream(), keyB64));
+
+        var truncated = encBytes[..^5];
+        await Assert.ThrowsAnyAsync<CryptographicException>(() =>
+            _sut.DecryptStreamAsync(new MemoryStream(truncated), new MemoryStream(), keyB64));
+    }
 }

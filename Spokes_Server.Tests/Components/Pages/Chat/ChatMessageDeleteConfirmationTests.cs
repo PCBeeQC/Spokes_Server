@@ -72,7 +72,7 @@ public class ChatMessageDeleteConfirmationTests : BunitContext
         Services.AddSpokesConfiguration(config);
         Services.AddSpokesDatabase();
         Services.AddSpokesCoreServices();
-        Services.AddSingleton<SessionService>();
+        Spokes_Server.Tests.TestHelpers.TestIdentityServiceExtensions.AddTestSessionService(Services, asSingleton: true);
 
         var userId = "emp-chat-del-1";
         var identity = new ClaimsIdentity(
@@ -353,5 +353,44 @@ public class ChatMessageDeleteConfirmationTests : BunitContext
             Assert.DoesNotContain("message-row-action-target", cut.Find($"[data-message-id='{msg1.Id}']").ClassList);
             Assert.DoesNotContain("message-row-action-target", cut.Find($"[data-message-id='{msg2.Id}']").ClassList);
         });
+    }
+
+    [Fact]
+    public async Task DisposeAsync_DetachesLocationChangedBeforeAsyncJsCleanup_PreventsGhostChannelClear()
+    {
+        var msg = SeedMessage("msg-dispose-race-1", "Dispose race check");
+        var disposeGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var chatModule = JSInterop.SetupModule(inv =>
+            inv.Arguments.Count > 0 &&
+            inv.Arguments[0]?.ToString()?.Contains("Chat.razor.js", StringComparison.OrdinalIgnoreCase) == true);
+        chatModule.SetupVoid("initChatChannelView", _ => true).SetVoidResult();
+        var disposePlan = chatModule.SetupVoid("dispose", _ => true);
+
+        Render<MudPopoverProvider>();
+        Render<MudDialogProvider>();
+        var cut = Render<Spokes_Server.Components.Pages.Chat.Chat>(p => p
+            .Add(x => x.ChannelId, _channel.Id));
+
+        cut.WaitForAssertion(() =>
+            Assert.NotEmpty(cut.FindAll($"[data-message-id='{msg.Id}']")));
+
+        var channelOpenNotifications = new List<bool>();
+        _circuitContext.OnChatChannelOpenChanged += isOpen => channelOpenNotifications.Add(isOpen);
+
+        // Start disposing Chat while Chat.razor.js dispose() has not yet completed
+        var nav = Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        var disposeTask = cut.Instance.DisposeAsync().AsTask();
+
+        // Simulate Blazor Router finishing NavigationManager.LocationChanged notification to remaining
+        // subscribers while Chat.DisposeAsync() is suspended awaiting JS interop teardown.
+        await cut.InvokeAsync(() => nav.NavigateTo("/planning/calendar"));
+
+        disposePlan.SetVoidResult();
+        disposeGate.TrySetResult(true);
+        await disposeTask;
+
+        // Chat.HandleLocationChanged must NOT have re-entered on the disposing Chat instance
+        Assert.Empty(channelOpenNotifications);
     }
 }

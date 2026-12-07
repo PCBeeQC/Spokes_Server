@@ -287,4 +287,21 @@ public class ModerationReportFilterHelperTests
         Assert.Empty(ModerationReportFilterHelper.Filter(items, "secret-domain.example"));
         Assert.Empty(ModerationReportFilterHelper.Filter(items, "alice@secret-domain.example"));
     }
+
+    [Fact]
+    public void CanModerateReportedUser_RejectsSuspendedModeratorsAndDelegatedAdmins()
+    {
+        var directory = new Dictionary<string, Employee>(StringComparer.Ordinal)
+        {
+            ["emp-suspended-mod"] = new Employee { Id = "emp-suspended-mod", IsActive = true, IsSuspended = true, Permissions = [AppPermissions.Chat.Moderator] },
+            ["emp-del-users"] = new Employee { Id = "emp-del-users", IsActive = true, Permissions = [AppPermissions.Admin.ManageUsers] },
+            ["emp-del-settings"] = new Employee { Id = "emp-del-settings", IsActive = true, Permissions = [AppPermissions.Admin.ManageSettings] }
+        };
+
+        var items = ModerationReportFilterHelper.BuildItems(
+            directory.Keys.Select(id => new ReportedMessage { Id = $"rep-{id}", ReporterId = "r1", ReportedUserId = id, Reason = "Other", SnapshotContent = "msg" }),
+            id => directory.TryGetValue(id!, out var e) ? e : null);
+
+        Assert.All(items, item => Assert.False(item.CanModerateReportedUser));
+    }
 }

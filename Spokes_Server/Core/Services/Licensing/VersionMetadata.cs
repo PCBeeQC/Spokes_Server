@@ -31,7 +31,10 @@ public class VersionMetadata
     public bool IsSecurityPatch { get; }
 
     public VersionMetadata()
-        : this(Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "dev")
+        : this(
+            Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? "dev")
     {
     }
 
@@ -40,17 +43,35 @@ public class VersionMetadata
     {
         RawVersion = rawVersion;
         IsSecurityPatch = RawVersion.Contains("-security", StringComparison.OrdinalIgnoreCase);
-
-        if (RawVersion.StartsWith("test-v"))
-            Channel = "test";
-        else if (RawVersion.StartsWith("beta-v"))
-            Channel = "beta";
-        else if (RawVersion.StartsWith("server-v"))
-            Channel = "server";
-        else
-            Channel = "unknown";
-
+        Channel = ParseChannel(RawVersion);
         CleanVersion = GetCleanVersion(RawVersion);
+    }
+
+    internal static string ParseChannel(string rawVersion)
+    {
+        if (string.IsNullOrWhiteSpace(rawVersion)) return "unknown";
+
+        int markerIdx = rawVersion.IndexOf("-v", StringComparison.Ordinal);
+        if (markerIdx <= 0 || markerIdx + 2 >= rawVersion.Length || !char.IsDigit(rawVersion[markerIdx + 2]))
+        {
+            return "unknown";
+        }
+
+        string candidate = rawVersion[..markerIdx];
+        if (!char.IsAsciiLetterLower(candidate[0]) || candidate[^1] == '-')
+        {
+            return "unknown";
+        }
+
+        foreach (char c in candidate)
+        {
+            if (!char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-')
+            {
+                return "unknown";
+            }
+        }
+
+        return candidate;
     }
 
     // Internal constructor for unit testing with explicit version string and channel

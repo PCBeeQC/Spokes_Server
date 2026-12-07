@@ -5,6 +5,12 @@ namespace Spokes_Server.Core.Configuration;
 /// </summary>
 public class AlbumConfig
 {
+    /// <summary>
+    /// Server-wide enable switch for the Albums feature.
+    /// Defaults to true for non-breaking upgrades on existing servers.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
+
     // Mobile Compression Settings (Albums)
     // 0 = Original (No Downscaling / Raw), 3840 = 4K UHD, 2560 = 2K, 1920 = 1080p
     public int MobilePhotoMaxDimension { get; set; } = 3840; // 4K default for albums

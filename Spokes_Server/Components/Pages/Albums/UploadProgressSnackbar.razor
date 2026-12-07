@@ -1,4 +1,4 @@
-@implements IDisposable
+@inherits SpokesComponentBase
 
 <div class="d-flex align-center gap-3 py-1">
     <MudProgressCircular Size="Size.Small" Indeterminate="@(UploadState.Progress < 0 || UploadState.Progress >= 100)" Value="@(UploadState.Progress < 0 ? 0 : UploadState.Progress)" Max="100" Color="Color.Primary" />
@@ -25,13 +25,14 @@
         }
     }
 
-    private void HandleStateChanged() => InvokeAsync(StateHasChanged);
+    private void HandleStateChanged() => _ = SafeInvokeAsync(() => { });
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         if (UploadState != null)
         {
             UploadState.OnStateChanged -= HandleStateChanged;
         }
+        return base.DisposeAsync();
     }
 }

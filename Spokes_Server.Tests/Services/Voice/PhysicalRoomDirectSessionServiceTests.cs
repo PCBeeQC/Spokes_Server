@@ -634,5 +634,29 @@ public class PhysicalRoomDirectSessionServiceTests : IDisposable
             directClientTelemetry: legacyTelemetry);
 
         Assert.Contains("WASAPIPeriods: Capture=2.67ms, Playback=2.67ms |", legacyReport);
+
+        // Single-owner SharedTap capture (2.67ms Chromium AudioWorklet hop) + standard 10ms shared playback
+        var sharedTapTelemetry = new DirectRoomClientTelemetry
+        {
+            CapturePeriodMs = 2.67,
+            PlaybackPeriodMs = 10.0,
+            CaptureNativeRateHz = 48000,
+            CaptureNativeChannels = 1,
+            CaptureUsingAudioClient3 = false,
+            CaptureRawMode = false,
+            CaptureDiscontinuities = 0,
+            PlaybackNativeRateHz = 48000,
+            PlaybackNativeChannels = 2,
+            PlaybackUsingAudioClient3 = false
+        };
+        string sharedTapReport = AcousticRoomDiagnosticReportFormatter.FormatLiveRoomReport(
+            snapshot,
+            "Room Alpha",
+            configuredAudioMode: PhysicalRoomAudioMode.LowLatencyCleaned,
+            directOperatingStatus: DirectRoomOperatingStatus.ActiveDirectLan,
+            directClientTelemetry: sharedTapTelemetry);
+
+        Assert.Contains("Capture=2.67ms (48000Hz 1ch, SharedTap)", sharedTapReport);
+        Assert.Contains("Playback=10.00ms (48000Hz 2ch, AC3=false)", sharedTapReport);
     }
 }

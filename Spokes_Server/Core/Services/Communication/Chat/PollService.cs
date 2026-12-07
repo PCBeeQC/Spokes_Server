@@ -7,14 +7,24 @@ using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Security;
 
 namespace Spokes_Server.Core.Services.Communication.Chat;
+
+public sealed class PollMentionSuggestion
+{
+    public required ChatPoll Poll { get; init; }
+    public required string Question { get; init; }
+    public required string OriginChannelId { get; init; }
+    public required string OriginChannelName { get; init; }
+    public bool IsFromCurrentChannel { get; init; }
+    public int TotalVotes { get; init; }
+}
 
 public class PollService
 {
@@ -28,6 +38,7 @@ public class PollService
     private readonly ILogger<PollService>? _logger;
     private readonly IDataProtectionProvider? _dataProtectionProvider;
     private readonly CoreContext? _coreContext;
+    private readonly ServerEscrowService? _escrowService;
     private readonly object _ballotSecretLock = new();
     private byte[]? _ballotSecret;
     private readonly ConcurrentDictionary<string, object> _pollLocks = new();
@@ -37,14 +48,15 @@ public class PollService
     public PollService(
         CommunicationContext communicationContext,
         HrContext hrContext,
-        ProjectsContext? projectsContext = null,
         IChatAuthorizationService? chatAuth = null,
         ChatStateService? chatState = null,
         ICryptoService? crypto = null,
         TimeProvider? timeProvider = null,
         ILogger<PollService>? logger = null,
         IDataProtectionProvider? dataProtectionProvider = null,
-        CoreContext? coreContext = null)
+        CoreContext? coreContext = null,
+        IChatProjectAccessProvider? projectAccess = null,
+        ServerEscrowService? escrowService = null)
     {
         ArgumentNullException.ThrowIfNull(communicationContext);
         ArgumentNullException.ThrowIfNull(hrContext);
@@ -54,16 +66,17 @@ public class PollService
         _channels = communicationContext.ChatChannels;
         _employees = hrContext.Employees;
         _chatAuth = chatAuth ?? new ChatAuthorizationService(
-            _channels,
-            projectsContext?.Projects!,
-            hrContext.Teams,
-            _employees);
+            communicationContext,
+            hrContext,
+            privacyService: null,
+            projectAccess: projectAccess);
         _chatState = chatState ?? new ChatStateService();
         _crypto = crypto ?? new CryptoService();
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger;
         _dataProtectionProvider = dataProtectionProvider;
         _coreContext = coreContext;
+        _escrowService = escrowService;
     }
 
     private byte[] GetOrCreateAnonymousBallotSecret()
@@ -125,7 +138,64 @@ public class PollService
         return Convert.ToHexString(mac).ToLowerInvariant();
     }
 
-    public HashSet<string> GetUserVotedOptionIds(string pollId, string requestingUserId)
+    private static IEnumerable<string> GetPollChannelIds(ChatPoll poll)
+    {
+        if (!string.IsNullOrEmpty(poll.ChannelId))
+        {
+            yield return poll.ChannelId;
+        }
+
+        if (poll.SharedWithChannelIds is { Count: > 0 })
+        {
+            foreach (var sharedId in poll.SharedWithChannelIds)
+            {
+                if (!string.IsNullOrEmpty(sharedId) && !string.Equals(sharedId, poll.ChannelId, StringComparison.Ordinal))
+                {
+                    yield return sharedId;
+                }
+            }
+        }
+    }
+
+    private bool HasUnencryptedChannel(ChatPoll poll)
+    {
+        foreach (var chId in GetPollChannelIds(poll))
+        {
+            var ch = _channels.GetById(chId);
+            if (ch != null && !ch.IsEncrypted)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool CanUserAccessPollInChannel(ChatPoll poll, Employee employee, string? viewingChannelId = null)
+    {
+        if (!string.IsNullOrEmpty(viewingChannelId))
+        {
+            if (!poll.IsInChannel(viewingChannelId))
+            {
+                return false;
+            }
+
+            var viewingChannel = _channels.GetById(viewingChannelId);
+            return viewingChannel != null && _chatAuth.CanUserAccessChannel(viewingChannel, employee);
+        }
+
+        foreach (var chId in GetPollChannelIds(poll))
+        {
+            var ch = _channels.GetById(chId);
+            if (ch != null && _chatAuth.CanUserAccessChannel(ch, employee))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public HashSet<string> GetUserVotedOptionIds(string pollId, string requestingUserId, string? viewingChannelId = null)
     {
         var votedIds = new HashSet<string>(StringComparer.Ordinal);
         if (string.IsNullOrWhiteSpace(pollId) || string.IsNullOrWhiteSpace(requestingUserId))
@@ -140,8 +210,7 @@ public class PollService
         }
 
         var employee = _employees.GetById(requestingUserId);
-        var channel = _channels.GetById(poll.ChannelId);
-        if (employee == null || channel == null || !_chatAuth.CanUserAccessChannel(channel, employee))
+        if (employee == null || !CanUserAccessPollInChannel(poll, employee, viewingChannelId))
         {
             return votedIds;
         }
@@ -178,15 +247,8 @@ public class PollService
             return null;
         }
 
-        if (!string.IsNullOrEmpty(expectedChannelId) &&
-            !string.Equals(poll.ChannelId, expectedChannelId, StringComparison.Ordinal))
-        {
-            return null;
-        }
-
         var employee = _employees.GetById(requestingUserId);
-        var channel = _channels.GetById(poll.ChannelId);
-        if (employee == null || channel == null || !_chatAuth.CanUserAccessChannel(channel, employee))
+        if (employee == null || !CanUserAccessPollInChannel(poll, employee, expectedChannelId))
         {
             return null;
         }
@@ -208,7 +270,139 @@ public class PollService
             return [];
         }
 
-        return _polls.GetByChannel(channelId).Select(ClonePoll).ToList();
+        return _polls.GetAll()
+            .Where(p => p.IsInChannel(channelId))
+            .OrderByDescending(p => p.CreatedAt)
+            .Select(ClonePoll)
+            .ToList();
+    }
+
+    public List<PollMentionSuggestion> GetActiveMentionablePollsForUser(
+        string currentChannelId,
+        string requestingUserId,
+        string? currentChannelKey = null,
+        string? userPrivateKey = null)
+    {
+        if (string.IsNullOrWhiteSpace(currentChannelId) || string.IsNullOrWhiteSpace(requestingUserId))
+        {
+            return [];
+        }
+
+        var user = _employees.GetById(requestingUserId);
+        var currentChannel = _channels.GetById(currentChannelId);
+        if (user == null || !user.IsActive || user.IsSuspended || user.IsBanned ||
+            currentChannel == null || !_chatAuth.CanUserAccessChannel(currentChannel, user))
+        {
+            return [];
+        }
+
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var results = new List<PollMentionSuggestion>();
+
+        foreach (var poll in _polls.GetAll())
+        {
+            if (poll.IsExpired(now))
+            {
+                continue;
+            }
+
+            bool isInCurrentChannel = poll.IsInChannel(currentChannelId);
+            if (!isInCurrentChannel && !CanUserCrossPostPoll(poll, user))
+            {
+                continue;
+            }
+
+            if (isInCurrentChannel && !CanUserAccessPollInChannel(poll, user, currentChannelId))
+            {
+                continue;
+            }
+
+            var originChannel = _channels.GetById(poll.ChannelId);
+            if (originChannel == null)
+            {
+                continue;
+            }
+
+            string? resolvedKey = null;
+            if (poll.IsEncrypted)
+            {
+                resolvedKey = ResolvePlainPollKey(
+                    poll,
+                    isInCurrentChannel ? currentChannelId : poll.ChannelId,
+                    isInCurrentChannel ? currentChannelKey : null,
+                    requestingUserId,
+                    userPrivateKey);
+
+                if (string.IsNullOrEmpty(resolvedKey))
+                {
+                    // Skip locked encrypted polls whose DEK cannot currently be decrypted (prevents leaking ciphertext in suggestions)
+                    continue;
+                }
+            }
+
+            var displayPoll = DecryptPollWithResolvedKey(poll, resolvedKey);
+            var originDisplayName = ResolveChannelLabel(originChannel, requestingUserId);
+
+            results.Add(new PollMentionSuggestion
+            {
+                Poll = ClonePoll(poll),
+                Question = displayPoll.Question,
+                OriginChannelId = poll.ChannelId,
+                OriginChannelName = originDisplayName,
+                IsFromCurrentChannel = isInCurrentChannel,
+                TotalVotes = poll.TotalVotes
+            });
+        }
+
+        return results
+            .OrderByDescending(r => r.IsFromCurrentChannel)
+            .ThenByDescending(r => r.Poll.CreatedAt)
+            .ToList();
+    }
+
+    private string ResolveChannelLabel(ChatChannel channel, string requestingUserId)
+    {
+        if (channel.ChannelType == ChatChannelType.Direct && channel.ParticipantIds is { Count: > 0 })
+        {
+            var otherId = channel.ParticipantIds.FirstOrDefault(id => !string.Equals(id, requestingUserId, StringComparison.Ordinal));
+            if (!string.IsNullOrEmpty(otherId))
+            {
+                var other = _employees.GetById(otherId);
+                if (other != null && !string.IsNullOrWhiteSpace(other.FullName))
+                {
+                    return other.FullName;
+                }
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(channel.Name) ? channel.Name : channel.Id;
+    }
+
+    public bool CanUserCrossPostPoll(ChatPoll? poll, Employee? user)
+    {
+        if (poll == null || user == null || !user.IsActive || user.IsSuspended || user.IsBanned)
+        {
+            return false;
+        }
+
+        var originChannel = _channels.GetById(poll.ChannelId);
+        if (originChannel == null || !_chatAuth.CanUserAccessChannel(originChannel, user))
+        {
+            return false;
+        }
+
+        if (poll.CreatorId == user.Id)
+        {
+            return true;
+        }
+
+        // Preserve DM and private Group chat privacy — admins/moderators cannot cross-post someone else's private DM/Group poll.
+        if (originChannel.ChannelType == ChatChannelType.Direct || originChannel.ChannelType == ChatChannelType.Group)
+        {
+            return false;
+        }
+
+        return user.IsAdmin || user.HasPermission(AppPermissions.Chat.Moderator);
     }
 
     public bool CanUserModifyPoll(ChatPoll? poll, Employee? user)
@@ -224,7 +418,47 @@ public class PollService
             return false;
         }
 
-        return poll.CreatorId == user.Id || user.IsAdmin || user.HasPermission(AppPermissions.Chat.Moderator);
+        if (poll.CreatorId == user.Id)
+        {
+            return true;
+        }
+
+        if (channel.ChannelType == ChatChannelType.Direct || channel.ChannelType == ChatChannelType.Group)
+        {
+            return false;
+        }
+
+        if (user.IsAdmin)
+        {
+            return true;
+        }
+
+        if (!user.HasPermission(AppPermissions.Chat.Moderator))
+        {
+            return false;
+        }
+
+        var creator = string.IsNullOrWhiteSpace(poll.CreatorId) ? null : _employees.GetById(poll.CreatorId);
+        return creator != null && Spokes_Server.Core.Services.Identity.UserService.CanModerateUserTarget(user, creator);
+    }
+
+    public bool CanUserEditPoll(ChatPoll? poll, Employee? user, string? viewingChannelId = null)
+    {
+        if (!CanUserModifyPoll(poll, user))
+        {
+            return false;
+        }
+
+        var channelId = !string.IsNullOrEmpty(viewingChannelId) && poll!.IsInChannel(viewingChannelId)
+            ? viewingChannelId
+            : poll!.ChannelId;
+        var channel = _channels.GetById(channelId) ?? _channels.GetById(poll!.ChannelId);
+        if (channel == null || !_chatAuth.CanUserPostToChannel(channel, user))
+        {
+            return false;
+        }
+
+        return poll.CreatorId == user!.Id || user.IsAdmin;
     }
 
     private static bool TryValidateEncryptedPollKey(
@@ -256,19 +490,228 @@ public class PollService
         return true;
     }
 
-    public ChatPoll DecryptPollForDisplay(ChatPoll poll, string? plainChannelKey)
+    private bool TryDecryptChannelCurrentKeyForUser(
+        ChatChannel channel,
+        Employee actor,
+        string? userPrivateKey,
+        out string? plainChannelKey)
     {
-        ArgumentNullException.ThrowIfNull(poll);
+        plainChannelKey = null;
+        if (!channel.IsEncrypted)
+        {
+            return false;
+        }
 
+        if (!string.IsNullOrEmpty(userPrivateKey) &&
+            channel.TryGetEncryptedKeyForEpoch(channel.CurrentKeyEpoch, actor.Id, out var cipherUserKey))
+        {
+            try
+            {
+                plainChannelKey = _crypto.DecryptRsa(cipherUserKey, userPrivateKey);
+                return !string.IsNullOrEmpty(plainChannelKey);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Failed to decrypt current epoch channel key for user {UserId} in channel {ChannelId}", actor.Id, channel.Id);
+            }
+        }
+
+        if (!actor.HasVaultPassword &&
+            _escrowService?.IsEscrowAvailable == true &&
+            !string.IsNullOrEmpty(_escrowService.DecryptedEscrowPrivateKey) &&
+            channel.TryGetEncryptedKeyForEpoch(channel.CurrentKeyEpoch, "ServerMaster", out var serverMasterCipherKey))
+        {
+            try
+            {
+                plainChannelKey = _crypto.DecryptRsa(serverMasterCipherKey, _escrowService.DecryptedEscrowPrivateKey);
+                return !string.IsNullOrEmpty(plainChannelKey);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Failed to decrypt ServerMaster channel key for channel {ChannelId}", channel.Id);
+            }
+        }
+
+        return false;
+    }
+
+    private bool TryUnwrapPollKeyViaChannel(
+        ChatChannel channel,
+        Employee actor,
+        string? userPrivateKey,
+        string wrappedPollKey,
+        out string? plainPollKey)
+    {
+        plainPollKey = null;
+        if (!channel.IsEncrypted || string.IsNullOrEmpty(wrappedPollKey))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(userPrivateKey))
+        {
+            foreach (var cipherChannelKey in channel.GetAllEncryptedKeysForOwner(actor.Id))
+            {
+                try
+                {
+                    var channelKey = _crypto.DecryptRsa(cipherChannelKey, userPrivateKey);
+                    plainPollKey = _crypto.DecryptAes(wrappedPollKey, channelKey);
+                    if (!string.IsNullOrEmpty(plainPollKey))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogDebug(ex, "Failed to unwrap poll key via user key in channel {ChannelId}", channel.Id);
+                }
+            }
+        }
+        else if (!actor.HasVaultPassword &&
+                 _escrowService?.IsEscrowAvailable == true &&
+                 !string.IsNullOrEmpty(_escrowService.DecryptedEscrowPrivateKey))
+        {
+            foreach (var serverMasterKey in channel.GetAllEncryptedKeysForOwner("ServerMaster"))
+            {
+                try
+                {
+                    var channelKey = _crypto.DecryptRsa(serverMasterKey, _escrowService.DecryptedEscrowPrivateKey);
+                    plainPollKey = _crypto.DecryptAes(wrappedPollKey, channelKey);
+                    if (!string.IsNullOrEmpty(plainPollKey))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogDebug(ex, "Failed to unwrap poll key via ServerMaster in channel {ChannelId}", channel.Id);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal string? ResolvePlainPollKey(
+        ChatPoll poll,
+        string? viewingChannelId,
+        string? viewingChannelKey,
+        string? requestingUserId,
+        string? userPrivateKey)
+    {
+        if (!poll.IsEncrypted)
+        {
+            return null;
+        }
+
+        bool hasWrappedKeys = poll.EncryptedPollKeys is { Count: > 0 };
+        if (!hasWrappedKeys)
+        {
+            // Legacy poll encrypted directly with origin channel AES key
+            if (!string.IsNullOrEmpty(viewingChannelKey) &&
+                (string.IsNullOrEmpty(viewingChannelId) || string.Equals(viewingChannelId, poll.ChannelId, StringComparison.Ordinal)))
+            {
+                return viewingChannelKey;
+            }
+
+            if (!string.IsNullOrEmpty(requestingUserId))
+            {
+                var emp = _employees.GetById(requestingUserId);
+                var origin = _channels.GetById(poll.ChannelId);
+                if (emp != null && origin != null && _chatAuth.CanUserAccessChannel(origin, emp))
+                {
+                    if (TryDecryptChannelCurrentKeyForUser(origin, emp, userPrivateKey, out var originKey))
+                    {
+                        return originKey;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        // 1. Direct unwrap using already-decrypted viewingChannelKey (fast path)
+        var fastChannelId = !string.IsNullOrEmpty(viewingChannelId) ? viewingChannelId : poll.ChannelId;
+        if (!string.IsNullOrEmpty(viewingChannelKey) &&
+            !string.IsNullOrEmpty(fastChannelId) &&
+            poll.EncryptedPollKeys!.TryGetValue($"Channel_{fastChannelId}", out var wrappedForChannel))
+        {
+            try
+            {
+                return _crypto.DecryptAes(wrappedForChannel, viewingChannelKey);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Failed to unwrap poll DEK with viewing channel key for poll {PollId} in channel {ChannelId}", poll.Id, fastChannelId);
+            }
+        }
+
+        // 2. Direct user RSA key (creator)
+        if (!string.IsNullOrEmpty(requestingUserId) &&
+            !string.IsNullOrEmpty(userPrivateKey) &&
+            poll.EncryptedPollKeys!.TryGetValue(requestingUserId, out var wrappedForUser))
+        {
+            try
+            {
+                return _crypto.DecryptRsa(wrappedForUser, userPrivateKey);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Failed to unwrap poll DEK directly for user {UserId} on poll {PollId}", requestingUserId, poll.Id);
+            }
+        }
+
+        // 3. Channel keys across origin + shared channels accessible to requestingUserId
+        if (!string.IsNullOrEmpty(requestingUserId))
+        {
+            var emp = _employees.GetById(requestingUserId);
+            if (emp != null)
+            {
+                foreach (var chId in GetPollChannelIds(poll))
+                {
+                    if (poll.EncryptedPollKeys!.TryGetValue($"Channel_{chId}", out var wrappedChKey))
+                    {
+                        var ch = _channels.GetById(chId);
+                        if (ch != null && _chatAuth.CanUserAccessChannel(ch, emp) &&
+                            TryUnwrapPollKeyViaChannel(ch, emp, userPrivateKey, wrappedChKey, out var unwrapped))
+                        {
+                            return unwrapped;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Server Escrow fallback when poll is shared with an unencrypted channel
+        if (HasUnencryptedChannel(poll) &&
+            _escrowService?.IsEscrowAvailable == true &&
+            !string.IsNullOrEmpty(_escrowService.DecryptedEscrowPrivateKey) &&
+            poll.EncryptedPollKeys!.TryGetValue("Escrow", out var wrappedEscrow))
+        {
+            try
+            {
+                return _crypto.DecryptRsa(wrappedEscrow, _escrowService.DecryptedEscrowPrivateKey);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "Failed to unwrap poll DEK via server escrow for poll {PollId}", poll.Id);
+            }
+        }
+
+        return null;
+    }
+
+    private ChatPoll DecryptPollWithResolvedKey(ChatPoll poll, string? plainPollKey)
+    {
         var copy = ClonePoll(poll);
-        if (!copy.IsEncrypted || string.IsNullOrEmpty(plainChannelKey))
+        if (!copy.IsEncrypted || string.IsNullOrEmpty(plainPollKey))
         {
             return copy;
         }
 
         try
         {
-            copy.Question = _crypto.DecryptAes(copy.Question, plainChannelKey);
+            copy.Question = _crypto.DecryptAes(copy.Question, plainPollKey);
         }
         catch (Exception ex)
         {
@@ -279,7 +722,7 @@ public class PollService
         {
             try
             {
-                opt.Text = _crypto.DecryptAes(opt.Text, plainChannelKey);
+                opt.Text = _crypto.DecryptAes(opt.Text, plainPollKey);
             }
             catch (Exception ex)
             {
@@ -288,6 +731,25 @@ public class PollService
         }
 
         return copy;
+    }
+
+    public ChatPoll DecryptPollForDisplay(ChatPoll poll, string? plainChannelKey)
+    {
+        ArgumentNullException.ThrowIfNull(poll);
+        var resolvedKey = ResolvePlainPollKey(poll, viewingChannelId: null, viewingChannelKey: plainChannelKey, requestingUserId: null, userPrivateKey: null);
+        return DecryptPollWithResolvedKey(poll, resolvedKey);
+    }
+
+    public ChatPoll DecryptPollForDisplay(
+        ChatPoll poll,
+        string? viewingChannelId,
+        string? viewingChannelKey,
+        string? requestingUserId,
+        string? userPrivateKey = null)
+    {
+        ArgumentNullException.ThrowIfNull(poll);
+        var resolvedKey = ResolvePlainPollKey(poll, viewingChannelId, viewingChannelKey, requestingUserId, userPrivateKey);
+        return DecryptPollWithResolvedKey(poll, resolvedKey);
     }
 
     public SpokesResult<ChatPoll> CreatePoll(ChatPoll poll, string creatorId, string? plainChannelKey = null)
@@ -359,17 +821,34 @@ public class PollService
         poll.CreatedAt = _timeProvider.GetUtcNow().UtcDateTime;
         poll.Question = cleanQuestion;
         poll.Options = validOptions;
+        poll.SharedWithChannelIds = [];
+        poll.EncryptedPollKeys = [];
         poll.IsEncrypted = false;
 
         if (channel.IsEncrypted)
         {
             try
             {
-                poll.Question = _crypto.EncryptAes(poll.Question, plainChannelKey!);
+                var pollDek = _crypto.GenerateAesKeyBase64();
+                poll.Question = _crypto.EncryptAes(poll.Question, pollDek);
                 foreach (var opt in poll.Options)
                 {
-                    opt.Text = _crypto.EncryptAes(opt.Text, plainChannelKey!);
+                    opt.Text = _crypto.EncryptAes(opt.Text, pollDek);
                 }
+
+                poll.EncryptedPollKeys[$"Channel_{channel.Id}"] = _crypto.EncryptAes(pollDek, plainChannelKey!);
+                if (!string.IsNullOrWhiteSpace(creator.PublicKey))
+                {
+                    try
+                    {
+                        poll.EncryptedPollKeys[creatorId] = _crypto.EncryptRsa(pollDek, creator.PublicKey);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogDebug(ex, "Failed to wrap poll DEK for creator {CreatorId} on poll {PollId}", creatorId, poll.Id);
+                    }
+                }
+
                 poll.IsEncrypted = true;
             }
             catch (Exception ex)
@@ -385,7 +864,12 @@ public class PollService
         return SpokesResult<ChatPoll>.Success(ClonePoll(poll));
     }
 
-    public SpokesResult<ChatPoll> UpdatePoll(ChatPoll updatedPoll, string userId, string? plainChannelKey = null)
+    public SpokesResult<ChatPoll> UpdatePoll(
+        ChatPoll updatedPoll,
+        string userId,
+        string? plainChannelKey = null,
+        string? viewingChannelId = null,
+        string? userPrivateKey = null)
     {
         if (updatedPoll == null || string.IsNullOrWhiteSpace(updatedPoll.Id))
         {
@@ -415,15 +899,42 @@ public class PollService
             return SpokesResult<ChatPoll>.Failure($"Channel '{existing.ChannelId}' not found.", "NOT_FOUND");
         }
 
-        if (!CanUserModifyPoll(existing, user))
+        var effectiveChannelId = !string.IsNullOrEmpty(viewingChannelId) && existing.IsInChannel(viewingChannelId)
+            ? viewingChannelId
+            : existing.ChannelId;
+        var effectiveChannel = _channels.GetById(effectiveChannelId) ?? channel;
+
+        if (!CanUserEditPoll(existing, user, effectiveChannelId))
         {
             return SpokesResult<ChatPoll>.Failure("User is not authorized to edit this poll.", "FORBIDDEN");
         }
 
-        bool requiresEncryption = channel.IsEncrypted || existing.IsEncrypted;
-        if (requiresEncryption && !TryValidateEncryptedPollKey(channel, user, plainChannelKey, out var updEncError, out var updEncCode))
+        bool requiresEncryption = existing.IsEncrypted || (channel.IsEncrypted && existing.SharedWithChannelIds.Count == 0);
+        string? encryptionKey = null;
+        if (requiresEncryption)
         {
-            return SpokesResult<ChatPoll>.Failure(updEncError, updEncCode);
+            if (effectiveChannel.IsEncrypted && string.IsNullOrEmpty(userPrivateKey) &&
+                !TryValidateEncryptedPollKey(effectiveChannel, user, plainChannelKey, out var effectiveEncErr, out var effectiveEncCode))
+            {
+                return SpokesResult<ChatPoll>.Failure(effectiveEncErr, effectiveEncCode);
+            }
+
+            if (existing.IsEncrypted && existing.EncryptedPollKeys is { Count: > 0 })
+            {
+                encryptionKey = ResolvePlainPollKey(existing, effectiveChannelId, plainChannelKey, userId, userPrivateKey);
+                if (string.IsNullOrEmpty(encryptionKey))
+                {
+                    return SpokesResult<ChatPoll>.Failure("Vault is locked. Encryption key is required to edit this poll.", "VAULT_LOCKED");
+                }
+            }
+            else
+            {
+                if (!TryValidateEncryptedPollKey(channel, user, plainChannelKey, out var updEncError, out var updEncCode))
+                {
+                    return SpokesResult<ChatPoll>.Failure(updEncError, updEncCode);
+                }
+                encryptionKey = plainChannelKey;
+            }
         }
 
         var cleanQuestion = updatedPoll.Question?.Trim() ?? string.Empty;
@@ -456,6 +967,22 @@ public class PollService
 
             try
             {
+                // If upgrading a previously unencrypted poll in an encrypted channel, create a DEK
+                if (requiresEncryption && !existing.IsEncrypted && existing.EncryptedPollKeys.Count == 0 && !string.IsNullOrEmpty(plainChannelKey))
+                {
+                    var newDek = _crypto.GenerateAesKeyBase64();
+                    existing.EncryptedPollKeys[$"Channel_{channel.Id}"] = _crypto.EncryptAes(newDek, plainChannelKey);
+                    if (!string.IsNullOrWhiteSpace(user.PublicKey))
+                    {
+                        try
+                        {
+                            existing.EncryptedPollKeys[existing.CreatorId] = _crypto.EncryptRsa(newDek, user.PublicKey);
+                        }
+                        catch { }
+                    }
+                    encryptionKey = newDek;
+                }
+
                 foreach (var incoming in incomingOptions)
                 {
                     var optId = string.IsNullOrWhiteSpace(incoming.Id) ? Guid.NewGuid().ToString() : incoming.Id;
@@ -464,7 +991,7 @@ public class PollService
                     var optText = incoming.Text.Trim();
                     if (requiresEncryption)
                     {
-                        optText = _crypto.EncryptAes(optText, plainChannelKey!);
+                        optText = _crypto.EncryptAes(optText, encryptionKey!);
                     }
 
                     if (isAnonymous)
@@ -526,7 +1053,7 @@ public class PollService
 
                 if (requiresEncryption)
                 {
-                    existing.Question = _crypto.EncryptAes(cleanQuestion, plainChannelKey!);
+                    existing.Question = _crypto.EncryptAes(cleanQuestion, encryptionKey!);
                     existing.IsEncrypted = true;
                 }
                 else
@@ -554,7 +1081,7 @@ public class PollService
         }
     }
 
-    public SpokesResult<ChatPoll> ToggleVote(string pollId, string optionId, string userId)
+    public SpokesResult<ChatPoll> ToggleVote(string pollId, string optionId, string userId, string? viewingChannelId = null)
     {
         if (string.IsNullOrWhiteSpace(pollId) || string.IsNullOrWhiteSpace(optionId) || string.IsNullOrWhiteSpace(userId))
         {
@@ -578,8 +1105,7 @@ public class PollService
             return SpokesResult<ChatPoll>.Failure($"Poll '{pollId}' not found.", "NOT_FOUND");
         }
 
-        var channel = _channels.GetById(poll.ChannelId);
-        if (channel == null || !_chatAuth.CanUserAccessChannel(channel, user))
+        if (!CanUserAccessPollInChannel(poll, user, viewingChannelId))
         {
             return SpokesResult<ChatPoll>.Failure("User is not authorized to vote in this channel.", "FORBIDDEN");
         }
@@ -634,7 +1160,14 @@ public class PollService
         }
     }
 
-    public SpokesResult<ChatPoll> AddParticipantOption(string pollId, string userId, string optionText, string? emoji = null, string? plainChannelKey = null)
+    public SpokesResult<ChatPoll> AddParticipantOption(
+        string pollId,
+        string userId,
+        string optionText,
+        string? emoji = null,
+        string? plainChannelKey = null,
+        string? viewingChannelId = null,
+        string? userPrivateKey = null)
     {
         if (string.IsNullOrWhiteSpace(pollId) || string.IsNullOrWhiteSpace(userId))
         {
@@ -664,16 +1197,40 @@ public class PollService
             return SpokesResult<ChatPoll>.Failure($"Poll '{pollId}' not found.", "NOT_FOUND");
         }
 
-        var channel = _channels.GetById(poll.ChannelId);
+        var targetChannelId = !string.IsNullOrEmpty(viewingChannelId) ? viewingChannelId : poll.ChannelId;
+        var channel = poll.IsInChannel(targetChannelId) ? _channels.GetById(targetChannelId) : null;
         if (channel == null || !_chatAuth.CanUserAccessChannel(channel, user) || !_chatAuth.CanUserPostToChannel(channel, user))
         {
             return SpokesResult<ChatPoll>.Failure("User is not authorized to add options in this channel.", "FORBIDDEN");
         }
 
-        bool requiresEncryption = channel.IsEncrypted || poll.IsEncrypted;
-        if (requiresEncryption && !TryValidateEncryptedPollKey(channel, user, plainChannelKey, out var optEncError, out var optEncCode))
+        var originChannel = _channels.GetById(poll.ChannelId);
+        bool requiresEncryption = poll.IsEncrypted || (originChannel?.IsEncrypted == true && poll.SharedWithChannelIds.Count == 0);
+        string? encryptionKey = null;
+        if (requiresEncryption)
         {
-            return SpokesResult<ChatPoll>.Failure(optEncError, optEncCode);
+            if (channel.IsEncrypted && string.IsNullOrEmpty(userPrivateKey) &&
+                !TryValidateEncryptedPollKey(channel, user, plainChannelKey, out var targetEncErr, out var targetEncCode))
+            {
+                return SpokesResult<ChatPoll>.Failure(targetEncErr, targetEncCode);
+            }
+
+            if (poll.IsEncrypted && poll.EncryptedPollKeys is { Count: > 0 })
+            {
+                encryptionKey = ResolvePlainPollKey(poll, targetChannelId, plainChannelKey, userId, userPrivateKey);
+                if (string.IsNullOrEmpty(encryptionKey))
+                {
+                    return SpokesResult<ChatPoll>.Failure("Vault is locked. Channel key is required for encrypted polls.", "VAULT_LOCKED");
+                }
+            }
+            else
+            {
+                if (!TryValidateEncryptedPollKey(channel, user, plainChannelKey, out var optEncError, out var optEncCode))
+                {
+                    return SpokesResult<ChatPoll>.Failure(optEncError, optEncCode);
+                }
+                encryptionKey = plainChannelKey;
+            }
         }
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
@@ -700,7 +1257,7 @@ public class PollService
             {
                 try
                 {
-                    storedText = _crypto.EncryptAes(cleanText, plainChannelKey!);
+                    storedText = _crypto.EncryptAes(cleanText, encryptionKey!);
                 }
                 catch (Exception ex)
                 {
@@ -795,12 +1352,413 @@ public class PollService
         return SpokesResult.Success();
     }
 
+    public SpokesResult SharePollWithChannel(
+        string pollId,
+        string currentUserId,
+        string targetChannelId,
+        string? currentPrivateKey = null)
+    {
+        if (string.IsNullOrWhiteSpace(pollId) || string.IsNullOrWhiteSpace(currentUserId) || string.IsNullOrWhiteSpace(targetChannelId))
+        {
+            return SpokesResult.Failure("Poll ID, user ID, and target channel ID are required.", "INVALID_ARGUMENT");
+        }
+
+        var user = _employees.GetById(currentUserId);
+        if (user == null || !user.IsActive || user.IsSuspended || user.IsBanned)
+        {
+            return SpokesResult.Failure("User is not authorized to share polls.", "FORBIDDEN");
+        }
+
+        var poll = _polls.GetById(pollId);
+        if (poll == null)
+        {
+            return SpokesResult.Failure($"Poll '{pollId}' not found.", "NOT_FOUND");
+        }
+
+        var targetChannel = _channels.GetById(targetChannelId);
+        if (targetChannel == null)
+        {
+            return SpokesResult.Failure($"Channel '{targetChannelId}' not found.", "NOT_FOUND");
+        }
+
+        lock (GetPollLock(pollId))
+        {
+            poll = _polls.GetById(pollId) ?? poll;
+
+            if (poll.IsInChannel(targetChannelId))
+            {
+                if (!_chatAuth.CanUserAccessChannel(targetChannel, user) || !_chatAuth.CanUserPostToChannel(targetChannel, user))
+                {
+                    return SpokesResult.Failure($"User '{currentUserId}' is not authorized to post to channel '{targetChannelId}'.", "FORBIDDEN");
+                }
+
+                return SpokesResult.Success();
+            }
+
+            if (poll.IsExpired(_timeProvider.GetUtcNow().UtcDateTime))
+            {
+                return SpokesResult.Failure("Expired or closed polls cannot be cross-posted to another channel.", "POLL_CLOSED");
+            }
+
+            if (!CanUserCrossPostPoll(poll, user))
+            {
+                return SpokesResult.Failure("Only the poll creator, an administrator, or a moderator can cross-post this poll to another channel.", "FORBIDDEN");
+            }
+
+            if (!_chatAuth.CanUserAccessChannel(targetChannel, user) || !_chatAuth.CanUserPostToChannel(targetChannel, user))
+            {
+                return SpokesResult.Failure($"User '{currentUserId}' is not authorized to post to channel '{targetChannelId}'.", "FORBIDDEN");
+            }
+
+            if (poll.IsEncrypted)
+            {
+                string? plainPollKey;
+                if (poll.EncryptedPollKeys is not { Count: > 0 })
+                {
+                    // Legacy encrypted poll (encrypted directly with origin channel AES key):
+                    // Migrate in-place to a dedicated per-poll DEK so the origin channel's message key is never wrapped for another channel.
+                    var originChannel = _channels.GetById(poll.ChannelId);
+                    if (originChannel == null || !TryDecryptChannelCurrentKeyForUser(originChannel, user, currentPrivateKey, out var originChannelKey) || string.IsNullOrEmpty(originChannelKey))
+                    {
+                        return SpokesResult.Failure("Cannot cross-post encrypted poll: unlock your vault to access the origin channel key.", "ENCRYPTION_ERROR");
+                    }
+
+                    try
+                    {
+                        var plainQuestion = _crypto.DecryptAes(poll.Question, originChannelKey);
+                        var plainOptionTexts = poll.Options.Select(o => _crypto.DecryptAes(o.Text, originChannelKey)).ToList();
+
+                        var newDek = _crypto.GenerateAesKeyBase64();
+                        poll.Question = _crypto.EncryptAes(plainQuestion, newDek);
+                        for (int i = 0; i < poll.Options.Count; i++)
+                        {
+                            poll.Options[i].Text = _crypto.EncryptAes(plainOptionTexts[i], newDek);
+                        }
+
+                        poll.EncryptedPollKeys = new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            [$"Channel_{poll.ChannelId}"] = _crypto.EncryptAes(newDek, originChannelKey)
+                        };
+
+                        var creator = _employees.GetById(poll.CreatorId);
+                        if (creator != null && !string.IsNullOrWhiteSpace(creator.PublicKey))
+                        {
+                            try
+                            {
+                                poll.EncryptedPollKeys[poll.CreatorId] = _crypto.EncryptRsa(newDek, creator.PublicKey);
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger?.LogDebug(ex, "Failed to wrap migrated poll DEK for creator {CreatorId} on poll {PollId}", poll.CreatorId, poll.Id);
+                            }
+                        }
+
+                        plainPollKey = newDek;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogError(ex, "Failed to migrate legacy encrypted poll {PollId} to per-poll DEK", poll.Id);
+                        return SpokesResult.Failure($"Cannot cross-post encrypted poll: {ex.Message}", "ENCRYPTION_ERROR");
+                    }
+                }
+                else
+                {
+                    plainPollKey = ResolvePlainPollKey(poll, viewingChannelId: null, viewingChannelKey: null, requestingUserId: currentUserId, userPrivateKey: currentPrivateKey);
+                }
+
+                if (string.IsNullOrEmpty(plainPollKey))
+                {
+                    return SpokesResult.Failure("Cannot cross-post encrypted poll: unlock your vault to access the poll key.", "ENCRYPTION_ERROR");
+                }
+
+                if (targetChannel.IsEncrypted)
+                {
+                    if (!TryDecryptChannelCurrentKeyForUser(targetChannel, user, currentPrivateKey, out var targetPlainChannelKey) || string.IsNullOrEmpty(targetPlainChannelKey))
+                    {
+                        return SpokesResult.Failure("Cannot cross-post encrypted poll: target channel encryption key is unavailable.", "ENCRYPTION_ERROR");
+                    }
+
+                    try
+                    {
+                        poll.EncryptedPollKeys[$"Channel_{targetChannelId}"] = _crypto.EncryptAes(plainPollKey, targetPlainChannelKey);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogError(ex, "Failed to wrap poll DEK for encrypted target channel {ChannelId} on poll {PollId}", targetChannelId, poll.Id);
+                        return SpokesResult.Failure($"Failed to wrap poll key for target channel: {ex.Message}", "ENCRYPTION_ERROR");
+                    }
+                }
+                else
+                {
+                    if (_escrowService?.IsEscrowAvailable == true && !string.IsNullOrEmpty(_escrowService.EscrowPublicKey))
+                    {
+                        try
+                        {
+                            poll.EncryptedPollKeys["Escrow"] = _crypto.EncryptRsa(plainPollKey, _escrowService.EscrowPublicKey);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger?.LogError(ex, "Failed to wrap poll DEK with server escrow for unencrypted target channel {ChannelId} on poll {PollId}", targetChannelId, poll.Id);
+                            return SpokesResult.Failure($"Failed to wrap poll key for target channel: {ex.Message}", "ENCRYPTION_ERROR");
+                        }
+                    }
+                    else
+                    {
+                        return SpokesResult.Failure("Cannot cross-post an encrypted poll to an unencrypted channel while server escrow is unavailable.", "ENCRYPTION_ERROR");
+                    }
+                }
+            }
+
+            poll.SharedWithChannelIds ??= [];
+            if (!poll.SharedWithChannelIds.Contains(targetChannelId, StringComparer.Ordinal))
+            {
+                poll.SharedWithChannelIds.Add(targetChannelId);
+            }
+
+            _polls.Save(poll);
+            BroadcastPollUpdated(poll);
+            return SpokesResult.Success();
+        }
+    }
+
+    public SpokesResult UnsharePollWithChannel(string pollId, string currentUserId, string channelId)
+    {
+        if (string.IsNullOrWhiteSpace(pollId) || string.IsNullOrWhiteSpace(currentUserId) || string.IsNullOrWhiteSpace(channelId))
+        {
+            return SpokesResult.Failure("Poll ID, user ID, and channel ID are required.", "INVALID_ARGUMENT");
+        }
+
+        var user = _employees.GetById(currentUserId);
+        if (user == null || !user.IsActive || user.IsSuspended || user.IsBanned)
+        {
+            return SpokesResult.Failure("User is not authorized to unshare polls.", "FORBIDDEN");
+        }
+
+        var poll = _polls.GetById(pollId);
+        if (poll == null)
+        {
+            return SpokesResult.Failure($"Poll '{pollId}' not found.", "NOT_FOUND");
+        }
+
+        if (string.Equals(poll.ChannelId, channelId, StringComparison.Ordinal))
+        {
+            return SpokesResult.Success();
+        }
+
+        if (!CanUserCrossPostPoll(poll, user))
+        {
+            return SpokesResult.Failure("User is not authorized to unshare this poll.", "FORBIDDEN");
+        }
+
+        RemoveChannelShareCore(pollId, channelId);
+        return SpokesResult.Success();
+    }
+
+    public void RemoveChannelShareForScrubbedMentions(string pollId, string channelId)
+    {
+        if (string.IsNullOrWhiteSpace(pollId) || string.IsNullOrWhiteSpace(channelId))
+        {
+            return;
+        }
+
+        RemoveChannelShareCore(pollId, channelId);
+    }
+
+    public void RemoveDeletedChannelShares(string channelId)
+    {
+        if (string.IsNullOrWhiteSpace(channelId))
+        {
+            return;
+        }
+
+        var channelKeyName = $"Channel_{channelId}";
+        var affectedPollIds = _polls.GetAll()
+            .Where(p => !string.Equals(p.ChannelId, channelId, StringComparison.Ordinal) &&
+                        ((p.SharedWithChannelIds != null && p.SharedWithChannelIds.Contains(channelId, StringComparer.Ordinal)) ||
+                         (p.EncryptedPollKeys != null && p.EncryptedPollKeys.ContainsKey(channelKeyName))))
+            .Select(p => p.Id)
+            .ToList();
+
+        foreach (var pollId in affectedPollIds)
+        {
+            RemoveChannelShareCore(pollId, channelId);
+        }
+    }
+
+    private void RemoveChannelShareCore(string pollId, string channelId)
+    {
+        var channelKeyName = $"Channel_{channelId}";
+        lock (GetPollLock(pollId))
+        {
+            var poll = _polls.GetById(pollId);
+            if (poll == null || string.Equals(poll.ChannelId, channelId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            bool modified = false;
+            if (poll.SharedWithChannelIds != null &&
+                poll.SharedWithChannelIds.RemoveAll(id => string.Equals(id, channelId, StringComparison.Ordinal)) > 0)
+            {
+                modified = true;
+            }
+
+            if (poll.EncryptedPollKeys != null && poll.EncryptedPollKeys.Remove(channelKeyName))
+            {
+                modified = true;
+            }
+
+            if (poll.EncryptedPollKeys != null &&
+                poll.EncryptedPollKeys.ContainsKey("Escrow") &&
+                !HasUnencryptedChannel(poll))
+            {
+                poll.EncryptedPollKeys.Remove("Escrow");
+                modified = true;
+            }
+
+            if (modified)
+            {
+                _polls.Save(poll);
+                BroadcastPollUpdated(poll);
+            }
+        }
+    }
+
+    public void ReEvaluatePollEncryptionForChannel(string channelId, string newChannelAesKey, string? requestingUserId = null, string? requestingUserPrivateKey = null)
+    {
+        if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(newChannelAesKey))
+        {
+            return;
+        }
+
+        var pollsInChannel = _polls.GetAll().Where(p => p.IsInChannel(channelId)).Select(p => p.Id).ToList();
+        foreach (var pollId in pollsInChannel)
+        {
+            lock (GetPollLock(pollId))
+            {
+                var poll = _polls.GetById(pollId);
+                if (poll == null || !poll.IsEncrypted)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var plainPollKey = ResolvePlainPollKey(poll, channelId, viewingChannelKey: null, requestingUserId, requestingUserPrivateKey);
+                    if (string.IsNullOrEmpty(plainPollKey))
+                    {
+                        continue;
+                    }
+
+                    poll.EncryptedPollKeys ??= [];
+                    if (poll.EncryptedPollKeys.Count == 0 && string.Equals(poll.ChannelId, channelId, StringComparison.Ordinal))
+                    {
+                        // Migrate legacy poll to DEK when re-evaluating encryption
+                        var plainQ = _crypto.DecryptAes(poll.Question, plainPollKey);
+                        var plainOpts = poll.Options.Select(o => _crypto.DecryptAes(o.Text, plainPollKey)).ToList();
+                        var newDek = _crypto.GenerateAesKeyBase64();
+                        poll.Question = _crypto.EncryptAes(plainQ, newDek);
+                        for (int i = 0; i < poll.Options.Count; i++)
+                        {
+                            poll.Options[i].Text = _crypto.EncryptAes(plainOpts[i], newDek);
+                        }
+                        plainPollKey = newDek;
+                    }
+
+                    poll.EncryptedPollKeys[$"Channel_{channelId}"] = _crypto.EncryptAes(plainPollKey, newChannelAesKey);
+                    if (!HasUnencryptedChannel(poll))
+                    {
+                        poll.EncryptedPollKeys.Remove("Escrow");
+                    }
+
+                    _polls.Save(poll);
+                    BroadcastPollUpdated(poll);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogError(ex, "Failed to re-evaluate poll encryption for channel {ChannelId} on poll {PollId}", channelId, pollId);
+                }
+            }
+        }
+    }
+
+    public void ReEvaluatePollDecryptionForChannel(string channelId, string oldChannelAesKey)
+    {
+        if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(oldChannelAesKey))
+        {
+            return;
+        }
+
+        var pollsInChannel = _polls.GetAll().Where(p => p.IsInChannel(channelId)).Select(p => p.Id).ToList();
+        foreach (var pollId in pollsInChannel)
+        {
+            lock (GetPollLock(pollId))
+            {
+                var poll = _polls.GetById(pollId);
+                if (poll == null || !poll.IsEncrypted)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    string? plainPollKey = null;
+                    bool isLegacy = poll.EncryptedPollKeys is not { Count: > 0 };
+                    if (isLegacy && string.Equals(poll.ChannelId, channelId, StringComparison.Ordinal))
+                    {
+                        plainPollKey = oldChannelAesKey;
+                    }
+                    else if (poll.EncryptedPollKeys != null &&
+                             poll.EncryptedPollKeys.TryGetValue($"Channel_{channelId}", out var wrappedKey))
+                    {
+                        plainPollKey = _crypto.DecryptAes(wrappedKey, oldChannelAesKey);
+                        poll.EncryptedPollKeys.Remove($"Channel_{channelId}");
+                    }
+
+                    if (string.IsNullOrEmpty(plainPollKey))
+                    {
+                        continue;
+                    }
+
+                    bool hasAnyEncryptedChannel = GetPollChannelIds(poll)
+                        .Select(id => _channels.GetById(id))
+                        .Any(ch => ch != null && ch.IsEncrypted);
+
+                    if (!hasAnyEncryptedChannel)
+                    {
+                        // All channels containing this poll are now unencrypted: decrypt poll in-place cleanly.
+                        poll.Question = _crypto.DecryptAes(poll.Question, plainPollKey);
+                        foreach (var opt in poll.Options)
+                        {
+                            opt.Text = _crypto.DecryptAes(opt.Text, plainPollKey);
+                        }
+                        poll.IsEncrypted = false;
+                        poll.EncryptedPollKeys?.Clear();
+                    }
+                    else if (_escrowService?.IsEscrowAvailable == true && !string.IsNullOrEmpty(_escrowService.EscrowPublicKey))
+                    {
+                        poll.EncryptedPollKeys ??= [];
+                        poll.EncryptedPollKeys["Escrow"] = _crypto.EncryptRsa(plainPollKey, _escrowService.EscrowPublicKey);
+                    }
+
+                    _polls.Save(poll);
+                    BroadcastPollUpdated(poll);
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogError(ex, "Failed to re-evaluate poll decryption for channel {ChannelId} on poll {PollId}", channelId, pollId);
+                }
+            }
+        }
+    }
+
     public static ChatPoll ClonePoll(ChatPoll poll)
     {
         return new ChatPoll
         {
             Id = poll.Id,
             ChannelId = poll.ChannelId,
+            SharedWithChannelIds = poll.SharedWithChannelIds?.ToList() ?? [],
             CreatorId = poll.CreatorId,
             Question = poll.Question,
             AllowMultipleAnswers = poll.AllowMultipleAnswers,
@@ -808,6 +1766,9 @@ public class PollService
             IsAnonymous = poll.IsAnonymous,
             IsClosed = poll.IsClosed,
             IsEncrypted = poll.IsEncrypted,
+            EncryptedPollKeys = poll.EncryptedPollKeys != null
+                ? new Dictionary<string, string>(poll.EncryptedPollKeys, StringComparer.Ordinal)
+                : [],
             CreatedAt = poll.CreatedAt,
             ExpiresAt = poll.ExpiresAt,
             Options = poll.Options.Select(o => new ChatPollOption

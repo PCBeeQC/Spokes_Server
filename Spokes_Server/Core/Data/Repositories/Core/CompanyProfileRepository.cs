@@ -9,7 +9,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Core.Configuration;
-using Spokes_Server.Core.Models.Accounting;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
@@ -110,15 +109,9 @@ public class CompanyProfileRepository : JsonRepository<CompanyProfile>
         base.RaiseOnLoaded();
     }
 
-    public override void Save(CompanyProfile item)
-    {
-        ArgumentNullException.ThrowIfNull(item);
-        EnsureLoaded();
-        NormalizeInMemoryCredentials(item.Backup);
-        _cache[item.Id] = item;
-        QueueEncryptedWrite(item);
-        RaiseOnSaved(item);
-    }
+    protected override void PrepareForSave(CompanyProfile item) => NormalizeInMemoryCredentials(item.Backup);
+
+    protected override void QueueSaveWrite(CompanyProfile item) => QueueEncryptedWrite(item);
 
     private bool DecryptLoadedCredentials(BackupConfig backup)
     {
@@ -206,15 +199,14 @@ public class CompanyProfileRepository : JsonRepository<CompanyProfile>
     // Domain-owned configuration accessors
     public BrandingConfig GetBranding() => Get().Branding;
     public ContactConfig GetContact() => Get().Contact;
-    public DocumentNumberingConfig GetDocumentNumbering() => Get().DocumentNumbering;
-    public AccountingConfig GetAccounting() => Get().Accounting;
     public ChatConfig GetChat() => Get().Chat;
     public PushConfig GetPush() => Get().Push;
     public BackupConfig GetBackup() => Get().Backup;
     public LicensingConfig GetLicensing() => Get().Licensing;
     public StorageConfig GetStorage() => Get().Storage;
     public AuthConfig GetAuth() => Get().Auth;
-    public EmailServerSettings GetEmailSettings() => Get().EmailSettings;
-    public TimesheetSettings GetTimesheetSettings() => Get().TimesheetConfig;
-    public HRSettings GetHRSettings() => Get().HRConfig;
+    public CalendarConfig GetCalendar() => Get().Calendar;
+    public AlbumConfig GetAlbums() => Get().Albums;
+    public MeetingConfig GetMeetings() => Get().Meetings;
+    public ExternalShareConfig GetExternalShare() => Get().ExternalShare;
 }

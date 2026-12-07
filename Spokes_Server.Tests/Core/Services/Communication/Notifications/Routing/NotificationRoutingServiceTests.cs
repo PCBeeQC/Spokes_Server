@@ -7,11 +7,11 @@ using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Communication.Notifications;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services;
 using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Notifications.InApp;
@@ -28,7 +28,6 @@ public class NotificationRoutingServiceTests : IDisposable
         private readonly DiskPersistenceService _persistence;
 
         private readonly EmployeeRepository _employees;
-        private readonly ProjectRepository _projects;
         private readonly ChatReadStateRepository _readStates;
         private readonly TeamRepository _teams;
         private readonly Mock<IWebPushService> _mockWebPush;
@@ -38,11 +37,6 @@ public class NotificationRoutingServiceTests : IDisposable
         private readonly Mock<ICryptoService> _mockCrypto;
         private readonly Mock<IDataProtectionProvider> _mockDataProtection;
         private readonly Mock<IDataProtector> _mockDataProtector;
-        private readonly EmailAccountRepository _emailAccounts;
-        private readonly EmailInboxRepository _emailInboxes;
-        private readonly EmailSendingIdentityRepository _emailIdentities;
-        private readonly EmailFolderRepository _emailFolders;
-        private readonly EmailMessageRepository _emailMessages;
         private readonly ChatChannelRepository _chatChannels;
         private readonly ChatMessageRepository _chatMessages;
         private readonly CompanyProfileRepository _companyProfile;
@@ -62,9 +56,8 @@ public class NotificationRoutingServiceTests : IDisposable
             _persistence = new DiskPersistenceService(new Mock<ILogger<DiskPersistenceService>>().Object);
 
             _companyProfile = new CompanyProfileRepository(_persistence, _config);
-            _companyProfile.Save(new CompanyProfile { Edition = "Business" });
+            _companyProfile.Save(new CompanyProfile { Edition = "Family" });
             _employees = new EmployeeRepository(_persistence, _config);
-            _projects = new ProjectRepository(_persistence, _config);
             _readStates = new ChatReadStateRepository(_persistence, _config, _companyProfile);
             _teams = new TeamRepository(_persistence, _config);
             
@@ -79,11 +72,6 @@ public class NotificationRoutingServiceTests : IDisposable
             _mockDataProtection = new Mock<IDataProtectionProvider>();
             _mockDataProtection.Setup(d => d.CreateProtector(It.IsAny<string>())).Returns(_mockDataProtector.Object);
 
-            _emailAccounts = new EmailAccountRepository(_persistence, _config);
-            _emailInboxes = new EmailInboxRepository(_persistence, _config);
-            _emailIdentities = new EmailSendingIdentityRepository(_persistence, _config);
-            _emailFolders = new EmailFolderRepository(_persistence, _config);
-            _emailMessages = new EmailMessageRepository(_persistence, _config);
             _chatChannels = new ChatChannelRepository(_persistence, _config);
             _chatMessages = new ChatMessageRepository(_persistence, _config, _companyProfile);
             
@@ -97,18 +85,10 @@ public class NotificationRoutingServiceTests : IDisposable
             commContext.Setup(c => c.ChatChannels).Returns(_chatChannels);
             commContext.Setup(c => c.ChatMessages).Returns(_chatMessages);
             commContext.Setup(c => c.ChatReadStates).Returns(_readStates);
-            commContext.Setup(c => c.EmailAccounts).Returns(_emailAccounts);
-            commContext.Setup(c => c.EmailInboxes).Returns(_emailInboxes);
-            commContext.Setup(c => c.EmailSendingIdentities).Returns(_emailIdentities);
-            commContext.Setup(c => c.EmailFolders).Returns(_emailFolders);
-            commContext.Setup(c => c.EmailMessages).Returns(_emailMessages);
 
             var hrContext = new Mock<HrContext>();
             hrContext.Setup(h => h.Employees).Returns(_employees);
             hrContext.Setup(h => h.Teams).Returns(_teams);
-
-            var projectsContext = new Mock<ProjectsContext>();
-            projectsContext.Setup(p => p.Projects).Returns(_projects);
 
             var coreContext = new Mock<CoreContext>();
             coreContext.Setup(c => c.CompanyProfile).Returns(_companyProfile);
@@ -139,36 +119,17 @@ public class NotificationRoutingServiceTests : IDisposable
             }
         }
 
-        private void SavePersonalEmailAccount(string userId)
-        {
-            _emailAccounts.Save(new EmailAccount
-            {
-                Id = userId,
-                OwnerEmployeeId = userId,
-                EmailAddress = $"{userId}@example.com",
-                IsServerManaged = false
-            });
-        }
-
         [Fact]
         public void GetTotalBadgeCount_CalculatesCountsCorrectly()
         {
             var userId = "user-1";
-            SavePersonalEmailAccount(userId);
-            
-            // Setup an unread email folder
-            var folder = new EmailFolder { Id = "fold-1", AccountId = userId, Path = "INBOX", IsInbox = true, UnreadCount = 1 };
-            _emailFolders.Save(folder);
-
-            var email = new EmailMessage { Id = "email-1", AccountId = userId, FolderPath = "INBOX", IsRead = false };
-            _emailMessages.Save(email);
 
             // Setup an unread chat channel
             var channel = new ChatChannel { Id = "chan-1", Name = "General", ChannelType = ChatChannelType.General };
             _chatChannels.Save(channel);
 
             // Add recipient employee
-            var employee = new Employee { Id = userId, FirstName = "Test", LastName = "User", IsActive = true, Permissions = [AppPermissions.Email.Use] };
+            var employee = new Employee { Id = userId, FirstName = "Test", LastName = "User", IsActive = true };
             _employees.Save(employee);
 
             // Set notification level to All
@@ -182,55 +143,6 @@ public class NotificationRoutingServiceTests : IDisposable
             var totalCount = _service.GetTotalBadgeCount(userId);
 
             // Assert
-            Assert.NotNull(_service);
-            Assert.NotNull(folder);
-            Assert.NotNull(email);
-            Assert.NotNull(channel);
-            Assert.NotNull(employee);
-            Assert.NotNull(msg);
-            Assert.Equal(2, totalCount); // 1 email + 1 chat
-        }
-
-        [Fact]
-        public void GetTotalBadgeCount_WhenLastEmailVisitedAtSet_CountsOnlyNewerUnreadEmails()
-        {
-            var userId = "user-visit-routing";
-            SavePersonalEmailAccount(userId);
-            var visitTime = DateTimeOffset.UtcNow;
-
-            var folder = new EmailFolder { Id = "fold-visit-r", AccountId = userId, Path = "INBOX", IsInbox = true, UnreadCount = 2 };
-            _emailFolders.Save(folder);
-
-            _emailMessages.Save(new EmailMessage
-            {
-                Id = "email-old-r",
-                AccountId = userId,
-                FolderPath = "INBOX",
-                UniqueId = 1,
-                IsRead = false,
-                Date = visitTime.AddHours(-1)
-            });
-            _emailMessages.Save(new EmailMessage
-            {
-                Id = "email-new-r",
-                AccountId = userId,
-                FolderPath = "INBOX",
-                UniqueId = 2,
-                IsRead = false,
-                Date = visitTime.AddMinutes(5)
-            });
-
-            _employees.Save(new Employee
-            {
-                Id = userId,
-                FirstName = "Test",
-                LastName = "User",
-                IsActive = true,
-                Permissions = [AppPermissions.Email.Use],
-                LastEmailVisitedAt = visitTime
-            });
-
-            var totalCount = _service.GetTotalBadgeCount(userId);
             Assert.Equal(1, totalCount);
         }
 
@@ -352,78 +264,75 @@ public class NotificationRoutingServiceTests : IDisposable
         }
 
         [Fact]
-        public void GetBadgeBreakdown_ReturnsCorrectBreakdown()
+        public void GetBadgeBreakdown_ReturnsCorrectBreakdown_IncludingBadgeProviders()
         {
             var userId = "user-1";
-            SavePersonalEmailAccount(userId);
-            _employees.Save(new Employee { Id = userId, FirstName = "Test", LastName = "User", IsActive = true, Permissions = [AppPermissions.Email.Use] });
-            var folder = new EmailFolder { Id = "fold-1", AccountId = userId, Path = "INBOX", IsInbox = true, UnreadCount = 1 };
-            _emailFolders.Save(folder);
-            var email = new EmailMessage { Id = "email-1", AccountId = userId, FolderPath = "INBOX", IsRead = false };
-            _emailMessages.Save(email);
-            
-            var syncResult = _service.GetBadgeBreakdown(userId);
-            var syncTotal = _service.GetTotalBadgeCount(userId);
-            
+            _employees.Save(new Employee { Id = userId, FirstName = "Test", LastName = "User", IsActive = true });
+
+            var mockBadgeProvider = new Mock<INotificationBadgeProvider>();
+            mockBadgeProvider.SetupGet(p => p.ModuleId).Returns("test-module");
+            mockBadgeProvider
+                .Setup(p => p.ContributeBadges(
+                    It.Is<Employee>(e => e.Id == userId),
+                    It.IsAny<bool>(),
+                    It.IsAny<Dictionary<string, int>?>(),
+                    It.IsAny<Dictionary<string, int>?>(),
+                    It.IsAny<Dictionary<string, DateTime>?>()))
+                .Returns((Employee _, bool includeDetails, Dictionary<string, int>? breakdown, Dictionary<string, int>? unreadByThread, Dictionary<string, DateTime>? _) =>
+                {
+                    if (includeDetails)
+                    {
+                        breakdown!["Module_Unseen"] = 1;
+                        unreadByThread![$"module-{userId}"] = 1;
+                    }
+                    return 1;
+                });
+
+            var mockChatAccess = new Mock<IChatChannelAccessService>();
+            mockChatAccess.Setup(c => c.GetChannelsForUser(userId)).Returns([]);
+
+            var commContext = new Mock<CommunicationContext>();
+            commContext.Setup(c => c.ChatChannels).Returns(_chatChannels);
+            commContext.Setup(c => c.ChatMessages).Returns(_chatMessages);
+            commContext.Setup(c => c.ChatReadStates).Returns(_readStates);
+            var hrContext = new Mock<HrContext>();
+            hrContext.Setup(h => h.Employees).Returns(_employees);
+            hrContext.Setup(h => h.Teams).Returns(_teams);
+            var coreContext = new Mock<CoreContext>();
+            coreContext.Setup(c => c.CompanyProfile).Returns(_companyProfile);
+
+            var svc = new NotificationRoutingService(
+                commContext.Object,
+                hrContext.Object,
+                coreContext.Object,
+                _mockWebPush.Object,
+                _queue,
+                _keystore,
+                _mockCrypto.Object,
+                _mockDataProtection.Object,
+                mockChatAccess.Object,
+                badgeProviders: [mockBadgeProvider.Object]);
+
+            var syncResult = svc.GetBadgeBreakdown(userId);
+            var syncTotal = svc.GetTotalBadgeCount(userId);
+
             Assert.IsType<BadgeBreakdownResult>(syncResult);
             Assert.Equal(1, syncResult.Count);
             Assert.Equal(1, syncTotal);
-            Assert.True(syncResult.Breakdown.ContainsKey("Email_Unseen"));
-        }
-
-        [Fact]
-        public async Task RouteEmailNotificationAsync_SendsPush()
-        {
-            SavePersonalEmailAccount("user-1");
-            var employee = new Employee { Id = "user-1", IsActive = true, PushNotificationsEnabled = true, EmailNotificationsEnabled = true, Permissions = [AppPermissions.Email.Use] };
-            _employees.Save(employee);
-            var email = new EmailMessage { Id = "email-1", AccountId = "user-1", FromName = "Test", Subject = "Subj", FolderPath = "INBOX" };
-            
-            _mockPushDecision.Setup(p => p.DetermineNotificationTier("user-1")).Returns(PresenceTier.All);
-            
-            await _service.RouteEmailNotificationAsync(email);
-            
-            _mockWebPush.Verify(w => w.SendNotificationAsync(It.Is<PushNotificationRequest>(r =>
-                r.UserId == "user-1" &&
-                r.Title == "New Email from Test" &&
-                r.Body == "Subj" &&
-                r.Tier == PresenceTier.All &&
-                r.Tag == "email-user-1" &&
-                r.Category == "email" &&
-                r.Sound == "spokesnotif1.wav"
-            )), Times.Once);
-        }
-
-        [Fact]
-        public async Task RouteEmailNotificationAsync_UsesCustomNotificationSound_WhenConfigured()
-        {
-            SavePersonalEmailAccount("user-sound-email");
-            var employee = new Employee { Id = "user-sound-email", IsActive = true, PushNotificationsEnabled = true, EmailNotificationsEnabled = true, Permissions = [AppPermissions.Email.Use] };
-            employee.SetNotificationSound("email", "mixkit_happy_bell_alert_601");
-            _employees.Save(employee);
-            var email = new EmailMessage { Id = "email-custom", AccountId = "user-sound-email", FromName = "Test", Subject = "Subj", FolderPath = "INBOX" };
-
-            _mockPushDecision.Setup(p => p.DetermineNotificationTier("user-sound-email")).Returns(PresenceTier.All);
-
-            await _service.RouteEmailNotificationAsync(email);
-
-            _mockWebPush.Verify(w => w.SendNotificationAsync(It.Is<PushNotificationRequest>(r =>
-                r.UserId == "user-sound-email" &&
-                r.Category == "email" &&
-                r.Sound == "mixkit_happy_bell_alert_601.wav"
-            )), Times.Once);
+            Assert.True(syncResult.Breakdown.ContainsKey("Module_Unseen"));
         }
 
         [Fact]
         public async Task RouteReactionNotificationAsync_SendsPush()
         {
-            var originalSender = new Employee { Id = "user-1", PushNotificationsEnabled = true, ReactionNotificationsEnabled = true };
-            var reactionSender = new Employee { Id = "user-2", FirstName = "Alice" };
+            var originalSender = new Employee { Id = "user-1", IsActive = true, PushNotificationsEnabled = true, ReactionNotificationsEnabled = true };
+            var reactionSender = new Employee { Id = "user-2", IsActive = true, FirstName = "Alice" };
             _employees.Save(originalSender);
             _employees.Save(reactionSender);
             
             var channel = new ChatChannel { Id = "chan-1", ChannelType = ChatChannelType.Direct };
-            var msg = new ChatMessage { Id = "msg-1", SenderId = "user-1", Content = "test" };
+            _chatChannels.Save(channel);
+            var msg = new ChatMessage { Id = "msg-1", ChannelId = channel.Id, SenderId = "user-1", Content = "test" };
             
             _mockPushDecision.Setup(p => p.DetermineNotificationTier("user-1")).Returns(PresenceTier.All);
             
@@ -455,13 +364,14 @@ public class NotificationRoutingServiceTests : IDisposable
         [Fact]
         public async Task RouteReactionNotificationAsync_WhenUserOnline_DispatchesInAppNotification_AndSkipsPush()
         {
-            var originalSender = new Employee { Id = "user-1", PushNotificationsEnabled = true, ReactionNotificationsEnabled = true };
-            var reactionSender = new Employee { Id = "user-2", FirstName = "Alice" };
+            var originalSender = new Employee { Id = "user-1", IsActive = true, PushNotificationsEnabled = true, ReactionNotificationsEnabled = true };
+            var reactionSender = new Employee { Id = "user-2", IsActive = true, FirstName = "Alice" };
             _employees.Save(originalSender);
             _employees.Save(reactionSender);
 
             var channel = new ChatChannel { Id = "chan-1", ChannelType = ChatChannelType.Direct };
-            var msg = new ChatMessage { Id = "msg-1", SenderId = "user-1", Content = "online test" };
+            _chatChannels.Save(channel);
+            var msg = new ChatMessage { Id = "msg-1", ChannelId = channel.Id, SenderId = "user-1", Content = "online test" };
 
             // Online / focused
             _mockPushDecision.Setup(p => p.DetermineNotificationTier("user-1")).Returns(PresenceTier.None);
@@ -484,13 +394,14 @@ public class NotificationRoutingServiceTests : IDisposable
         public async Task RouteReactionNotificationAsync_WhenPushDisabled_StillDispatchesInApp()
         {
             // User disabled WebPush, but has ReactionNotificationsEnabled = true
-            var originalSender = new Employee { Id = "user-1", PushNotificationsEnabled = false, ReactionNotificationsEnabled = true };
-            var reactionSender = new Employee { Id = "user-2", FirstName = "Alice" };
+            var originalSender = new Employee { Id = "user-1", IsActive = true, PushNotificationsEnabled = false, ReactionNotificationsEnabled = true };
+            var reactionSender = new Employee { Id = "user-2", IsActive = true, FirstName = "Alice" };
             _employees.Save(originalSender);
             _employees.Save(reactionSender);
 
             var channel = new ChatChannel { Id = "chan-1", ChannelType = ChatChannelType.Direct };
-            var msg = new ChatMessage { Id = "msg-1", SenderId = "user-1", Content = "no push test" };
+            _chatChannels.Save(channel);
+            var msg = new ChatMessage { Id = "msg-1", ChannelId = channel.Id, SenderId = "user-1", Content = "no push test" };
 
             _mockPushDecision.Setup(p => p.DetermineNotificationTier("user-1")).Returns(PresenceTier.All);
 
@@ -736,8 +647,7 @@ public class NotificationRoutingServiceTests : IDisposable
         public void GetBadgeBreakdown_PopulatesUnreadByThreadAndReadWatermarksUtc_ForWakeReconciliation()
         {
             var userId = "user-wake-1";
-            SavePersonalEmailAccount(userId);
-            var emailVisit = new DateTimeOffset(2026, 10, 28, 12, 0, 0, TimeSpan.Zero);
+            var moduleVisit = new DateTime(2026, 10, 28, 12, 0, 0, DateTimeKind.Utc);
             var chatReadTime = new DateTime(2026, 10, 28, 15, 0, 0, DateTimeKind.Utc);
 
             var reportedMessages = new ReportedMessageRepository(_persistence, _config);
@@ -751,14 +661,8 @@ public class NotificationRoutingServiceTests : IDisposable
                 LastName = "User",
                 IsActive = true,
                 IsAdmin = true,
-                ModerationNotificationsEnabled = true,
-                LastEmailVisitedAt = emailVisit
+                ModerationNotificationsEnabled = true
             });
-
-            var folder = new EmailFolder { Id = "fold-wake", AccountId = userId, Path = "INBOX", IsInbox = true, UnreadCount = 2 };
-            _emailFolders.Save(folder);
-            _emailMessages.Save(new EmailMessage { Id = "em-read-before-visit", AccountId = userId, FolderPath = "INBOX", UniqueId = 1, IsRead = false, Date = emailVisit.AddHours(-1) });
-            _emailMessages.Save(new EmailMessage { Id = "em-after-visit", AccountId = userId, FolderPath = "INBOX", UniqueId = 2, IsRead = false, Date = emailVisit.AddHours(1) });
 
             _chatChannels.Save(new ChatChannel { Id = "chan-read", Name = "ReadChan", ChannelType = ChatChannelType.General });
             _chatChannels.Save(new ChatChannel { Id = "chan-unread", Name = "UnreadChan", ChannelType = ChatChannelType.General });
@@ -770,6 +674,26 @@ public class NotificationRoutingServiceTests : IDisposable
             _chatMessages.Save(new ChatMessage { Id = "m-new-1", ChannelId = "chan-unread", SenderId = "u2", Content = "new1", SentAt = chatReadTime.AddMinutes(5) });
             _chatMessages.Save(new ChatMessage { Id = "m-new-2", ChannelId = "chan-unread", SenderId = "u2", Content = "new2", SentAt = chatReadTime.AddMinutes(10) });
 
+            var mockBadgeProvider = new Mock<INotificationBadgeProvider>();
+            mockBadgeProvider.SetupGet(p => p.ModuleId).Returns("test-module");
+            mockBadgeProvider
+                .Setup(p => p.ContributeBadges(
+                    It.Is<Employee>(e => e.Id == userId),
+                    It.IsAny<bool>(),
+                    It.IsAny<Dictionary<string, int>?>(),
+                    It.IsAny<Dictionary<string, int>?>(),
+                    It.IsAny<Dictionary<string, DateTime>?>()))
+                .Returns((Employee _, bool includeDetails, Dictionary<string, int>? breakdown, Dictionary<string, int>? unreadByThread, Dictionary<string, DateTime>? readWatermarksUtc) =>
+                {
+                    if (includeDetails)
+                    {
+                        breakdown!["Module_Unseen"] = 1;
+                        unreadByThread![$"module-{userId}"] = 1;
+                        readWatermarksUtc![$"module-{userId}"] = moduleVisit;
+                    }
+                    return 1;
+                });
+
             var mockChatAccess = new Mock<IChatChannelAccessService>();
             mockChatAccess.Setup(c => c.GetChannelsForUser(userId)).Returns(_chatChannels.GetAll().ToList());
 
@@ -777,19 +701,11 @@ public class NotificationRoutingServiceTests : IDisposable
             commContext.Setup(c => c.ChatChannels).Returns(_chatChannels);
             commContext.Setup(c => c.ChatMessages).Returns(_chatMessages);
             commContext.Setup(c => c.ChatReadStates).Returns(_readStates);
-            commContext.Setup(c => c.EmailAccounts).Returns(_emailAccounts);
-            commContext.Setup(c => c.EmailInboxes).Returns(_emailInboxes);
-            commContext.Setup(c => c.EmailSendingIdentities).Returns(_emailIdentities);
-            commContext.Setup(c => c.EmailFolders).Returns(_emailFolders);
-            commContext.Setup(c => c.EmailMessages).Returns(_emailMessages);
             commContext.Setup(c => c.ReportedMessages).Returns(reportedMessages);
 
             var hrContext = new Mock<HrContext>();
             hrContext.Setup(h => h.Employees).Returns(_employees);
             hrContext.Setup(h => h.Teams).Returns(_teams);
-
-            var projectsContext = new Mock<ProjectsContext>();
-            projectsContext.Setup(p => p.Projects).Returns(_projects);
 
             var coreContext = new Mock<CoreContext>();
             coreContext.Setup(c => c.CompanyProfile).Returns(_companyProfile);
@@ -803,19 +719,20 @@ public class NotificationRoutingServiceTests : IDisposable
                 _keystore,
                 _mockCrypto.Object,
                 _mockDataProtection.Object,
-                mockChatAccess.Object);
+                mockChatAccess.Object,
+                badgeProviders: [mockBadgeProvider.Object]);
 
             var result = svc.GetBadgeBreakdown(userId);
 
-            // Backwards-compatible email + chat total (1 unseen email + 2 unread chat messages)
+            // Total = 1 module badge + 2 unread chat messages
             Assert.Equal(3, result.Count);
-            Assert.Equal(1, result.UnreadByThread[$"email-{userId}"]);
+            Assert.Equal(1, result.UnreadByThread[$"module-{userId}"]);
             Assert.Equal(2, result.UnreadByThread["chan-unread"]);
             Assert.False(result.UnreadByThread.ContainsKey("chan-read"));
             Assert.Equal(1, result.UnreadByThread["mod-rep-open"]);
             Assert.False(result.UnreadByThread.ContainsKey("mod-rep-resolved"));
 
-            Assert.Equal(emailVisit.UtcDateTime, result.ReadWatermarksUtc[$"email-{userId}"]);
+            Assert.Equal(moduleVisit, result.ReadWatermarksUtc[$"module-{userId}"]);
             Assert.Equal(chatReadTime, result.ReadWatermarksUtc["chan-read"]);
             Assert.Equal(chatReadTime, result.ReadWatermarksUtc["chan-unread"]);
         }
@@ -912,71 +829,121 @@ public class NotificationRoutingServiceTests : IDisposable
         }
 
         [Fact]
-        public void GetTotalBadgeCount_And_GetBadgeBreakdown_ExcludeEmailBadges_WhenFamilyEditionOrMissingEmailUsePermission()
+        public async Task RouteReactionNotificationAsync_DropsEvictedAuthor_AndAnonymizesCountOnlyReactorIdentity()
         {
-            var noPermUserId = "user-no-email-perm";
-            SavePersonalEmailAccount(noPermUserId);
-            _employees.Save(new Employee
+            var profile = _companyProfile.Get();
+            profile.Privacy = new PrivacyConfig
             {
-                Id = noPermUserId,
-                FirstName = "NoPerm",
-                IsActive = true,
-                LastEmailVisitedAt = DateTimeOffset.UtcNow.AddHours(-2)
-            });
-            _emailFolders.Save(new EmailFolder { Id = "fold-noperm", AccountId = noPermUserId, Path = "INBOX", IsInbox = true, UnreadCount = 2 });
-            _emailMessages.Save(new EmailMessage { Id = "em-noperm", AccountId = noPermUserId, FolderPath = "INBOX", IsRead = false, Date = DateTimeOffset.UtcNow });
+                BaseScope = NetworkScope.SameTeam,
+                PublicChannels = PublicChannelPolicy.AnnouncementOnly,
+                AnnouncementReactions = AnnouncementReactionMode.CountOnly
+            };
+            _companyProfile.Save(profile);
 
-            Assert.Equal(0, _service.GetTotalBadgeCount(noPermUserId));
-            var noPermBreakdown = _service.GetBadgeBreakdown(noPermUserId);
-            Assert.Equal(0, noPermBreakdown.Count);
-            Assert.False(noPermBreakdown.UnreadByThread.ContainsKey($"email-{noPermUserId}"));
-            Assert.False(noPermBreakdown.ReadWatermarksUtc.ContainsKey($"email-{noPermUserId}"));
-
-            var permUserId = "user-with-email-perm";
-            SavePersonalEmailAccount(permUserId);
-            _employees.Save(new Employee
+            var author = new Employee
             {
-                Id = permUserId,
-                FirstName = "Perm",
+                Id = "emp-author-react",
+                FirstName = "Alex",
+                LastName = "Author",
                 IsActive = true,
-                Permissions = [AppPermissions.Email.Use],
-                LastEmailVisitedAt = DateTimeOffset.UtcNow.AddHours(-2)
-            });
-            _emailFolders.Save(new EmailFolder { Id = "fold-perm", AccountId = permUserId, Path = "INBOX", IsInbox = true, UnreadCount = 1 });
-            _emailMessages.Save(new EmailMessage { Id = "em-perm", AccountId = permUserId, FolderPath = "INBOX", IsRead = false, Date = DateTimeOffset.UtcNow });
+                TeamId = "team-a",
+                Permissions = [AppPermissions.Chat.Use],
+                PushNotificationsEnabled = true,
+                ReactionNotificationsEnabled = true
+            };
+            var revokedAuthor = new Employee
+            {
+                Id = "emp-revoked-react",
+                FirstName = "Sam",
+                LastName = "Revoked",
+                IsActive = true,
+                Permissions = [AppPermissions.Chat.Use],
+                PushNotificationsEnabled = true,
+                ReactionNotificationsEnabled = true
+            };
+            var reactor = new Employee
+            {
+                Id = "emp-reactor-b",
+                FirstName = "SecretReactor",
+                LastName = "TeamB",
+                IsActive = true,
+                TeamId = "team-b",
+                Permissions = [AppPermissions.Chat.Use]
+            };
+            _employees.Save(author);
+            _employees.Save(revokedAuthor);
+            _employees.Save(reactor);
 
-            Assert.Equal(1, _service.GetTotalBadgeCount(permUserId));
+            var privChan = new ChatChannel
+            {
+                Id = "chan-priv-react",
+                Name = "Secret Room",
+                ChannelType = ChatChannelType.Group,
+                ParticipantIds = [reactor.Id] // revokedAuthor is NOT a participant
+            };
+            var announceChan = new ChatChannel
+            {
+                Id = "chan-ann-react",
+                Name = "Announcements",
+                ChannelType = ChatChannelType.General,
+                IsAnnouncementOnly = true,
+                AllowedPostUserIds = [author.Id]
+            };
+            _chatChannels.Save(privChan);
+            _chatChannels.Save(announceChan);
 
-            _companyProfile.Save(new CompanyProfile { Edition = "Family" });
-            Assert.Equal(0, _service.GetTotalBadgeCount(permUserId));
-            var familyBreakdown = _service.GetBadgeBreakdown(permUserId);
-            Assert.Equal(0, familyBreakdown.Count);
-            Assert.False(familyBreakdown.UnreadByThread.ContainsKey($"email-{permUserId}"));
-            Assert.False(familyBreakdown.ReadWatermarksUtc.ContainsKey($"email-{permUserId}"));
-        }
+            var commCtx = new Mock<CommunicationContext>();
+            commCtx.Setup(c => c.ChatChannels).Returns(_chatChannels);
+            commCtx.Setup(c => c.ChatMessages).Returns(_chatMessages);
+            commCtx.Setup(c => c.ChatReadStates).Returns(_readStates);
+            var hrCtx = new Mock<HrContext>();
+            hrCtx.Setup(h => h.Employees).Returns(_employees);
+            hrCtx.Setup(h => h.Teams).Returns(_teams);
+            var coreCtx = new Mock<CoreContext>();
+            coreCtx.Setup(c => c.CompanyProfile).Returns(_companyProfile);
 
-        [Fact]
-        public async Task RouteEmailNotificationAsync_SkipsPush_WhenFamilyEditionOrUserLacksEmailUseOrIsSuspended()
-        {
-            var noPermUser = new Employee { Id = "user-push-noperm", IsActive = true, PushNotificationsEnabled = true, EmailNotificationsEnabled = true };
-            var suspendedUser = new Employee { Id = "user-push-susp", IsActive = true, IsSuspended = true, PushNotificationsEnabled = true, EmailNotificationsEnabled = true, Permissions = [AppPermissions.Email.Use] };
-            var permUser = new Employee { Id = "user-push-perm", IsActive = true, PushNotificationsEnabled = true, EmailNotificationsEnabled = true, Permissions = [AppPermissions.Email.Use] };
-            _employees.Save(noPermUser);
-            _employees.Save(suspendedUser);
-            _employees.Save(permUser);
-            SavePersonalEmailAccount(noPermUser.Id);
-            SavePersonalEmailAccount(suspendedUser.Id);
-            SavePersonalEmailAccount(permUser.Id);
+            var realChatAuth = new Spokes_Server.Core.Services.Communication.Chat.ChatAuthorizationService(commCtx.Object, hrCtx.Object);
+            var privacySvc = new UserPrivacyService(_companyProfile, _employees, _teams);
+
+            var routing = new NotificationRoutingService(
+                commCtx.Object, hrCtx.Object, coreCtx.Object,
+                _mockWebPush.Object, _queue, _keystore, _mockCrypto.Object,
+                _mockDataProtection.Object, realChatAuth,
+                pushDecision: _mockPushDecision.Object,
+                inAppDispatcher: _mockInAppDispatcher.Object,
+                privacyService: privacySvc);
 
             _mockPushDecision.Setup(p => p.DetermineNotificationTier(It.IsAny<string>())).Returns(PresenceTier.All);
 
-            await _service.RouteEmailNotificationAsync(new EmailMessage { Id = "e-1", AccountId = noPermUser.Id, FromName = "Sender", Subject = "S1", FolderPath = "INBOX" });
-            await _service.RouteEmailNotificationAsync(new EmailMessage { Id = "e-2", AccountId = suspendedUser.Id, FromName = "Sender", Subject = "S2", FolderPath = "INBOX" });
-            _mockWebPush.Verify(w => w.SendNotificationAsync(It.IsAny<PushNotificationRequest>()), Times.Never);
+            // Evicted user receives zero notifications (in-app or push)
+            await routing.RouteReactionNotificationAsync(
+                new ChatMessage { Id = "m-evict", ChannelId = privChan.Id, SenderId = revokedAuthor.Id, Content = "old" },
+                privChan, "👍", reactor);
+            _mockInAppDispatcher.Verify(d => d.Dispatch(It.Is<InAppNotification>(n => n.RecipientUserId == revokedAuthor.Id)), Times.Never);
+            _mockWebPush.Verify(w => w.SendNotificationAsync(It.Is<PushNotificationRequest>(r => r.UserId == revokedAuthor.Id)), Times.Never);
 
-            _companyProfile.Save(new CompanyProfile { Edition = "Family" });
-            await _service.RouteEmailNotificationAsync(new EmailMessage { Id = "e-3", AccountId = permUser.Id, FromName = "Sender", Subject = "S3", FolderPath = "INBOX" });
-            _mockWebPush.Verify(w => w.SendNotificationAsync(It.IsAny<PushNotificationRequest>()), Times.Never);
+            // CountOnly announcement channel anonymizes reactor identity across both in-app and push
+            await routing.RouteReactionNotificationAsync(
+                new ChatMessage { Id = "m-ann", ChannelId = announceChan.Id, SenderId = author.Id, Content = "news" },
+                announceChan, "❤️", reactor);
+            _mockInAppDispatcher.Verify(d => d.Dispatch(It.Is<InAppNotification>(n =>
+                n.RecipientUserId == author.Id &&
+                n.Title.Contains("❤️", StringComparison.Ordinal) &&
+                !n.Title.Contains(reactor.Id, StringComparison.Ordinal) &&
+                !n.Title.Contains(reactor.FirstName, StringComparison.OrdinalIgnoreCase) &&
+                !n.Title.Contains(reactor.LastName, StringComparison.OrdinalIgnoreCase) &&
+                !n.SenderName.Contains(reactor.FirstName, StringComparison.OrdinalIgnoreCase) &&
+                !n.SenderName.Contains(reactor.LastName, StringComparison.OrdinalIgnoreCase) &&
+                !n.SenderAvatarUrl.Contains(reactor.Id, StringComparison.Ordinal) &&
+                n.SenderAvatarUrl.Contains("/spokesapi/Media/Icon", StringComparison.Ordinal))), Times.Once);
+            _mockWebPush.Verify(w => w.SendNotificationAsync(It.Is<PushNotificationRequest>(r =>
+                r.UserId == author.Id &&
+                r.Title.Contains("❤️", StringComparison.Ordinal) &&
+                !r.Title.Contains(reactor.Id, StringComparison.Ordinal) &&
+                !r.Title.Contains(reactor.FirstName, StringComparison.OrdinalIgnoreCase) &&
+                !r.Title.Contains(reactor.LastName, StringComparison.OrdinalIgnoreCase) &&
+                !r.Icon.Contains(reactor.Id, StringComparison.Ordinal) &&
+                r.Icon.Contains("/spokesapi/Media/Icon", StringComparison.Ordinal))), Times.Once);
         }
     }
 

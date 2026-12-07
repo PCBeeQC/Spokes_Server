@@ -11,8 +11,7 @@
 @inject IHttpContextAccessor HttpContextAccessor
 @inject IJSRuntime JS
 @inject ILogger<SlideshowPair> Logger
-@implements IDisposable
-@implements IAsyncDisposable
+@inherits SpokesComponentBase
 
 <PageTitle>@(IsPresenting ? _stagePayload?.AlbumTitle ?? Loc["Slideshow Stage"].Value : Loc["Spokes TV Pairing"].Value)</PageTitle>
 
@@ -100,30 +99,93 @@
         transition: transform 0.15s ease-out;
     }
     .stage-image {
+        width: 100%;
+        height: 100%;
         max-width: 100%;
         max-height: 100%;
         object-fit: contain;
-        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.8);
-        border-radius: 8px;
         user-select: none;
         -webkit-user-drag: none;
     }
     .dual-portrait-container {
         display: flex;
-        gap: 32px;
+        gap: 2vw;
+        padding: 1.5vh 2vw;
+        box-sizing: border-box;
         align-items: center;
         justify-content: center;
-        max-width: 96%;
-        max-height: 94%;
         width: 100%;
         height: 100%;
     }
+    .dual-portrait-slot {
+        position: relative;
+        flex: 1 1 0;
+        width: 0;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+    }
     .dual-portrait-img {
-        max-height: 92%;
-        max-width: calc(50% - 24px);
+        width: 100%;
+        height: 100%;
+        max-width: 100%;
+        max-height: 100%;
         object-fit: contain;
-        border-radius: 8px;
-        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.75);
+        user-select: none;
+        -webkit-user-drag: none;
+    }
+    .stage-caption-overlay {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 5;
+        pointer-events: none;
+        padding: 6vh 5vw 3vh;
+        background: linear-gradient(to top, rgba(0, 0, 0, 0.84) 0%, rgba(0, 0, 0, 0.45) 62%, rgba(0, 0, 0, 0) 100%);
+        text-align: center;
+    }
+    .stage-caption-title {
+        font-size: 3.4vmin;
+        font-weight: 700;
+        color: #fff;
+        text-shadow: 0 0.25vh 1.2vh rgba(0, 0, 0, 0.9);
+        margin-bottom: 0.5vh;
+        line-height: 1.25;
+    }
+    .stage-caption-body {
+        font-size: 2.5vmin;
+        color: rgba(255, 255, 255, 0.94);
+        text-shadow: 0 0.2vh 1vh rgba(0, 0, 0, 0.9);
+        max-width: 78vw;
+        margin: 0 auto;
+        white-space: pre-line;
+        line-height: 1.38;
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+    .dual-portrait-caption {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 5;
+        pointer-events: none;
+        padding: 4.5vh 2.2vw 2.2vh;
+        background: linear-gradient(to top, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0.48) 65%, rgba(0, 0, 0, 0) 100%);
+        text-align: center;
+    }
+    .dual-portrait-caption .stage-caption-title {
+        font-size: 2.8vmin;
+    }
+    .dual-portrait-caption .stage-caption-body {
+        font-size: 2.1vmin;
+        max-width: 100%;
+        -webkit-line-clamp: 2;
     }
     .stage-video {
         width: 100%;
@@ -200,22 +262,78 @@
             {
                 @* DUAL PORTRAIT PAIRING *@
                 <div class="dual-portrait-container">
-                    <img src="@CurrentItem.Url" alt="@CurrentItem.FileName" class="dual-portrait-img" />
-                    <img src="@NextItem.Url" alt="@NextItem.FileName" class="dual-portrait-img" />
+                    <div class="dual-portrait-slot">
+                        <img src="@CurrentItem.Url" alt="@(CurrentItem.Title ?? CurrentItem.FileName)" class="dual-portrait-img" />
+                        @if (_showCaptions && CurrentItem.HasTitleOrCaption)
+                        {
+                            <div class="dual-portrait-caption">
+                                @if (!string.IsNullOrWhiteSpace(CurrentItem.Title))
+                                {
+                                    <div class="stage-caption-title">@CurrentItem.Title</div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(CurrentItem.Caption))
+                                {
+                                    <div class="stage-caption-body">@CurrentItem.Caption</div>
+                                }
+                            </div>
+                        }
+                    </div>
+                    <div class="dual-portrait-slot">
+                        <img src="@NextItem.Url" alt="@(NextItem.Title ?? NextItem.FileName)" class="dual-portrait-img" />
+                        @if (_showCaptions && NextItem.HasTitleOrCaption)
+                        {
+                            <div class="dual-portrait-caption">
+                                @if (!string.IsNullOrWhiteSpace(NextItem.Title))
+                                {
+                                    <div class="stage-caption-title">@NextItem.Title</div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(NextItem.Caption))
+                                {
+                                    <div class="stage-caption-body">@NextItem.Caption</div>
+                                }
+                            </div>
+                        }
+                    </div>
                 </div>
             }
             else if (CurrentItem.ContentType.StartsWith("video/"))
             {
-                @* VIDEO PLAYER *@
-                <video @key="@CurrentItem.Id" id="stage-video" src="@CurrentItem.Url" autoplay muted="@_isTvMuted" loop="@_isTvLooping" playsinline class="stage-video">
+                @* VIDEO PLAYER (Loop emulated in JS via spokesSlideshowVideo to avoid WebKit timeupdate freeze) *@
+                <video @key="@CurrentItem.Id" id="stage-video" src="@CurrentItem.Url" autoplay muted="@_isTvMuted" playsinline class="stage-video">
                 </video>
+                @if (_showCaptions && CurrentItem.HasTitleOrCaption)
+                {
+                    <div class="stage-caption-overlay">
+                        @if (!string.IsNullOrWhiteSpace(CurrentItem.Title))
+                        {
+                            <div class="stage-caption-title">@CurrentItem.Title</div>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(CurrentItem.Caption))
+                        {
+                            <div class="stage-caption-body">@CurrentItem.Caption</div>
+                        }
+                    </div>
+                }
             }
             else
             {
                 @* SINGLE PHOTO WITH SYNCHRONIZED ZOOM *@
                 <div class="stage-image-container" style="@GetZoomTransformStyle()">
-                    <img id="stage-photo" src="@CurrentItem.Url" alt="@CurrentItem.FileName" class="stage-image" />
+                    <img id="stage-photo" src="@CurrentItem.Url" alt="@(CurrentItem.Title ?? CurrentItem.FileName)" class="stage-image" />
                 </div>
+                @if (_showCaptions && CurrentItem.HasTitleOrCaption)
+                {
+                    <div class="stage-caption-overlay">
+                        @if (!string.IsNullOrWhiteSpace(CurrentItem.Title))
+                        {
+                            <div class="stage-caption-title">@CurrentItem.Title</div>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(CurrentItem.Caption))
+                        {
+                            <div class="stage-caption-body">@CurrentItem.Caption</div>
+                        }
+                    </div>
+                }
             }
         </div>
     }
@@ -227,7 +345,7 @@
 
     private SlideshowSession? _currentSession;
     private bool _ownsCurrentSession;
-    private bool _disposed;
+    private bool _sessionCleanedUp;
     private bool _connectionDown;
     private string? _ownedTvConnectionId;
     private string? _stageCircuitToken;
@@ -249,6 +367,7 @@
     private DateTime _lastCursorTime = DateTime.UtcNow;
     private bool _isTvMuted = true;
     private bool _isTvLooping = true;
+    private bool _showCaptions = true;
     private string? _currentVideoId;
 
     private SlideshowMediaItem? CurrentItem => 
@@ -331,6 +450,7 @@
         SessionService.OnSlideChanged += HandleSlideChanged;
         SessionService.OnZoomUpdated += HandleZoomUpdated;
         SessionService.OnVideoControlUpdated += HandleVideoControlUpdated;
+        SessionService.OnCaptionVisibilityChanged += HandleCaptionVisibilityChanged;
         SessionService.OnSessionEnded += HandleSessionEnded;
         CircuitContext.OnConnectionDown += HandleCircuitConnectionDown;
         CircuitContext.OnConnectionUp += HandleCircuitConnectionUp;
@@ -343,6 +463,7 @@
                 _currentSession = directSession;
                 _ownsCurrentSession = true;
                 _directStageDenied = false;
+                _showCaptions = directSession.ShowCaptionsOnTv;
                 if (directSession.StagePayload != null)
                 {
                     _stagePayload = directSession.StagePayload;
@@ -366,14 +487,13 @@
         // Refresh PIN every 4 minutes if still on pairing screen
         _pinRefreshTimer = new System.Threading.Timer(_ =>
         {
-            if (_disposed || _connectionDown) return;
+            if (IsDisposed || _connectionDown) return;
             if (!IsPresenting && string.IsNullOrWhiteSpace(DirectSessionId))
             {
-                InvokeAsync(() =>
+                _ = SafeInvokeAsync(() =>
                 {
-                    if (_disposed || _connectionDown || IsPresenting || !string.IsNullOrWhiteSpace(DirectSessionId)) return;
+                    if (IsDisposed || _connectionDown || IsPresenting || !string.IsNullOrWhiteSpace(DirectSessionId)) return;
                     CreateNewSession();
-                    StateHasChanged();
                 });
             }
         }, null, TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(4));
@@ -394,7 +514,7 @@
 
     private void HandleCircuitConnectionDown()
     {
-        if (_disposed) return;
+        if (IsDisposed) return;
         _connectionDown = true;
 
         if (string.IsNullOrWhiteSpace(DirectSessionId) && !IsPresenting)
@@ -406,17 +526,16 @@
 
     private void HandleCircuitConnectionUp()
     {
-        if (_disposed) return;
+        if (IsDisposed) return;
         _connectionDown = false;
 
         if (string.IsNullOrWhiteSpace(DirectSessionId) && !IsPresenting && _currentSession == null)
         {
-            _ = InvokeAsync(() =>
+            _ = SafeInvokeAsync(() =>
             {
-                if (_disposed || _connectionDown || IsPresenting || _currentSession != null) return;
+                if (IsDisposed || _connectionDown || IsPresenting || _currentSession != null) return;
                 CreateNewSession();
                 _pinRefreshTimer?.Change(TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(4));
-                StateHasChanged();
             });
         }
     }
@@ -428,7 +547,7 @@
 
     private void RegeneratePin()
     {
-        if (_disposed || _connectionDown) return;
+        if (IsDisposed || _connectionDown) return;
         if (!IsPresenting && string.IsNullOrWhiteSpace(DirectSessionId))
         {
             CreateNewSession();
@@ -438,7 +557,7 @@
 
     private void CreateNewSession()
     {
-        if (_disposed || _connectionDown) return;
+        if (IsDisposed || _connectionDown) return;
 
         EndOwnedUnpairedSession();
         _pairingError = null;
@@ -463,10 +582,11 @@
 
         Logger.LogInformation("SlideshowPair TV received SessionStarted for session {SessionId}, items count: {Count}", sessionId, payload.Items.Count);
 
-        InvokeAsync(async () =>
+        _ = SafeInvokeAsync(async () =>
         {
             _stagePayload = payload;
             _currentIndex = payload.InitialIndex;
+            _showCaptions = payload.ShowCaptions;
             ResetZoom();
             UpdateAmbientBackground(CurrentItem);
             StateHasChanged();
@@ -478,7 +598,7 @@
     {
         if (_currentSession?.SessionId != sessionId) return;
 
-        InvokeAsync(async () =>
+        _ = SafeInvokeAsync(async () =>
         {
             _currentIndex = newIndex;
             ResetZoom();
@@ -492,13 +612,12 @@
     {
         if (_currentSession?.SessionId != sessionId) return;
 
-        InvokeAsync(() =>
+        _ = SafeInvokeAsync(() =>
         {
             _zoomScale = scale;
             _zoomX = x;
             _zoomY = y;
             _isPanning = isPanning;
-            StateHasChanged();
         });
     }
 
@@ -509,29 +628,36 @@
         _isTvMuted = isMuted;
         _isTvLooping = isLooping;
 
-        InvokeAsync(async () =>
+        _ = SafeInvokeAsync(async () =>
         {
-            try
-            {
-                await JS.InvokeVoidAsync("spokesSlideshowVideo.syncTvVideo", isPlaying, currentTime, isMuted, isLooping);
-            }
-            catch { }
+            await JS.InvokeVoidSafeAsync("spokesSlideshowVideo.syncTvVideo", isPlaying, currentTime, isMuted, isLooping);
+        });
+    }
+
+    private void HandleCaptionVisibilityChanged(string sessionId, bool showCaptions)
+    {
+        if (_currentSession?.SessionId != sessionId) return;
+
+        _ = SafeInvokeAsync(() =>
+        {
+            _showCaptions = showCaptions;
         });
     }
 
     private void HandleSessionEnded(string sessionId)
     {
-        if (_disposed || _currentSession?.SessionId != sessionId) return;
+        if (IsDisposed || _currentSession?.SessionId != sessionId) return;
 
-        InvokeAsync(() =>
+        _ = SafeInvokeAsync(() =>
         {
-            if (_disposed) return;
+            if (IsDisposed) return;
             _stagePayload = null;
             _pairingPin = string.Empty;
             _ownsCurrentSession = false;
             _ownedTvConnectionId = null;
             _stageCircuitToken = null;
             _currentSession = null;
+            _showCaptions = true;
             ResetZoom();
             _currentVideoId = null;
             _bgSlotAUrl = string.Empty;
@@ -590,11 +716,7 @@
 
         foreach (var url in urlsToPreload)
         {
-            try
-            {
-                await JS.InvokeVoidAsync("eval", "(function(u){ var img = new Image(); img.src = u; if (img.decode) { img.decode().catch(function(){}); } })('" + url + "');");
-            }
-            catch { }
+            await JS.InvokeVoidSafeAsync("window.spokesPreloadImage", url);
         }
     }
 
@@ -693,8 +815,8 @@
 
     private void CleanupSessionAndSubscriptions()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (_sessionCleanedUp) return;
+        _sessionCleanedUp = true;
         _connectionDown = true;
 
         _pinRefreshTimer?.Dispose();
@@ -708,6 +830,7 @@
         SessionService.OnSlideChanged -= HandleSlideChanged;
         SessionService.OnZoomUpdated -= HandleZoomUpdated;
         SessionService.OnVideoControlUpdated -= HandleVideoControlUpdated;
+        SessionService.OnCaptionVisibilityChanged -= HandleCaptionVisibilityChanged;
         SessionService.OnSessionEnded -= HandleSessionEnded;
 
         _dotNetRef?.Dispose();
@@ -723,27 +846,10 @@
         }
     }
 
-    public void Dispose()
+    public override async ValueTask DisposeAsync()
     {
         CleanupSessionAndSubscriptions();
-        try { _ = JS.InvokeVoidAsync("spokesSlideshowVideo.cleanupTvVideo", "stage-video"); } catch { }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        CleanupSessionAndSubscriptions();
-        try
-        {
-            await JS.InvokeVoidAsync("spokesSlideshowVideo.cleanupTvVideo", "stage-video");
-        }
-        catch (JSDisconnectedException)
-        {
-        }
-        catch (ObjectDisposedException)
-        {
-        }
-        catch (InvalidOperationException)
-        {
-        }
+        await JS.InvokeVoidSafeAsync("spokesSlideshowVideo.cleanupTvVideo", "stage-video");
+        await base.DisposeAsync();
     }
 }

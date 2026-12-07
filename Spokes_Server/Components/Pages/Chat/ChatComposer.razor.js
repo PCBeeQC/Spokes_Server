@@ -1,112 +1,277 @@
 // ChatComposer JS interop helpers
+// iOS visualViewport tracking lives globally in window.spokesIosViewport (wwwroot/js/spokes-app.js).
 
-let _maxHeightsByOrientation = {};
+const COMPOSER_AUTOCOMPLETE_DEBOUNCE_MS = 80;
+const COMPOSER_DRAFT_DEBOUNCE_MS = 400;
+const COMPOSER_TYPING_THROTTLE_MS = 2000;
+const COMPOSER_AUTOCOMPLETE_POPOVER_PREFIXES = [
+    'mention-popover-container-',
+    'event-popover-container-',
+    'snippet-popover-container-'
+];
 
-function isIosDevice() {
-    if (typeof navigator === 'undefined') return false;
-    return /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
-        (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+const _supportsCssFieldSizing = typeof CSS !== 'undefined' && typeof CSS.supports === 'function'
+    ? CSS.supports('field-sizing', 'content')
+    : false;
+
+export function hasActiveAutocompleteTrigger(text) {
+    if (!text) return false;
+
+    const lastAt = text.lastIndexOf('@');
+    if (lastAt >= 0) {
+        const afterAt = text.slice(lastAt + 1);
+        if (!(afterAt.includes('[') && afterAt.includes(']')) && !afterAt.includes('\n') && afterAt.length <= 40) {
+            return true;
+        }
+    }
+
+    const lastHash = text.lastIndexOf('#');
+    if (lastHash >= 0) {
+        const afterHash = text.slice(lastHash + 1);
+        if (!(afterHash.includes('[') && afterHash.includes(']')) && !afterHash.includes('\n') && afterHash.length <= 40) {
+            return true;
+        }
+    }
+
+    const lastBracket = text.lastIndexOf('[');
+    if (lastBracket >= 0) {
+        const afterBracket = text.slice(lastBracket + 1);
+        if (!afterBracket.includes(' ') && !afterBracket.includes('\n') && !afterBracket.includes(']')) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
-function updateViewport() {
-    if (!window.visualViewport || !isIosDevice()) return;
-
-    // Detect orientation to maintain separate max heights
-    const isLandscape = window.innerWidth > window.innerHeight;
-    const orientationKey = isLandscape ? 'landscape' : 'portrait';
-
-    // Update max height for current orientation
-    if (!_maxHeightsByOrientation[orientationKey] || window.visualViewport.height > _maxHeightsByOrientation[orientationKey]) {
-        _maxHeightsByOrientation[orientationKey] = window.visualViewport.height;
+function hasOpenAutocompletePopover(idSuffix) {
+    if (idSuffix == null || typeof document === 'undefined') return false;
+    for (const prefix of COMPOSER_AUTOCOMPLETE_POPOVER_PREFIXES) {
+        if (document.getElementById(`${prefix}${idSuffix}`)) {
+            return true;
+        }
     }
-
-    const maxVp = _maxHeightsByOrientation[orientationKey];
-    // If current height is significantly less than max height, keyboard is open
-    const isKeyboardOpen = window.visualViewport.height < maxVp - 100;
-
-    if (isKeyboardOpen) {
-        document.documentElement.classList.add('keyboard-open-ios');
-    } else {
-        document.documentElement.classList.remove('keyboard-open-ios');
-    }
-
-    document.documentElement.style.setProperty('--viewport-height', `${window.visualViewport.height}px`);
-
-    // Directly target the main content wrapper to force WebKit to repaint
-    const mainContent = document.querySelector('.mud-main-content.chat-channel-open');
-    if (mainContent) {
-        mainContent.style.height = `${window.visualViewport.height}px`;
-    }
-
-    // Force iOS Safari to not push the body out of bounds
-    window.scrollTo(0, 0);
-    document.body.scrollTop = 0;
-    document.documentElement.scrollTop = 0;
+    return false;
 }
 
-// Global visualViewport handler strictly for iOS Safari / WKWebView keyboard overlap.
-// Android uses native `interactive-widget=resizes-content` + `100dvh` without JS viewport fights.
-if (typeof window !== 'undefined' && window.visualViewport && isIosDevice()) {
-    window.visualViewport.addEventListener('resize', updateViewport);
-    window.visualViewport.addEventListener('scroll', updateViewport);
-    updateViewport();
+function adjustComposerHeight(textarea) {
+    if (!textarea) return;
+    if (textarea.tagName === 'TEXTAREA' && textarea.closest?.('.mobile-composer') && textarea.rows !== 1) {
+        textarea.rows = 1;
+    }
+    if (_supportsCssFieldSizing) return;
+    textarea.style.height = 'auto';
+    if (textarea.value && textarea.value.length > 0 && textarea.scrollHeight > 0) {
+        const mobileMaxHeight = typeof window !== 'undefined' && window.innerHeight > 0
+            ? Math.min(160, Math.round(window.innerHeight * 0.28))
+            : 160;
+        const maxHeight = textarea.closest?.('.mobile-composer') ? mobileMaxHeight : 220;
+        textarea.style.height = `${Math.min(textarea.scrollHeight, maxHeight)}px`;
+    }
+}
+
+function canSendFromUi(textarea, sendBtn) {
+    const hasText = !!(textarea && textarea.value && textarea.value.trim().length > 0);
+    if (!sendBtn) return hasText;
+    const hasChannel = sendBtn.dataset?.hasChannel !== 'false';
+    const isUploading = sendBtn.dataset?.isUploading === 'true';
+    const hasAttachments = sendBtn.dataset?.hasAttachments === 'true';
+    return hasChannel && !isUploading && (hasText || hasAttachments);
+}
+
+function syncSendButtonState(textarea, sendBtn, isDesktop) {
+    if (!sendBtn || sendBtn._spokesSyncingSendBtn) return;
+    sendBtn._spokesSyncingSendBtn = true;
+    try {
+        const enabled = canSendFromUi(textarea, sendBtn);
+        if (isDesktop) {
+            const nativeBtn = sendBtn.tagName === 'BUTTON' ? sendBtn : sendBtn.querySelector?.('button');
+            if (nativeBtn) {
+                const shouldDisable = !enabled;
+                if (nativeBtn.disabled !== shouldDisable) {
+                    nativeBtn.disabled = shouldDisable;
+                }
+                if (nativeBtn.classList && nativeBtn.classList.contains('mud-disabled') !== shouldDisable) {
+                    nativeBtn.classList.toggle('mud-disabled', shouldDisable);
+                }
+            }
+        } else {
+            const targetOpacity = enabled ? '1' : '0.5';
+            const targetPointer = enabled ? 'auto' : 'none';
+            if (sendBtn.style.opacity !== targetOpacity) sendBtn.style.opacity = targetOpacity;
+            if (sendBtn.style.pointerEvents !== targetPointer) sendBtn.style.pointerEvents = targetPointer;
+        }
+        // Drain any attribute mutations caused by our own write so the MutationObserver never self-loops.
+        if (sendBtn._spokesSendObserver && typeof sendBtn._spokesSendObserver.takeRecords === 'function') {
+            sendBtn._spokesSendObserver.takeRecords();
+        }
+    } finally {
+        sendBtn._spokesSyncingSendBtn = false;
+    }
+}
+
+function clearPendingComposerTimers(textarea) {
+    if (!textarea || !textarea._spokesComposerState) return;
+    const state = textarea._spokesComposerState;
+    if (state.syncTimer) {
+        clearTimeout(state.syncTimer);
+        state.syncTimer = null;
+    }
+}
+
+function performComposerSend(textarea, sendBtn, isDesktop, dotNetHelper) {
+    if (!dotNetHelper) return;
+    if (!canSendFromUi(textarea, sendBtn)) return;
+
+    clearPendingComposerTimers(textarea);
+    window.spokesEmojiPicker?.close?.();
+    const currentText = textarea ? (textarea.value || '') : '';
+    if (textarea && currentText.length > 0) {
+        textarea.value = '';
+        if (!_supportsCssFieldSizing) {
+            textarea.style.height = 'auto';
+        }
+    }
+    if (textarea?._spokesComposerState) {
+        textarea._spokesComposerState.lastTypingPingAt = 0;
+        textarea._spokesComposerState.lastSyncedText = '';
+    }
+    syncSendButtonState(textarea, sendBtn, isDesktop);
+    dotNetHelper.invokeMethodAsync('TriggerSend', currentText);
 }
 
 export function initComposerAll(idSuffix, autofocus, dotNetHelper) {
     window.spokesChatDiagnostics?.mark(`Client: JS ChatComposer.initComposerAll (${idSuffix})`);
-    initComposer(`chat-message-input-${idSuffix}`, false, autofocus, dotNetHelper);
-    initComposer(`chat-message-input-desktop-${idSuffix}`, true, autofocus, dotNetHelper);
+    initComposer(`chat-message-input-${idSuffix}`, false, autofocus, dotNetHelper, idSuffix);
+    initComposer(`chat-message-input-desktop-${idSuffix}`, true, autofocus, dotNetHelper, idSuffix);
     initMobileSendButton(`mobile-send-btn-${idSuffix}`, `chat-message-input-${idSuffix}`, dotNetHelper);
+    initDesktopSendButton(`desktop-send-btn-${idSuffix}`, `chat-message-input-desktop-${idSuffix}`, dotNetHelper);
     initMentionPopover(`mention-popover-container-${idSuffix}`, dotNetHelper);
     initEventPopover(`event-popover-container-${idSuffix}`, dotNetHelper);
-    initEmojiAutocompletePopover(`emoji-autocomplete-popover-container-${idSuffix}`, dotNetHelper);
     initSnippetPopover(`snippet-popover-container-${idSuffix}`, dotNetHelper);
+    initFormattingToolbar(idSuffix);
 }
 
 /**
- * Prevent Enter (without Shift) from inserting a newline in the textarea.
- * Attaches a keydown listener and paste listener to the textarea element.
+ * Prevent Enter (without Shift) from inserting a newline in the textarea,
+ * manage client-side auto-grow, gate Blazor input/key sync, and handle file paste.
  */
-export function initComposer(textareaId, preventEnter, autofocus, dotNetHelper) {
+export function initComposer(textareaId, preventEnter, autofocus, dotNetHelper, idSuffixArg) {
     window.spokesChatDiagnostics?.mark(`Client: JS ChatComposer.initComposer (${textareaId})`);
     const container = document.getElementById(textareaId);
     if (!container) return;
 
-    // MudTextField renders a <textarea> inside the container div
-    const textarea = container.querySelector('textarea') || container;
-    if (textarea._spokesComposerInit) return;
+    // MudTextField renders a <textarea> (or <input>) inside the container div
+    const textarea = container.querySelector('textarea, input') || container;
+    const isDesktop = !!preventEnter;
+    const idSuffix = idSuffixArg ?? textareaId.replace(/^chat-message-input-(?:desktop-)?/, '');
+    const getSendBtn = () => document.getElementById(isDesktop ? `desktop-send-btn-${idSuffix}` : `mobile-send-btn-${idSuffix}`);
+
+    if (textarea._spokesComposerInit) {
+        adjustComposerHeight(textarea);
+        syncSendButtonState(textarea, getSendBtn(), isDesktop);
+        return;
+    }
     textarea._spokesComposerInit = true;
 
+    // Client-side ":shortcode" emoji autocomplete (spokes-emoji-picker.js) — no server round trips.
+    window.spokesEmojiPicker?.attachAutocomplete?.(textarea)?.catch?.(() => {});
+
+    const state = {
+        syncTimer: null,
+        lastTypingPingAt: 0,
+        lastSyncedText: textarea.value || '',
+        isDesktop,
+        idSuffix
+    };
+    textarea._spokesComposerState = state;
+
+    const scheduleSync = (delayMs, triggerTyping) => {
+        if (!dotNetHelper) return;
+        if (state.syncTimer) {
+            clearTimeout(state.syncTimer);
+            state.syncTimer = null;
+        }
+        const dispatch = () => {
+            state.syncTimer = null;
+            const val = textarea.value || '';
+            state.lastSyncedText = val;
+            dotNetHelper.invokeMethodAsync('SyncComposerText', val, triggerTyping).catch(() => {});
+        };
+        if (delayMs <= 0) {
+            dispatch();
+        } else {
+            state.syncTimer = setTimeout(dispatch, delayMs);
+        }
+    };
+
+    textarea.addEventListener('input', () => {
+        const val = textarea.value || '';
+        adjustComposerHeight(textarea);
+        syncSendButtonState(textarea, getSendBtn(), isDesktop);
+
+        if (!dotNetHelper) return;
+
+        if (val.trim().length === 0) {
+            state.lastTypingPingAt = 0;
+            if (state.lastSyncedText !== val || hasOpenAutocompletePopover(idSuffix)) {
+                scheduleSync(0, false);
+            }
+            return;
+        }
+
+        const autocompleteActive = hasOpenAutocompletePopover(idSuffix) || hasActiveAutocompleteTrigger(val);
+        if (autocompleteActive) {
+            scheduleSync(COMPOSER_AUTOCOMPLETE_DEBOUNCE_MS, true);
+            return;
+        }
+
+        const now = Date.now();
+        if (now - state.lastTypingPingAt >= COMPOSER_TYPING_THROTTLE_MS) {
+            state.lastTypingPingAt = now;
+            dotNetHelper.invokeMethodAsync('NotifyComposerTyping').catch(() => {});
+        }
+        scheduleSync(COMPOSER_DRAFT_DEBOUNCE_MS, false);
+    });
+
+    textarea.addEventListener('blur', () => {
+        if (!dotNetHelper || !state.syncTimer) return;
+        scheduleSync(0, false);
+    });
+
     textarea.addEventListener('keydown', (e) => {
-        if (preventEnter && e.key === 'Enter' && !e.shiftKey) {
+        if (!isDesktop) return;
+
+        const popoverOpen = hasOpenAutocompletePopover(idSuffix);
+        if (popoverOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === 'Tab' || e.key === 'Escape')) {
+            e.preventDefault();
+            dotNetHelper?.invokeMethodAsync('HandleComposerSpecialKey', e.key).catch(() => {});
+            return;
+        }
+
+        if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault(); // Prevent newline insertion
+            performComposerSend(textarea, getSendBtn(), true, dotNetHelper);
+            return;
+        }
+
+        const isEditMode = container.closest?.('[data-edit-mode="true"]') != null || container.dataset?.editMode === 'true';
+        if (e.key === 'ArrowUp' && (!textarea.value || textarea.value.length === 0) && !isEditMode) {
+            dotNetHelper?.invokeMethodAsync('HandleComposerSpecialKey', 'ArrowUp').catch(() => {});
+            return;
+        }
+
+        if (e.key === 'Escape' && isEditMode) {
+            e.preventDefault();
+            dotNetHelper?.invokeMethodAsync('HandleComposerSpecialKey', 'Escape').catch(() => {});
         }
     });
 
     // iOS Safari sometimes fails to fire the visualViewport.resize event on the very first tap.
-    // Instead of fighting the OS animation with a blind scroll lock, we poll the visualViewport height
-    // strictly on iOS. Android handles keyboard resizing natively via interactive-widget=resizes-content.
-    if (isIosDevice()) {
+    // Delegate to the global iOS viewport manager (wwwroot/js/spokes-app.js).
+    if (window.spokesIosViewport?.isIosDevice()) {
         textarea.addEventListener('focus', () => {
-            if (!window.visualViewport) return;
-
-            let checkCount = 0;
-            let lastHeight = window.visualViewport.height;
-
-            const pollInterval = setInterval(() => {
-                // If the height has shrunk (keyboard opened), immediately update the layout
-                if (window.visualViewport.height !== lastHeight) {
-                    lastHeight = window.visualViewport.height;
-                    updateViewport();
-                }
-
-                checkCount++;
-                // Stop polling after ~1000ms (keyboard animation takes ~300-400ms)
-                if (checkCount > 50) { // 50 * 20ms = 1000ms
-                    clearInterval(pollInterval);
-                    updateViewport(); // One final ensure
-                }
-            }, 20);
+            window.spokesIosViewport.startFocusSync(textarea);
         });
     }
 
@@ -142,12 +307,8 @@ export function initComposer(textareaId, preventEnter, autofocus, dotNetHelper) 
         }
     }
 
-    // Force MudBlazor AutoGrow / InputSizing to collapse/adjust only when initial text is non-empty
-    if (textarea.value && textarea.value.length > 0) {
-        setTimeout(() => {
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
-        }, 50);
-    }
+    adjustComposerHeight(textarea);
+    syncSendButtonState(textarea, getSendBtn(), isDesktop);
 }
 
 function replaceTextareaRange(textarea, replaceStart, replaceEnd, insertion, cursorPos, focus = true) {
@@ -163,13 +324,9 @@ function replaceTextareaRange(textarea, replaceStart, replaceEnd, insertion, cur
 }
 
 /**
- * Insert text at cursor position or wrap selected text, then update the Blazor binding.
+ * Insert text at cursor position or wrap selected text; the textarea 'input' pipeline syncs the draft.
  */
-export function insertFormatting(textareaId, prefix, suffix) {
-    const container = document.getElementById(textareaId);
-    if (!container) return;
-    const textarea = container.querySelector('textarea') || container;
-
+function insertFormatting(textarea, prefix, suffix) {
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     const selectedText = (textarea.value || '').substring(start, end);
@@ -181,16 +338,53 @@ export function insertFormatting(textareaId, prefix, suffix) {
 }
 
 /**
- * Insert a prefix at the start of the current line (for quotes, lists).
+ * Server-driven formatting insert (e.g. "[code-lang]" snippet chosen from the server-rendered snippet popover).
  */
-export function insertLinePrefix(textareaId, prefix) {
+export function insertFormattingById(textareaId, prefix, suffix) {
     const container = document.getElementById(textareaId);
     if (!container) return;
-    const textarea = container.querySelector('textarea') || container;
+    insertFormatting(container.querySelector('textarea') || container, prefix, suffix);
+}
 
+/**
+ * Insert a prefix at the start of the current line (for quotes, lists).
+ */
+function insertLinePrefix(textarea, prefix) {
     const start = textarea.selectionStart;
     const lineStart = (textarea.value || '').lastIndexOf('\n', start - 1) + 1;
     replaceTextareaRange(textarea, lineStart, lineStart, prefix, start + prefix.length);
+}
+
+/**
+ * Client-only formatting toolbar: buttons carry data-composer-format-prefix/-suffix or
+ * data-composer-line-prefix and are applied directly to the desktop textarea, with zero server
+ * round trips. pointerdown preventDefault keeps focus and selection in the textarea (no blur event).
+ */
+function initFormattingToolbar(idSuffix) {
+    const container = document.getElementById(`chat-message-input-desktop-${idSuffix}`);
+    const toolbar = container?.closest?.('.composer-box')?.querySelector?.('.composer-toolbar');
+    if (!toolbar || toolbar._spokesFormattingInit) return;
+    toolbar._spokesFormattingInit = true;
+
+    const isFormatButton = (btn) => btn && (btn.hasAttribute('data-composer-format-prefix') || btn.hasAttribute('data-composer-line-prefix'));
+
+    toolbar.addEventListener('pointerdown', (e) => {
+        if (isFormatButton(e.target.closest('button'))) {
+            e.preventDefault();
+        }
+    });
+
+    toolbar.addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!isFormatButton(btn)) return;
+        e.preventDefault();
+        const textarea = container.querySelector('textarea') || container;
+        if (btn.hasAttribute('data-composer-line-prefix')) {
+            insertLinePrefix(textarea, btn.getAttribute('data-composer-line-prefix') || '');
+        } else {
+            insertFormatting(textarea, btn.getAttribute('data-composer-format-prefix') || '', btn.getAttribute('data-composer-format-suffix') || '');
+        }
+    });
 }
 
 function isElementVisible(el) {
@@ -230,20 +424,6 @@ export function getActiveComposerTextarea(idSuffix) {
 }
 
 /**
- * Insert an emoji at the current cursor position in the active (visible) composer.
- * Returns true if inserted successfully, false otherwise.
- */
-export function insertEmojiAtCursor(idSuffix, emoji, focusAfterInsert = false) {
-    const textarea = getActiveComposerTextarea(idSuffix);
-    if (!textarea) return false;
-
-    const start = textarea.selectionStart ?? (textarea.value ? textarea.value.length : 0);
-    const end = textarea.selectionEnd ?? (textarea.value ? textarea.value.length : 0);
-    replaceTextareaRange(textarea, start, end, emoji, start + emoji.length, focusAfterInsert);
-    return true;
-}
-
-/**
  * Focuses the active (visible) composer textarea.
  */
 export function focusComposer(idSuffix) {
@@ -275,24 +455,17 @@ export function initMobileSendButton(btnId, textareaIdOrHelper, dotNetHelperArg)
     };
 
     const syncClientSendButton = () => {
-        const textarea = getTextarea();
-        if (!textarea) return;
-        if (textarea.value && textarea.value.trim().length > 0) {
-            if (btn.style.pointerEvents === 'none' || btn.style.opacity !== '1') {
-                btn.style.opacity = '1';
-                btn.style.pointerEvents = 'auto';
-            }
-        }
+        syncSendButtonState(getTextarea(), btn, false);
     };
 
-    const initialTextarea = getTextarea();
-    if (initialTextarea) {
-        initialTextarea.addEventListener('input', syncClientSendButton);
-    }
+    syncClientSendButton();
 
     // Prevent stale server renders from disabling the send button while the user has non-empty text
-    const observer = new MutationObserver(syncClientSendButton);
-    observer.observe(btn, { attributes: true, attributeFilter: ['style'] });
+    if (typeof MutationObserver !== 'undefined') {
+        const observer = new MutationObserver(syncClientSendButton);
+        btn._spokesSendObserver = observer;
+        observer.observe(btn, { attributes: true, attributeFilter: ['style', 'data-has-attachments', 'data-is-uploading', 'data-has-channel'] });
+    }
 
     const preventFocusLoss = (e) => {
         // e.preventDefault() prevents the browser from shifting focus away from the input,
@@ -305,15 +478,7 @@ export function initMobileSendButton(btnId, textareaIdOrHelper, dotNetHelperArg)
     btn.addEventListener('mousedown', preventFocusLoss, { passive: false });
 
     const performSend = () => {
-        const textarea = getTextarea();
-        const currentText = textarea ? textarea.value : null;
-        if (textarea && currentText && currentText.trim().length > 0) {
-            textarea.value = '';
-            textarea.style.height = 'auto';
-            btn.style.opacity = '0.5';
-            btn.style.pointerEvents = 'none';
-        }
-        dotNetHelper.invokeMethodAsync('TriggerSendMobile', currentText);
+        performComposerSend(getTextarea(), btn, false, dotNetHelper);
     };
 
     // Since we prevented default on touchstart/mousedown, the native `click` 
@@ -334,6 +499,62 @@ export function initMobileSendButton(btnId, textareaIdOrHelper, dotNetHelperArg)
             performSend();
         }
     });
+}
+
+export function initDesktopSendButton(btnId, textareaId, dotNetHelper) {
+    const btn = document.getElementById(btnId);
+    if (!btn || btn._spokesDesktopSendInit) return;
+    btn._spokesDesktopSendInit = true;
+
+    const getTextarea = () => {
+        const container = document.getElementById(textareaId);
+        return container ? (container.querySelector('textarea') || container) : null;
+    };
+
+    const syncClientSendButton = () => {
+        syncSendButtonState(getTextarea(), btn, true);
+    };
+
+    syncClientSendButton();
+
+    if (typeof MutationObserver !== 'undefined') {
+        const observer = new MutationObserver(syncClientSendButton);
+        btn._spokesSendObserver = observer;
+        observer.observe(btn, {
+            attributes: true,
+            subtree: true,
+            attributeFilter: ['disabled', 'class', 'data-has-attachments', 'data-is-uploading', 'data-has-channel']
+        });
+    }
+
+    btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        performComposerSend(getTextarea(), btn, true, dotNetHelper);
+    });
+}
+
+export function setComposerText(idSuffix, value) {
+    const textarea = getActiveComposerTextarea(idSuffix);
+    if (!textarea) return;
+    clearPendingComposerTimers(textarea);
+    const nextValue = value ?? '';
+    textarea.value = nextValue;
+    if (textarea._spokesComposerState) {
+        textarea._spokesComposerState.lastSyncedText = nextValue;
+    }
+    adjustComposerHeight(textarea);
+    const isDesktop = !!(textarea._spokesComposerState?.isDesktop);
+    const sendBtn = document.getElementById(isDesktop ? `desktop-send-btn-${idSuffix}` : `mobile-send-btn-${idSuffix}`);
+    syncSendButtonState(textarea, sendBtn, isDesktop);
+}
+
+export function syncComposerUiState(idSuffix) {
+    const textarea = getActiveComposerTextarea(idSuffix);
+    if (!textarea) return;
+    adjustComposerHeight(textarea);
+    const isDesktop = !!(textarea._spokesComposerState?.isDesktop);
+    const sendBtn = document.getElementById(isDesktop ? `desktop-send-btn-${idSuffix}` : `mobile-send-btn-${idSuffix}`);
+    syncSendButtonState(textarea, sendBtn, isDesktop);
 }
 
 /**
@@ -420,11 +641,6 @@ export function initEventPopover(containerId, dotNetHelper) {
     setupPopoverTouchScrollAndSelection(containerId, '.event-popover-item', 'TriggerEventMobile', dotNetHelper);
 }
 
-export function initEmojiAutocompletePopover(containerId, dotNetHelper) {
-    window.spokesChatDiagnostics?.mark('Client: JS ChatComposer.initEmojiAutocompletePopover');
-    setupPopoverTouchScrollAndSelection(containerId, '.emoji-autocomplete-popover-item', 'TriggerEmojiAutocompleteMobile', dotNetHelper);
-}
-
 export function initSnippetPopover(containerId, dotNetHelper) {
     window.spokesChatDiagnostics?.mark('Client: JS ChatComposer.initSnippetPopover');
     setupPopoverTouchScrollAndSelection(containerId, '.snippet-popover-item', 'TriggerSnippetMobile', dotNetHelper);
@@ -500,9 +716,4 @@ export async function uploadSharedFilesToComposer(filesArray, uploadUrl, dotNetH
             await dotNetHelper.invokeMethodAsync('OnPasteUploadError', e.message || "Upload failed");
         }
     }
-}
-
-export function blurComposerInput(elementId) {
-    if (!elementId) return;
-    document.getElementById(elementId)?.blur();
 }

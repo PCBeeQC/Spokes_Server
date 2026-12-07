@@ -34,17 +34,13 @@ using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
-using Spokes_Server.Core.Data.Repositories.Documents;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Extensions;
 using Spokes_Server.Core.Filters;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
-using Spokes_Server.Core.Models.Documents;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
 using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Identity;
@@ -60,7 +56,7 @@ namespace Spokes_Server.Tests.Core.Services.Security;
 [Collection("OpenIdConfigurationCache")]
 public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
 {
-    private const string TestAuthority = "http://auth.example.com";
+    private const string TestAuthority = "https://auth.example.com";
     private const string TestClientId = "spokes-mobile-app";
     private const string TestClientSecret = "secret123";
     private const string ValidPkceVerifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~";
@@ -101,8 +97,8 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
         services.AddSingleton<MobileOAuthChallengeService>();
         services.AddSingleton<FileTokenService>();
         services.AddSpokesDatabase();
-        services.AddScoped<SessionService>();
-        services.AddScoped<UserService>();
+        Spokes_Server.Tests.TestHelpers.TestIdentityServiceExtensions.AddTestSessionService(services);
+        Spokes_Server.Tests.TestHelpers.TestIdentityServiceExtensions.AddTestUserService(services);
 
         _serviceProvider = services.BuildServiceProvider();
         _db = _serviceProvider.GetRequiredService<Database>();
@@ -295,7 +291,6 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
     #region DI Single Public Constructor Invariant
 
     [Theory]
-    [InlineData(typeof(SignatureFileAccessProvider))]
     [InlineData(typeof(UploadRequestGuardFilter))]
     [InlineData(typeof(MobileOAuthChallengeService))]
     [InlineData(typeof(MobileAuthController))]
@@ -303,89 +298,6 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
     {
         var ctors = type.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
         Assert.Single(ctors);
-    }
-
-    #endregion
-
-    #region #108 Webmail HTML Sanitization
-
-    [Fact]
-    public void EmailContentRendererJs_AlwaysRunsSanitizerInjectsCspAndReferrerPolicyAndFailsClosed()
-    {
-        var jsPath = Path.Combine(ResolveRepoRoot(), "Spokes_Server", "Spokes_Server", "Components", "Pages", "Email", "EmailContentRenderer.razor.js");
-        var source = File.ReadAllText(jsPath);
-
-        Assert.Contains("const result = sanitizeEmailHtml(htmlContent, Boolean(allowRemoteImages));", source);
-        Assert.Contains("default-src 'none'", source);
-        Assert.Contains("connect-src 'none'", source);
-        Assert.Contains("form-action 'none'", source);
-        Assert.Contains("referrerMeta.setAttribute('name', 'referrer');", source);
-        Assert.Contains("referrerMeta.setAttribute('content', 'no-referrer');", source);
-        Assert.Contains("iframe.sandbox = 'allow-same-origin';", source);
-        Assert.Contains("iframe.referrerPolicy = 'no-referrer';", source);
-        Assert.Contains("return { html: '<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"' + EMAIL_CSP_BLOCK_REMOTE + '\"></head><body></body></html>', blocked: true };", source);
-    }
-
-    #endregion
-
-    #region #116 Signature File Access & Migration Scoped Deduplication
-
-    [Fact]
-    public void SignatureFileAccessProvider_DeniesWildcardsScopesBusinessAndChecksLegacyDocReferences()
-    {
-        var owner = new Employee { Id = "emp-signer", IsActive = true };
-        var financeOnly = new Employee { Id = "emp-finance", IsActive = true, Permissions = [AppPermissions.Finance.AccessAccounting] };
-        var projectsOnly = new Employee { Id = "emp-proj-viewer", IsActive = true, Permissions = [AppPermissions.Projects.View] };
-        var bizDocViewer = new Employee { Id = "emp-biz-viewer", IsActive = true, Permissions = [AppPermissions.BusinessDocuments.View] };
-        var bizManager = new Employee { Id = "emp-biz-mgr", IsActive = true, Permissions = [AppPermissions.Business.ManageSettings] };
-        var restrictedMember = new Employee { Id = "emp-secret-member", IsActive = true, Permissions = [AppPermissions.Projects.View] };
-
-        _db.Projects.Save(new Project
-        {
-            Id = "proj-secret",
-            AccessPolicy = ProjectAccessPolicy.Restricted,
-            AllowedUserIds = [restrictedMember.Id]
-        });
-
-        _db.ProjectDocuments.Save(new ProjectDocument
-        {
-            Id = "doc-secret",
-            ProjectId = "proj-secret",
-            ResolvedBody = "<img src=\"/spokesapi/files/signatures/emp-signer/legacy-sig.png\" />"
-        });
-
-        var provider = new SignatureFileAccessProvider(
-            _db.ProjectDocuments,
-            _db.StandardDocuments,
-            _db.Projects,
-            _db.Teams);
-
-        Assert.True(provider.CanAccess(owner, owner.Id));
-        Assert.False(provider.CanAccess(financeOnly, owner.Id));
-        Assert.False(provider.CanAccess(financeOnly, "business"));
-        Assert.False(provider.CanUpload(financeOnly, "business"));
-        Assert.False(provider.CanAccess(projectsOnly, owner.Id));
-        Assert.False(provider.CanAccess(projectsOnly, "business"));
-
-        Assert.True(provider.CanAccess(bizDocViewer, "business"));
-        Assert.True(provider.CanUpload(bizDocViewer, "business"));
-        Assert.True(provider.CanAccess(bizManager, "business"));
-        Assert.True(provider.CanUpload(bizManager, "business"));
-
-        // Private project document reference authorizes only readers of that specific project
-        Assert.True(provider.CanAccess(restrictedMember, owner.Id));
-        Assert.False(provider.CanAccess(bizDocViewer, owner.Id));
-
-        // Adding a StandardDocument that references the legacy signature opens read to business doc viewers only
-        _db.StandardDocuments.Save(new StandardDocument
-        {
-            Id = "std-1",
-            Body = "Signed: /spokesapi/files/signatures/emp-signer/sig2.png"
-        });
-
-        Assert.True(provider.CanAccess(bizDocViewer, owner.Id));
-        Assert.False(provider.CanAccess(financeOnly, owner.Id));
-        Assert.False(provider.CanUpload(bizDocViewer, owner.Id));
     }
 
     #endregion
@@ -437,7 +349,7 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
     [Fact]
     public void UploadRequestGuardFilter_HasExpectedOrderAfterDisableRequestSizeLimit()
     {
-        var auth = new FileAuthorizationService([], []);
+        var auth = new FileAuthorizationService([], [], _db.CompanyProfile);
         var filter = new UploadRequestGuardFilter(_userService, auth, _db.CompanyProfile);
         Assert.Equal(1000, filter.Order);
     }
@@ -450,7 +362,7 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
         mockProvider.Setup(p => p.CanUpload(It.IsAny<Employee>(), "chan-1")).Returns(true);
         mockProvider.Setup(p => p.CanUpload(It.IsAny<Employee>(), "chan-forbidden")).Returns(false);
 
-        var fileAuth = new FileAuthorizationService([mockProvider.Object], []);
+        var fileAuth = new FileAuthorizationService([mockProvider.Object], [], _db.CompanyProfile);
         _db.CompanyProfile.Save(new CompanyProfile { MaxFileUploadSizeBytes = 1024 });
 
         var mockStorage = new Mock<IStorageHealthService>();
@@ -530,7 +442,7 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
         mockProvider.Setup(p => p.CanUpload(It.IsAny<Employee>(), "chan-ok")).Returns(true);
 
         _db.CompanyProfile.Save(new CompanyProfile { MaxFileUploadSizeBytes = 2048 });
-        var filter = new UploadRequestGuardFilter(_userService, new FileAuthorizationService([mockProvider.Object], []), _db.CompanyProfile);
+        var filter = new UploadRequestGuardFilter(_userService, new FileAuthorizationService([mockProvider.Object], [], _db.CompanyProfile), _db.CompanyProfile);
         var principal = SetupAuthenticatedEmployee(new Employee { Id = "emp-ok", IsActive = true });
 
         var httpContext = new DefaultHttpContext { User = principal };
@@ -556,7 +468,7 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
         Mock<IFileService> mockFileService,
         IFileAccessProvider extraProvider)
     {
-        var auth = new FileAuthorizationService([extraProvider], []);
+        var auth = new FileAuthorizationService([extraProvider], [], _db.CompanyProfile);
         var controller = new FileController(
             mockFileService.Object,
             auth,
@@ -608,32 +520,6 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
         var badEmpty = Assert.IsType<BadRequestObjectResult>(emptyRes);
         var spokesEmpty = Assert.IsType<SpokesResult>(badEmpty.Value);
         Assert.Contains("empty", spokesEmpty.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void FileController_GetEmailAttachment_SetsNoStoreAndVaryHeaders()
-    {
-        var emp = new Employee { Id = "emp-mail", IsActive = true };
-        var principal = SetupAuthenticatedEmployee(emp);
-
-        var emailProvider = new Mock<IFileAccessProvider>();
-        emailProvider.Setup(p => p.Category).Returns("email");
-        emailProvider.Setup(p => p.CanAccess(It.IsAny<Employee>(), $"{emp.Id}:msg-1")).Returns(true);
-
-        var attachmentPath = Path.Combine(_testDataPath, "hello.txt");
-        File.WriteAllText(attachmentPath, "secret email body");
-
-        var mockFileService = new Mock<IFileService>();
-        mockFileService.Setup(f => f.GetEmailAttachmentPhysicalPath(emp.Id, "msg-1", "att-1")).Returns(attachmentPath);
-        mockFileService.Setup(f => f.GetContentType(It.IsAny<string>())).Returns("text/plain");
-
-        var controller = CreateFileControllerForTests(principal, mockFileService, emailProvider.Object);
-        var result = controller.GetEmailAttachment("msg-1", "att-1", employeeId: emp.Id, fn: "hello.txt");
-
-        Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal("private, no-store", controller.Response.Headers["Cache-Control"].ToString());
-        Assert.Equal("Cookie, Authorization", controller.Response.Headers["Vary"].ToString());
-        Assert.Equal("nosniff", controller.Response.Headers["X-Content-Type-Options"].ToString());
     }
 
     #endregion

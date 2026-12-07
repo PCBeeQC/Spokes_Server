@@ -58,7 +58,6 @@ public class NotificationQueueBackgroundServiceTests : IDisposable
         services.AddSingleton(new EmployeeRepository(_persistence, _config));
         services.AddSingleton(new ChatReadStateRepository(_persistence, _config, companyRepo));
         services.AddSingleton(new ChatMessageRepository(_persistence, _config, companyRepo));
-        services.AddSingleton(new EmailMessageRepository(_persistence, _config));
         services.AddSingleton(new ChatStateService());
         services.AddSingleton(new VoiceStateService());
         services.AddSingleton<PresenceStateService>();
@@ -122,7 +121,7 @@ public class NotificationQueueBackgroundServiceTests : IDisposable
     public async Task ExecuteAsync_MultipleDueNotifications_SendsSummaryNotification()
     {
         // Arrange
-        var employee = new Employee { Id = "emp-1", NotificationScheduleEnabled = false, IsActive = true, Permissions = [AppPermissions.Chat.Use, AppPermissions.Email.Use] };
+        var employee = new Employee { Id = "emp-1", NotificationScheduleEnabled = false, IsActive = true, Permissions = [AppPermissions.Chat.Use] };
         var repo = _serviceProvider.GetRequiredService<EmployeeRepository>();
         repo.Save(employee);
 
@@ -455,8 +454,7 @@ public class NotificationQueueBackgroundServiceTests : IDisposable
             Id = userId,
             NotificationScheduleEnabled = false,
             IsActive = true,
-            Permissions = [AppPermissions.Chat.Use, AppPermissions.Email.Use],
-            LastEmailVisitedAt = new DateTimeOffset(readOnMobileTime, TimeSpan.Zero)
+            Permissions = [AppPermissions.Chat.Use]
         };
         _serviceProvider.GetRequiredService<EmployeeRepository>().Save(employee);
 
@@ -478,17 +476,6 @@ public class NotificationQueueBackgroundServiceTests : IDisposable
             Category = "chat",
             ThreadId = "chan-quiet",
             Url = "/chat/chan-quiet",
-            SentAtUtc = sentTime
-        });
-
-        _queue.Enqueue(new QueuedNotification
-        {
-            UserId = userId,
-            Title = "Night Email",
-            Body = "Visited on phone",
-            Category = "email",
-            ThreadId = $"email-{userId}",
-            Url = "/email",
             SentAtUtc = sentTime
         });
 

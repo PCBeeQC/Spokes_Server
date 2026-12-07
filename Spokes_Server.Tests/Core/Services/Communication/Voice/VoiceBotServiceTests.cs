@@ -6,15 +6,21 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
+using Spokes_Server.Aggregate;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
+using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
+using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Notifications.Routing;
 using Spokes_Server.Core.Services.Communication.Voice;
+using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Security.ExternalShare;
 using Xunit;
 
 namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
@@ -48,6 +54,53 @@ public class VoiceBotServiceTests : IDisposable
         {
             try { Directory.Delete(_testDataDir, true); } catch { }
         }
+    }
+
+    private VoiceChannelService CreateVoiceChannelService(
+        VoiceStateService voiceState,
+        IVoiceBotService? voiceBotService,
+        params string[] channelIds)
+    {
+        var companyRepo = new CompanyProfileRepository(_persistence, _config);
+        var messagesRepo = new ChatMessageRepository(_persistence, _config, companyRepo);
+        var notifRoutingMock = new Mock<INotificationRoutingService>();
+        var livekitService = new Mock<LiveKitService>(new Mock<ILogger<LiveKitService>>().Object, _config).Object;
+        var employees = new EmployeeRepository(_persistence, _config);
+        var channels = new ChatChannelRepository(_persistence, _config);
+        var readStates = new ChatReadStateRepository(_persistence, _config, companyRepo);
+        var teams = new TeamRepository(_persistence, _config);
+        var meetings = new MeetingRoomRepository(_persistence, _config);
+        var shareLinks = new ExternalShareLinkRepository(_persistence, _config);
+        var guestSessions = new ExternalGuestSessionRepository(_persistence, _config);
+        var logger = new Mock<ILogger<VoiceChannelService>>().Object;
+
+        employees.Save(new Employee { Id = "user1", FirstName = "User", LastName = "One", IsActive = true, Permissions = [Spokes_Server.Core.Constants.AppPermissions.Chat.Use] });
+        employees.Save(new Employee { Id = "user2", FirstName = "User", LastName = "Two", IsActive = true, Permissions = [Spokes_Server.Core.Constants.AppPermissions.Chat.Use] });
+        foreach (var cid in channelIds)
+        {
+            channels.Save(new ChatChannel { Id = cid, Name = cid, IsVoiceChannel = true });
+        }
+
+        var commCtx = new CommunicationContext(channels, null!, messagesRepo, readStates, null!, null!, companyProfile: companyRepo, meetingRooms: meetings);
+        var hrCtx = new HrContext(employees, teams, null!);
+        var coreCtx = new CoreContext(companyRepo, null!, null!, _systemConfigs, null!, null!, externalShareLinks: shareLinks, externalGuestSessions: guestSessions);
+        var db = new Database(hrCtx, commCtx, coreCtx);
+        var chatAuth = new ChatAuthorizationService(commCtx, hrCtx);
+        var shareProvider = new MeetingShareProvider(db, livekitService, chatAuth);
+        var shareService = new ExternalShareService(coreCtx, hrCtx, [shareProvider]);
+        var privacyService = new UserPrivacyService(companyRepo, employees, teams);
+        var meetingAuth = new MeetingAuthorizationService(db, shareService, voiceState, chatAuth, privacyService);
+
+        return new VoiceChannelService(
+            db,
+            voiceState,
+            new ChatStateService(),
+            notifRoutingMock.Object,
+            livekitService,
+            logger,
+            meetingAuth,
+            chatAuth,
+            voiceBotService: voiceBotService);
     }
 
     [Fact]
@@ -167,28 +220,7 @@ public class VoiceBotServiceTests : IDisposable
     {
         var botMock = new Mock<IVoiceBotService>();
         var voiceState = new VoiceStateService();
-        var companyRepo = new CompanyProfileRepository(_persistence, _config);
-        var messagesRepo = new ChatMessageRepository(_persistence, _config, companyRepo);
-        var notifRoutingMock = new Mock<INotificationRoutingService>();
-        var livekitService = new Mock<LiveKitService>(new Mock<ILogger<LiveKitService>>().Object, _config).Object;
-        var employees = new EmployeeRepository(_persistence, _config);
-        var channels = new ChatChannelRepository(_persistence, _config);
-        var readStates = new ChatReadStateRepository(_persistence, _config, companyRepo);
-        var logger = new Mock<ILogger<VoiceChannelService>>().Object;
-
-        var voiceChannelService = new VoiceChannelService(
-            voiceState,
-            new ChatStateService(),
-            messagesRepo,
-            notifRoutingMock.Object,
-            _systemConfigs,
-            livekitService,
-            logger,
-            employees,
-            channels,
-            readStates,
-            chatAuth: null,
-            voiceBotService: botMock.Object);
+        var voiceChannelService = CreateVoiceChannelService(voiceState, botMock.Object, "ch100");
 
         await voiceChannelService.JoinVoiceAsync("ch100", "user1");
 
@@ -204,28 +236,7 @@ public class VoiceBotServiceTests : IDisposable
         var voiceState = new VoiceStateService();
         voiceState.NotifyVoiceMemberJoined("ch100", "user1");
 
-        var companyRepo = new CompanyProfileRepository(_persistence, _config);
-        var messagesRepo = new ChatMessageRepository(_persistence, _config, companyRepo);
-        var notifRoutingMock = new Mock<INotificationRoutingService>();
-        var livekitService = new Mock<LiveKitService>(new Mock<ILogger<LiveKitService>>().Object, _config).Object;
-        var employees = new EmployeeRepository(_persistence, _config);
-        var channels = new ChatChannelRepository(_persistence, _config);
-        var readStates = new ChatReadStateRepository(_persistence, _config, companyRepo);
-        var logger = new Mock<ILogger<VoiceChannelService>>().Object;
-
-        var voiceChannelService = new VoiceChannelService(
-            voiceState,
-            new ChatStateService(),
-            messagesRepo,
-            notifRoutingMock.Object,
-            _systemConfigs,
-            livekitService,
-            logger,
-            employees,
-            channels,
-            readStates,
-            chatAuth: null,
-            voiceBotService: botMock.Object);
+        var voiceChannelService = CreateVoiceChannelService(voiceState, botMock.Object, "ch100");
 
         await voiceChannelService.JoinVoiceAsync("ch100", "user2");
 
@@ -242,28 +253,7 @@ public class VoiceBotServiceTests : IDisposable
         voiceState.NotifyVoiceMemberJoined("ch100", "user1");
         voiceState.NotifyVoiceMemberJoined("ch100", "user2");
 
-        var companyRepo = new CompanyProfileRepository(_persistence, _config);
-        var messagesRepo = new ChatMessageRepository(_persistence, _config, companyRepo);
-        var notifRoutingMock = new Mock<INotificationRoutingService>();
-        var livekitService = new Mock<LiveKitService>(new Mock<ILogger<LiveKitService>>().Object, _config).Object;
-        var employees = new EmployeeRepository(_persistence, _config);
-        var channels = new ChatChannelRepository(_persistence, _config);
-        var readStates = new ChatReadStateRepository(_persistence, _config, companyRepo);
-        var logger = new Mock<ILogger<VoiceChannelService>>().Object;
-
-        var voiceChannelService = new VoiceChannelService(
-            voiceState,
-            new ChatStateService(),
-            messagesRepo,
-            notifRoutingMock.Object,
-            _systemConfigs,
-            livekitService,
-            logger,
-            employees,
-            channels,
-            readStates,
-            chatAuth: null,
-            voiceBotService: botMock.Object);
+        var voiceChannelService = CreateVoiceChannelService(voiceState, botMock.Object, "ch100");
 
         await voiceChannelService.LeaveVoiceAsync("ch100", "user1");
 
@@ -278,28 +268,7 @@ public class VoiceBotServiceTests : IDisposable
         var voiceState = new VoiceStateService();
         voiceState.NotifyVoiceMemberJoined("ch100", "user1");
 
-        var companyRepo = new CompanyProfileRepository(_persistence, _config);
-        var messagesRepo = new ChatMessageRepository(_persistence, _config, companyRepo);
-        var notifRoutingMock = new Mock<INotificationRoutingService>();
-        var livekitService = new Mock<LiveKitService>(new Mock<ILogger<LiveKitService>>().Object, _config).Object;
-        var employees = new EmployeeRepository(_persistence, _config);
-        var channels = new ChatChannelRepository(_persistence, _config);
-        var readStates = new ChatReadStateRepository(_persistence, _config, companyRepo);
-        var logger = new Mock<ILogger<VoiceChannelService>>().Object;
-
-        var voiceChannelService = new VoiceChannelService(
-            voiceState,
-            new ChatStateService(),
-            messagesRepo,
-            notifRoutingMock.Object,
-            _systemConfigs,
-            livekitService,
-            logger,
-            employees,
-            channels,
-            readStates,
-            chatAuth: null,
-            voiceBotService: botMock.Object);
+        var voiceChannelService = CreateVoiceChannelService(voiceState, botMock.Object, "ch100");
 
         await voiceChannelService.LeaveVoiceAsync("ch100", "user1");
 
@@ -314,28 +283,7 @@ public class VoiceBotServiceTests : IDisposable
         var voiceState = new VoiceStateService();
         voiceState.NotifyVoiceMemberJoined("ch100", "user1");
 
-        var companyRepo = new CompanyProfileRepository(_persistence, _config);
-        var messagesRepo = new ChatMessageRepository(_persistence, _config, companyRepo);
-        var notifRoutingMock = new Mock<INotificationRoutingService>();
-        var livekitService = new Mock<LiveKitService>(new Mock<ILogger<LiveKitService>>().Object, _config).Object;
-        var employees = new EmployeeRepository(_persistence, _config);
-        var channels = new ChatChannelRepository(_persistence, _config);
-        var readStates = new ChatReadStateRepository(_persistence, _config, companyRepo);
-        var logger = new Mock<ILogger<VoiceChannelService>>().Object;
-
-        var voiceChannelService = new VoiceChannelService(
-            voiceState,
-            new ChatStateService(),
-            messagesRepo,
-            notifRoutingMock.Object,
-            _systemConfigs,
-            livekitService,
-            logger,
-            employees,
-            channels,
-            readStates,
-            chatAuth: null,
-            voiceBotService: botMock.Object);
+        var voiceChannelService = CreateVoiceChannelService(voiceState, botMock.Object, "ch100");
 
         // Calling JoinVoiceAsync twice for the same user (e.g. from UI reconnect/cascade)
         await voiceChannelService.JoinVoiceAsync("ch100", "user2");
@@ -353,28 +301,7 @@ public class VoiceBotServiceTests : IDisposable
         voiceState.NotifyVoiceMemberJoined("ch100", "user1");
         voiceState.NotifyVoiceMemberJoined("ch100", "user2");
 
-        var companyRepo = new CompanyProfileRepository(_persistence, _config);
-        var messagesRepo = new ChatMessageRepository(_persistence, _config, companyRepo);
-        var notifRoutingMock = new Mock<INotificationRoutingService>();
-        var livekitService = new Mock<LiveKitService>(new Mock<ILogger<LiveKitService>>().Object, _config).Object;
-        var employees = new EmployeeRepository(_persistence, _config);
-        var channels = new ChatChannelRepository(_persistence, _config);
-        var readStates = new ChatReadStateRepository(_persistence, _config, companyRepo);
-        var logger = new Mock<ILogger<VoiceChannelService>>().Object;
-
-        var voiceChannelService = new VoiceChannelService(
-            voiceState,
-            new ChatStateService(),
-            messagesRepo,
-            notifRoutingMock.Object,
-            _systemConfigs,
-            livekitService,
-            logger,
-            employees,
-            channels,
-            readStates,
-            chatAuth: null,
-            voiceBotService: botMock.Object);
+        var voiceChannelService = CreateVoiceChannelService(voiceState, botMock.Object, "ch100");
 
         // Calling LeaveVoiceAsync twice for the same user (e.g. from disconnect button + OnRoomDisconnected event)
         await voiceChannelService.LeaveVoiceAsync("ch100", "user1");
@@ -396,28 +323,7 @@ public class VoiceBotServiceTests : IDisposable
         var voiceState = new VoiceStateService();
         voiceState.NotifyVoiceMemberJoined("ch-fast-join", "user1");
 
-        var companyRepo = new CompanyProfileRepository(_persistence, _config);
-        var messagesRepo = new ChatMessageRepository(_persistence, _config, companyRepo);
-        var notifRoutingMock = new Mock<INotificationRoutingService>();
-        var livekitService = new Mock<LiveKitService>(new Mock<ILogger<LiveKitService>>().Object, _config).Object;
-        var employees = new EmployeeRepository(_persistence, _config);
-        var channels = new ChatChannelRepository(_persistence, _config);
-        var readStates = new ChatReadStateRepository(_persistence, _config, companyRepo);
-        var logger = new Mock<ILogger<VoiceChannelService>>().Object;
-
-        var voiceChannelService = new VoiceChannelService(
-            voiceState,
-            new ChatStateService(),
-            messagesRepo,
-            notifRoutingMock.Object,
-            _systemConfigs,
-            livekitService,
-            logger,
-            employees,
-            channels,
-            readStates,
-            chatAuth: null,
-            voiceBotService: slowBotMock.Object);
+        var voiceChannelService = CreateVoiceChannelService(voiceState, slowBotMock.Object, "ch-fast-join");
 
         await voiceChannelService.JoinVoiceAsync("ch-fast-join", "user2");
         Assert.Contains("user2", voiceState.GetVoiceParticipants("ch-fast-join"));
@@ -432,28 +338,7 @@ public class VoiceBotServiceTests : IDisposable
         var voiceState = new VoiceStateService();
         voiceState.NotifyVoiceMemberJoined("ch-chime-order", "user1", "dev1", "PC1", "sess-1");
 
-        var companyRepo = new CompanyProfileRepository(_persistence, _config);
-        var messagesRepo = new ChatMessageRepository(_persistence, _config, companyRepo);
-        var notifRoutingMock = new Mock<INotificationRoutingService>();
-        var livekitService = new Mock<LiveKitService>(new Mock<ILogger<LiveKitService>>().Object, _config).Object;
-        var employees = new EmployeeRepository(_persistence, _config);
-        var channels = new ChatChannelRepository(_persistence, _config);
-        var readStates = new ChatReadStateRepository(_persistence, _config, companyRepo);
-        var logger = new Mock<ILogger<VoiceChannelService>>().Object;
-
-        var voiceChannelService = new VoiceChannelService(
-            voiceState,
-            new ChatStateService(),
-            messagesRepo,
-            notifRoutingMock.Object,
-            _systemConfigs,
-            livekitService,
-            logger,
-            employees,
-            channels,
-            readStates,
-            chatAuth: null,
-            voiceBotService: botMock.Object);
+        var voiceChannelService = CreateVoiceChannelService(voiceState, botMock.Object, "ch-chime-order");
 
         // 1. LiveKit participant_joined webhook arrives early while user2 is still loading audio/ICE:
         // ReconcileMemberStateAsync registers user2 in C# state but MUST NOT play the join chime yet.

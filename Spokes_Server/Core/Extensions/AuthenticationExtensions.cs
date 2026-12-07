@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols;
@@ -37,15 +38,15 @@ public static class AuthenticationExtensions
         services.AddSingleton<SessionService>();
         services.AddSingleton<ITicketStore, DeviceSessionTicketStore>();
 
+        services.AddHttpClient("CasdoorOidc")
+            .ConfigurePrimaryHttpMessageHandler(() => new CasdoorLoopbackHandler());
+        services.AddHttpClient("OidcBackchannel");
+
         services.AddSingleton<ConfigureOpenIdConnectOptions>(sp =>
             new ConfigureOpenIdConnectOptions(
                 sp,
                 sp.GetRequiredService<IOptionsMonitorCache<OpenIdConnectOptions>>(),
                 systemConfig));
-        services.AddSingleton<IConfigureNamedOptions<OpenIdConnectOptions>>(sp =>
-            sp.GetRequiredService<ConfigureOpenIdConnectOptions>());
-        services.AddSingleton<IPostConfigureOptions<OpenIdConnectOptions>>(sp =>
-            sp.GetRequiredService<ConfigureOpenIdConnectOptions>());
 
         services.AddAuthentication(options =>
         {
@@ -155,7 +156,7 @@ public static class AuthenticationExtensions
                     }
                 }
 
-                if (string.Equals(employeeId, Spokes_Server.Core.Middleware.RenderTokenMiddleware.SystemRendererId, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(employeeId, SpokesInternalAuthConstants.SystemRendererId, StringComparison.OrdinalIgnoreCase))
                 {
                     if (IsRevokedBlockedPath(path))
                     {
@@ -165,17 +166,17 @@ public static class AuthenticationExtensions
                     return Task.CompletedTask;
                 }
 
-                var isInternalRendererPrincipal = context.Principal?.HasClaim("Spokes_InternalRenderer", "true") == true
-                    || context.Principal?.HasClaim("RenderScope", Spokes_Server.Core.Middleware.RenderTokenMiddleware.DocumentExportScope) == true;
-                var isHeadlessSession = string.Equals(session.DeviceName, Spokes_Server.Core.Middleware.RenderTokenMiddleware.HeadlessRendererName, StringComparison.Ordinal);
+                var isInternalRendererPrincipal = context.Principal?.HasClaim(SpokesInternalAuthConstants.InternalRendererClaimType, "true") == true
+                    || context.Principal?.HasClaim(SpokesInternalAuthConstants.RenderScopeClaimType, SpokesInternalAuthConstants.DocumentExportScope) == true;
+                var isHeadlessSession = string.Equals(session.DeviceName, SpokesInternalAuthConstants.HeadlessRendererName, StringComparison.Ordinal);
                 if (isInternalRendererPrincipal || isHeadlessSession)
                 {
                     var method = context.HttpContext.Request.Method;
                     var isReadOnlyOrBlazorTransport = HttpMethods.IsGet(method)
                         || HttpMethods.IsHead(method)
                         || context.HttpContext.Request.Path.StartsWithSegments("/_blazor");
-                    if (context.Principal?.HasClaim("Spokes_InternalRenderer", "true") != true ||
-                        !context.Principal.HasClaim("RenderScope", Spokes_Server.Core.Middleware.RenderTokenMiddleware.DocumentExportScope) ||
+                    if (context.Principal?.HasClaim(SpokesInternalAuthConstants.InternalRendererClaimType, "true") != true ||
+                        !context.Principal.HasClaim(SpokesInternalAuthConstants.RenderScopeClaimType, SpokesInternalAuthConstants.DocumentExportScope) ||
                         !isHeadlessSession ||
                         !isReadOnlyOrBlazorTransport)
                     {
@@ -290,9 +291,6 @@ public static class AuthenticationExtensions
         })
         .AddOpenIdConnect(options =>
         {
-            options.Authority = "https://dummy.authority.for.setup";
-            options.ClientId = "dummy_client_id";
-            options.RequireHttpsMetadata = false;
             options.CallbackPath = "/signin-oidc";
             options.SignedOutCallbackPath = "/signout-callback-oidc";
 
@@ -448,6 +446,7 @@ public static class AuthenticationExtensions
             };
         })
         .AddScheme<DeviceTokenAuthOptions, DeviceTokenAuthHandler>("DeviceToken", null)
+        .AddScheme<ExternalShareAuthOptions, ExternalShareAuthHandler>(ExternalShareAuthConstants.SchemeName, null)
         .AddPolicyScheme("Smart", "Smart", options =>
         {
             options.ForwardDefaultSelector = context =>
@@ -472,22 +471,57 @@ public static class AuthenticationExtensions
                 options.SessionStore = ticketStore;
             });
 
+        services.AddSingleton<IConfigureOptions<OpenIdConnectOptions>>(sp =>
+            sp.GetRequiredService<ConfigureOpenIdConnectOptions>());
+
+        services.TryAddSingleton<IPermissionCatalogService, PermissionCatalogService>();
         services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
+        services.AddScoped<IAuthorizationHandler, ExternalShareAuthorizationHandler>();
 
         services.AddAuthorization(options =>
         {
+            // Fail-closed DefaultPolicy: every bare [Authorize] endpoint & Blazor route requires
+            // a real Spokes member authenticated under the "Smart" scheme with an EmployeeId claim.
+            // ExternalShare guest principals never possess EmployeeId and cannot pass bare [Authorize].
+            options.DefaultPolicy = new AuthorizationPolicyBuilder("Smart")
+                .RequireAuthenticatedUser()
+                .RequireClaim("EmployeeId")
+                .Build();
+
+            options.AddPolicy(ExternalShareAuthConstants.SessionPolicy, policy =>
+            {
+                policy.AddAuthenticationSchemes(ExternalShareAuthConstants.SchemeName);
+                policy.RequireAuthenticatedUser();
+                policy.Requirements.Add(new ExternalShareRequirement());
+            });
+
+            options.AddPolicy(ExternalShareAuthConstants.MeetingJoinPolicy, policy =>
+            {
+                policy.AddAuthenticationSchemes(ExternalShareAuthConstants.SchemeName);
+                policy.RequireAuthenticatedUser();
+                policy.Requirements.Add(new ExternalShareRequirement(
+                    targetResourceType: ExternalShareCapabilities.ResourceTypeMeeting,
+                    requiredCapability: ExternalShareCapabilities.Meeting.Join,
+                    routeIdKey: "shareId"));
+            });
+
             options.AddPolicy(AppPermissions.Admin.PolicyName, policy =>
                 policy.Requirements.Add(new PermissionRequirement(AppPermissions.Admin.RoleName)));
-
-            foreach (var group in AppPermissions.GetAll())
-            {
-                foreach (var permission in group.Value)
-                {
-                    options.AddPolicy(permission, policy =>
-                        policy.Requirements.Add(new PermissionRequirement(permission)));
-                }
-            }
         });
+
+        // Register a policy for every Family permission and every module-contributed permission.
+        services.AddOptions<AuthorizationOptions>()
+            .Configure<IPermissionCatalogService>((options, catalog) =>
+            {
+                foreach (var permission in catalog.GetAllRegisteredPermissions())
+                {
+                    if (options.GetPolicy(permission) == null)
+                    {
+                        options.AddPolicy(permission, policy =>
+                            policy.Requirements.Add(new PermissionRequirement(permission)));
+                    }
+                }
+            });
 
         return services;
     }
@@ -552,7 +586,7 @@ public static class AuthenticationExtensions
         path.Equals("/spokesapi/system/logo", StringComparison.OrdinalIgnoreCase) ||
         path.Equals("/spokesapi/system/icon", StringComparison.OrdinalIgnoreCase) ||
         path.Equals("/spokesapi/auth/force-logout", StringComparison.OrdinalIgnoreCase) ||
-        IsStaticAssetPath(path);
+        SpokesRequestClassifier.IsStaticAssetPath(new PathString(path));
 
     private static bool IsAllowedPendingRoute(string path) =>
         path.Equals("/access-pending", StringComparison.OrdinalIgnoreCase) ||
@@ -564,15 +598,4 @@ public static class AuthenticationExtensions
         path.StartsWith("/sso/logout", StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith("/sso/mobile-logout", StringComparison.OrdinalIgnoreCase) ||
         IsSharedRestrictedAllowedRoute(path);
-
-    private static bool IsStaticAssetPath(string path)
-    {
-        return path.StartsWith("/css/", StringComparison.OrdinalIgnoreCase) ||
-               path.StartsWith("/js/", StringComparison.OrdinalIgnoreCase) ||
-               path.StartsWith("/lib/", StringComparison.OrdinalIgnoreCase) ||
-               path.StartsWith("/fonts/", StringComparison.OrdinalIgnoreCase) ||
-               path.StartsWith("/_content/", StringComparison.OrdinalIgnoreCase) ||
-               path.StartsWith("/_framework/", StringComparison.OrdinalIgnoreCase) ||
-               path.Equals("/favicon.ico", StringComparison.OrdinalIgnoreCase);
-    }
 }

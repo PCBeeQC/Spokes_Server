@@ -1,5 +1,5 @@
 @implements IBackDismissHandler
-@implements IDisposable
+@inherits SpokesComponentBase
 @inject BackupService BackupSvc
 @inject BackupRestoreUploadService BackupUploadSvc
 @inject IJSRuntime JS
@@ -100,7 +100,6 @@
     private string? RestoreDetail;
     private string ErrorMessage = "";
     private string? _authorizedAdminId;
-    private bool _isDisposed;
     private DotNetObjectReference<RestoreBackupDialog>? _dotNetRef;
 
     private string EffectiveBackupName =>
@@ -143,7 +142,7 @@
         {
             var token = PendingFileToken;
             PendingFileToken = null;
-            try { await JS.InvokeVoidAsync("window.spokesUpload.chunked.releaseFile", token); } catch { }
+            await JS.InvokeVoidSafeAsync("window.spokesChunkedUploadRelease", token);
         }
     }
 
@@ -151,7 +150,7 @@
     {
         if (!string.IsNullOrWhiteSpace(PendingFileToken))
         {
-            try { await JS.InvokeVoidAsync("window.spokesUpload.chunked.cancelUpload", PendingFileToken); } catch { }
+            await JS.InvokeVoidSafeAsync("window.spokesChunkedUploadCancel", PendingFileToken);
         }
     }
 
@@ -174,7 +173,7 @@
             try
             {
                 await JS.InvokeVoidAsync(
-                    "window.spokesUpload.chunked.startUpload",
+                    "window.spokesChunkedUploadStart",
                     PendingFileToken,
                     "/spokesapi/backups/restore-upload",
                     _dotNetRef,
@@ -204,7 +203,7 @@
     [JSInvokable]
     public void OnChunkedUploadProgress(double percent, long uploadedBytes, long totalBytes)
     {
-        if (_isDisposed || CurrentState != State.Uploading) return;
+        if (IsDisposed || CurrentState != State.Uploading) return;
         UploadProgress = percent;
         UploadedBytes = uploadedBytes;
         UploadTotalBytes = totalBytes;
@@ -214,7 +213,7 @@
     [JSInvokable]
     public async Task OnChunkedUploadCompleted(string uploadId)
     {
-        if (_isDisposed) return;
+        if (IsDisposed) return;
         PendingFileToken = null;
 
         if (!await EnsureAuthorizedAdminAsync())
@@ -230,7 +229,7 @@
     [JSInvokable]
     public void OnChunkedUploadCancelled()
     {
-        if (_isDisposed) return;
+        if (IsDisposed) return;
         PendingFileToken = null;
         MudDialog.Cancel();
     }
@@ -238,7 +237,7 @@
     [JSInvokable]
     public void OnChunkedUploadError(string errorMessage)
     {
-        if (_isDisposed) return;
+        if (IsDisposed) return;
         PendingFileToken = null;
         ErrorMessage = string.IsNullOrWhiteSpace(errorMessage) ? Loc["Failed to restore backup."].Value : errorMessage;
         CurrentState = State.Error;
@@ -257,15 +256,17 @@
 
             var progress = new Progress<BackupRestoreProgress>(p =>
             {
-                if (_isDisposed) return;
-                RestoreStage = p.Stage;
-                RestoreProgress = p.Percentage;
-                RestoreDetail = p.Detail;
-                _ = InvokeAsync(StateHasChanged);
+                if (IsDisposed) return;
+                _ = SafeInvokeAsync(() =>
+                {
+                    RestoreStage = p.Stage;
+                    RestoreProgress = p.Percentage;
+                    RestoreDetail = p.Detail;
+                });
             });
 
             var restoreResult = await restoreAction(progress);
-            if (_isDisposed) return;
+            if (IsDisposed) return;
 
             if (restoreResult.Success)
             {
@@ -280,16 +281,16 @@
         }
         catch (Exception ex)
         {
-            if (_isDisposed) return;
+            if (IsDisposed) return;
             ErrorMessage = ex.Message;
             CurrentState = State.Error;
             StateHasChanged();
         }
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
-        _isDisposed = true;
         _dotNetRef?.Dispose();
+        return base.DisposeAsync();
     }
 }

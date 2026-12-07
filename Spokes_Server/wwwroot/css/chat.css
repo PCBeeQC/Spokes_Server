@@ -352,26 +352,6 @@
     box-shadow: none;
 }
 
-.gif-picker-tile {
-    position: relative;
-    border-radius: 8px;
-    overflow: hidden;
-    background-color: var(--mud-palette-background-grey);
-}
-
-.gif-picker-tile > img.gif-item {
-    width: 100%;
-    display: block;
-    border-radius: 8px;
-    cursor: pointer;
-    transition: transform 0.1s, box-shadow 0.1s;
-}
-
-.gif-picker-tile > img.gif-item:hover {
-    transform: scale(1.02);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-}
-
 /* Grouped rows use py-0; give grouped cards matching 4px bottom breathing room so consecutive media/cards never touch */
 .message-row-grouped .chat-link-preview-card {
     margin-bottom: 4px;
@@ -517,7 +497,10 @@
     background: transparent;
     border: 1px solid var(--mud-palette-lines-default);
     color: var(--mud-palette-text-primary);
-    transition: background-color 0.12s ease, border-color 0.12s ease;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -526,10 +509,20 @@
     }
 }
 
+.message-reaction-pill[data-long-pressing="true"] {
+    transform: scale(0.94);
+    background-color: var(--mud-palette-action-default-hover);
+    border-color: var(--mud-palette-primary);
+}
+
 .message-reaction-pill.mud-chip-color-primary {
     border-color: var(--mud-palette-primary);
     color: var(--mud-palette-primary);
     background-color: rgba(var(--mud-palette-primary-rgb), 0.1);
+}
+
+.message-reaction-pill.mud-chip-color-primary[data-long-pressing="true"] {
+    background-color: rgba(var(--mud-palette-primary-rgb), 0.22);
 }
 
 /* MobileActionSheet styles (centralized from component inline <style>) */
@@ -684,6 +677,31 @@
     display: none !important;
 }
 
+.attachment-error-fallback {
+    display: none;
+    position: absolute;
+    inset: 0;
+    border-radius: 8px;
+    background: var(--mud-palette-background-grey, rgba(255, 255, 255, 0.05));
+    border: 1px dashed var(--mud-palette-lines-default, rgba(255, 255, 255, 0.16));
+    color: var(--mud-palette-text-secondary, rgba(255, 255, 255, 0.65));
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 12px;
+    text-align: center;
+    font-size: 0.78rem;
+}
+
+.attachment-image.is-error .attachment-error-fallback {
+    display: flex;
+}
+
+.attachment-image.is-error .attachment-image-el {
+    visibility: hidden;
+}
+
 .attachment-video {
     position: relative;
     max-width: 100%;
@@ -804,12 +822,122 @@
     border-color: var(--mud-palette-success) !important;
 }
 
-/* ─── Album Suggestion Prompt in MessageBubble ──────────────────── */
+/* ─── Album Suggestion Card (MessageBubble & ChatComposer) ──────── */
 .chat-album-prompt {
-    max-width: 480px;
-    background: var(--mud-palette-surface);
-    border: 1px solid var(--mud-palette-divider);
-    border-left: 3px solid var(--mud-palette-primary);
+    width: 100%;
+    max-width: 420px;
+    padding: 12px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--mud-palette-primary) 7%, var(--mud-palette-surface));
+    border: 1px solid color-mix(in srgb, var(--mud-palette-primary) 24%, var(--mud-palette-divider));
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+    box-sizing: border-box;
+}
+
+.chat-album-prompt--composer {
+    max-width: none;
+}
+
+.chat-album-prompt-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.chat-album-prompt-badge {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, var(--mud-palette-primary) 16%, transparent);
+}
+
+.chat-album-prompt-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.chat-album-prompt-title {
+    font-weight: 600;
+    line-height: 1.3;
+}
+
+.chat-album-prompt-subtitle {
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+
+.chat-album-prompt-dismiss {
+    flex-shrink: 0;
+    margin: -4px -4px 0 0;
+    opacity: 0.72;
+}
+
+.chat-album-prompt-dismiss:hover {
+    opacity: 1;
+}
+
+.chat-album-prompt-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.chat-album-prompt-primary-btn,
+.chat-album-prompt-secondary-btn {
+    border-radius: 8px !important;
+    min-height: 36px;
+    text-transform: none !important;
+    font-weight: 600 !important;
+    white-space: nowrap;
+}
+
+.chat-album-prompt-primary-btn {
+    width: 100%;
+    min-width: 0;
+}
+
+.chat-album-prompt-primary-btn .mud-button-label {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+}
+
+.chat-album-prompt-btn-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chat-album-prompt-secondary-btn {
+    width: 100%;
+    flex-shrink: 0;
+}
+
+@media (min-width: 600px) {
+    .chat-album-prompt-actions.has-secondary {
+        flex-direction: row;
+        align-items: center;
+    }
+
+    .chat-album-prompt-actions.has-secondary .chat-album-prompt-primary-btn {
+        flex: 1 1 auto;
+        width: auto;
+    }
+
+    .chat-album-prompt-actions.has-secondary .chat-album-prompt-secondary-btn {
+        flex: 0 0 auto;
+        width: auto;
+        padding-left: 14px;
+        padding-right: 14px;
+    }
 }
 
 /* ─── Floating Scroll-to-Bottom Control ─────────────────────────── */
@@ -857,6 +985,7 @@
     --spokes-pip-border: #33323e;
     --spokes-pip-text: #f4f4f8;
     --spokes-pip-text-sub: #92929f;
+    --pip-bottom-offset: 16px;
 
     position: fixed !important;
     z-index: 1350 !important;
@@ -959,12 +1088,12 @@
 .voice-pip-overlay:not([data-corner]),
 .voice-pip-overlay[data-corner="bottom-right"] {
     right: 16px;
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(var(--pip-bottom-offset, 16px) + env(safe-area-inset-bottom, 0px));
 }
 
 .voice-pip-overlay[data-corner="bottom-left"] {
     left: 16px;
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(var(--pip-bottom-offset, 16px) + env(safe-area-inset-bottom, 0px));
 }
 
 .voice-pip-overlay[data-corner="top-right"] {
@@ -975,6 +1104,18 @@
 .voice-pip-overlay[data-corner="top-left"] {
     left: 16px;
     top: calc(108px + env(safe-area-inset-top, 0px));
+}
+
+@media (max-width: 599.98px) {
+    .voice-pip-overlay:not([data-corner]) {
+        right: 16px;
+        top: calc(108px + env(safe-area-inset-top, 0px));
+        bottom: auto;
+    }
+
+    html:has(.chat-channel-shell:not(.d-none) .voice-chat-area:not(.d-none) .chat-composer-bar) .voice-pip-overlay {
+        --pip-bottom-offset: 84px;
+    }
 }
 
 .voice-pip-video-stage {
@@ -1767,6 +1908,10 @@ html.spokes-native-pip .voice-pip-self-video {
 }
 
 /* Disable containment while fullscreen stage is active so position: fixed escapes to the viewport */
+.voice-stage-shell:has(.participant-rect.is-fullscreen-stage) {
+    overflow: visible !important;
+}
+
 .voice-video-area:has(.participant-rect.is-fullscreen-stage),
 #voice-video-container:has(.participant-rect.is-fullscreen-stage) {
     container-type: normal !important;
@@ -1777,6 +1922,85 @@ html.spokes-native-pip .voice-pip-self-video {
     bottom: 16px;
     right: 16px;
     z-index: 20;
+}
+
+.meeting-stage-page {
+    background: #1e1e1e;
+}
+
+.meeting-lobby-overlay {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 25;
+    width: max-content;
+    max-width: min(680px, calc(100% - 24px));
+    pointer-events: none;
+}
+
+.meeting-lobby-card.mud-paper {
+    pointer-events: auto;
+    background: rgba(20, 20, 34, 0.78) !important;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(126, 111, 255, 0.42);
+    border-radius: 14px;
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+    color: #f4f5fb;
+}
+
+.meeting-lobby-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px 4px 8px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Give guest and docked call stage tiles clean vertical breathing room below the protruding 20px voice bar pull tab */
+.guest-call-stage #voice-video-container.voice-stage-grid,
+.voice-stage-shell.has-docked-voice-bar #voice-video-container.voice-stage-grid:not(.is-facetime-layout) {
+    padding-top: calc(var(--stage-pad) + 16px);
+}
+
+.voice-stage-shell.has-docked-voice-bar .participant-rect.mud-paper.is-grid-focused {
+    top: calc(var(--stage-pad, 12px) + 16px);
+}
+
+.voice-stage-shell.has-docked-voice-bar .meeting-lobby-overlay {
+    top: 24px;
+}
+
+/* Mirror local camera self-view in guest call stage to match pre-join selfie preview */
+.guest-call-stage .participant-rect.is-local-participant video.livekit-camera {
+    transform: scaleX(-1);
+}
+
+/* Ephemeral Meeting Chat Drawer: side-docked on desktop, full-screen overlay on mobile */
+.meeting-chat-drawer.mud-paper {
+    width: 340px;
+    max-width: 40vw;
+    height: 100%;
+    flex-shrink: 0;
+    border-left: 1px solid var(--mud-palette-divider);
+    border-radius: 0;
+}
+
+@media (max-width: 767.98px) {
+    .meeting-chat-drawer.mud-paper {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        max-width: 100%;
+        height: 100dvh;
+        z-index: 1200;
+        border-left: none;
+        padding-top: var(--safe-area-top, 0px);
+        padding-bottom: var(--safe-area-bottom, 0px);
+    }
 }
 
 /* ─── Adaptive Voice Stage Container ────────────────────────────────────────── */
@@ -1983,7 +2207,7 @@ html.spokes-native-pip .voice-pip-self-video {
 
 /* Frosted contrast pill over active video & clear of top-right name overlay */
 .participant-rect:has(video.has-stream) .participant-room-chip,
-html.spokes-native-video-underlay .participant-rect.native-video-active .participant-room-chip {
+html.spokes-native-video-underlay .participant-rect[data-native-video-active="true"] .participant-room-chip {
     background: rgba(12, 12, 18, 0.68);
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
@@ -2009,7 +2233,7 @@ html.spokes-native-video-underlay .participant-rect.native-video-active .partici
     }
 
     .participant-rect.is-facetime-focused:has(video.has-stream) .participant-room-chip,
-    html.spokes-native-video-underlay .participant-rect.is-facetime-focused.native-video-active .participant-room-chip {
+    html.spokes-native-video-underlay .participant-rect.is-facetime-focused[data-native-video-active="true"] .participant-room-chip {
         top: 44px;
         right: 12px;
         left: auto;
@@ -2031,7 +2255,7 @@ html.spokes-native-video-underlay .participant-rect.native-video-active .partici
     }
 
     .participant-rect.is-facetime-corner:has(video.has-stream) .participant-room-chip,
-    html.spokes-native-video-underlay .participant-rect.is-facetime-corner.native-video-active .participant-room-chip {
+    html.spokes-native-video-underlay .participant-rect.is-facetime-corner[data-native-video-active="true"] .participant-room-chip {
         top: auto;
         left: auto;
         bottom: 5px;
@@ -2127,7 +2351,7 @@ html.spokes-native-video-underlay .participant-rect.native-video-active .partici
     }
 
     .participant-rect:has(video.has-stream) .participant-room-chip,
-    html.spokes-native-video-underlay .participant-rect.native-video-active .participant-room-chip {
+    html.spokes-native-video-underlay .participant-rect[data-native-video-active="true"] .participant-room-chip {
         max-width: calc(42% - 6px);
     }
 
@@ -2418,6 +2642,8 @@ html.spokes-native-video-underlay,
 html.spokes-native-video-underlay body,
 html.spokes-native-video-underlay .mud-layout,
 html.spokes-native-video-underlay .mud-main-content,
+html.spokes-native-video-underlay .meeting-stage-page,
+html.spokes-native-video-underlay .voice-stage-shell,
 html.spokes-native-video-underlay .voice-video-area,
 html.spokes-native-video-underlay #voice-video-container {
     background: transparent !important;
@@ -2428,22 +2654,22 @@ html.spokes-native-video-underlay .voice-chat-area {
     background-color: var(--mud-palette-background) !important;
 }
 
-html.spokes-native-video-underlay .participant-rect.native-video-active {
+html.spokes-native-video-underlay .participant-rect[data-native-video-active="true"] {
     background: transparent !important;
     background-color: transparent !important;
 }
 
-html.spokes-native-video-underlay .participant-rect.native-video-active .participant-large-avatar {
+html.spokes-native-video-underlay .participant-rect[data-native-video-active="true"] .participant-large-avatar {
     display: none !important;
 }
 
-html.spokes-native-video-underlay .participant-rect.native-video-active:not(.is-fullscreen-stage) .participant-small-overlay {
+html.spokes-native-video-underlay .participant-rect[data-native-video-active="true"]:not(.is-fullscreen-stage) .participant-small-overlay {
     display: flex !important;
 }
 
 video.native-video-active,
-html.spokes-native-video-underlay .participant-rect.native-video-active video.livekit-camera,
-html.spokes-native-video-underlay .participant-rect.native-video-active video.livekit-screenshare {
+html.spokes-native-video-underlay .participant-rect[data-native-video-active="true"] video.livekit-camera,
+html.spokes-native-video-underlay .participant-rect[data-native-video-active="true"] video.livekit-screenshare {
     opacity: 0 !important;
     visibility: hidden !important;
 }
@@ -2453,14 +2679,14 @@ html.spokes-native-video-underlay .participant-rect.is-facetime-focused {
     background-color: transparent !important;
 }
 
-html.spokes-native-video-underlay .participant-rect.is-facetime-corner.native-video-active[style*="--tile-video-aspect"] {
+html.spokes-native-video-underlay .participant-rect.is-facetime-corner[data-native-video-active="true"][style*="--tile-video-aspect"] {
     --effective-tile-aspect: var(--tile-video-aspect);
     width: min(210px, calc(160px * var(--effective-tile-aspect))) !important;
     height: min(calc(210px / var(--effective-tile-aspect)), 160px) !important;
 }
 
 @media (max-width: 959.98px) {
-    html.spokes-native-video-underlay .participant-rect.is-facetime-corner.native-video-active[style*="--tile-video-aspect"] {
+    html.spokes-native-video-underlay .participant-rect.is-facetime-corner[data-native-video-active="true"][style*="--tile-video-aspect"] {
         --effective-tile-aspect: var(--tile-video-aspect);
         width: min(156px, calc(148px * var(--effective-tile-aspect))) !important;
         height: min(calc(156px / var(--effective-tile-aspect)), 148px) !important;
@@ -2499,7 +2725,7 @@ html.spokes-native-video-underlay .participant-rect.is-facetime-corner.native-vi
 }
 
 .participant-rect:not(.is-fullscreen-stage):has(video.has-stream) .participant-fullscreen-btn,
-html.spokes-native-video-underlay .participant-rect.native-video-active:not(.is-fullscreen-stage) .participant-fullscreen-btn,
+html.spokes-native-video-underlay .participant-rect[data-native-video-active="true"]:not(.is-fullscreen-stage) .participant-fullscreen-btn,
 .participant-rect:not(.is-fullscreen-stage) .participant-fullscreen-btn.has-active-stream {
     display: inline-flex !important;
 }
@@ -2678,6 +2904,11 @@ html.spokes-native-video-underlay .participant-rect.is-fullscreen-stage .partici
     width: 100%;
     height: 100%;
     background: #000;
+}
+.chat-album-tile-video-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
 }
 .chat-event-card {
     width: 100%;
@@ -2899,7 +3130,49 @@ html.spokes-native-video-underlay .participant-rect.is-fullscreen-stage .partici
     position: relative;
 }
 
+.chat-layout-shell {
+    display: flex;
+    flex-direction: row;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.chat-sidebar-pane {
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.chat-main-pane {
+    flex: 1 1 0%;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+@media (min-width: 960px) {
+    .chat-sidebar-pane {
+        width: clamp(180px, var(--chat-sidebar-width, 260px), calc(100% - 64px));
+        flex: 0 0 auto;
+        border-right: 1px solid var(--mud-palette-divider);
+    }
+}
+
+.chat-sidebar-search,
+.chat-sidebar-search .mud-input-control-input-container,
+.chat-sidebar-search .mud-input,
+.chat-sidebar-search input {
+    min-width: 0;
+}
+
 @media (max-width: 959.98px) {
+    .voice-chat-open .voice-stage-shell,
     .voice-chat-open .voice-video-area {
         display: none !important;
     }
@@ -2948,6 +3221,7 @@ html.spokes-native-video-underlay .participant-rect.is-fullscreen-stage .partici
 
 .voice-chat-area {
     width: 100%;
+    min-width: 0;
     flex-grow: 1;
     border-left: none;
 }
@@ -2989,7 +3263,14 @@ html.spokes-native-video-underlay .participant-rect.is-fullscreen-stage .partici
 /* ChatComposer desktop & mobile layout */
 .mobile-composer {
     contain: layout; /* Fix InputSizing.Auto layout thrashing on fast typing */
+    width: 100%;
+    min-width: 0;
     padding: 4px 4px;
+}
+
+.mobile-composer-row {
+    width: 100%;
+    min-width: 0;
 }
 
 .mobile-composer .rounded-pill .mud-input-outlined-border {
@@ -3020,10 +3301,66 @@ html.spokes-native-video-underlay .participant-rect.is-fullscreen-stage .partici
     line-height: 1.4;
 }
 
+.composer-autosize,
+.composer-autosize .mud-input-control-input-container,
+.composer-autosize .mud-input {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.composer-autosize textarea {
+    field-sizing: content;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    resize: none;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+    max-height: 10lh;
+}
+
+.mobile-composer .composer-autosize textarea {
+    min-height: 1.4em;
+    max-height: min(160px, 28dvh);
+}
+
+.composer-textarea .composer-autosize textarea {
+    min-height: 2.8em;
+    max-height: 220px;
+}
+
 .composer-toolbar {
     padding: 2px 4px;
     border-top: 1px solid var(--mud-palette-lines-inputs);
     background: var(--mud-palette-background-grey);
+}
+
+/* Mobile composer: client-side emoji trigger overlaid at the end of the pill-shaped text field */
+.composer-mobile-field {
+    position: relative;
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.composer-mobile-field .mud-input > textarea.mud-input-root-outlined.mud-input-root-margin-dense {
+    padding-top: 8px;
+    padding-bottom: 8px;
+    padding-right: 36px !important;
+    scroll-padding-block: 8px;
+    mask-image: linear-gradient(to bottom, transparent 6px, black 8px, black calc(100% - 8px), transparent calc(100% - 6px));
+    -webkit-mask-image: linear-gradient(to bottom, transparent 6px, black 8px, black calc(100% - 8px), transparent calc(100% - 6px));
+}
+
+.composer-mobile-emoji-btn {
+    position: absolute !important;
+    right: 4px;
+    bottom: 50%;
+    transform: translateY(50%);
+    z-index: 1;
+    color: var(--mud-palette-action-default);
 }
 
 /* ChatHeader responsive layout & tappable identity bar (aligned with MainLayout MudAppBar) */
@@ -3192,3 +3529,4 @@ html.spokes-native-video-underlay .participant-rect.is-fullscreen-stage .partici
     outline: 2px solid var(--mud-palette-primary);
     outline-offset: 1px;
 }
+

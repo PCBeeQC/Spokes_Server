@@ -660,18 +660,6 @@ public sealed class PhysicalRoomPipelineStage : IVoiceRoomPipelineStage, IDispos
             }
         }
 
-        private static float ComputePcm16Rms(ReadOnlySpan<short> samples)
-        {
-            if (samples.IsEmpty) return 0f;
-            double sumSq = 0;
-            for (int i = 0; i < samples.Length; i++)
-            {
-                double norm = samples[i] / 32768.0;
-                sumSq += norm * norm;
-            }
-            return (float)Math.Sqrt(sumSq / samples.Length);
-        }
-
         private async Task RunAudioLoopAsync(CancellationToken cancellationToken)
         {
             int framesSincePersist = 0;
@@ -706,7 +694,7 @@ public sealed class PhysicalRoomPipelineStage : IVoiceRoomPipelineStage, IDispos
                     }
 
                     short[] cleanedPcm16 = Processor.ProcessParticipantFrame(UserId, pcm16Span, wallClockMs);
-                    float cleanedRms = ComputePcm16Rms(cleanedPcm16);
+                    float cleanedRms = AcousticDspMath.ComputePcmRms(cleanedPcm16);
                     if (cleanedRms >= DspSpeechRmsThreshold)
                     {
                         consecutiveSpeechFrames++;

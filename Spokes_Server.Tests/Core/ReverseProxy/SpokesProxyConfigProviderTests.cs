@@ -138,4 +138,19 @@ public class SpokesProxyConfigProviderTests : TestDataTestBase
         Assert.DoesNotContain("casdoorRoute_Static", routeIds);
         Assert.DoesNotContain("casdoorRoute_Assets", routeIds);
     }
+
+    [Fact]
+    public void ApplyCasdoorForwardedHeaders_StripsArbitraryHost_AndPinsServerPublicUrl()
+    {
+        using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "http://127.0.0.1:8000/.well-known/openid-configuration");
+        req.Headers.TryAddWithoutValidation("X-Forwarded-Host", "attacker.example.test");
+        req.Headers.TryAddWithoutValidation("X-Forwarded-Proto", "http");
+
+        Spokes_Server.Core.ReverseProxy.ReverseProxyExtensions.ApplyCasdoorForwardedHeaders(req.Headers, "https://spokes.example.test:8443");
+        Assert.Equal("spokes.example.test:8443", Assert.Single(req.Headers.GetValues("X-Forwarded-Host")));
+        Assert.Equal("https", Assert.Single(req.Headers.GetValues("X-Forwarded-Proto")));
+
+        Spokes_Server.Core.ReverseProxy.ReverseProxyExtensions.ApplyCasdoorForwardedHeaders(req.Headers, null);
+        Assert.False(req.Headers.Contains("X-Forwarded-Host"));
+    }
 }

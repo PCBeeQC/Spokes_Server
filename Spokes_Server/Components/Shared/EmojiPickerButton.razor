@@ -1,0 +1,82 @@
+@namespace Spokes_Server.Components.Shared
+@*
+    Declarative trigger for the client-side emoji & GIF picker (wwwroot/js/spokes-emoji-picker.js).
+    Opening the picker costs zero round trips: spokes-boot.js intercepts clicks on
+    [data-spokes-emoji-trigger] in the capture phase.
+    - Event mode (default): picking an emoji dispatches @onemojipicked (1 RTT) -> OnEmojiSelected (null on clear).
+    - Insert mode: picking an emoji inserts directly into TargetId in the browser (0 RTT); picking a GIF
+      dispatches @ongifpicked (1 RTT) -> OnGifSelected.
+*@
+<button type="button"
+        class="@EffectiveClass"
+        style="@Style"
+        title="@Title"
+        aria-label="@Title"
+        disabled="@Disabled"
+        data-spokes-emoji-trigger="true"
+        data-emoji-mode="@ModeValue"
+        data-emoji-target="@TargetId"
+        data-emoji-anchor-selector="@AnchorSelector"
+        data-emoji-gifs="@(EnableGifs ? "true" : "false")"
+        data-emoji-presentation="@PresentationValue"
+        data-emoji-clear="@(AllowClear ? "true" : "false")"
+        data-emoji-value="@(Value ?? string.Empty)"
+        @onemojipicked="HandleEmojiPickedAsync"
+        @ongifpicked="HandleGifPickedAsync"
+        @attributes="AdditionalAttributes">
+    @if (ChildContent != null)
+    {
+        @ChildContent
+    }
+    else if (!string.IsNullOrEmpty(Icon))
+    {
+        <span class="mud-icon-button-label">
+            <MudIcon Icon="@Icon" Size="@IconSize" Color="@IconColor" />
+        </span>
+    }
+</button>
+
+@code {
+    [Parameter] public EmojiPickerMode Mode { get; set; } = EmojiPickerMode.Event;
+    /// <summary>Composer input container ID when <see cref="Mode"/> is <see cref="EmojiPickerMode.Insert"/>.</summary>
+    [Parameter] public string? TargetId { get; set; }
+    /// <summary>Optional CSS selector for an ancestor element (e.g. <c>.chat-composer-bar</c>) to anchor the popover to instead of the button itself.</summary>
+    [Parameter] public string? AnchorSelector { get; set; }
+    [Parameter] public bool EnableGifs { get; set; }
+    /// <summary>Currently selected emoji (enables the picker's "Remove Emoji" action when <see cref="AllowClear"/>).</summary>
+    [Parameter] public string? Value { get; set; }
+    [Parameter] public bool AllowClear { get; set; }
+    [Parameter] public EmojiPickerPresentation Presentation { get; set; } = EmojiPickerPresentation.Auto;
+    /// <summary>When set without <see cref="ChildContent"/>, renders a MudBlazor-styled icon button.</summary>
+    [Parameter] public string? Icon { get; set; }
+    [Parameter] public Size IconSize { get; set; } = Size.Medium;
+    [Parameter] public Color IconColor { get; set; } = Color.Inherit;
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public string? Style { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public EventCallback<string?> OnEmojiSelected { get; set; }
+    [Parameter] public EventCallback<string> OnGifSelected { get; set; }
+    [Parameter(CaptureUnmatchedValues = true)] public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+
+    private string? EffectiveClass =>
+        ChildContent == null && !string.IsNullOrEmpty(Icon)
+            ? ClientIconButton.BuildIconButtonClass(IconSize, Disabled, Class)
+            : Class;
+
+    private string ModeValue => Mode == EmojiPickerMode.Insert ? "insert" : "event";
+
+    private string PresentationValue => Presentation switch
+    {
+        EmojiPickerPresentation.Anchored => "anchored",
+        EmojiPickerPresentation.Sheet => "sheet",
+        _ => "auto"
+    };
+
+    private Task HandleEmojiPickedAsync(EmojiPickedEventArgs e) =>
+        OnEmojiSelected.HasDelegate ? OnEmojiSelected.InvokeAsync(e.Emoji) : Task.CompletedTask;
+
+    private Task HandleGifPickedAsync(GifPickedEventArgs e) =>
+        OnGifSelected.HasDelegate ? OnGifSelected.InvokeAsync(e.Url) : Task.CompletedTask;
+}

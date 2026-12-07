@@ -1,6 +1,7 @@
 namespace Spokes_Server.Core.Security;
 
 using Microsoft.AspNetCore.Http;
+using Spokes_Server.Core.Models.HR;
 
 public static class RedirectHelper
 {
@@ -66,7 +67,7 @@ public static class RedirectHelper
         return fallbackUrl;
     }
 
-    private static bool IsRestrictedAuthPath(string path)
+    public static bool IsRestrictedAuthPath(string path)
     {
         return path.StartsWith("/mobile-login", StringComparison.OrdinalIgnoreCase) ||
                path.StartsWith("/sso/login", StringComparison.OrdinalIgnoreCase) ||
@@ -75,6 +76,41 @@ public static class RedirectHelper
                path.StartsWith("/access-pending", StringComparison.OrdinalIgnoreCase) ||
                path.StartsWith("/banned", StringComparison.OrdinalIgnoreCase) ||
                path.StartsWith("/authentication/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Resolves an employee's normalized custom landing page path in Business Edition, or <c>null</c>
+    /// in Family Edition or when no non-root landing page is configured.
+    /// </summary>
+    public static string? ResolveEmployeeLandingPage(Employee? employee, string? edition)
+    {
+        if (string.Equals(edition, "Family", StringComparison.OrdinalIgnoreCase) || employee == null)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(employee.LandingPage))
+        {
+            return null;
+        }
+
+        var trimmed = employee.LandingPage.Trim();
+        if (trimmed.Length == 0 || trimmed == "/")
+        {
+            return null;
+        }
+
+        return trimmed.StartsWith('/') ? trimmed : "/" + trimmed;
+    }
+
+    public static string ResolveTargetWithLandingPage(string target, Employee? employee, string? edition)
+    {
+        if (target == "/" || string.IsNullOrEmpty(target))
+        {
+            return ResolveEmployeeLandingPage(employee, edition) ?? target;
+        }
+
+        return target;
     }
 
     /// <summary>

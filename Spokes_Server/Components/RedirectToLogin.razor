@@ -12,7 +12,7 @@
 <AuthorizeView>
     <Authorized>
         <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="m-4">
-            Access Denied. You do not have the required permissions to view this page.
+            @Loc["Access Denied. You do not have the required permissions to view this page."]
         </MudAlert>
     </Authorized>
     <NotAuthorized>
@@ -94,7 +94,7 @@
     {
         if (firstRender)
         {
-            var isRedirecting = await JSRuntime.InvokeAsync<bool>("eval", "!!window._spokesRedirectingToLogin");
+            var isRedirecting = await JSRuntime.InvokeSafeAsync("window.spokesAuth.isRedirectingToLogin", false);
             if (isRedirecting) return;
 
             var authState = await AuthStateProvider.GetAuthenticationStateAsync();
@@ -125,16 +125,16 @@
             }
 
             bool isNative = false;
-            try 
+            try
             {
                 // Wait briefly to allow Capacitor to inject itself if it's running in a cold WebView
                 await Task.Delay(100);
-                isNative = await JSRuntime.InvokeAsync<bool>("window.checkIsCapacitorNative");
-                await JSRuntime.InvokeVoidAsync("console.log", "[SSO] RedirectToLogin evaluated isNative:", isNative);
+                isNative = await JSRuntime.InvokeSafeAsync("window.checkIsCapacitorNative", false);
+                await JSRuntime.InvokeVoidSafeAsync("console.log", "[SSO] RedirectToLogin evaluated isNative:", isNative);
             }
             catch (Exception ex)
             {
-                await JSRuntime.InvokeVoidAsync("console.error", "[SSO] RedirectToLogin isNative eval threw exception:", ex.Message);
+                await JSRuntime.InvokeVoidSafeAsync("console.error", "[SSO] RedirectToLogin isNative eval threw exception:", ex.Message);
             }
 
             if (isNative)
@@ -142,38 +142,29 @@
                 // Capacitor apps on iOS often instantiate a fresh WKWebView when reloading via the server switcher.
                 // It takes a brief moment for the WKHTTPCookieStore to sync persistent cookies into the new webview's memory.
                 // Let's poll for cookies for up to 2 seconds.
-                bool isRecoverable = await JSRuntime.InvokeAsync<bool>("window.checkIsAuthRecoverable");
-
-                string deviceId = "";
-                try {
-                    deviceId = await JSRuntime.InvokeAsync<string>("pushNotifications.getDeviceId");
-                } catch { }
+                bool isRecoverable = await JSRuntime.InvokeSafeAsync("window.checkIsAuthRecoverable", false);
+                string deviceId = await JSRuntime.InvokeSafeAsync("pushNotifications.getDeviceId", "");
 
                 if (isRecoverable)
                 {
                     // The cookies synced (or we have a refresh token but Blazor didn't get the auth cookie).
                     // In interactive Blazor Server mode, ensure the cookie is synced to WKWebView before navigating.
-                    try {
-                        await JSRuntime.InvokeAsync<bool>("spokesAuth.waitForCookieSyncAsync", 20, 100);
-                    } catch { }
+                    await JSRuntime.InvokeSafeAsync("spokesAuth.waitForCookieSyncAsync", false, 20, 100);
 
                     var returnUrl = Spokes_Server.Core.Security.RedirectHelper.GetSafeRedirectUrl(Nav.Uri, uri.Host, "/");
                     Nav.NavigateTo($"/sso/login/auto?deviceId={Uri.EscapeDataString(deviceId)}&returnUrl={Uri.EscapeDataString(returnUrl)}", forceLoad: true);
                     return;
                 }
 
-                await JSRuntime.InvokeVoidAsync("console.log", "[SSO] RedirectToLogin routing to /mobile-login...");
+                await JSRuntime.InvokeVoidSafeAsync("console.log", "[SSO] RedirectToLogin routing to /mobile-login...");
                 var mobileReturnUrl = Spokes_Server.Core.Security.RedirectHelper.GetSafeRedirectUrl(Nav.Uri, uri.Host, "/");
                 Nav.NavigateTo($"/mobile-login?returnUrl={Uri.EscapeDataString(mobileReturnUrl)}", forceLoad: true);
             }
             else
             {
-                string deviceId = "";
-                try {
-                    deviceId = await JSRuntime.InvokeAsync<string>("pushNotifications.getDeviceId");
-                } catch { }
+                string deviceId = await JSRuntime.InvokeSafeAsync("pushNotifications.getDeviceId", "");
 
-                await JSRuntime.InvokeVoidAsync("console.log", "[SSO] RedirectToLogin routing to /sso/login/auto...");
+                await JSRuntime.InvokeVoidSafeAsync("console.log", "[SSO] RedirectToLogin routing to /sso/login/auto...");
                 var returnUrl = Spokes_Server.Core.Security.RedirectHelper.GetSafeRedirectUrl(Nav.Uri, uri.Host, "/");
                 Nav.NavigateTo($"/sso/login/auto?deviceId={Uri.EscapeDataString(deviceId)}&returnUrl={Uri.EscapeDataString(returnUrl)}", forceLoad: true);
             }

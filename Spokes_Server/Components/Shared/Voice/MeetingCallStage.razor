@@ -1,0 +1,1079 @@
+@using Microsoft.JSInterop
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@inject IJSRuntime JS
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inherits SpokesComponentBase
+
+<div class="guest-call-stage d-flex flex-column" style="height: 100dvh; width: 100%; min-height: 0; background: #1e1e1e; overflow: hidden;">
+    @* Top Voice Bar + Pull-Down Controls Drawer (reuses Spokes GlobalVoiceBar layout & pull-drawer JS while staying 100% guest-isolated) *@
+    <div class="global-voice-bar-root flex-shrink-0">
+        <div class="voice-call-panel px-2 px-sm-4 py-1 d-flex align-center justify-space-between">
+            <div class="d-flex align-center gap-2" style="min-width: 0;">
+                @if (ServerProfile?.HasCustomLogo == true)
+                {
+                    <img src="@($"/spokesapi/Media/Logo?v={ServerProfile.LogoVersion}&h=64")" alt="@ServerProfile.CompanyName" style="max-height: 24px; max-width: 100px; object-fit: contain;" />
+                }
+                else if (ServerProfile?.HasCustomIcon == true)
+                {
+                    <img src="@($"/spokesapi/Media/Icon?v={ServerProfile.IconVersion}&h=64")" alt="@ServerProfile.CompanyName" style="height: 24px; width: 24px; border-radius: 6px; object-fit: contain;" />
+                }
+                else
+                {
+                    <MudIcon Icon="@Icons.Material.Filled.RecordVoiceOver" Color="Color.Success" Size="Size.Small" />
+                }
+                <MudText Typo="Typo.body2" Class="voice-bar-title-text" Style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                    <b>@Title</b>
+                </MudText>
+                <MudText Typo="Typo.body2" Class="d-none d-sm-block" Style="white-space: nowrap;">
+                    - <span data-voice-speaker-count="@EffectiveRoomKey">0</span> @Loc["speaking"]
+                </MudText>
+                @if (IsLocked)
+                {
+                    <MudChip T="string" Size="Size.Small" Color="Color.Warning" Icon="@Icons.Material.Filled.Lock" Class="ma-0">@Loc["Locked"]</MudChip>
+                }
+            </div>
+
+            <div class="d-flex gap-2 align-center flex-shrink-0">
+                <MudIconButton Icon="@(_isMuted ? Icons.Material.Filled.MicOff : Icons.Material.Filled.Mic)"
+                               Color="@(_isMuted ? Color.Error : Color.Success)"
+                               Size="Size.Small"
+                               OnClick="ToggleMicAsync"
+                               title="@(_isMuted ? Loc["Unmute"].Value : Loc["Mute"].Value)"
+                               aria-label="@(_isMuted ? Loc["Unmute"].Value : Loc["Mute"].Value)" />
+
+                @if (AllowCamera)
+                {
+                    @if (_isTogglingCamera)
+                    {
+                        <div class="d-flex align-center justify-center voice-bar-video-spinner-wrap" title="@(_isCameraOn ? Loc["Turn off Video"].Value : Loc["Turn on Video"].Value)">
+                            <MudProgressCircular Size="Size.Small" Color="Color.Inherit" Indeterminate="true" Class="voice-bar-video-spinner" />
+                        </div>
+                    }
+                    else
+                    {
+                        <MudIconButton Icon="@(_isCameraOn ? Icons.Material.Filled.Videocam : Icons.Material.Filled.VideocamOff)"
+                                       Color="@(_isCameraOn ? Color.Success : Color.Inherit)"
+                                       Size="Size.Small"
+                                       OnClick="ToggleCameraAsync"
+                                       title="@(_isCameraOn ? Loc["Turn off Video"].Value : Loc["Turn on Video"].Value)"
+                                       aria-label="@(_isCameraOn ? Loc["Turn off Video"].Value : Loc["Turn on Video"].Value)" />
+                    }
+
+                    @if (_isCameraOn && _videoInputs.Count > 1)
+                    {
+                        <MudIconButton Icon="@Icons.Material.Filled.Cameraswitch"
+                                       Color="Color.Inherit"
+                                       Size="Size.Small"
+                                       Disabled="@(_isTogglingCamera || _isSwitchingCamera)"
+                                       OnClick="FlipCameraAsync"
+                                       title="@Loc["Switch Camera"].Value"
+                                       aria-label="@Loc["Switch Camera"].Value" />
+                    }
+                }
+
+                @if (AllowScreenShare)
+                {
+                    <MudIconButton Class="d-none d-sm-inline-flex"
+                                   Icon="@(_isScreenSharing ? Icons.Material.Filled.ScreenShare : Icons.Material.Filled.StopScreenShare)"
+                                   Color="@(_isScreenSharing ? Color.Success : Color.Inherit)"
+                                   Size="Size.Small"
+                                   OnClick="ToggleScreenShareAsync"
+                                   title="@(_isScreenSharing ? Loc["Stop Sharing"].Value : Loc["Share Screen"].Value)"
+                                   aria-label="@(_isScreenSharing ? Loc["Stop Sharing"].Value : Loc["Share Screen"].Value)" />
+                }
+
+                <MudIconButton Icon="@Icons.Material.Filled.Tune"
+                               Color="Color.Inherit"
+                               Size="Size.Small"
+                               OnClick="OpenGuestVoiceSettingsAsync"
+                               title="@Loc["Voice Settings"].Value"
+                               aria-label="@Loc["Voice Settings"].Value" />
+
+                <MudIconButton Icon="@Icons.Material.Filled.PhoneDisabled"
+                               Color="Color.Error"
+                               Variant="Variant.Filled"
+                               Class="ml-1 voice-bar-disconnect-btn"
+                               Size="Size.Small"
+                               OnClick="LeaveAsync"
+                               title="@Loc["Leave"].Value"
+                               aria-label="@Loc["Leave"].Value" />
+            </div>
+        </div>
+
+        @if (HasPullDrawer)
+        {
+            <div id="guest-voice-bar-pull-tab"
+                 class="voice-bar-pull-tab"
+                 role="button"
+                 tabindex="0"
+                 aria-expanded="@(_isDrawerExpanded ? "true" : "false")"
+                 aria-label="@Loc["Voice Controls Drawer"].Value">
+                <span id="guest-voice-bar-pull-icon" class="voice-bar-pull-icon">
+                    <MudIcon Icon="@Icons.Material.Filled.KeyboardArrowDown" Size="Size.Small" Class="voice-bar-pull-icon-svg" />
+                </span>
+            </div>
+
+            <div id="guest-voice-bar-drawer-wrapper"
+                 class="voice-bar-drawer-wrapper @(_isDrawerExpanded ? "is-expanded" : "")">
+                <div id="guest-voice-bar-drawer-content" class="voice-drawer-content py-3 px-4 d-flex flex-column align-center justify-center gap-4 flex-wrap">
+                    @if (_isDrawerExpanded)
+                    {
+                        @if (_audioInputs.Count > 0 || (_supportsSpeakerSelection && _audioOutputs.Count > 0))
+                        {
+                            <div class="d-flex align-center justify-center gap-6 flex-wrap voice-drawer-row">
+                                @if (_audioInputs.Count > 0)
+                                {
+                                    <div class="d-flex align-center gap-3">
+                                        <MudText Typo="Typo.caption" Class="voice-drawer-label">@Loc["INPUT"]</MudText>
+                                        <MudSelect T="string" Value="@_selectedAudioId" ValueChanged="OnMicrophoneSelectedAsync"
+                                                   ToStringFunc="@(id => ResolveDeviceLabel(_audioInputs, id, Loc["Default Microphone"].Value))"
+                                                   Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                                   Class="voice-drawer-select"
+                                                   Underline="false" ReadOnly="@(_audioInputs.Count <= 1)">
+                                            @foreach (var mic in _audioInputs)
+                                            {
+                                                <MudSelectItem Value="@mic.DeviceId">@mic.Label</MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                    </div>
+                                }
+
+                                @if (_supportsSpeakerSelection && _audioOutputs.Count > 0)
+                                {
+                                    <div class="d-flex align-center gap-3">
+                                        <MudText Typo="Typo.caption" Class="voice-drawer-label">@Loc["OUTPUT"]</MudText>
+                                        <MudSelect T="string" Value="@_selectedSpeakerId" ValueChanged="OnSpeakerSelectedAsync"
+                                                   ToStringFunc="@(id => ResolveDeviceLabel(_audioOutputs, id, Loc["Default Speaker"].Value))"
+                                                   Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                                   Class="voice-drawer-select"
+                                                   Underline="false" ReadOnly="@(_audioOutputs.Count <= 1)">
+                                            @foreach (var spk in _audioOutputs)
+                                            {
+                                                <MudSelectItem Value="@spk.DeviceId">@spk.Label</MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                    </div>
+                                }
+                            </div>
+                        }
+
+                        @if (AllowCamera && _isCameraOn && _videoInputs.Count > 1)
+                        {
+                            <div class="d-flex align-center justify-center gap-6 flex-wrap voice-drawer-row">
+                                <div class="d-flex align-center gap-2">
+                                    <MudIcon Icon="@Icons.Material.Filled.Videocam" Size="Size.Small" Style="color: rgba(255, 255, 255, 0.7);" />
+                                    <MudText Typo="Typo.caption" Class="voice-drawer-label">@Loc["CAMERA"]</MudText>
+                                </div>
+                                <div class="d-flex align-center gap-3">
+                                    <MudText Typo="Typo.caption" Class="voice-drawer-label">@Loc["DEVICE"]</MudText>
+                                    <MudSelect T="string" Value="@_selectedVideoId" ValueChanged="OnCameraSelectedAsync"
+                                               ToStringFunc="@(id => ResolveDeviceLabel(_videoInputs, id, Loc["Default Camera"].Value))"
+                                               Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                               Class="voice-drawer-select"
+                                               Underline="false">
+                                        @foreach (var cam in _videoInputs)
+                                        {
+                                            <MudSelectItem Value="@cam.DeviceId">@cam.Label</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                            </div>
+                        }
+
+                        @if (AllowScreenShare && _isScreenSharing)
+                        {
+                            <div class="d-flex align-center justify-center gap-4 flex-wrap voice-drawer-row">
+                                <MudButton Variant="Variant.Outlined" Color="Color.Secondary" Size="Size.Small"
+                                           StartIcon="@Icons.Material.Filled.ScreenShare"
+                                           OnClick="SwitchScreenSourceAsync"
+                                           title="@Loc["Change shared screen or window"].Value"
+                                           Style="font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase;">
+                                    @Loc["SCREEN"]
+                                </MudButton>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        }
+    </div>
+
+    @* Main Stage (reuses Spokes #voice-video-container / .voice-stage-grid / .participant-rect / fullscreen & speaking CSS) *@
+    <div class="d-flex flex-grow-1" style="min-height: 0; overflow: hidden;">
+        <div class="flex-grow-1 d-flex flex-column voice-video-area" style="background: #1e1e1e; position: relative; min-height: 0; overflow: hidden;">
+            @if (_isReconnecting || _isAudioBlocked)
+            {
+                <div class="meeting-lobby-overlay" style="top: 24px;">
+                    <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap justify-center">
+                        @if (_isReconnecting)
+                        {
+                            <MudPaper Elevation="8" Class="meeting-lobby-card px-3 py-2 d-flex align-center gap-2">
+                                <MudProgressCircular Size="Size.Small" Color="Color.Warning" Indeterminate="true" />
+                                <MudText Typo="Typo.body2" Style="font-weight: 600;">@Loc["Reconnecting..."]</MudText>
+                            </MudPaper>
+                        }
+                        @if (_isAudioBlocked)
+                        {
+                            <MudButton Variant="Variant.Filled"
+                                       Color="Color.Warning"
+                                       Size="Size.Medium"
+                                       StartIcon="@Icons.Material.Filled.VolumeUp"
+                                       OnClick="ResumeAudioAsync">
+                                @Loc["Click to enable audio"]
+                            </MudButton>
+                        }
+                    </MudStack>
+                </div>
+            }
+            @{
+                bool isGridFocused = !string.IsNullOrEmpty(_focusedIdentity) && _participants.Any(x => x.Identity == _focusedIdentity);
+            }
+            <div id="voice-video-container" class="voice-stage-grid flex-grow-1 @(isGridFocused ? "has-grid-focus" : "")">
+                @foreach (var p in _participants)
+                {
+                    bool isFocused = isGridFocused && _focusedIdentity == p.Identity;
+                    bool isFullscreenStage = !p.IsLocal && string.Equals(_fullscreenIdentity, p.Identity, StringComparison.Ordinal);
+                    bool hasMedia = p.HasCamera || p.HasScreen;
+                    string focusClass = !isGridFocused ? "" : (isFocused ? "is-grid-focused" : "is-grid-unfocused");
+
+                    <MudPaper Elevation="4" @key="p.Identity"
+                              id="@($"meeting-rect-{p.Identity}")"
+                              data-voice-speaker-channel="@EffectiveRoomKey"
+                              data-voice-speaker-user="@p.Identity"
+                              data-voice-muted="@(p.IsMuted ? "true" : null)"
+                              @onclick="@(() => HandleTileClick(p.Identity, isFullscreenStage))"
+                              Class="@($"participant-rect {(p.IsLocal ? "is-local-participant" : "")} {focusClass} {(isFullscreenStage ? "is-fullscreen-stage" : "")} {(isFullscreenStage && _fullscreenRotationDeg == 90 ? "is-rotated-90" : "")}")">
+                        <div class="participant-large-avatar">
+                            <div class="participant-avatar-wrap">
+                                <MudAvatar Size="Size.Large" Color="@(p.IsGuest ? Color.Info : Color.Primary)" Class="participant-tile-avatar" Style="font-size: 1.75rem; font-weight: 700; position: relative; overflow: hidden;">
+                                    <span>@GetInitials(p.DisplayName)</span>
+                                    @if (!p.IsGuest && !string.IsNullOrWhiteSpace(ShareId))
+                                    {
+                                        <img src="@GetParticipantAvatarUrl(p.Identity)" alt="@p.DisplayName"
+                                             style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;"
+                                             onerror="this.style.display='none'" />
+                                    }
+                                </MudAvatar>
+                                @if (p.IsMuted)
+                                {
+                                    <div class="participant-mute-badge">
+                                        <MudIcon Icon="@Icons.Material.Filled.MicOff" Class="participant-mute-badge-icon" />
+                                    </div>
+                                }
+                            </div>
+                            <div class="participant-name-row">
+                                <MudText Typo="@(isFocused ? Typo.h6 : Typo.subtitle2)" Class="participant-name-text">
+                                    @p.DisplayName @(p.IsLocal ? $"({Loc["You"].Value})" : "")
+                                </MudText>
+                                @if (p.IsGuest)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Class="ml-1" Style="height: 20px; font-size: 0.7rem;">@Loc["Guest"]</MudChip>
+                                }
+                                @if (!p.IsLocal && p.HasScreenAudio)
+                                {
+                                    var isScreenAudioMuted = _mutedRemoteScreenAudio.Contains(p.Identity);
+                                    var streamAudioTitle = isScreenAudioMuted ? Loc["Unmute Stream Audio"].Value : Loc["Mute Stream Audio"].Value;
+                                    <span @onclick:stopPropagation="true" style="display: inline-flex; flex-shrink: 0;">
+                                        <MudIconButton Icon="@(isScreenAudioMuted ? Icons.Material.Filled.VolumeOff : Icons.Material.Filled.VolumeUp)"
+                                                       Color="@(isScreenAudioMuted ? Color.Error : Color.Inherit)"
+                                                       Size="Size.Small"
+                                                       Style="padding: 2px; color: white;"
+                                                       title="@streamAudioTitle"
+                                                       aria-label="@streamAudioTitle"
+                                                       OnClick="@(() => ToggleRemoteScreenAudioMuteAsync(p.Identity))" />
+                                    </span>
+                                }
+                            </div>
+                        </div>
+
+                        <video id="@($"meeting-screen-{p.Identity}")"
+                               class="livekit-screenshare"
+                               autoplay playsinline muted
+                               style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; z-index: 2; opacity: 0; pointer-events: none;">
+                        </video>
+                        <video id="@($"meeting-video-{p.Identity}")"
+                               class="livekit-camera"
+                               autoplay playsinline muted
+                               style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 1; opacity: 0; pointer-events: none;">
+                        </video>
+
+                        <div class="participant-small-overlay">
+                            <div class="participant-overlay-avatar-wrap">
+                                <MudAvatar Size="Size.Small" Color="@(p.IsGuest ? Color.Info : Color.Primary)" Class="participant-overlay-avatar" Style="font-size: 0.75rem; font-weight: 700; position: relative; overflow: hidden;">
+                                    <span>@GetInitials(p.DisplayName)</span>
+                                    @if (!p.IsGuest && !string.IsNullOrWhiteSpace(ShareId))
+                                    {
+                                        <img src="@GetParticipantAvatarUrl(p.Identity)" alt="@p.DisplayName"
+                                             style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;"
+                                             onerror="this.style.display='none'" />
+                                    }
+                                </MudAvatar>
+                                @if (p.IsMuted)
+                                {
+                                    <div class="participant-overlay-mute-badge">
+                                        <MudIcon Icon="@Icons.Material.Filled.MicOff" Color="Color.Error" Class="participant-overlay-mute-icon" />
+                                    </div>
+                                }
+                            </div>
+                            <MudText Typo="Typo.caption" Class="participant-overlay-name">
+                                @p.DisplayName @(p.IsLocal ? $"({Loc["You"].Value})" : "")
+                            </MudText>
+                            @if (!p.IsLocal && p.HasScreenAudio)
+                            {
+                                var isScreenAudioMuted = _mutedRemoteScreenAudio.Contains(p.Identity);
+                                var streamAudioTitle = isScreenAudioMuted ? Loc["Unmute Stream Audio"].Value : Loc["Mute Stream Audio"].Value;
+                                <span @onclick:stopPropagation="true" style="display: inline-flex; flex-shrink: 0;">
+                                    <MudIconButton Icon="@(isScreenAudioMuted ? Icons.Material.Filled.VolumeOff : Icons.Material.Filled.VolumeUp)"
+                                                   Color="@(isScreenAudioMuted ? Color.Error : Color.Inherit)"
+                                                   Size="Size.Small"
+                                                   Style="padding: 2px; color: white;"
+                                                   title="@streamAudioTitle"
+                                                   aria-label="@streamAudioTitle"
+                                                   OnClick="@(() => ToggleRemoteScreenAudioMuteAsync(p.Identity))" />
+                                </span>
+                            }
+                        </div>
+
+                        @if (!p.IsLocal && !isFullscreenStage)
+                        {
+                            <button type="button"
+                                    class="participant-fullscreen-btn @(hasMedia ? "has-active-stream" : "")"
+                                    title="@Loc["Fullscreen"].Value"
+                                    aria-label="@Loc["Fullscreen"].Value"
+                                    @onclick:stopPropagation="true"
+                                    @onclick="@(() => EnterFullscreenAsync(p.Identity))">
+                                <MudIcon Icon="@Icons.Material.Filled.Fullscreen" Size="Size.Small" Style="color: white;" />
+                            </button>
+                        }
+
+                        @if (isFullscreenStage)
+                        {
+                            <div class="participant-fullscreen-hud @(_isFullscreenHudHidden ? "is-hud-hidden" : "")"
+                                 @onclick:stopPropagation="true">
+                                <div class="participant-fullscreen-hud-pill">
+                                    <div style="position: relative; display: inline-flex;">
+                                        <MudAvatar Size="Size.Small" Color="@(p.IsGuest ? Color.Info : Color.Primary)" Style="height: 26px; width: 26px; font-size: 0.72rem; font-weight: 700; position: relative; overflow: hidden;">
+                                            <span>@GetInitials(p.DisplayName)</span>
+                                            @if (!p.IsGuest && !string.IsNullOrWhiteSpace(ShareId))
+                                            {
+                                                <img src="@GetParticipantAvatarUrl(p.Identity)" alt="@p.DisplayName"
+                                                     style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;"
+                                                     onerror="this.style.display='none'" />
+                                            }
+                                        </MudAvatar>
+                                        @if (p.IsMuted)
+                                        {
+                                            <div style="position: absolute; bottom: -2px; right: -2px; background: rgba(0,0,0,0.85); border-radius: 50%; padding: 1px; display: flex; align-items: center; justify-content: center;">
+                                                <MudIcon Icon="@Icons.Material.Filled.MicOff" Color="Color.Error" Style="font-size: 10px;" />
+                                            </div>
+                                        }
+                                    </div>
+                                    <MudText Typo="Typo.caption" Style="color: white; font-weight: 700;">@p.DisplayName</MudText>
+                                    @if (!p.IsLocal && p.HasScreenAudio)
+                                    {
+                                        var isScreenAudioMuted = _mutedRemoteScreenAudio.Contains(p.Identity);
+                                        var streamAudioTitle = isScreenAudioMuted ? Loc["Unmute Stream Audio"].Value : Loc["Mute Stream Audio"].Value;
+                                        <MudIconButton Icon="@(isScreenAudioMuted ? Icons.Material.Filled.VolumeOff : Icons.Material.Filled.VolumeUp)"
+                                                       Color="@(isScreenAudioMuted ? Color.Error : Color.Inherit)"
+                                                       Size="Size.Small"
+                                                       Style="padding: 4px; color: white;"
+                                                       title="@streamAudioTitle"
+                                                       aria-label="@streamAudioTitle"
+                                                       OnClick="@(() => ToggleRemoteScreenAudioMuteAsync(p.Identity))" />
+                                    }
+                                </div>
+
+                                <div class="participant-fullscreen-hud-actions">
+                                    @if (_fullscreenZoomPercent > 100)
+                                    {
+                                        <MudButton Variant="Variant.Text"
+                                                   Size="Size.Small"
+                                                   StartIcon="@Icons.Material.Filled.RestartAlt"
+                                                   OnClick="ResetFullscreenZoomAsync"
+                                                   Style="color: white; font-weight: 600; min-width: 0; padding: 2px 8px; font-size: 0.78rem;">
+                                            @($"{_fullscreenZoomPercent}%")
+                                        </MudButton>
+                                    }
+                                    <MudIconButton Icon="@Icons.Material.Filled.ScreenRotation"
+                                                   Color="@(_fullscreenRotationDeg == 90 ? Color.Primary : Color.Inherit)"
+                                                   Size="Size.Small"
+                                                   Style="padding: 6px; color: white;"
+                                                   title="@Loc["Rotate 90°"].Value"
+                                                   aria-label="@Loc["Rotate 90°"].Value"
+                                                   OnClick="ToggleFullscreenRotationAsync" />
+                                    <MudIconButton Icon="@Icons.Material.Filled.FullscreenExit"
+                                                   Color="Color.Inherit"
+                                                   Size="Size.Small"
+                                                   Style="padding: 6px; color: white;"
+                                                   title="@Loc["Exit fullscreen"].Value"
+                                                   aria-label="@Loc["Exit fullscreen"].Value"
+                                                   OnClick="@(() => ExitFullscreenAsync(true))" />
+                                </div>
+                            </div>
+                        }
+                    </MudPaper>
+                }
+            </div>
+
+            @if (AllowChat && !_chatOpen && string.IsNullOrEmpty(_fullscreenIdentity))
+            {
+                <div class="d-flex align-center gap-2 voice-stage-fab-actions">
+                    <MudBadge Content="@_unreadChatCount" Visible="@(_unreadChatCount > 0)" Color="Color.Error" Overlap="true">
+                        <MudFab Color="Color.Primary"
+                                StartIcon="@Icons.Material.Filled.Chat"
+                                title="@Loc["Meeting Chat"].Value"
+                                aria-label="@Loc["Meeting Chat"].Value"
+                                OnClick="ToggleChat" />
+                    </MudBadge>
+                </div>
+            }
+        </div>
+
+        @if (_chatOpen && AllowChat && string.IsNullOrEmpty(_fullscreenIdentity))
+        {
+            <MeetingChatDrawer Messages="@ActiveChatMessages"
+                               Subtitle="@(UseServerChatBridge ? Loc["Live channel chat — messages stay in this channel"].Value : null)"
+                               OnSendMessage="HandleSendChatAsync"
+                               OnClose="@(() => _chatOpen = false)" />
+        }
+    </div>
+</div>
+
+@code {
+    public sealed class MeetingParticipantView
+    {
+        public string Identity { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public bool IsGuest { get; set; }
+        public bool IsLocal { get; set; }
+        public bool IsMuted { get; set; }
+        public bool HasCamera { get; set; }
+        public bool HasScreen { get; set; }
+        public bool HasScreenAudio { get; set; }
+        public bool IsSpeaking { get; set; }
+    }
+
+    public sealed class GuestMediaDeviceItem
+    {
+        public string DeviceId { get; set; } = string.Empty;
+        public string Label { get; set; } = string.Empty;
+    }
+
+    private sealed class GuestMediaDeviceListResult
+    {
+        public List<GuestMediaDeviceItem>? AudioInputs { get; set; }
+        public List<GuestMediaDeviceItem>? VideoInputs { get; set; }
+        public List<GuestMediaDeviceItem>? AudioOutputs { get; set; }
+        public bool SupportsSpeakerSelection { get; set; }
+    }
+
+    private sealed class GuestAudioSettingsDto
+    {
+        public double MasterVolume { get; set; } = 100;
+        public Dictionary<string, double>? ParticipantVolumes { get; set; }
+        public string? SpeakerDeviceId { get; set; }
+    }
+
+    private sealed class ConnectResult
+    {
+        public bool Ok { get; set; }
+        public string? Error { get; set; }
+    }
+
+    [Parameter] public string ShareId { get; set; } = string.Empty;
+    [Parameter] public string RoomKey { get; set; } = string.Empty;
+    [Parameter] public string Title { get; set; } = string.Empty;
+    [Parameter] public CompanyProfile? ServerProfile { get; set; }
+    [Parameter] public string LiveKitUrl { get; set; } = string.Empty;
+    [Parameter] public string JoinToken { get; set; } = string.Empty;
+    [Parameter] public string LocalDisplayName { get; set; } = string.Empty;
+    [Parameter] public string AudioDeviceId { get; set; } = string.Empty;
+    [Parameter] public string VideoDeviceId { get; set; } = string.Empty;
+    [Parameter] public bool StartMuted { get; set; }
+    [Parameter] public bool StartCameraOn { get; set; }
+    [Parameter] public bool AllowCamera { get; set; } = true;
+    [Parameter] public bool AllowScreenShare { get; set; } = true;
+    [Parameter] public bool AllowChat { get; set; } = true;
+    [Parameter] public bool IsLocked { get; set; }
+    [Parameter] public bool UseServerChatBridge { get; set; }
+    [Parameter] public IReadOnlyList<MeetingChatMessageDto>? ServerChatMessages { get; set; }
+    [Parameter] public Func<string, Task<bool>>? OnSendServerChat { get; set; }
+    [Parameter] public EventCallback<string> OnDisconnected { get; set; }
+
+    private IJSObjectReference? _module;
+    private IJSObjectReference? _drawerModule;
+    private DotNetObjectReference<MeetingCallStage>? _dotNetRef;
+    private List<MeetingParticipantView> _participants = [];
+    private List<MeetingChatMessageDto> _chatMessages = [];
+    private List<GuestMediaDeviceItem> _audioInputs = [];
+    private List<GuestMediaDeviceItem> _audioOutputs = [];
+    private List<GuestMediaDeviceItem> _videoInputs = [];
+    private bool _supportsSpeakerSelection;
+
+    private string _selectedAudioId = string.Empty;
+    private string _selectedSpeakerId = string.Empty;
+    private string _selectedVideoId = string.Empty;
+    private double _masterVolume = 100;
+    private Dictionary<string, double> _participantVolumes = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _mutedRemoteScreenAudio = new(StringComparer.Ordinal);
+
+    private string? _focusedIdentity;
+    private string? _fullscreenIdentity;
+    private int _fullscreenZoomPercent = 100;
+    private int _fullscreenRotationDeg;
+    private bool _isFullscreenHudHidden;
+    private bool _pendingEnterFullscreen;
+
+    private bool _isDrawerExpanded;
+    private bool _isMuted;
+    private bool _isCameraOn;
+    private bool _isTogglingCamera;
+    private bool _isSwitchingCamera;
+    private bool _isScreenSharing;
+    private bool _isReconnecting;
+    private bool _isAudioBlocked;
+    private bool _chatOpen;
+    private int _unreadChatCount;
+    private int _lastServerChatCount;
+    private bool _connected;
+    private bool _needsTrackReattach;
+
+    private IReadOnlyList<MeetingChatMessageDto> ActiveChatMessages =>
+        UseServerChatBridge ? (ServerChatMessages ?? Array.Empty<MeetingChatMessageDto>()) : _chatMessages;
+
+    protected override void OnParametersSet()
+    {
+        if (UseServerChatBridge)
+        {
+            int count = ServerChatMessages?.Count ?? 0;
+            if (_chatOpen)
+            {
+                _unreadChatCount = 0;
+                _lastServerChatCount = count;
+            }
+            else if (count > _lastServerChatCount)
+            {
+                _unreadChatCount += count - _lastServerChatCount;
+                _lastServerChatCount = count;
+            }
+            else if (count < _lastServerChatCount)
+            {
+                _lastServerChatCount = count;
+            }
+        }
+    }
+
+    private string EffectiveRoomKey => !string.IsNullOrWhiteSpace(RoomKey) ? RoomKey : $"guest-{ShareId}";
+
+    private bool HasPullDrawer =>
+        _audioInputs.Count > 0 ||
+        (_supportsSpeakerSelection && _audioOutputs.Count > 0) ||
+        (AllowCamera && _isCameraOn && _videoInputs.Count > 1) ||
+        (AllowScreenShare && _isScreenSharing);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (IsDisposed) return;
+
+        if (!firstRender)
+        {
+            if (_needsTrackReattach && _module != null && _connected)
+            {
+                _needsTrackReattach = false;
+                await _module.InvokeVoidSafeAsync("reattachMeetingTracks");
+            }
+
+            if (_pendingEnterFullscreen && !string.IsNullOrEmpty(_fullscreenIdentity) && _module != null && _dotNetRef != null)
+            {
+                _pendingEnterFullscreen = false;
+                await _module.InvokeVoidSafeAsync("enterMeetingFullscreen", _fullscreenIdentity, _dotNetRef);
+            }
+
+            await SyncPullDrawerAsync();
+            return;
+        }
+
+        _isMuted = StartMuted;
+        _isCameraOn = AllowCamera && StartCameraOn;
+        _selectedAudioId = AudioDeviceId;
+        _selectedVideoId = VideoDeviceId;
+
+        try
+        {
+            var modulePath = await JS.InvokeSafeAsync<string>("spokesResolveAssetUrl", "/js/meetingRoom.js", "/js/meetingRoom.js");
+            _module = await JS.InvokeSafeAsync<IJSObjectReference?>("import", null, modulePath);
+            if (_module == null || IsDisposed) return;
+            _dotNetRef = DotNetObjectReference.Create(this);
+
+            try
+            {
+                var audioSettings = await _module.InvokeSafeAsync<GuestAudioSettingsDto?>("loadGuestAudioSettings", null);
+                if (audioSettings != null)
+                {
+                    _masterVolume = audioSettings.MasterVolume;
+                    _participantVolumes = audioSettings.ParticipantVolumes ?? new Dictionary<string, double>(StringComparer.Ordinal);
+                    _selectedSpeakerId = audioSettings.SpeakerDeviceId ?? string.Empty;
+                }
+            }
+            catch { }
+
+            var res = await _module.InvokeSafeAsync<ConnectResult?>("connectMeetingRoom", null, new
+            {
+                roomKey = EffectiveRoomKey,
+                liveKitUrl = LiveKitUrl,
+                token = JoinToken,
+                audioDeviceId = AudioDeviceId,
+                videoDeviceId = VideoDeviceId,
+                startMuted = StartMuted,
+                startCameraOn = StartCameraOn,
+                allowCamera = AllowCamera
+            }, _dotNetRef);
+
+            if (res == null)
+            {
+                await OnDisconnected.InvokeAsync("Connection failed");
+                return;
+            }
+
+            _connected = res.Ok;
+            if (!res.Ok)
+            {
+                await OnDisconnected.InvokeAsync(res.Error ?? "Connection failed");
+                return;
+            }
+
+            await RefreshDevicesAsync();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            await OnDisconnected.InvokeAsync(ex.Message);
+        }
+    }
+
+    private async Task RefreshDevicesAsync()
+    {
+        if (_module == null) return;
+        try
+        {
+            var devs = await _module.InvokeSafeAsync<GuestMediaDeviceListResult?>("enumerateMediaDevices", null, false);
+            if (devs != null)
+            {
+                _audioInputs = devs.AudioInputs ?? [];
+                _audioOutputs = devs.AudioOutputs ?? [];
+                _videoInputs = devs.VideoInputs ?? [];
+                _supportsSpeakerSelection = devs.SupportsSpeakerSelection;
+            }
+        }
+        catch { }
+    }
+
+    private async Task SyncPullDrawerAsync()
+    {
+        if (!HasPullDrawer || _dotNetRef == null) return;
+        try
+        {
+            _drawerModule ??= await JS.InvokeSafeAsync<IJSObjectReference?>("import", null, $"./{Assets.Bypassed("Components/Shared/GlobalVoiceBar.razor.js")}");
+            if (_drawerModule == null) return;
+            await _drawerModule.InvokeSafeAsync<bool>(
+                "syncVoiceBarPullDrawer",
+                false,
+                "guest-voice-bar-drawer-wrapper",
+                "guest-voice-bar-drawer-content",
+                "guest-voice-bar-pull-tab",
+                "guest-voice-bar-pull-icon",
+                _dotNetRef,
+                _isDrawerExpanded);
+        }
+        catch { }
+    }
+
+    [JSInvokable]
+    public void OnDrawerExpandedChanged(bool expanded)
+    {
+        if (_isDrawerExpanded == expanded) return;
+        _isDrawerExpanded = expanded;
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    [JSInvokable]
+    public void OnMeetingParticipantsUpdated(List<MeetingParticipantView> participants)
+    {
+        _participants = participants ?? [];
+        _needsTrackReattach = true;
+
+        var activeScreenAudioIds = _participants
+            .Where(x => !x.IsLocal && x.HasScreenAudio)
+            .Select(x => x.Identity)
+            .ToHashSet(StringComparer.Ordinal);
+        _mutedRemoteScreenAudio.IntersectWith(activeScreenAudioIds);
+
+        if (!string.IsNullOrEmpty(_fullscreenIdentity))
+        {
+            var fsParticipant = _participants.FirstOrDefault(x => string.Equals(x.Identity, _fullscreenIdentity, StringComparison.Ordinal));
+            if (fsParticipant == null || (!fsParticipant.HasCamera && !fsParticipant.HasScreen))
+            {
+                _ = SafeInvokeAsync(() => ExitFullscreenAsync(false));
+            }
+        }
+
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    [JSInvokable]
+    public void OnMeetingChatReceived(MeetingChatMessageDto message)
+    {
+        if (UseServerChatBridge || message == null) return;
+        _chatMessages.Add(message);
+        if (!_chatOpen) _unreadChatCount++;
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    [JSInvokable]
+    public void OnMeetingReconnectingChanged(bool reconnecting)
+    {
+        if (_isReconnecting == reconnecting) return;
+        _isReconnecting = reconnecting;
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    [JSInvokable]
+    public void OnMeetingAudioBlockedChanged(bool blocked)
+    {
+        if (_isAudioBlocked == blocked) return;
+        _isAudioBlocked = blocked;
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    [JSInvokable]
+    public void OnMeetingMediaError(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        _ = SafeInvokeAsync(() => Snackbar.Add(message, Severity.Warning));
+    }
+
+    [JSInvokable]
+    public void OnMeetingDisconnected(string reason)
+    {
+        _connected = false;
+        _fullscreenIdentity = null;
+        _ = SafeInvokeAsync(() => OnDisconnected.InvokeAsync(reason));
+    }
+
+    [JSInvokable]
+    public void OnFullscreenZoomChanged(int percent)
+    {
+        if (_fullscreenZoomPercent == percent) return;
+        _fullscreenZoomPercent = percent;
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    [JSInvokable]
+    public void OnFullscreenSingleTap()
+    {
+        _isFullscreenHudHidden = !_isFullscreenHudHidden;
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    [JSInvokable]
+    public void OnFullscreenExitRequested() => _ = SafeInvokeAsync(() => ExitFullscreenAsync(true));
+
+    [JSInvokable]
+    public void OnFullscreenEscapeRequested() => _ = SafeInvokeAsync(() => ExitFullscreenAsync(true));
+
+    [JSInvokable]
+    public void OnFullscreenBackRequested()
+    {
+        _fullscreenIdentity = null;
+        _fullscreenZoomPercent = 100;
+        _fullscreenRotationDeg = 0;
+        _isFullscreenHudHidden = false;
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    private void HandleTileClick(string identity, bool isFullscreenStage)
+    {
+        if (isFullscreenStage) return;
+        _focusedIdentity = string.Equals(_focusedIdentity, identity, StringComparison.Ordinal) ? null : identity;
+    }
+
+    private Task EnterFullscreenAsync(string identity)
+    {
+        _fullscreenIdentity = identity;
+        _fullscreenZoomPercent = 100;
+        _fullscreenRotationDeg = 0;
+        _isFullscreenHudHidden = false;
+        _pendingEnterFullscreen = true;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task ResetFullscreenZoomAsync()
+    {
+        _fullscreenZoomPercent = 100;
+        if (_module != null)
+        {
+            await _module.InvokeVoidSafeAsync("resetMeetingFullscreenZoom");
+        }
+    }
+
+    private async Task ToggleFullscreenRotationAsync()
+    {
+        _fullscreenRotationDeg = _fullscreenRotationDeg == 90 ? 0 : 90;
+        if (_module != null)
+        {
+            await _module.InvokeVoidSafeAsync("setMeetingFullscreenRotation", _fullscreenRotationDeg);
+        }
+    }
+
+    private async Task ExitFullscreenAsync(bool goBack)
+    {
+        _fullscreenIdentity = null;
+        _fullscreenZoomPercent = 100;
+        _fullscreenRotationDeg = 0;
+        _isFullscreenHudHidden = false;
+        _pendingEnterFullscreen = false;
+        if (_module != null)
+        {
+            await _module.InvokeVoidSafeAsync("exitMeetingFullscreen", goBack);
+        }
+        StateHasChanged();
+    }
+
+    private async Task ResumeAudioAsync()
+    {
+        if (_module == null) return;
+        var unlocked = await _module.InvokeSafeAsync<bool>("resumeMeetingAudio", !_isAudioBlocked);
+        _isAudioBlocked = !unlocked;
+    }
+
+    private async Task ToggleMicAsync()
+    {
+        if (_module == null) return;
+        _isMuted = await _module.InvokeSafeAsync<bool>("toggleMeetingMic", _isMuted);
+    }
+
+    private async Task ToggleCameraAsync()
+    {
+        if (_module == null || !AllowCamera || _isTogglingCamera) return;
+        _isTogglingCamera = true;
+        StateHasChanged();
+        try
+        {
+            _isCameraOn = await _module.InvokeSafeAsync<bool>("toggleMeetingCamera", _isCameraOn);
+            if (_isCameraOn && _videoInputs.Count == 0)
+            {
+                await RefreshDevicesAsync();
+            }
+        }
+        finally
+        {
+            _isTogglingCamera = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task FlipCameraAsync()
+    {
+        if (_module == null || !AllowCamera || !_isCameraOn || _videoInputs.Count < 2 || _isSwitchingCamera) return;
+        _isSwitchingCamera = true;
+        StateHasChanged();
+        try
+        {
+            int currentIdx = _videoInputs.FindIndex(d => string.Equals(d.DeviceId, _selectedVideoId, StringComparison.Ordinal));
+            int nextIdx = (currentIdx + 1) % _videoInputs.Count;
+            var nextDeviceId = _videoInputs[nextIdx].DeviceId;
+            if (await _module.InvokeSafeAsync<bool>("switchMeetingCamera", false, nextDeviceId))
+            {
+                _selectedVideoId = nextDeviceId;
+            }
+        }
+        finally
+        {
+            _isSwitchingCamera = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ToggleScreenShareAsync()
+    {
+        if (_module == null || !AllowScreenShare) return;
+        _isScreenSharing = await _module.InvokeSafeAsync<bool>("toggleMeetingScreenShare", _isScreenSharing);
+    }
+
+    private async Task SwitchScreenSourceAsync()
+    {
+        if (_module == null || !AllowScreenShare) return;
+        _isScreenSharing = await _module.InvokeSafeAsync<bool>("switchMeetingScreenSource", _isScreenSharing);
+    }
+
+    private async Task OnMicrophoneSelectedAsync(string deviceId)
+    {
+        _selectedAudioId = deviceId;
+        if (_module != null)
+        {
+            await _module.InvokeSafeAsync<bool>("switchMeetingMicrophone", false, deviceId);
+        }
+    }
+
+    private async Task OnSpeakerSelectedAsync(string deviceId)
+    {
+        _selectedSpeakerId = deviceId;
+        if (_module != null)
+        {
+            await _module.InvokeSafeAsync<bool>("switchMeetingSpeaker", false, deviceId);
+        }
+    }
+
+    private async Task OnCameraSelectedAsync(string deviceId)
+    {
+        _selectedVideoId = deviceId;
+        if (_module != null)
+        {
+            await _module.InvokeSafeAsync<bool>("switchMeetingCamera", false, deviceId);
+        }
+    }
+
+    private async Task OnMasterVolumeChangedAsync(double percent)
+    {
+        _masterVolume = percent;
+        if (_module != null)
+        {
+            await _module.InvokeSafeAsync<double>("setMeetingMasterVolume", percent, percent);
+        }
+    }
+
+    private async Task OnParticipantVolumeChangedAsync(string identity, double percent)
+    {
+        _participantVolumes[identity] = percent;
+        if (_module != null)
+        {
+            await _module.InvokeSafeAsync<double>("setMeetingParticipantVolume", percent, identity, percent);
+        }
+    }
+
+    private async Task ToggleRemoteScreenAudioMuteAsync(string identity)
+    {
+        if (string.IsNullOrWhiteSpace(identity)) return;
+        bool nextMuted = !_mutedRemoteScreenAudio.Contains(identity);
+        if (nextMuted)
+        {
+            _mutedRemoteScreenAudio.Add(identity);
+        }
+        else
+        {
+            _mutedRemoteScreenAudio.Remove(identity);
+        }
+
+        if (_module != null)
+        {
+            await _module.InvokeSafeAsync<bool>("setMeetingRemoteScreenAudioMuted", nextMuted, identity, nextMuted);
+        }
+    }
+
+    private async Task OpenGuestVoiceSettingsAsync()
+    {
+        await RefreshDevicesAsync();
+        var parameters = new DialogParameters<GuestVoiceSettingsDialog>
+        {
+            { x => x.ShareId, ShareId },
+            { x => x.RoomKey, EffectiveRoomKey },
+            { x => x.Participants, _participants },
+            { x => x.AudioInputs, _audioInputs },
+            { x => x.AudioOutputs, _audioOutputs },
+            { x => x.VideoInputs, _videoInputs },
+            { x => x.SupportsSpeakerSelection, _supportsSpeakerSelection },
+            { x => x.AllowCamera, AllowCamera },
+            { x => x.SelectedAudioId, _selectedAudioId },
+            { x => x.SelectedSpeakerId, _selectedSpeakerId },
+            { x => x.SelectedVideoId, _selectedVideoId },
+            { x => x.MasterVolume, _masterVolume },
+            { x => x.ParticipantVolumes, _participantVolumes },
+            { x => x.OnMasterVolumeChanged, OnMasterVolumeChangedAsync },
+            { x => x.OnParticipantVolumeChanged, OnParticipantVolumeChangedAsync },
+            { x => x.OnMicrophoneSelected, OnMicrophoneSelectedAsync },
+            { x => x.OnSpeakerSelected, OnSpeakerSelectedAsync },
+            { x => x.OnCameraSelected, OnCameraSelectedAsync }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true, CloseOnEscapeKey = true };
+        await DialogService.ShowAsync<GuestVoiceSettingsDialog>(Loc["Voice Settings"].Value, parameters, options);
+    }
+
+    private void ToggleChat()
+    {
+        _chatOpen = !_chatOpen;
+        if (_chatOpen)
+        {
+            _unreadChatCount = 0;
+            if (UseServerChatBridge)
+            {
+                _lastServerChatCount = ServerChatMessages?.Count ?? 0;
+            }
+        }
+    }
+
+    private async Task HandleSendChatAsync(string text)
+    {
+        if (!AllowChat || string.IsNullOrWhiteSpace(text)) return;
+        if (UseServerChatBridge)
+        {
+            if (OnSendServerChat != null)
+            {
+                await OnSendServerChat(text);
+            }
+            return;
+        }
+
+        if (_module == null) return;
+        var sent = await _module.InvokeSafeAsync<bool>("sendMeetingChat", false, text, LocalDisplayName);
+        if (sent)
+        {
+            _chatMessages.Add(new MeetingChatMessageDto
+            {
+                SenderIdentity = "local",
+                SenderName = string.IsNullOrWhiteSpace(LocalDisplayName) ? Loc["You"].Value : LocalDisplayName,
+                IsGuest = true,
+                Text = text,
+                SentAtUtc = DateTime.UtcNow
+            });
+        }
+    }
+
+    private async Task LeaveAsync()
+    {
+        if (_module != null)
+        {
+            await _module.InvokeVoidSafeAsync("disconnectMeetingRoom");
+        }
+        await OnDisconnected.InvokeAsync("left");
+    }
+
+    private string GetParticipantAvatarUrl(string participantId) =>
+        $"/spokesapi/public/meetings/{Uri.EscapeDataString(ShareId)}/avatar/{Uri.EscapeDataString(participantId)}";
+
+    private static string ResolveDeviceLabel(IReadOnlyList<GuestMediaDeviceItem> devices, string? deviceId, string fallback) =>
+        VoiceUiHelper.ResolveDeviceLabel(devices, static d => d.DeviceId, static d => d.Label, deviceId, fallback);
+
+    public static string GetInitials(string? name) => VoiceUiHelper.GetInitials(name);
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_drawerModule != null)
+        {
+            await _drawerModule.InvokeVoidSafeAsync("disposeVoiceBarPullDrawer");
+            await _drawerModule.DisposeSafeAsync();
+        }
+        if (_module != null)
+        {
+            if (_connected)
+            {
+                await _module.InvokeVoidSafeAsync("disconnectMeetingRoom");
+            }
+            await _module.DisposeSafeAsync();
+        }
+        _dotNetRef?.Dispose();
+        await base.DisposeAsync();
+    }
+}

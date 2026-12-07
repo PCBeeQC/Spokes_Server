@@ -58,7 +58,6 @@ public class SlideshowCastService : ISlideshowCastService
             ServerUrl = ResolveServerUrl(currentBaseUri),
             CastTicket = null,
             ServerFingerprint = fingerprint,
-            DatabaseCreationVersion = config.DatabaseCreationVersion,
             IsDemo = IsDemoMode()
         };
     }
@@ -85,7 +84,6 @@ public class SlideshowCastService : ISlideshowCastService
                 licensePayload = profile?.LicensePayload,
                 serverFingerprint = payload.ServerFingerprint,
                 trialTicket,
-                databaseCreationVersion = payload.DatabaseCreationVersion,
                 isDemo = false
             };
 
@@ -167,7 +165,9 @@ public class SlideshowCastService : ISlideshowCastService
 
         // 1. If currently accessing via loopback (localhost / 127.0.0.1 / ::1), Chromecast cannot reach it directly.
         // Prefer configured ServerPublicUrl if set and not loopback.
-        if (IsLoopback(current) && !string.IsNullOrWhiteSpace(publicUrl) && !IsLoopback(publicUrl))
+        if (Spokes_Server.Core.Security.ServerUrlResolver.IsLoopbackAuthority(current) &&
+            !string.IsNullOrWhiteSpace(publicUrl) &&
+            !Spokes_Server.Core.Security.ServerUrlResolver.IsLoopbackAuthority(publicUrl))
         {
             _logger?.LogInformation("Resolved loopback '{Current}' to public URL '{PublicUrl}' for Google Cast session.", current, publicUrl);
             return publicUrl;
@@ -185,19 +185,5 @@ public class SlideshowCastService : ISlideshowCastService
 
         // 3. Otherwise, use current access URL (e.g. LAN IP http://192.168.1.50:5000 or current HTTPS domain)
         return string.IsNullOrEmpty(current) ? publicUrl : current;
-    }
-
-    private static bool IsLoopback(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return false;
-        try
-        {
-            var uri = new Uri(url);
-            return uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
-        }
-        catch
-        {
-            return url.Contains("localhost", StringComparison.OrdinalIgnoreCase) || url.Contains("127.0.0.1");
-        }
     }
 }

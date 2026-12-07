@@ -288,7 +288,7 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
             await _deviceService.SwitchCameraAsync("cam2", _service.IsVideoOn);
             
             Assert.Equal("cam2", _uiState.ActiveCameraDeviceId);
-            _voiceModuleMock.Verify(x => x.InvokeAsync<IJSVoidResult>("switchActiveCamera", It.Is<object[]>(args => (string)args[0] == "cam2")), Times.Once);
+            _voiceModuleMock.Verify(x => x.InvokeAsync<string>("switchActiveCamera", It.Is<object[]>(args => (string)args[0] == "cam2")), Times.Once);
         }
         
         [Fact]
@@ -1241,8 +1241,8 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
             await ConnectVoiceAsync("token", "url", "ch1", "user1");
             Assert.True(_service.IsInVoiceCall);
 
-            // Simulate C# ChatState losing user1 while LiveKit WebRTC room is still healthy
-            _voiceState.NotifyVoiceMemberLeft("ch1", "user1");
+            // Simulate C# ChatState transiently losing user1 while LiveKit WebRTC room is still healthy
+            _voiceState.TryNotifyVoiceMemberLeft("ch1", "user1", expectedSessionId: null, markSessionClosed: true, explicitlyClosed: false);
             _voiceModuleMock
                 .Setup(x => x.InvokeAsync<bool>("isRoomConnected", It.IsAny<object[]>()))
                 .Returns(new ValueTask<bool>(true));
@@ -1325,7 +1325,7 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
             });
 
             // Simulate a transient participant_left webhook during LiveKit full reconnect tombstoning the active session ID
-            _voiceState.TryNotifyVoiceMemberLeft("ch-reopen", "user1", "sess-livekit-reconnect");
+            _voiceState.TryNotifyVoiceMemberLeft("ch-reopen", "user1", "sess-livekit-reconnect", markSessionClosed: true, explicitlyClosed: false);
             Assert.True(_voiceState.IsVoiceSessionClosed("sess-livekit-reconnect"));
             Assert.DoesNotContain("user1", _voiceState.GetVoiceParticipants("ch-reopen"));
 
@@ -2079,6 +2079,145 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
             Assert.False(svc.IsInVoiceCall);
             Assert.False(svc.IsConnecting);
             Assert.Empty(_voiceState.GetVoiceParticipants("ch-down"));
+        }
+
+        [Fact]
+        public async Task MeetingChat_ReceivesSendsAndClearsOnDisconnect()
+        {
+            _voiceModuleMock.Setup(x => x.InvokeAsync<bool>("sendMeetingChat", It.IsAny<object[]>()))
+                .Returns(new ValueTask<bool>(true));
+
+            int notifications = 0;
+            _service.OnMeetingChatUpdated += () => notifications++;
+
+            await _service.ConnectAsync(new VoiceConnectionOptions("tok", "wss://lk.example.test", "meeting:room-1", "user-host", 64, "rnnoise"));
+
+            var sent = await _service.SendMeetingChatAsync("Hello from host", "Alex Tremblay");
+            Assert.True(sent);
+            Assert.Single(_service.MeetingChatMessages);
+            Assert.Equal("Alex Tremblay", _service.MeetingChatMessages[0].SenderName);
+            Assert.Equal("Hello from host", _service.MeetingChatMessages[0].Text);
+            Assert.False(_service.MeetingChatMessages[0].IsGuest);
+
+            _service.OnMeetingChatReceived(new MeetingChatMessageDto
+            {
+                Id = "guest-msg-1",
+                SenderName = "Sophie Martin",
+                Text = "Hi there!",
+                SentAtUtc = DateTime.UtcNow,
+                IsGuest = true
+            });
+            Assert.Equal(2, _service.MeetingChatMessages.Count);
+            Assert.Equal("Sophie Martin", _service.MeetingChatMessages[1].SenderName);
+            Assert.True(_service.MeetingChatMessages[1].IsGuest);
+            Assert.True(notifications >= 2);
+
+            // Empty/whitespace messages must not be sent or appended
+            Assert.False(await _service.SendMeetingChatAsync("   ", "Alex Tremblay"));
+            Assert.Equal(2, _service.MeetingChatMessages.Count);
+
+            await _service.DisconnectAsync();
+            Assert.Empty(_service.MeetingChatMessages);
+        }
+
+        [Fact]
+        public async Task Wave4_ExplicitlyClosedSessionOrJoinDenied_RefusesConnectAndDisconnectsOnReconnect()
+        {
+            // Explicit close tombstone must prevent OnRoomReconnectedAsync from resurrecting the session
+            await _service.ConnectAsync(new VoiceConnectionOptions("token", "url", "ch-sec", "user1", 64, "rnnoise")
+            {
+                VoiceSessionId = "sess-revoked-1"
+            });
+            Assert.True(_service.IsInVoiceCall);
+
+            _voiceState.TryNotifyVoiceMemberLeft("ch-sec", "user1", "sess-revoked-1", markSessionClosed: true, explicitlyClosed: true);
+            Assert.True(_voiceState.IsVoiceSessionExplicitlyClosed("sess-revoked-1"));
+
+            await _service.OnRoomReconnectedAsync(new VoiceRoomSnapshotDto
+            {
+                ChannelId = "ch-sec",
+                LocalUserId = "user1",
+                LocalIsMuted = false,
+                Participants = []
+            });
+
+            Assert.False(_service.IsInVoiceCall);
+            Assert.True(_voiceState.IsVoiceSessionExplicitlyClosed("sess-revoked-1"));
+
+            // IsJoinDenied returning true must abort ConnectAsync before invoking JS ConnectToVoiceAsync
+            _voiceChannelServiceMock.Setup(x => x.IsJoinDenied("ch-denied", "user1")).Returns(true);
+            _voiceModuleMock.Invocations.Clear();
+
+            await _service.ConnectAsync(new VoiceConnectionOptions("token", "url", "ch-denied", "user1", 64, "rnnoise"));
+            Assert.False(_service.IsInVoiceCall);
+            _voiceModuleMock.Verify(x => x.InvokeAsync<bool>("connectToVoice", It.IsAny<object[]>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task DisposeAsync_WhileConnecting_EvictsServerVoiceSessionEvenWhenJsDisconnected()
+        {
+            var connectEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var connectHold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            _voiceModuleMock.Setup(x => x.InvokeAsync<bool>("connectToVoice", It.IsAny<object[]>()))
+                .Returns(() =>
+                {
+                    connectEntered.TrySetResult(true);
+                    return new ValueTask<bool>(connectHold.Task);
+                });
+            _voiceModuleMock.Setup(x => x.InvokeAsync<IJSVoidResult>("disconnectFromVoice", It.IsAny<object[]>()))
+                .Throws(new JSDisconnectedException("Circuit closed during WebView reload"));
+
+            var connectTask = _service.ConnectAsync(new VoiceConnectionOptions("token", "url", "ch-mid-connect", "user1", 64, "rnnoise")
+            {
+                VoiceSessionId = "sess-mid-connect-1"
+            });
+
+            await connectEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(_service.IsConnecting);
+            Assert.False(_service.IsInVoiceCall);
+
+            // Simulate server presence already registered while native connect was in-flight
+            _voiceState.NotifyVoiceMemberJoined("ch-mid-connect", "user1", "sess-mid-connect-1");
+
+            // Blazor circuit disposes mid-connect (e.g., WebView reload)
+            await _service.DisposeAsync();
+
+            Assert.False(_service.IsConnecting);
+            Assert.False(_service.IsInVoiceCall);
+            _voiceChannelServiceMock.Verify(
+                x => x.TryLeaveVoiceAsync("ch-mid-connect", "user1", "sess-mid-connect-1", true, It.IsAny<CancellationToken>()),
+                Times.Once);
+
+            connectHold.TrySetResult(false);
+            try { await connectTask; } catch { }
+        }
+
+        [Fact]
+        public async Task GetOrderedCallParticipants_PreservesStableJoinOrderWhenGuestJoinsOrLeaves()
+        {
+            await ConnectVoiceAsync("token", "url", "meeting-room-1", "user-android");
+            _voiceState.NotifyVoiceMemberJoined("meeting-room-1", "user-pc");
+            _service.OnParticipantConnected("user-pc");
+
+            Assert.Equal(new[] { "user-android", "user-pc" }, _service.GetOrderedCallParticipants());
+
+            // A guest whose ID sorts lexicographically BEFORE existing IDs must still append at the tail
+            // so existing live video tiles are never DOM-reparented via Blazor insertBefore.
+            _voiceState.NotifyVoiceMemberJoined("meeting-room-1", "guest-0001");
+            _service.OnParticipantConnected("guest-0001");
+
+            Assert.Equal(new[] { "user-android", "user-pc", "guest-0001" }, _service.GetOrderedCallParticipants());
+
+            // Adding a second guest appends strictly after the first guest
+            _voiceState.NotifyVoiceMemberJoined("meeting-room-1", "guest-0000");
+            _service.OnParticipantConnected("guest-0000");
+
+            Assert.Equal(new[] { "user-android", "user-pc", "guest-0001", "guest-0000" }, _service.GetOrderedCallParticipants());
+
+            // Departing a middle participant preserves relative order of all remaining tiles
+            _service.OnParticipantDisconnected("guest-0001");
+            Assert.Equal(new[] { "user-android", "user-pc", "guest-0000" }, _service.GetOrderedCallParticipants());
         }
     }
 

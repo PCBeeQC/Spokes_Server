@@ -306,8 +306,15 @@ public class Mp4FastStartService : IMp4FastStartService
         return false;
     }
 
-    private static void AdjustContainerChunkOffsets(ReadOnlySpan<byte> container, byte[] rootBytes, int containerAbsOffset, long shift)
+    private const int MaxContainerDepth = 32;
+
+    private static void AdjustContainerChunkOffsets(ReadOnlySpan<byte> container, byte[] rootBytes, int containerAbsOffset, long shift, int depth = 0)
     {
+        if (depth >= MaxContainerDepth)
+        {
+            throw new InvalidOperationException($"MP4 container nesting exceeded maximum depth of {MaxContainerDepth}.");
+        }
+
         int pos = 0;
         while (TryReadBoxHeader(container, pos, out var boxType, out int headerSize, out long totalSize))
         {
@@ -315,7 +322,7 @@ public class Mp4FastStartService : IMp4FastStartService
 
             if (boxType is "trak" or "mdia" or "minf" or "stbl")
             {
-                AdjustContainerChunkOffsets(container.Slice(pos + headerSize, (int)(totalSize - headerSize)), rootBytes, currentAbsPos + headerSize, shift);
+                AdjustContainerChunkOffsets(container.Slice(pos + headerSize, (int)(totalSize - headerSize)), rootBytes, currentAbsPos + headerSize, shift, depth + 1);
             }
             else if (boxType == "stco")
             {

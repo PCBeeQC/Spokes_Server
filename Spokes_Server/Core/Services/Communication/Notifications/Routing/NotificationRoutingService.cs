@@ -6,17 +6,17 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Spokes_Server.Aggregate;
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Communication.Notifications;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication.Chat;
-using Spokes_Server.Core.Services.Communication.Email;
 using Spokes_Server.Core.Services.Communication.Notifications.InApp;
 using Spokes_Server.Core.Services.Communication.Notifications.Presentation;
 using Spokes_Server.Core.Services.Communication.Notifications.WebPush;
@@ -27,7 +27,7 @@ using Spokes_Server.Core.Services.Storage;
 namespace Spokes_Server.Core.Services.Communication.Notifications.Routing;
 
 /// <summary>
-/// Centralized routing engine for chat, email, and moderation notifications.
+/// Centralized routing engine for chat, moderation, and module-contributed notifications.
 /// Evaluates channel access, user notification preferences, and presence tiers
 /// to dispatch immediate pushes, delayed mobile pushes, and local snackbars.
 /// </summary>
@@ -40,8 +40,6 @@ public class NotificationRoutingService : INotificationRoutingService
     private readonly GlobalKeystoreService _keystore;
     private readonly ICryptoService _crypto;
     private readonly PushTokenService? _pushTokenService;
-    private readonly EmailFolderRepository _emailFolders;
-    private readonly IEmailInboxService _emailInboxService;
     private readonly ChatChannelRepository _chatChannels;
     private readonly ChatMessageRepository _chatMessages;
     private readonly ReportedMessageRepository? _reportedMessages;
@@ -54,9 +52,57 @@ public class NotificationRoutingService : INotificationRoutingService
     private readonly NotificationRateLimiter _rateLimiter;
     private readonly IPushDecisionService? _pushDecision;
     private readonly IInAppNotificationDispatcher _inAppDispatcher;
+    private readonly IUserPrivacyService? _privacyService;
+    private readonly IReadOnlyList<INotificationBadgeProvider> _badgeProviders;
+    private readonly ISpokesModuleRegistry? _moduleRegistry;
+    private readonly IServiceProvider? _services;
 
     [ActivatorUtilitiesConstructor]
     public NotificationRoutingService(
+        CommunicationContext communicationContext,
+        HrContext hrContext,
+        CoreContext coreContext,
+        IWebPushService webPush,
+        NotificationQueueService queue,
+        GlobalKeystoreService keystore,
+        ICryptoService crypto,
+        IChatChannelAccessService chatAccess,
+        NotificationRecipientFilter recipientFilter,
+        NotificationContentDecryptor contentDecryptor,
+        NotificationRateLimiter rateLimiter,
+        ILogger<NotificationRoutingService> logger,
+        PushTokenService pushTokenService,
+        IPushDecisionService pushDecision,
+        IInAppNotificationDispatcher inAppDispatcher,
+        IUserPrivacyService privacyService,
+        IEnumerable<INotificationBadgeProvider>? badgeProviders = null,
+        ISpokesModuleRegistry? moduleRegistry = null,
+        IServiceProvider? services = null)
+        : this(
+            communicationContext ?? throw new ArgumentNullException(nameof(communicationContext)),
+            hrContext ?? throw new ArgumentNullException(nameof(hrContext)),
+            coreContext ?? throw new ArgumentNullException(nameof(coreContext)),
+            webPush ?? throw new ArgumentNullException(nameof(webPush)),
+            queue ?? throw new ArgumentNullException(nameof(queue)),
+            keystore ?? throw new ArgumentNullException(nameof(keystore)),
+            crypto ?? throw new ArgumentNullException(nameof(crypto)),
+            dataProtection: null,
+            chatAccess ?? throw new ArgumentNullException(nameof(chatAccess)),
+            recipientFilter ?? throw new ArgumentNullException(nameof(recipientFilter)),
+            contentDecryptor ?? throw new ArgumentNullException(nameof(contentDecryptor)),
+            rateLimiter ?? throw new ArgumentNullException(nameof(rateLimiter)),
+            logger ?? throw new ArgumentNullException(nameof(logger)),
+            pushTokenService ?? throw new ArgumentNullException(nameof(pushTokenService)),
+            pushDecision ?? throw new ArgumentNullException(nameof(pushDecision)),
+            inAppDispatcher ?? throw new ArgumentNullException(nameof(inAppDispatcher)),
+            privacyService ?? throw new ArgumentNullException(nameof(privacyService)),
+            badgeProviders,
+            moduleRegistry,
+            services)
+    {
+    }
+
+    internal NotificationRoutingService(
         CommunicationContext communicationContext,
         HrContext hrContext,
         CoreContext coreContext,
@@ -73,7 +119,10 @@ public class NotificationRoutingService : INotificationRoutingService
         PushTokenService? pushTokenService = null,
         IPushDecisionService? pushDecision = null,
         IInAppNotificationDispatcher? inAppDispatcher = null,
-        IEmailInboxService? emailInboxService = null)
+        IUserPrivacyService? privacyService = null,
+        IEnumerable<INotificationBadgeProvider>? badgeProviders = null,
+        ISpokesModuleRegistry? moduleRegistry = null,
+        IServiceProvider? services = null)
     {
         ArgumentNullException.ThrowIfNull(communicationContext);
         ArgumentNullException.ThrowIfNull(hrContext);
@@ -87,16 +136,6 @@ public class NotificationRoutingService : INotificationRoutingService
         _crypto = crypto;
         _pushTokenService = pushTokenService ?? (dataProtection != null ? new PushTokenService(dataProtection) : null);
         _companyProfile = coreContext.CompanyProfile;
-        _emailFolders = communicationContext.EmailFolders;
-        _emailInboxService = emailInboxService ?? new EmailInboxService(
-            communicationContext.EmailAccounts,
-            communicationContext.EmailInboxes,
-            communicationContext.EmailSendingIdentities,
-            communicationContext.EmailFolders,
-            communicationContext.EmailMessages,
-            hrContext.Employees,
-            hrContext.Teams,
-            companyProfile: _companyProfile);
         _chatChannels = communicationContext.ChatChannels;
         _chatMessages = communicationContext.ChatMessages;
         _reportedMessages = communicationContext.ReportedMessages;
@@ -107,13 +146,11 @@ public class NotificationRoutingService : INotificationRoutingService
         _rateLimiter = rateLimiter ?? new NotificationRateLimiter(_readStates, _chatMessages);
         _pushDecision = pushDecision;
         _inAppDispatcher = inAppDispatcher ?? new InAppNotificationDispatcher();
+        _privacyService = privacyService;
+        _badgeProviders = badgeProviders?.ToList() ?? [];
+        _moduleRegistry = moduleRegistry;
+        _services = services;
     }
-
-    private bool CanUserReceiveEmailBadges(Employee? user) =>
-        user != null
-        && FileAccessPermissionHelper.IsReadableUser(user)
-        && !string.Equals(_companyProfile.Get()?.Edition, "Family", StringComparison.OrdinalIgnoreCase)
-        && FileAccessPermissionHelper.HasAssignedPermission(user, AppPermissions.Email.Use);
 
     public virtual int GetTotalBadgeCount(string userId) =>
         ComputeBadgeSummary(userId, includeDetails: false).Count;
@@ -124,36 +161,20 @@ public class NotificationRoutingService : INotificationRoutingService
     private BadgeBreakdownResult ComputeBadgeSummary(string userId, bool includeDetails)
     {
         int total = 0;
-        int emailUnseenTotal = 0;
         var breakdown = includeDetails ? new Dictionary<string, int>() : null;
         var unreadByThread = includeDetails ? new Dictionary<string, int>() : null;
         var readWatermarksUtc = includeDetails ? new Dictionary<string, DateTime>() : null;
         var employee = _employees.GetById(userId);
-        var lastEmailVisitedAt = employee?.LastEmailVisitedAt;
 
-        // 1. Email Unseen Unread (since the user last visited the Email page)
-        var emailThreadId = $"email-{userId}";
-        if (CanUserReceiveEmailBadges(employee))
+        // 1. Module-contributed unseen badges (e.g. Email Unseen Unread)
+        if (employee != null)
         {
-            if (includeDetails && lastEmailVisitedAt.HasValue)
+            foreach (var provider in _badgeProviders)
             {
-                readWatermarksUtc![emailThreadId] = lastEmailVisitedAt.Value.UtcDateTime;
-            }
+                if (_moduleRegistry != null && _services != null && !_moduleRegistry.IsModuleActive(provider.ModuleId, _services))
+                    continue;
 
-            var unseenCount = _emailInboxService.GetUnseenUnreadCountForUser(userId);
-            if (unseenCount > 0)
-            {
-                total += unseenCount;
-                if (includeDetails)
-                {
-                    emailUnseenTotal += unseenCount;
-                    breakdown!["Email_Unseen"] = unseenCount;
-                }
-            }
-
-            if (includeDetails && emailUnseenTotal > 0)
-            {
-                unreadByThread![emailThreadId] = emailUnseenTotal;
+                total += provider.ContributeBadges(employee, includeDetails, breakdown, unreadByThread, readWatermarksUtc);
             }
         }
 
@@ -300,11 +321,16 @@ public class NotificationRoutingService : INotificationRoutingService
         string category,
         bool isSilent,
         string? maskedBody,
-        DateTime sentAtUtc)
+        DateTime sentAtUtc,
+        string? actorNameOverride = null,
+        string? actorInitialsOverride = null,
+        string? iconOverride = null)
     {
         var url = $"/chat/{channel.Id}";
-        var icon = GenerateAvatarUrl(actor.Id);
+        var icon = iconOverride ?? GenerateAvatarUrl(actor.Id);
         var tag = $"chat-{channel.Id}";
+        var senderName = actorNameOverride ?? actor.FullName;
+        var initials = actorInitialsOverride ?? GetInitials(actor.FullName);
 
         // 1. Dispatch In-App Notification (Rich Snackbar + Audio) to connected circuits
         _inAppDispatcher.Dispatch(new InAppNotification
@@ -312,9 +338,9 @@ public class NotificationRoutingService : INotificationRoutingService
             RecipientUserId = recipient.Id,
             Title = inAppTitle,
             Content = inAppContent,
-            SenderName = actor.FullName,
+            SenderName = senderName,
             SenderAvatarUrl = icon,
-            Initials = GetInitials(actor.FullName),
+            Initials = initials,
             ChannelId = channel.Id,
             ChannelName = inAppChannelName,
             ServerName = serverName,
@@ -446,13 +472,26 @@ public class NotificationRoutingService : INotificationRoutingService
         var originalSender = _employees.GetById(message.SenderId);
         if (!_recipientFilter.ShouldNotifyReaction(originalSender, reactionSender)) return;
 
+        if (_chatAccess != null && !_chatAccess.CanUserAccessChannel(channel, originalSender!))
+        {
+            return;
+        }
+
+        bool anonymizeReactor = _privacyService?.ShouldAnonymizeReactions(channel, originalSender) == true;
+        var actorFirstName = anonymizeReactor ? "Someone" : reactionSender.FirstName;
+        var actorFullName = anonymizeReactor ? "Someone" : reactionSender.FullName;
+        var actorInitials = anonymizeReactor ? "?" : GetInitials(reactionSender.FullName);
+        var iconOverride = anonymizeReactor
+            ? (_pushTokenService?.GetDefaultIconUrl(originalSender!.Id) ?? "/spokesapi/Media/Icon")
+            : null;
+
         bool isSilent = _rateLimiter.ShouldSuppressSound(originalSender!, channel.Id);
         var truncatedMessage = _contentDecryptor.DecryptAndFormatContent(message, channel, originalSender!.Id, 40, isReaction: true);
         var maskedBody = message.IsEncrypted ? "🔒 Secure Message" : null;
-        var title = $"{reactionSender.FirstName} reacted {emoji} to:";
+        var title = $"{actorFirstName} reacted {emoji} to:";
         var serverName = _companyProfile.Get()?.CompanyName ?? "Spokes";
         var isGroupChat = channel.ChannelType != ChatChannelType.Direct;
-        var channelName = isGroupChat ? channel.Name : $"DM with {reactionSender.FullName}";
+        var channelName = isGroupChat ? channel.Name : $"DM with {actorFullName}";
 
         await DispatchChatOrReactionNotificationAsync(
             recipient: originalSender,
@@ -472,82 +511,71 @@ public class NotificationRoutingService : INotificationRoutingService
             category: NotificationCategories.Chat,
             isSilent: isSilent,
             maskedBody: maskedBody,
-            sentAtUtc: DateTime.UtcNow);
+            sentAtUtc: DateTime.UtcNow,
+            actorNameOverride: actorFullName,
+            actorInitialsOverride: actorInitials,
+            iconOverride: iconOverride);
     }
 
     /// <summary>
-    /// Evaluates email notification preferences and routes via Immediate Push or Delayed Mobile Queue.
+    /// Routes a generic module-contributed notification (e.g. Email) via Immediate Push or Delayed Mobile Queue.
     /// </summary>
-    public async Task RouteEmailNotificationAsync(EmailMessage emailObj)
+    public async Task RouteModuleNotificationAsync(ModuleNotificationDispatchRequest dispatch)
     {
-        if (string.Equals(_companyProfile.Get()?.Edition, "Family", StringComparison.OrdinalIgnoreCase))
-            return;
+        if (dispatch == null || dispatch.RecipientEmployeeIds.Count == 0) return;
 
-        var recipientIds = _emailInboxService.GetAuthorizedEmployeeIdsForMessage(emailObj);
-        if (recipientIds.Count == 0) return;
-
-        var folder = _emailFolders.GetByAccount(emailObj.AccountId).FirstOrDefault(f => f.Path == emailObj.FolderPath);
-        var url = folder != null ? $"/email/{folder.Id}/{emailObj.Id}" : "/email";
-        var title = $"New Email from {(!string.IsNullOrWhiteSpace(emailObj.FromName) ? emailObj.FromName : emailObj.FromAddress)}";
-        var body = emailObj.Subject;
-        var actions = new object[] { new { action = "open", title = "Read Email" } };
-
-        foreach (var userId in recipientIds)
+        foreach (var userId in dispatch.RecipientEmployeeIds)
         {
             var employee = _employees.GetById(userId);
             if (employee == null
                 || !employee.IsActive
                 || employee.IsBanned
                 || employee.IsSuspended
-                || !FileAccessPermissionHelper.HasAssignedPermission(employee, AppPermissions.Email.Use)
-                || !employee.PushNotificationsEnabled
-                || !employee.EmailNotificationsEnabled) continue;
+                || !employee.PushNotificationsEnabled) continue;
+
+            if (dispatch.RecipientFilter != null && !dispatch.RecipientFilter(employee)) continue;
 
             var tier = _pushDecision?.DetermineNotificationTier(userId) ?? PresenceTier.All;
             if (tier == PresenceTier.None) continue;
 
             var icon = _pushTokenService?.GetDefaultIconUrl(userId) ?? "/spokesapi/Media/Icon";
-            var tag = $"email-{userId}";
+            var tag = dispatch.TagFactory(userId);
             var badgeCount = GetTotalBadgeCount(userId);
 
-            var userSoundChoice = employee.GetNotificationSound(NotificationCategories.Email);
-            var sound = NotificationSoundCatalog.GetEffectivePushSound(NotificationCategories.Email, userSoundChoice);
+            var userSoundChoice = employee.GetNotificationSound(dispatch.Category);
+            var sound = NotificationSoundCatalog.GetEffectivePushSound(dispatch.Category, userSoundChoice);
 
             var request = new PushNotificationRequest
             {
                 UserId = userId,
-                Title = title,
-                Body = body,
-                Url = url,
+                Title = dispatch.Title,
+                Body = dispatch.Body,
+                Url = dispatch.Url,
                 Icon = icon,
                 Tier = tier,
                 Tag = tag,
                 ThreadId = tag,
-                Actions = actions,
-                Category = NotificationCategories.Email,
+                Actions = dispatch.Actions,
+                Category = dispatch.Category,
                 Sound = sound,
                 Badge = badgeCount,
-                SentAtUtc = emailObj.Date == default ? DateTime.UtcNow : emailObj.Date.UtcDateTime,
-                SourceEmailAccountId = emailObj.AccountId,
-                SourceEmailFolderPath = emailObj.FolderPath,
-                SourceEmailMessageId = emailObj.Id
+                SentAtUtc = dispatch.SentAtUtc,
+                SourceEmailAccountId = dispatch.SourceEmailAccountId,
+                SourceEmailFolderPath = dispatch.SourceEmailFolderPath,
+                SourceEmailMessageId = dispatch.SourceEmailMessageId
             };
 
             await DispatchPushWithDelayedMobileAsync(
                 request,
                 tier,
-                () =>
-                {
-                    var contextChannelId = !string.IsNullOrEmpty(emailObj.AccountId) ? emailObj.AccountId : "email";
-                    return new DelayedMobileNotification(
-                        request,
-                        emailObj.Id,
-                        contextChannelId,
-                        "Email",
-                        TimeSpan.FromMinutes(1),
-                        accountId: emailObj.AccountId,
-                        folderPath: emailObj.FolderPath);
-                });
+                () => new DelayedMobileNotification(
+                    request,
+                    dispatch.SourceItemId,
+                    dispatch.ContextChannelId,
+                    dispatch.DelayedType,
+                    TimeSpan.FromMinutes(1),
+                    accountId: dispatch.SourceEmailAccountId,
+                    folderPath: dispatch.SourceEmailFolderPath));
         }
     }
 

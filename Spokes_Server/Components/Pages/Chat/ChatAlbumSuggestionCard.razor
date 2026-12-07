@@ -1,0 +1,94 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Services.Communication.Chat
+
+<div class="chat-album-prompt @(IsPreSend ? "chat-album-prompt--composer mb-2" : "mt-2")">
+    <div class="chat-album-prompt-header">
+        <div class="chat-album-prompt-badge" aria-hidden="true">
+            <MudIcon Icon="@Icons.Material.Filled.PhotoLibrary" Size="Size.Small" Color="Color.Primary" />
+        </div>
+        <div class="chat-album-prompt-copy">
+            <MudText Typo="Typo.body2" Class="chat-album-prompt-title">
+                @(IsPreSend
+                    ? string.Format(Loc["{0} media items ready"].Value, MediaCount)
+                    : string.Format(Loc["{0} media items posted"].Value, MediaCount))
+            </MudText>
+            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="chat-album-prompt-subtitle">
+                @(SuggestedAlbum != null
+                    ? string.Format(Loc["Add them to '{0}'?"].Value, SuggestedAlbum.Title)
+                    : Loc["Organize them into an album?"].Value)
+            </MudText>
+        </div>
+        <MudIconButton Icon="@Icons.Material.Filled.Close"
+                       Size="Size.Small"
+                       Class="chat-album-prompt-dismiss"
+                       Disabled="@IsBusy"
+                       title="@Loc["Dismiss"]"
+                       aria-label="@Loc["Dismiss"]"
+                       OnClick="OnDismiss" />
+    </div>
+
+    <div class="chat-album-prompt-actions @(ShowSecondaryNewAlbum ? "has-secondary" : "")">
+        @if (SuggestedAlbum != null)
+        {
+            var addLabel = string.Format(Loc["Add to {0}"].Value, SuggestedAlbum.Title);
+            <MudButton Variant="Variant.Filled"
+                       Color="Color.Primary"
+                       Size="Size.Small"
+                       FullWidth="true"
+                       DropShadow="false"
+                       Disabled="@IsBusy"
+                       Class="chat-album-prompt-primary-btn"
+                       title="@addLabel"
+                       OnClick="OnAddToSuggestedAlbum">
+                @if (IsBusy)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Color="Color.Inherit" Class="mr-2" Style="width: 16px; height: 16px;" />
+                }
+                else
+                {
+                    <MudIcon Icon="@Icons.Material.Filled.AddPhotoAlternate" Size="Size.Small" Class="mr-1 flex-shrink-0" />
+                }
+                <span class="chat-album-prompt-btn-label">@addLabel</span>
+            </MudButton>
+
+            @if (ShowSecondaryNewAlbum)
+            {
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           Disabled="@IsBusy"
+                           Class="chat-album-prompt-secondary-btn"
+                           OnClick="OnCreateNewAlbum">
+                    @Loc["New Album"]
+                </MudButton>
+            }
+        }
+        else
+        {
+            <MudButton Variant="Variant.Filled"
+                       Color="Color.Primary"
+                       Size="Size.Small"
+                       FullWidth="true"
+                       DropShadow="false"
+                       Disabled="@IsBusy"
+                       Class="chat-album-prompt-primary-btn"
+                       OnClick="OnCreateNewAlbum">
+                <MudIcon Icon="@Icons.Material.Filled.AddPhotoAlternate" Size="Size.Small" Class="mr-1 flex-shrink-0" />
+                <span class="chat-album-prompt-btn-label">@Loc["Create Album"]</span>
+            </MudButton>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public int MediaCount { get; set; }
+    [Parameter] public bool IsPreSend { get; set; }
+    [Parameter] public Album? SuggestedAlbum { get; set; }
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public EventCallback OnAddToSuggestedAlbum { get; set; }
+    [Parameter] public EventCallback OnCreateNewAlbum { get; set; }
+    [Parameter] public EventCallback OnDismiss { get; set; }
+
+    private bool ShowSecondaryNewAlbum =>
+        SuggestedAlbum != null && MediaCount >= AlbumService.AlbumSuggestionMediaThreshold;
+}

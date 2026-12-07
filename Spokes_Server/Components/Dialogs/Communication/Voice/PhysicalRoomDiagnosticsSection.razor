@@ -3,7 +3,7 @@
 @using Spokes_Server.Core.Services.Communication.Voice
 @using Spokes_Server.Core.Services.Communication.Voice.Dsp
 @using Spokes_Server.Components.Shared
-@implements IDisposable
+@inherits SpokesComponentBase
 @inject GlobalVoiceService VoiceService
 @inject PhysicalVoiceRoomService PhysicalRoomService
 @inject VoiceStateService VoiceState
@@ -323,7 +323,6 @@
     private DateTime _roomDiagStartTime;
     private string _roomDiagDurationText = "0:00 / 0:30";
     private bool _isRefreshingRoomDiag;
-    private bool _isDisposed;
     private string? _lastRoomId;
 
     protected override void OnInitialized()
@@ -354,7 +353,7 @@
         if (firstRender)
         {
             await RefreshRoomDiagnosticsWithDirectTelemetryAsync();
-            if (!_isDisposed)
+            if (!IsDisposed)
             {
                 StateHasChanged();
             }
@@ -363,13 +362,12 @@
 
     private void OnVoiceOrRoomStateChanged()
     {
-        if (_isDisposed) return;
-        InvokeAsync(() =>
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
         {
-            if (_isDisposed) return;
+            if (IsDisposed) return;
             RefreshRoomDiagnosticSnapshot();
             EnsureRoomDiagTimerState();
-            StateHasChanged();
         });
     }
 
@@ -391,7 +389,7 @@
     private async Task RefreshRoomDiagnosticsWithDirectTelemetryAsync()
     {
         RefreshRoomDiagnosticSnapshot();
-        if (!_isDisposed &&
+        if (!IsDisposed &&
             VoiceService.IsInVoiceCall &&
             VoiceService.IsDesktopDirectRoomSupported &&
             SelectedRoom is { AudioMode: not PhysicalRoomAudioMode.ServerCleanup } &&
@@ -426,15 +424,15 @@
             _roomDiagTimer = new System.Timers.Timer(500);
             _roomDiagTimer.Elapsed += (s, e) =>
             {
-                if (_isDisposed) return;
-                InvokeAsync(async () =>
+                if (IsDisposed) return;
+                _ = SafeInvokeAsync(async () =>
                 {
-                    if (_isDisposed || _isRefreshingRoomDiag) return;
+                    if (IsDisposed || _isRefreshingRoomDiag) return;
                     _isRefreshingRoomDiag = true;
                     try
                     {
                         await RefreshRoomDiagnosticsWithDirectTelemetryAsync();
-                        if (_isDisposed) return;
+                        if (IsDisposed) return;
                         if (_isRecordingRoomDiagnostic)
                         {
                             var diff = DateTime.Now - _roomDiagStartTime;
@@ -447,7 +445,6 @@
                                 return;
                             }
                         }
-                        StateHasChanged();
                     }
                     finally
                     {
@@ -589,24 +586,46 @@
         return (Loc["Direct Lock"].Value, Color.Success);
     }
 
-    private string FormatRoomWarning(string warning)
+    private string FormatRoomWarning(AcousticRoomDiagnosticWarning warning)
     {
-        if (string.IsNullOrWhiteSpace(warning) || _roomDiagnosticSnapshot == null)
+        var primary = GetSafeVoiceDisplayName(warning.PrimaryUserId);
+        var secondary = GetSafeVoiceDisplayName(warning.SecondaryUserId);
+        return warning.Code switch
         {
-            return warning;
-        }
-
-        var displayNames = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var p in _roomDiagnosticSnapshot.Participants)
-        {
-            var empName = GetSafeVoiceDisplayName(p.UserId);
-            if (!string.IsNullOrWhiteSpace(empName))
-            {
-                displayNames[p.UserId] = empName;
-            }
-        }
-
-        return AcousticRoomDiagnosticReportFormatter.ReplaceUserIdsWithDisplayNames(warning, displayNames, includeRawId: false);
+            AcousticDiagnosticWarningCode.InsufficientDevices =>
+                Loc["Fewer than 2 devices are currently active in this physical room."].Value,
+            AcousticDiagnosticWarningCode.LowVocalActivity =>
+                string.Format(
+                    Loc["Low vocal activity detected ({0:F2}s of speech across room) — speak a full sentence for reliable calibration (short coughs or brief noises are ignored)."].Value,
+                    warning.MetricValue),
+            AcousticDiagnosticWarningCode.InputClipping =>
+                string.Format(
+                    Loc["Input clipping detected on {0}'s microphone (Peak={1:F1} dBFS, ClippedSamples={2}) — non-linear mic clipping distorts waveforms and degrades echo cancellation; lower hardware microphone boost."].Value,
+                    primary, warning.MetricValue, warning.IntValue),
+            AcousticDiagnosticWarningCode.DirectionUncalibrated =>
+                string.Format(
+                    Loc["Direction from {0} -> roommates has not been directly calibrated yet (have {0} speak a short phrase)."].Value,
+                    primary),
+            AcousticDiagnosticWarningCode.TargetMicAgcBoost =>
+                string.Format(
+                    Loc["Target mic {0} applies hardware/AGC gain boost (+{1:F1} dB relative to {2}) — far-field room speech is amplified by {0}'s device."].Value,
+                    primary, warning.MetricValue, secondary),
+            AcousticDiagnosticWarningCode.HighAcousticBleed =>
+                string.Format(
+                    Loc["High acoustic bleed ({0:F1} dB) from {1} into {2}'s mic — consider moving microphones further apart or lowering mic gain."].Value,
+                    warning.MetricValue, primary, secondary),
+            AcousticDiagnosticWarningCode.LargeNegativeLatency =>
+                string.Format(
+                    Loc["Large negative latency offset ({0:F1} ms) detected from {1} -> {2} (capture/filter pipeline delay on {1}; adaptive lookahead at {3} ms)."].Value,
+                    warning.MetricValue, primary, secondary, warning.IntValue),
+            AcousticDiagnosticWarningCode.NotAuthorized =>
+                Loc["Not authorized to inspect diagnostics for this physical room."].Value,
+            AcousticDiagnosticWarningCode.InsufficientEnrolledDevices =>
+                Loc["Need at least 2 enrolled devices connected to the same voice channel in this Physical Room for server-side isolation DSP to activate."].Value,
+            AcousticDiagnosticWarningCode.WaitingForAudioFrames =>
+                Loc["Waiting for live audio frames from connected room devices."].Value,
+            _ => warning.FormatEnglish()
+        };
     }
 
     private string GetSafeVoiceDisplayName(string? targetEmployeeId, string? fallback = null)
@@ -622,14 +641,14 @@
             : fallback;
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
-        _isDisposed = true;
         VoiceService.OnChange -= OnVoiceOrRoomStateChanged;
         VoiceService.OnDiagnosticsOrSettingsChanged -= OnVoiceOrRoomStateChanged;
         VoiceState.PhysicalRoomsChanged -= OnVoiceOrRoomStateChanged;
         _roomDiagTimer?.Stop();
         _roomDiagTimer?.Dispose();
         _roomDiagTimer = null;
+        return base.DisposeAsync();
     }
 }

@@ -1,5 +1,6 @@
 @using Spokes_Server.Components.Dialogs
 @using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Modules
 @using Spokes_Server.Core.Services.Security
 @using System.Security.Claims
 @inject Database Db
@@ -9,7 +10,10 @@
 @inject AuthenticationStateProvider AuthStateProvider
 @inject UserService UserService
 @inject ScopedKeystoreService ScopedKeystore
-@implements IDisposable
+@inject IEnumerable<IChatProjectAccessProvider> ProjectAccessProviders
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IServiceProvider Services
+@inherits SpokesComponentBase
 
 <MudDialog>
     <DialogContent>
@@ -84,9 +88,9 @@
                             <MudSelectItem Value="@("Public")">@Loc["Public (Everyone)"]</MudSelectItem>
                         }
                         <MudSelectItem Value="@("Restricted")">@string.Format(Loc["Restricted (Specific {0}/People)"].Value, AppLabels.Teams)</MudSelectItem>
-                        @if (!IsFriendEdition)
+                        @if (ActiveProjectAccess != null && AllProjects.Count > 0)
                         {
-                            <MudSelectItem Value="@("Project")">@BizLoc["Linked to Project"]</MudSelectItem>                        
+                            <MudSelectItem Value="@("Project")">@ProjectUiLabels.LinkedToProjectOption</MudSelectItem>
                         }
                     </MudSelect>
 
@@ -101,47 +105,32 @@
                     {
                         <div class="mt-2">
                             <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed"] @(AppLabels.Teams)</MudText>
-                            <TeamAutocomplete Label="@(string.Format(Loc["Add {0}"].Value, AppLabels.Team))" Margin="Margin.Dense" Teams="@AllTeams" ExcludedIds="@SelectedTeamIds" ValueChanged="AddTeamAsync" ResetOnSelect="true" Class="ma-0" Disabled="IsChannelLocked" />
-
-                            <div class="d-flex flex-wrap gap-1 mt-2">
-                                @foreach(var teamId in SelectedTeamIds)
-                                {
-                                    var team = AllTeams.FirstOrDefault(t => t.Id == teamId);
-                                    if (team != null)
-                                    {
-                                        <TeamChip Team="@team" OnClose="@(() => RemoveTeam(teamId))" Disabled="IsChannelLocked" Size="Size.Small" />
-                                    }
-                                }
-                            </div>
+                            <TeamMultiPicker @bind-SelectedTeamIds="SelectedTeamIds"
+                                             Teams="@AllTeams"
+                                             Label="@(string.Format(Loc["Add {0}"].Value, AppLabels.Team))"
+                                             Disabled="@IsChannelLocked" />
                         </div>
 
                         <div class="mt-2">
                             <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed Users"]</MudText>
-                            <EmployeeAutocomplete Label="@Loc["Add User"]" Margin="Margin.Dense" Employees="@AllEmployees" ExcludedIds="@SelectedUserIds" ValueChanged="AddUserAsync" ResetOnSelect="true" Class="ma-0" Disabled="IsChannelLocked" />
-
-                            <div class="d-flex flex-wrap gap-1 mt-2">
-                                @foreach(var userId in SelectedUserIds)
-                                {
-                                    var user = AllEmployees.FirstOrDefault(u => u.Id == userId);
-                                    if (user != null)
-                                    {
-                                        <EmployeeChip Employee="@user" OnClose="@(() => RemoveUser(userId))" Disabled="IsChannelLocked" Size="Size.Small" />
-                                    }
-                                }
-                            </div>
+                            <EmployeeMultiPicker @bind-SelectedUserIds="SelectedUserIds"
+                                                 Employees="@AllEmployees"
+                                                 ExcludeCurrentUser="false"
+                                                 Label="@Loc["Add User"]"
+                                                 Disabled="@IsChannelLocked" />
                         </div>
                     }
                     else if (SelectedAccessType == "Project")
                     {
+                        var projectLabels = ProjectUiLabels;
                         <div class="mt-2">
-                            <MudAutocomplete Margin="Margin.Dense" T="Project" Label="@BizLoc["Select Project"]" Value="@_selectedProject" ValueChanged="OnProjectSelected"
-                                             SearchFunc="SearchProjects" ToStringFunc="@(p => p?.DisplayName ?? "")" 
-                                             Clearable="true" Variant="Variant.Outlined" Class="ma-0" Disabled="IsChannelLocked">
-                                <ItemTemplate Context="proj">
-                                    <MudText Typo="Typo.body2">@proj.DisplayName</MudText>
-                                </ItemTemplate>
-                            </MudAutocomplete>
-                            <MudText Typo="Typo.caption" Class="ml-1 mt-1 d-block">@BizLoc["Access will be determined by the Project's settings."]</MudText>
+                            <ProjectLinkAutocomplete Projects="@AllProjects"
+                                                     Label="@projectLabels.SelectProjectLabel"
+                                                     Value="@_selectedProject"
+                                                     ValueChanged="OnProjectSelected"
+                                                     Class="ma-0"
+                                                     Disabled="@IsChannelLocked" />
+                            <MudText Typo="Typo.caption" Class="ml-1 mt-1 d-block">@projectLabels.AccessDeterminedByProjectHint</MudText>
                         </div>
                     }
                 </div>
@@ -173,32 +162,19 @@
                             
                             <div>
                                 <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed"] @(AppLabels.Teams)</MudText>
-                                <TeamAutocomplete Label="@(string.Format(Loc["Add {0} to Post"].Value, AppLabels.Team))" Margin="Margin.Dense" Teams="@AllTeams" ExcludedIds="@AllowedPostTeamIds" ValueChanged="AddPostTeamAsync" ResetOnSelect="true" Class="ma-0" Disabled="IsChannelLocked" />
-                                <div class="d-flex flex-wrap gap-1 mt-2">
-                                    @foreach(var teamId in AllowedPostTeamIds)
-                                    {
-                                        var team = AllTeams.FirstOrDefault(t => t.Id == teamId);
-                                        if (team != null)
-                                        {
-                                            <TeamChip Team="@team" OnClose="@(() => RemovePostTeam(teamId))" Disabled="IsChannelLocked" Color="Color.Secondary" Size="Size.Small" />
-                                        }
-                                    }
-                                </div>
+                                <TeamMultiPicker @bind-SelectedTeamIds="AllowedPostTeamIds"
+                                                 Teams="@AllTeams"
+                                                 Label="@(string.Format(Loc["Add {0} to Post"].Value, AppLabels.Team))"
+                                                 Disabled="@IsChannelLocked" />
                             </div>
 
                             <div class="mt-2">
                                 <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed Users"]</MudText>
-                                <EmployeeAutocomplete Label="@Loc["Add User to Post"]" Margin="Margin.Dense" Employees="@AllEmployees" ExcludedIds="@AllowedPostUserIds" ValueChanged="AddPostUserAsync" ResetOnSelect="true" Class="ma-0" Disabled="IsChannelLocked" />
-                                <div class="d-flex flex-wrap gap-1 mt-2">
-                                    @foreach(var userId in AllowedPostUserIds)
-                                    {
-                                        var user = AllEmployees.FirstOrDefault(u => u.Id == userId);
-                                        if (user != null)
-                                        {
-                                            <EmployeeChip Employee="@user" OnClose="@(() => RemovePostUser(userId))" Disabled="IsChannelLocked" Size="Size.Small" />
-                                        }
-                                    }
-                                </div>
+                                <EmployeeMultiPicker @bind-SelectedUserIds="AllowedPostUserIds"
+                                                     Employees="@AllEmployees"
+                                                     ExcludeCurrentUser="false"
+                                                     Label="@Loc["Add User to Post"]"
+                                                     Disabled="@IsChannelLocked" />
                             </div>
                         </div>
                     }
@@ -272,12 +248,16 @@
 </MudDialog>
 
 @code {
-    private Project? _selectedProject;
+    private ProjectLinkOption? _selectedProject;
+    private IChatProjectAccessProvider? ActiveProjectAccess =>
+        ProjectAccessProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
+    private ProjectLinkUiLabels ProjectUiLabels =>
+        ActiveProjectAccess?.GetUiLabels() ?? ProjectLinkUiLabels.Default;
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
 
     [Parameter] public List<Team> AllTeams { get; set; } = [];
     [Parameter] public List<Employee> AllEmployees { get; set; } = [];
-    [Parameter] public List<Project> AllProjects { get; set; } = [];
+    [Parameter] public List<ProjectLinkOption> AllProjects { get; set; } = [];
     [Parameter] public bool CanManageCategories { get; set; }
 
     [Parameter] public ChatChannel? ExistingChannel { get; set; }
@@ -331,8 +311,8 @@
         }
     }
 
-    private IEnumerable<string> SelectedTeamIds { get; set; } = new HashSet<string>();
-    private IEnumerable<string> SelectedUserIds { get; set; } = new HashSet<string>();
+    private List<string> SelectedTeamIds { get; set; } = [];
+    private List<string> SelectedUserIds { get; set; } = [];
 
     private bool _isAnnouncementOnly;
     private bool IsAnnouncementOnly 
@@ -347,8 +327,8 @@
             }
         }
     }
-    private IEnumerable<string> AllowedPostTeamIds { get; set; } = new HashSet<string>();
-    private IEnumerable<string> AllowedPostUserIds { get; set; } = new HashSet<string>();
+    private List<string> AllowedPostTeamIds { get; set; } = [];
+    private List<string> AllowedPostUserIds { get; set; } = [];
 
     private string SelectedProjectId { get; set; } = "";
     private bool IsFriendEdition => Db.CompanyProfile.Get()?.Edition == "Family";
@@ -375,8 +355,8 @@
             IsEncrypted = ExistingChannel.IsEncrypted;
             AudioBitrateKbps = ExistingChannel.AudioBitrateKbps;
             IsAnnouncementOnly = ExistingChannel.IsAnnouncementOnly;
-            AllowedPostTeamIds = new HashSet<string>(ExistingChannel.AllowedPostTeamIds ?? new List<string>());
-            AllowedPostUserIds = new HashSet<string>(ExistingChannel.AllowedPostUserIds ?? new List<string>());
+            AllowedPostTeamIds = (ExistingChannel.AllowedPostTeamIds ?? new List<string>()).ToList();
+            AllowedPostUserIds = (ExistingChannel.AllowedPostUserIds ?? new List<string>()).ToList();
             
             // Determine Access Type
             if (ExistingChannel.ChannelType == ChatChannelType.Project)
@@ -393,8 +373,8 @@
                 if (ExistingChannel.AllowedTeamIds.Any() || ExistingChannel.ParticipantIds.Any())
                 {
                     SelectedAccessType = "Restricted";
-                    SelectedTeamIds = new HashSet<string>(ExistingChannel.AllowedTeamIds);
-                    SelectedUserIds = new HashSet<string>(ExistingChannel.ParticipantIds);
+                    SelectedTeamIds = ExistingChannel.AllowedTeamIds.ToList();
+                    SelectedUserIds = ExistingChannel.ParticipantIds.ToList();
                 }
                 else
                 {
@@ -429,13 +409,14 @@
 
     private void HandleKeystoreStateChanged()
     {
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         ScopedKeystore.OnUnlocked -= HandleKeystoreStateChanged;
         ScopedKeystore.OnLocked -= HandleKeystoreStateChanged;
+        return base.DisposeAsync();
     }
 
     private void Cancel() => MudDialog.Cancel();
@@ -465,116 +446,11 @@
         }
     }
 
-    private void AddTeamAsync(Team? team)
-    {
-        if (IsChannelLocked) return;
-        if (team != null)
-        {
-            var list = SelectedTeamIds.ToList();
-            if (!list.Contains(team.Id))
-            {
-                list.Add(team.Id);
-                SelectedTeamIds = list;
-            }
-        }
-        StateHasChanged();
-    }
-
-    private void AddUserAsync(Employee? user)
-    {
-        if (IsChannelLocked) return;
-        if (user != null)
-        {
-            var list = SelectedUserIds.ToList();
-            if (!list.Contains(user.Id))
-            {
-                 list.Add(user.Id);
-                 SelectedUserIds = list;
-            }
-        }
-        StateHasChanged();
-    }
-
-    private void OnProjectSelected(Project? project)
+    private void OnProjectSelected(ProjectLinkOption? project)
     {
         if (IsChannelLocked) return;
         _selectedProject = project;
         SelectedProjectId = project?.Id ?? string.Empty;
-    }
-
-    private Task<IEnumerable<Project>> SearchProjects(string value, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return Task.FromResult(AllProjects.AsEnumerable());
-
-        var results = AllProjects
-            .Where(p => (p.DisplayName != null && p.DisplayName.Contains(value, StringComparison.OrdinalIgnoreCase)) ||
-                        (p.Id != null && p.Id.Contains(value, StringComparison.OrdinalIgnoreCase)))
-            .Take(10);
-
-        return Task.FromResult(results);
-    }
-
-    private void RemoveTeam(string teamId)
-    {
-        if (IsChannelLocked) return;
-        var list = SelectedTeamIds.ToList();
-        list.Remove(teamId);
-        SelectedTeamIds = list;
-    }
-
-    private void RemoveUser(string userId)
-    {
-        if (IsChannelLocked) return;
-        var list = SelectedUserIds.ToList();
-        list.Remove(userId);
-        SelectedUserIds = list;
-    }
-
-    private void AddPostTeamAsync(Team? team)
-    {
-        if (IsChannelLocked) return;
-        if (team != null)
-        {
-            var list = AllowedPostTeamIds.ToList();
-            if (!list.Contains(team.Id))
-            {
-                list.Add(team.Id);
-                AllowedPostTeamIds = list;
-            }
-        }
-        StateHasChanged();
-    }
-
-    private void AddPostUserAsync(Employee? user)
-    {
-        if (IsChannelLocked) return;
-        if (user != null)
-        {
-            var list = AllowedPostUserIds.ToList();
-            if (!list.Contains(user.Id))
-            {
-                 list.Add(user.Id);
-                 AllowedPostUserIds = list;
-            }
-        }
-        StateHasChanged();
-    }
-
-    private void RemovePostTeam(string teamId)
-    {
-        if (IsChannelLocked) return;
-        var list = AllowedPostTeamIds.ToList();
-        list.Remove(teamId);
-        AllowedPostTeamIds = list;
-    }
-
-    private void RemovePostUser(string userId)
-    {
-        if (IsChannelLocked) return;
-        var list = AllowedPostUserIds.ToList();
-        list.Remove(userId);
-        AllowedPostUserIds = list;
     }
 
     private void Submit()

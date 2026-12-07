@@ -3,7 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Spokes_Server.Aggregate;
-using Spokes_Server.Core.Models.Core;
+using Spokes_Server.Core.Modules;
 
 namespace Spokes_Server.Tests.Core.Services.UI;
 
@@ -44,24 +44,15 @@ public class AppLabelServiceTests : TestDataTestBase
         _db.CompanyProfile.Save(profile);
     }
 
-    [Fact]
-    public void AppLabels_WhenEditionIsBusiness_ReturnsBusinessLabels()
+    [Theory]
+    [InlineData("Family")]
+    [InlineData("Business")]
+    [InlineData("Community")]
+    [InlineData(null)]
+    [InlineData("")]
+    public void AppLabels_StandaloneFamilyWithoutModuleProvider_ReturnsFamilyLabels(string? edition)
     {
-        SetEdition("Business");
-
-        Assert.Equal("Team", _service.Team);
-        Assert.Equal("Teams", _service.Teams);
-        Assert.Equal("Employee", _service.Employee);
-        Assert.Equal("Employees", _service.Employees);
-        Assert.Equal("Favorites", _service.Favorites);
-        Assert.Equal("Company", _service.Company);
-        Assert.Equal("Business Email", _service.Email);
-    }
-
-    [Fact]
-    public void AppLabels_WhenEditionIsFamily_ReturnsFamilyLabels()
-    {
-        SetEdition("Family");
+        SetEdition(edition);
 
         Assert.Equal("Group", _service.Team);
         Assert.Equal("Groups", _service.Teams);
@@ -72,40 +63,41 @@ public class AppLabelServiceTests : TestDataTestBase
         Assert.Equal("Email", _service.Email);
     }
 
-    [Theory]
-    [InlineData("Community")]
-    [InlineData("Enterprise")]
-    [InlineData("Pro")]
-    [InlineData("Unknown")]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void AppLabels_WhenEditionIsOther_FallsBackToBusinessLabels(string? edition)
-    {
-        SetEdition(edition);
-
-        Assert.Equal("Team", _service.Team);
-        Assert.Equal("Teams", _service.Teams);
-        Assert.Equal("Employee", _service.Employee);
-        Assert.Equal("Employees", _service.Employees);
-        Assert.Equal("Favorites", _service.Favorites);
-        Assert.Equal("Company", _service.Company);
-        Assert.Equal("Business Email", _service.Email);
-    }
-
     [Fact]
-    public void AppLabels_DynamicallyReflectsEditionChanges()
+    public void AppLabels_WhenActiveEditionLabelProviderRegistered_UsesProviderLabelsAndReactsToToggle()
     {
-        SetEdition("Business");
-        Assert.Equal("Team", _service.Team);
-        Assert.Equal("Employee", _service.Employee);
+        bool isActive = true;
+        var mockProvider = new Mock<IEditionLabelProvider>();
+        mockProvider.SetupGet(p => p.ModuleId).Returns("Business");
+        mockProvider.SetupGet(p => p.Team).Returns("Team");
+        mockProvider.SetupGet(p => p.Teams).Returns("Teams");
+        mockProvider.SetupGet(p => p.Employee).Returns("Employee");
+        mockProvider.SetupGet(p => p.Employees).Returns("Employees");
+        mockProvider.SetupGet(p => p.Favorites).Returns("Favorites");
+        mockProvider.SetupGet(p => p.Company).Returns("Company");
+        mockProvider.SetupGet(p => p.Email).Returns("Business Email");
 
-        SetEdition("Family");
-        Assert.Equal("Group", _service.Team);
-        Assert.Equal("Member", _service.Employee);
+        var mockRegistry = new Mock<ISpokesModuleRegistry>();
+        mockRegistry.Setup(r => r.IsModuleActive("Business", It.IsAny<IServiceProvider>())).Returns(() => isActive);
 
-        SetEdition("Community");
-        Assert.Equal("Team", _service.Team);
-        Assert.Equal("Employee", _service.Employee);
+        var service = new AppLabelService(
+            _db.CoreContext,
+            null,
+            [mockProvider.Object],
+            mockRegistry.Object,
+            _serviceProvider);
+
+        Assert.Equal("Team", service.Team);
+        Assert.Equal("Teams", service.Teams);
+        Assert.Equal("Employee", service.Employee);
+        Assert.Equal("Employees", service.Employees);
+        Assert.Equal("Favorites", service.Favorites);
+        Assert.Equal("Company", service.Company);
+        Assert.Equal("Business Email", service.Email);
+
+        isActive = false;
+        Assert.Equal("Group", service.Team);
+        Assert.Equal("Member", service.Employee);
+        Assert.Equal("Server", service.Company);
     }
 }

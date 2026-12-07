@@ -26,4 +26,15 @@ public class SpokesRequestClassifierTests
 
         Assert.Equal(expected, SpokesRequestClassifier.IsStaticLoginRoute(path));
     }
+
+    [Theory]
+    [InlineData("/access-denied", true)]
+    [InlineData("/Access-Denied", true)]
+    [InlineData("/s/abc123", true)]
+    [InlineData("/s/app/meeting/m1", false)]
+    [InlineData("/chat", false)]
+    public void IsStaticSsrRoute_ClassifiesAccessDeniedAndShareLandingAsStaticSsr(string rawPath, bool expected)
+    {
+        Assert.Equal(expected, SpokesRequestClassifier.IsStaticSsrRoute(new PathString(rawPath)));
+    }
 }

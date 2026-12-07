@@ -86,12 +86,11 @@ public class AuthenticationExtensionsTests : IDisposable
         services.AddSingleton(mockHr.Object);
         services.AddSingleton(_globalKeystore);
         services.AddSingleton<FileTokenService>();
+        services.AddSingleton<Spokes_Server.Core.Services.Communication.Chat.ISlideshowSessionService, Spokes_Server.Core.Services.Communication.Chat.SlideshowSessionService>();
         services.AddScoped<UserService>(sp => new UserService(
             new Mock<AuthenticationStateProvider>().Object,
-            _employeeRepo,
-            _openIdRepo,
-            _companyProfileRepo,
-            _teamRepo,
+            mockHr.Object,
+            mockCore.Object,
             sp.GetRequiredService<SessionService>()));
 
         services.AddSpokesAuth();
@@ -363,7 +362,7 @@ public class AuthenticationExtensionsTests : IDisposable
             new Claim("EmployeeId", "system-renderer"),
             new Claim("SessionId", "sess-render-legacy"),
             new Claim("Spokes_InternalRenderer", "true"),
-            new Claim("RenderScope", "DocumentExport")
+            new Claim("RenderScope", Spokes_Server.Core.Security.SpokesInternalAuthConstants.DocumentExportScope)
         ], "/projects/p1/quotes/q1");
         Assert.Null(legacyForbidCtx.Principal);
 
@@ -377,7 +376,7 @@ public class AuthenticationExtensionsTests : IDisposable
         {
             Id = "sess-render-delegated",
             EmployeeId = "emp-render-auth",
-            DeviceName = Spokes_Server.Core.Middleware.RenderTokenMiddleware.HeadlessRendererName,
+            DeviceName = Spokes_Server.Core.Security.SpokesInternalAuthConstants.HeadlessRendererName,
             ExpiresAt = DateTime.UtcNow.AddMinutes(5)
         });
 
@@ -386,7 +385,7 @@ public class AuthenticationExtensionsTests : IDisposable
             new Claim("EmployeeId", "emp-render-auth"),
             new Claim("SessionId", "sess-render-delegated"),
             new Claim("Spokes_InternalRenderer", "true"),
-            new Claim("RenderScope", "DocumentExport")
+            new Claim("RenderScope", Spokes_Server.Core.Security.SpokesInternalAuthConstants.DocumentExportScope)
         ];
 
         var (validGetCtx, _) = await ValidateCookiePrincipalAsync(delegatedClaims, "/projects/p1/quotes/q1", "GET");
@@ -411,7 +410,7 @@ public class AuthenticationExtensionsTests : IDisposable
             new Claim("EmployeeId", "emp-render-auth"),
             new Claim("SessionId", "sess-regular-hijack"),
             new Claim("Spokes_InternalRenderer", "true"),
-            new Claim("RenderScope", "DocumentExport")
+            new Claim("RenderScope", Spokes_Server.Core.Security.SpokesInternalAuthConstants.DocumentExportScope)
         ], "/projects/p1/quotes/q1", "GET");
         Assert.Null(mismatchedSessionCtx.Principal);
     }
@@ -524,7 +523,7 @@ public class AuthenticationExtensionsTests : IDisposable
             IsActive = true,
             IsAdmin = true,
             IsBanned = true,
-            Permissions = [AppPermissions.Chat.Use, AppPermissions.Projects.View]
+            Permissions = [AppPermissions.Chat.Use, AppPermissions.Albums.View]
         };
         _employeeRepo.Save(emp);
         _sessionRepo.Save(new DeviceSession
@@ -607,7 +606,7 @@ public class AuthenticationExtensionsTests : IDisposable
             IsAdmin = true,
             IsActive = true,
             IsBanned = true,
-            Permissions = [AppPermissions.Projects.View, AppPermissions.Chat.Use]
+            Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use]
         });
         _openIdRepo.Save(new OpenIdAccount
         {
@@ -693,7 +692,7 @@ public class AuthenticationExtensionsTests : IDisposable
     #region ReverseProxyExtensions ForwardedHeaders Trust Hardening
 
     [Fact]
-    public void AddSpokesReverseProxy_DefaultConfiguration_ExcludesForwardedHostAndTrustsOnlyLoopback()
+    public void AddSpokesReverseProxy_DefaultConfiguration_ExcludesForwardedHostAndTrustsLoopbackAndPrivateNetworks()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
         var services = new ServiceCollection();
@@ -712,7 +711,38 @@ public class AuthenticationExtensionsTests : IDisposable
         Assert.Contains(IPAddress.IPv6Loopback, options.KnownProxies);
         Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("127.0.0.42")));
 
-        // Private RFC1918 networks must NOT be trusted unless explicitly configured
+        // Docker / LAN private reverse proxy networks are trusted by default with ForwardLimit = 1
+        Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("10.0.0.5")));
+        Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("172.18.0.5")));
+        Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("192.168.1.50")));
+        Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("fc00::1")));
+
+        // Public internet IPs must never be trusted by default
+        Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("198.51.100.10")));
+    }
+
+    [Theory]
+    [InlineData("loopback")]
+    [InlineData("none")]
+    public void AddSpokesReverseProxy_WithLoopbackOnlyOptOut_ExcludesPrivateNetworks(string optOutValue)
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["SPOKES_TRUSTED_PROXIES"] = optOutValue
+            })
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(config);
+        services.AddSingleton(_systemConfigRepo);
+        services.AddSpokesReverseProxy(config);
+
+        using var sp = services.BuildServiceProvider();
+        var options = sp.GetRequiredService<IOptions<ForwardedHeadersOptions>>().Value;
+
+        Assert.Contains(IPAddress.Loopback, options.KnownProxies);
+        Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("127.0.0.42")));
         Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("10.0.0.5")));
         Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("172.18.0.5")));
         Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("192.168.1.50")));

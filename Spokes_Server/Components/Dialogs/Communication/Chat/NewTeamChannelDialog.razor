@@ -1,12 +1,14 @@
+@inject AppLabelService AppLabels
+
 <MudDialog>
     <TitleContent>
         <MudText Typo="Typo.h6">
             <MudIcon Icon="@Icons.Material.Filled.Groups" Class="mr-2" />
-            @string.Format(Loc["Create {0} Channel"].Value, Label)
+            @string.Format(Loc["Create {0} Channel"].Value, EffectiveLabel)
         </MudText>
     </TitleContent>
     <DialogContent>
-        <TeamAutocomplete Label="@string.Format(Loc["Select {0}"].Value, Label)" Teams="@Teams"
+        <TeamAutocomplete Label="@string.Format(Loc["Select {0}"].Value, EffectiveLabel)" Teams="@Teams"
             ExcludedIds="@_selectedTeams.Select(t => t.Id)" ValueChanged="AddTeam"
             ResetOnSelect="true" ShowProgressIndicator="true" Class="mb-4" />
 
@@ -45,8 +47,9 @@
 
     [Parameter] public List<Team> Teams { get; set; } = [];
     [Parameter] public List<Employee> Employees { get; set; } = [];
-    [Parameter] public string Label { get; set; } = "Team";
+    [Parameter] public string Label { get; set; } = "";
 
+    private string EffectiveLabel => string.IsNullOrWhiteSpace(Label) ? AppLabels.Team : Label;
     private List<Team> _selectedTeams = [];
     private bool _isEncrypted;
 
@@ -64,7 +67,8 @@
     {
         var teamIds = _selectedTeams.Select(t => t.Id).ToHashSet();
         var memberCount = Employees.Count(e => e.IsActive && teamIds.Contains(e.TeamId));
-        var labelLower = (_selectedTeams.Count > 1 ? Label + "s" : Label).ToLower();
+        var plural = string.IsNullOrWhiteSpace(Label) ? AppLabels.Teams : Label + "s";
+        var labelLower = (_selectedTeams.Count > 1 ? plural : EffectiveLabel).ToLower();
         return memberCount == 1
             ? string.Format(Loc["{0} member across {1} {2}"].Value, memberCount, _selectedTeams.Count, labelLower)
             : string.Format(Loc["{0} members across {1} {2}"].Value, memberCount, _selectedTeams.Count, labelLower);

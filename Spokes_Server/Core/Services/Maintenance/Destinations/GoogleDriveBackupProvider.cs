@@ -59,7 +59,7 @@ public class GoogleDriveBackupProvider : IBackupDestinationProvider
         }
 
         var relayUrl = $"{_relayClient.ResolveEndpointUrl("/api/relay-backup/google-auth-url")}?callback={Uri.EscapeDataString(callbackUrl)}";
-        using var res = await _relayClient.GetAsync(relayUrl, cancellationToken);
+        using var res = await _relayClient.GetAsync(relayUrl, cancellationToken, includeRelayKey: true);
         if (!res.IsSuccessStatusCode)
         {
             _logger?.LogWarning("[GoogleDriveBackup] Failed to fetch Google auth URL from relay: {Status}", res.StatusCode);
@@ -289,7 +289,7 @@ public class GoogleDriveBackupProvider : IBackupDestinationProvider
                         DateTime.TryParse(cProp.GetString(), out created);
                     }
 
-                    if (name.StartsWith("Spokes_Backup_", StringComparison.OrdinalIgnoreCase))
+                    if (BackupFileScanner.IsCompletedBackupArchiveFileName(name, requireSpokesPrefix: true))
                     {
                         items.Add(new RemoteBackupItem(id, name, size, created.ToUniversalTime(), "GoogleDrive"));
                     }

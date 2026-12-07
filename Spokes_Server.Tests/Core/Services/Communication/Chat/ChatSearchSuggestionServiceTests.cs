@@ -11,7 +11,7 @@ public class ChatSearchSuggestionServiceTests
     private readonly List<Employee> _employees =
     [
         new() { Id = "emp-1", FirstName = "Alex", LastName = "Tremblay", Email = "alex@spokes.com", IsAdmin = true, IsActive = true },
-        new() { Id = "emp-2", FirstName = "Alice", LastName = "Smith", Email = "alice@spokes.com", Position = "Product Manager", IsActive = true },
+        new() { Id = "emp-2", FirstName = "Alice", LastName = "Smith", Email = "alice@spokes.com", IsActive = true },
         new() { Id = "emp-3", FirstName = "Bob", LastName = "Jones", Email = "bob@spokes.com", IsActive = false } // Inactive
     ];
 

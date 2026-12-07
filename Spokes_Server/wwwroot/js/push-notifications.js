@@ -116,6 +116,159 @@ window.pushNotifications = {
         };
     },
 
+    _buildUnifiedPushSubscription: function (endpoint, p256dh, auth) {
+        return {
+            success: true,
+            endpoint: endpoint,
+            p256dh: p256dh || '',
+            auth: auth || '',
+            publicKey: '',
+            subscriptionType: 'UnifiedPush'
+        };
+    },
+
+    _getPushTransportPlugin: function () {
+        if (!window.Capacitor) return null;
+        var plugin = window.Capacitor.Plugins && window.Capacitor.Plugins.SpokesPushTransport;
+        if (!plugin && typeof window.Capacitor.registerPlugin === 'function') {
+            if (typeof window.Capacitor.isPluginAvailable === 'function' && !window.Capacitor.isPluginAvailable('SpokesPushTransport')) {
+                return null;
+            }
+            try {
+                plugin = window.Capacitor.registerPlugin('SpokesPushTransport');
+            } catch (e) {
+                return null;
+            }
+        }
+        return plugin || null;
+    },
+
+    _nativeCapabilitiesCache: null,
+    _nativeCapabilitiesCachedAt: 0,
+    _nativeCapabilitiesInFlight: null,
+
+    invalidateNativePushCapabilitiesCache: function () {
+        this._nativeCapabilitiesCache = null;
+        this._nativeCapabilitiesCachedAt = 0;
+    },
+
+    getNativePushTransportCapabilities: async function (forceRefresh) {
+        if (!this.isNativePlatform()) return null;
+        var plugin = this._getPushTransportPlugin();
+        if (!plugin || typeof plugin.getCapabilities !== 'function') return null;
+
+        var now = Date.now();
+        if (!forceRefresh && this._nativeCapabilitiesCache && (now - this._nativeCapabilitiesCachedAt) < 5000) {
+            return this._nativeCapabilitiesCache;
+        }
+        if (!forceRefresh && this._nativeCapabilitiesInFlight) {
+            return this._nativeCapabilitiesInFlight;
+        }
+
+        var self = this;
+        var task = (async function () {
+            try {
+                var res = await plugin.getCapabilities();
+                if (res) {
+                    self._nativeCapabilitiesCache = res;
+                    self._nativeCapabilitiesCachedAt = Date.now();
+                }
+                return res;
+            } catch (e) {
+                return null;
+            } finally {
+                if (self._nativeCapabilitiesInFlight === task) {
+                    self._nativeCapabilitiesInFlight = null;
+                }
+            }
+        })();
+        this._nativeCapabilitiesInFlight = task;
+        return task;
+    },
+
+    resolveNativePushTransport: async function (isNativePushLicensed) {
+        if (!this.isNativePlatform()) {
+            return {
+                supported: false,
+                preferredProvider: 'auto',
+                effectiveTransport: this.isDesktopApp() ? 'fcm' : 'webpush',
+                playServicesAvailable: true,
+                distributors: [],
+                selectedDistributor: null,
+                cachedUnifiedPush: null
+            };
+        }
+
+        var caps = await this.getNativePushTransportCapabilities();
+        if (!caps || caps.supported === false) {
+            return {
+                supported: false,
+                preferredProvider: 'auto',
+                effectiveTransport: 'fcm',
+                playServicesAvailable: true,
+                distributors: [],
+                selectedDistributor: null,
+                cachedUnifiedPush: null
+            };
+        }
+
+        var preferredProvider = (caps.preferredProvider || 'auto').toLowerCase();
+        var playServicesAvailable = Boolean(caps.playServicesAvailable);
+        var distributors = Array.isArray(caps.distributors) ? caps.distributors : [];
+        var selectedDistributor = caps.selectedDistributor || null;
+        if (selectedDistributor && !distributors.some(function (d) { return d && d.id === selectedDistributor; })) {
+            selectedDistributor = null;
+        }
+        if (!selectedDistributor && distributors.length > 0) {
+            selectedDistributor = distributors[0].id;
+        }
+
+        var licensed = isNativePushLicensed !== false;
+        var effectiveTransport;
+        if (preferredProvider === 'unifiedpush') {
+            effectiveTransport = distributors.length > 0 ? 'unifiedpush' : 'no_distributor';
+        } else if (preferredProvider === 'fcm') {
+            effectiveTransport = playServicesAvailable ? 'fcm' : 'gms_unavailable';
+        } else {
+            if (playServicesAvailable && licensed) {
+                effectiveTransport = 'fcm';
+            } else if (distributors.length > 0) {
+                effectiveTransport = 'unifiedpush';
+            } else if (playServicesAvailable) {
+                effectiveTransport = 'fcm';
+            } else {
+                effectiveTransport = 'no_distributor';
+            }
+        }
+
+        return {
+            supported: true,
+            preferredProvider: preferredProvider,
+            effectiveTransport: effectiveTransport,
+            playServicesAvailable: playServicesAvailable,
+            distributors: distributors,
+            selectedDistributor: selectedDistributor,
+            cachedUnifiedPush: caps.cachedUnifiedPush || null
+        };
+    },
+
+    setPushProviderConfig: async function (provider, distributor) {
+        var plugin = this._getPushTransportPlugin();
+        if (!plugin || typeof plugin.setProviderConfig !== 'function') {
+            return { success: false, error: 'Push transport configuration is not supported on this app version.' };
+        }
+        try {
+            await plugin.setProviderConfig({
+                provider: provider || 'auto',
+                distributor: distributor || ''
+            });
+            this.invalidateNativePushCapabilitiesCache();
+            return { success: true };
+        } catch (e) {
+            return { success: false, error: e && e.message ? e.message : String(e) };
+        }
+    },
+
     // Authoritative hardware keystore public key query for native mobile (Capacitor).
     // Always queries NotificationCrypto.getPublicKey() so localStorage never drifts from AndroidKeyStore / iOS Keychain.
     _getNativePublicKeyInfo: async function (logFn) {
@@ -196,9 +349,23 @@ window.pushNotifications = {
         return Boolean(typeof window.isSpokesDesktop !== 'undefined' && window.isSpokesDesktop);
     },
 
-    // Check if the current client platform requires the Spokes Push Relay (Mobile & Desktop apps)
+    // Check if the current client platform requires the Spokes Push Relay (Mobile FCM & Desktop apps)
     requiresPushRelay: function () {
-        return this.isNativePlatform() || this.isDesktopApp();
+        if (this.isDesktopApp()) return true;
+        if (!this.isNativePlatform()) return false;
+        try {
+            if (localStorage.getItem('spokes_native_push_type') === 'UnifiedPush') {
+                return false;
+            }
+        } catch (e) {}
+        return true;
+    },
+
+    requiresPushRelayAsync: async function (isNativePushLicensed) {
+        if (this.isDesktopApp()) return true;
+        if (!this.isNativePlatform()) return false;
+        var transport = await this.resolveNativePushTransport(isNativePushLicensed);
+        return transport.effectiveTransport === 'fcm';
     },
 
     _lastSubscriptionError: null,
@@ -230,6 +397,14 @@ window.pushNotifications = {
         if (!this.isSupported()) return 'unsupported';
         if (this.isDesktopApp()) return 'granted';
         if (this.isNativePlatform()) {
+            var transportPlugin = this._getPushTransportPlugin();
+            if (transportPlugin && typeof transportPlugin.checkNotificationPermission === 'function') {
+                try {
+                    const status = await transportPlugin.checkNotificationPermission();
+                    const perm = status?.permission || status?.receive || 'default';
+                    return (perm === 'prompt' || perm === 'prompt-with-rationale') ? 'default' : perm;
+                } catch (e) {}
+            }
             try {
                 const status = await Capacitor.Plugins.FirebaseMessaging.checkPermissions();
                 return (status && (status.receive === 'prompt' || status.receive === 'prompt-with-rationale')) ? 'default' : (status?.receive || 'default');
@@ -329,12 +504,34 @@ window.pushNotifications = {
         if (this.isNativePlatform()) {
             try {
                 log('Native: checking permissions...');
-                let permStatus = await Capacitor.Plugins.FirebaseMessaging.checkPermissions();
-                log('Native: current permission is ' + permStatus.receive);
-                if (permStatus.receive === 'prompt') {
-                    log('Native: prompting for permissions...');
-                    permStatus = await Capacitor.Plugins.FirebaseMessaging.requestPermissions();
-                    log('Native: after prompt, permission is ' + permStatus.receive);
+                var permValue = 'default';
+                var usedTransportPlugin = false;
+                var transportPlugin = this._getPushTransportPlugin();
+                if (transportPlugin && typeof transportPlugin.checkNotificationPermission === 'function' && typeof transportPlugin.requestNotificationPermission === 'function') {
+                    try {
+                        let status = await transportPlugin.checkNotificationPermission();
+                        permValue = status?.permission || status?.receive || 'default';
+                        log('Native: current permission (Android) is ' + permValue);
+                        if (permValue === 'prompt' || permValue === 'default' || permValue === 'prompt-with-rationale') {
+                            log('Native: prompting for Android notification permission...');
+                            status = await transportPlugin.requestNotificationPermission();
+                            permValue = status?.permission || status?.receive || 'denied';
+                            log('Native: after prompt, permission is ' + permValue);
+                        }
+                        usedTransportPlugin = true;
+                    } catch (transportErr) {
+                        log('Native: SpokesPushTransport permission check unavailable, falling back to FirebaseMessaging: ' + (transportErr?.message || transportErr));
+                    }
+                }
+                if (!usedTransportPlugin) {
+                    let permStatus = await Capacitor.Plugins.FirebaseMessaging.checkPermissions();
+                    log('Native: current permission is ' + permStatus.receive);
+                    if (permStatus.receive === 'prompt') {
+                        log('Native: prompting for permissions...');
+                        permStatus = await Capacitor.Plugins.FirebaseMessaging.requestPermissions();
+                        log('Native: after prompt, permission is ' + permStatus.receive);
+                    }
+                    permValue = permStatus.receive;
                 }
 
                 let soundDisabled = false;
@@ -355,8 +552,8 @@ window.pushNotifications = {
                 }
 
                 return { 
-                    success: permStatus.receive === 'granted', 
-                    permission: permStatus.receive,
+                    success: permValue === 'granted', 
+                    permission: permValue,
                     soundDisabled: soundDisabled,
                     alertDisabled: alertDisabled
                 };
@@ -396,7 +593,8 @@ window.pushNotifications = {
     },
 
     // Subscribe to push notifications
-    subscribe: async function (vapidPublicKey, dotNetRef) {
+    subscribe: async function (vapidPublicKey, dotNetRef, options) {
+        options = options || {};
         const log = (msg) => { if(dotNetRef) dotNetRef.invokeMethodAsync('OnJSLog', msg).catch(e=>{}); console.log(msg); };
         if (!this.isSupported()) {
             return { success: false, error: 'Push notifications not supported' };
@@ -429,9 +627,64 @@ window.pushNotifications = {
 
         if (this.isNativePlatform()) {
              const self = this;
+             const transport = await this.resolveNativePushTransport(options.isNativePushLicensed);
+             log('Native: resolved push transport = ' + transport.effectiveTransport + ' (preferred=' + transport.preferredProvider + ', gms=' + transport.playServicesAvailable + ', distributors=' + transport.distributors.length + ')');
+
+             if (transport.effectiveTransport === 'no_distributor') {
+                 return {
+                     success: false,
+                     code: 'NO_DISTRIBUTOR',
+                     error: 'No UnifiedPush distributor app is installed on this device.'
+                 };
+             }
+
+             if (transport.effectiveTransport === 'gms_unavailable') {
+                 return {
+                     success: false,
+                     code: 'GMS_UNAVAILABLE',
+                     error: 'Google Play Services is not available on this device. Switch to UnifiedPush instead.'
+                 };
+             }
+
+             if (transport.effectiveTransport === 'unifiedpush') {
+                 const transportPlugin = this._getPushTransportPlugin();
+                 if (!transportPlugin || typeof transportPlugin.registerUnifiedPush !== 'function') {
+                     return { success: false, error: 'UnifiedPush plugin is unavailable.' };
+                 }
+                 try {
+                     log('Native: registering UnifiedPush endpoint via distributor ' + (transport.selectedDistributor || 'default') + '...');
+                     const upRes = await transportPlugin.registerUnifiedPush({
+                         vapidPublicKey: vapidPublicKey || '',
+                         distributor: transport.selectedDistributor || '',
+                         serverName: options.serverName || document.title || 'Spokes'
+                     });
+                     if (!upRes || !upRes.endpoint || !upRes.p256dh || !upRes.auth) {
+                         return { success: false, error: (upRes && upRes.error) || 'Distributor did not return a valid WebPush endpoint and encryption keys.' };
+                     }
+                     try {
+                         localStorage.removeItem('spokes_push_disabled');
+                         localStorage.setItem('spokes_native_push_token', upRes.endpoint);
+                         localStorage.setItem('spokes_native_push_type', 'UnifiedPush');
+                         localStorage.setItem('spokes_native_push_p256dh', upRes.p256dh);
+                         localStorage.setItem('spokes_native_push_auth', upRes.auth);
+                         localStorage.removeItem('spokes_native_push_pubkey');
+                     } catch (e) {}
+                     log('Native: UnifiedPush registration succeeded.');
+                     return self._buildUnifiedPushSubscription(upRes.endpoint, upRes.p256dh, upRes.auth);
+                 } catch (e) {
+                     const errMsg = (e && e.message) ? e.message : String(e);
+                     log('Native: UnifiedPush registration failed: ' + errMsg);
+                     return { success: false, error: errMsg };
+                 }
+             }
+
              log('Native: inside subscribe, initializing FirebaseMessaging...');
              return new Promise(async (resolve) => {
                  const pushPlugin = Capacitor.Plugins.FirebaseMessaging;
+                 if (!pushPlugin) {
+                     resolve({ success: false, error: 'FirebaseMessaging plugin is unavailable.' });
+                     return;
+                 }
                  
                  // Generate and Register Native Android Notification Channels
                      log('Native: removed previous push listeners.');
@@ -462,6 +715,7 @@ window.pushNotifications = {
                          try {
                              localStorage.removeItem('spokes_push_disabled');
                              localStorage.setItem('spokes_native_push_token', event.token);
+                             localStorage.setItem('spokes_native_push_type', 'NativeRelay');
                          } catch (e) {}
 
                          const keyInfo = await self._getNativePublicKeyInfo(log);
@@ -503,6 +757,7 @@ window.pushNotifications = {
                              try {
                                  localStorage.removeItem('spokes_push_disabled');
                                  localStorage.setItem('spokes_native_push_token', result.token);
+                                 localStorage.setItem('spokes_native_push_type', 'NativeRelay');
                              } catch (e) {}
 
                              const keyInfo = await self._getNativePublicKeyInfo(log);
@@ -588,6 +843,9 @@ window.pushNotifications = {
             if (disabled) {
                 localStorage.setItem('spokes_push_disabled', 'true');
                 localStorage.removeItem('spokes_native_push_token');
+                localStorage.removeItem('spokes_native_push_type');
+                localStorage.removeItem('spokes_native_push_p256dh');
+                localStorage.removeItem('spokes_native_push_auth');
                 localStorage.removeItem('spokes_desktop_push_subscribed');
             } else {
                 localStorage.removeItem('spokes_push_disabled');
@@ -610,8 +868,31 @@ window.pushNotifications = {
             }
 
             if (this.isNativePlatform()) {
+                const prevType = localStorage.getItem('spokes_native_push_type');
                 localStorage.removeItem('spokes_native_push_token');
                 localStorage.removeItem('spokes_native_push_pubkey');
+                localStorage.removeItem('spokes_native_push_type');
+                localStorage.removeItem('spokes_native_push_p256dh');
+                localStorage.removeItem('spokes_native_push_auth');
+
+                // UnifiedPush registrations are per-server-origin instances, so unregistering cleans up
+                // only this server in the Distributor without affecting other Spokes servers.
+                const transportPlugin = this._getPushTransportPlugin();
+                if (transportPlugin && typeof transportPlugin.unregisterUnifiedPush === 'function') {
+                    try {
+                        if (prevType === 'UnifiedPush') {
+                            await transportPlugin.unregisterUnifiedPush();
+                        } else {
+                            const caps = await this.getNativePushTransportCapabilities();
+                            if (caps && caps.cachedUnifiedPush && caps.cachedUnifiedPush.endpoint) {
+                                await transportPlugin.unregisterUnifiedPush();
+                            }
+                        }
+                    } catch (e) {
+                        console.warn('[Push] UnifiedPush unregister failed:', e);
+                    }
+                }
+
                 // Do NOT call FirebaseMessaging.deleteToken() here:
                 // the OS/app-level FCM token is shared by all Spokes servers connected to this mobile app.
                 // Per-server unsubscription is scoped to this server's DeviceSession and origin localStorage.
@@ -635,7 +916,7 @@ window.pushNotifications = {
 
     // Format subscription for server
     _formatSubscription: function (subscription) {
-        if (subscription && subscription.subscriptionType === 'NativeRelay') {
+        if (subscription && (subscription.subscriptionType === 'NativeRelay' || subscription.subscriptionType === 'UnifiedPush')) {
             return subscription;
         }
         const json = subscription.toJSON();
@@ -699,7 +980,44 @@ window.pushNotifications = {
                 const self = this;
                 let nativeToken = null;
                 const cachedToken = localStorage.getItem('spokes_native_push_token');
+                const cachedType = localStorage.getItem('spokes_native_push_type');
+                const cachedP256dh = localStorage.getItem('spokes_native_push_p256dh') || '';
+                const cachedAuth = localStorage.getItem('spokes_native_push_auth') || '';
                 const previousCachedPubKey = localStorage.getItem('spokes_native_push_pubkey');
+
+                // Check native UnifiedPush cache & background endpoint rotations first (Android)
+                const transport = await this.resolveNativePushTransport(options.isNativePushLicensed);
+                const cachedUp = transport && transport.cachedUnifiedPush;
+                if (cachedUp && cachedUp.endpoint && cachedUp.p256dh && cachedUp.auth) {
+                    const upChanged = cachedType !== 'UnifiedPush'
+                        || cachedToken !== cachedUp.endpoint
+                        || cachedP256dh !== cachedUp.p256dh
+                        || cachedAuth !== cachedUp.auth;
+                    const upSub = self._buildUnifiedPushSubscription(cachedUp.endpoint, cachedUp.p256dh, cachedUp.auth);
+                    if (cachedUp.syncDirty || upChanged) {
+                        try {
+                            localStorage.setItem('spokes_native_push_token', cachedUp.endpoint);
+                            localStorage.setItem('spokes_native_push_type', 'UnifiedPush');
+                            localStorage.setItem('spokes_native_push_p256dh', cachedUp.p256dh);
+                            localStorage.setItem('spokes_native_push_auth', cachedUp.auth);
+                        } catch (e) {}
+                        self.sendSubscriptionToServer(upSub).catch(function () {});
+                    }
+                    return upSub;
+                }
+
+                if (cachedType === 'UnifiedPush') {
+                    // Distributor unregistered this origin in the background or keys were cleared
+                    if (cachedToken && cachedP256dh && cachedAuth && !transport.supported) {
+                        return self._buildUnifiedPushSubscription(cachedToken, cachedP256dh, cachedAuth);
+                    }
+                    return null;
+                }
+
+                // On de-Googled Android devices without Play Services, skip FCM/Firebase probing entirely
+                if (transport && transport.supported && !transport.playServicesAvailable) {
+                    return null;
+                }
 
                 // Always query the authoritative native keystore public key (cached in-memory in NotificationCryptoPlugin)
                 // so a reinstall or AndroidKeyStore regeneration is detected immediately even when localStorage was restored by Auto Backup.
@@ -835,11 +1153,23 @@ window.pushNotifications = {
                     localStorage.removeItem('spokes_push_disabled');
                     if (isCapacitor && subscription.endpoint) {
                         localStorage.setItem('spokes_native_push_token', subscription.endpoint);
+                        localStorage.setItem('spokes_native_push_type', subscriptionType);
+                        if (subscriptionType === 'UnifiedPush') {
+                            localStorage.setItem('spokes_native_push_p256dh', subscription.p256dh || '');
+                            localStorage.setItem('spokes_native_push_auth', subscription.auth || '');
+                        }
                     } else if (isDesktop) {
                         localStorage.setItem('spokes_desktop_push_subscribed', 'true');
                     }
                 } catch (e) {}
-                if (isCapacitor && window.Capacitor?.Plugins?.NotificationCrypto?.clearKeyDirty) {
+                if (isCapacitor && subscriptionType === 'UnifiedPush') {
+                    const transportPlugin = this._getPushTransportPlugin();
+                    if (transportPlugin && typeof transportPlugin.clearUnifiedPushSyncDirty === 'function') {
+                        try {
+                            await transportPlugin.clearUnifiedPushSyncDirty();
+                        } catch (e) {}
+                    }
+                } else if (isCapacitor && window.Capacitor?.Plugins?.NotificationCrypto?.clearKeyDirty) {
                     try {
                         await window.Capacitor.Plugins.NotificationCrypto.clearKeyDirty();
                     } catch (e) {}
@@ -940,11 +1270,17 @@ window.pushNotifications = {
         let requiresPushRelay = false;
         let deviceType = '';
         let deviceName = '';
+        let pushTransport = null;
 
         if (isSupported) {
             try {
                 isDesktopApp = Boolean(this.isDesktopApp());
-                requiresPushRelay = Boolean(this.requiresPushRelay());
+                if (this.isNativePlatform()) {
+                    pushTransport = await this.resolveNativePushTransport(opts.isNativePushLicensed);
+                    requiresPushRelay = pushTransport.effectiveTransport === 'fcm';
+                } else {
+                    requiresPushRelay = Boolean(this.requiresPushRelay());
+                }
             } catch (e) {}
 
             if (typeof opts.serverPushDisabled === 'boolean') {
@@ -958,7 +1294,7 @@ window.pushNotifications = {
         }
 
         const subscriptionPromise = (isSupported && opts.checkSubscription)
-            ? this.getExistingSubscription({ allowNativeTokenFetch: Boolean(opts.allowNativeTokenFetch) }).catch(() => null)
+            ? this.getExistingSubscription({ allowNativeTokenFetch: Boolean(opts.allowNativeTokenFetch), isNativePushLicensed: opts.isNativePushLicensed }).catch(() => null)
             : Promise.resolve(null);
 
         const mediaCachePromise = (window.spokesMediaLoader && typeof window.spokesMediaLoader.getCacheStatsAsync === 'function')
@@ -972,6 +1308,7 @@ window.pushNotifications = {
             unsupportedReason: unsupportedReason,
             isDesktopApp: isDesktopApp,
             requiresPushRelay: requiresPushRelay,
+            pushTransport: pushTransport,
             subscription: subscription,
             deviceType: deviceType,
             deviceName: deviceName,
@@ -1012,6 +1349,35 @@ window.pushNotifications = {
             localStorage.setItem(key, 'true');
             sessionStorage.setItem(key, 'true');
         } catch (e) {}
+    },
+
+    setDeviceEnabled: async function (deviceId, enabled) {
+        const hdrs = await window.spokesAuth.getHeaders({ 'Content-Type': 'application/json' });
+        const res = await fetch('/spokesapi/push/devices/' + encodeURIComponent(deviceId), {
+            method: 'PUT',
+            headers: hdrs,
+            body: JSON.stringify({ isEnabled: Boolean(enabled) })
+        });
+        return res.ok;
+    },
+
+    deleteDevice: async function (sessionId) {
+        const hdrs = await window.spokesAuth.getHeaders();
+        const res = await fetch('/spokesapi/push/devices/' + encodeURIComponent(sessionId), {
+            method: 'DELETE',
+            headers: hdrs
+        });
+        return res.ok;
+    },
+
+    testDevice: async function (deviceId) {
+        const hdrs = await window.spokesAuth.getHeaders();
+        const res = await fetch('/spokesapi/push/devices/' + encodeURIComponent(deviceId) + '/test', {
+            method: 'POST',
+            headers: hdrs
+        });
+        const data = await res.json();
+        return { ok: res.ok, status: res.status, data: data };
     }
 };
 

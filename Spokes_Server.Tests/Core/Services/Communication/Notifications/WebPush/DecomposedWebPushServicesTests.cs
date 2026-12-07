@@ -137,7 +137,6 @@ public class DecomposedWebPushServicesTests : IDisposable
         Assert.False(payload.IsGroupChat);
         Assert.Equal("srv-1", payload.ServerId);
         Assert.Equal("LIC-DATA", payload.LicensePayload);
-        Assert.Equal("v1", payload.DatabaseCreationVersion);
         Assert.Null(payload.ServerFingerprint); // no escrow key yet
         Assert.Null(payload.TrialTicket);
         Assert.Null(payload.EncryptedKey);
@@ -203,6 +202,46 @@ public class DecomposedWebPushServicesTests : IDisposable
         Assert.Contains("\"Body\":\"Secret Body\"", innerJson);
         Assert.Contains("\"ServerName\":\"Acme Corp\"", innerJson);
         Assert.Contains("\"OriginUrl\":\"https://spokes.example.com\"", innerJson);
+    }
+
+    [Theory]
+    [InlineData("/spokesapi/Media/Avatar/user-1?t=tok123", "https://demo.example.test/spokesapi/Media/Avatar/user-1?t=tok123")]
+    [InlineData("https://cdn.example.test/avatar.png", "https://cdn.example.test/avatar.png")]
+    [InlineData("http://cdn.example.test/avatar.png", "http://cdn.example.test/avatar.png")]
+    public void PushPayloadBuilder_BuildRelayPayload_ResolvesRelativeAndHttpAvatarIcons(string icon, string expectedImageUrl)
+    {
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        var publicKeyBase64 = Convert.ToBase64String(rsa.ExportSubjectPublicKeyInfo());
+
+        var builder = new PushPayloadBuilder();
+        var request = new PushNotificationRequest
+        {
+            UserId = "user-1",
+            Title = "Alex Tremblay",
+            Body = "Hello",
+            Category = "chat",
+            Icon = icon
+        };
+        var sub = new DeviceSession
+        {
+            PushEndpoint = "endpoint-avatar",
+            PushPublicKey = publicKeyBase64
+        };
+        var profile = new CompanyProfile { CompanyName = "Acme Demo Inc.", LicensePayload = "LIC-DATA" };
+        var serverConfig = new ServerConfig { DatabaseCreationId = "srv-1", DatabaseCreationVersion = "v1" };
+        var context = new PushRelayContext(profile, serverConfig, "/spokesapi/Media/Icon?t=def", "https://demo.example.test");
+
+        var payload = builder.BuildRelayPayload(request, sub, context);
+        Assert.True(payload.IsEncrypted);
+
+        var aesKey = rsa.Decrypt(Convert.FromBase64String(payload.EncryptedKey!), System.Security.Cryptography.RSAEncryptionPadding.OaepSHA1);
+        var ciphertext = Convert.FromBase64String(payload.Ciphertext!);
+        var plaintext = new byte[ciphertext.Length];
+        using var aesGcm = new System.Security.Cryptography.AesGcm(aesKey, 16);
+        aesGcm.Decrypt(Convert.FromBase64String(payload.Nonce!), ciphertext, Convert.FromBase64String(payload.Tag!), plaintext);
+
+        using var doc = System.Text.Json.JsonDocument.Parse(plaintext);
+        Assert.Equal(expectedImageUrl, doc.RootElement.GetProperty("ImageUrl").GetString());
     }
 
     [Fact]
@@ -538,5 +577,62 @@ public class DecomposedWebPushServicesTests : IDisposable
 
         var innerJson = System.Text.Encoding.UTF8.GetString(plaintextBytes);
         Assert.Contains("\"SentAtUtc\":\"2026-10-25T14:30:00", innerJson);
+    }
+
+    [Fact]
+    public void PushPayloadBuilder_BuildUnifiedPushPayloadJson_BuildsRichNativePayloadAndHandlesClearAndOversizedBody()
+    {
+        var builder = new PushPayloadBuilder();
+        var profile = new CompanyProfile { CompanyName = "Acme Demo Inc." };
+        var context = new PushRelayContext(profile, new ServerConfig(), "/icons/spokes.png", "https://chat.acme.test");
+
+        var richRequest = new PushNotificationRequest
+        {
+            UserId = "u1",
+            Title = "Alex Tremblay",
+            Body = "Hello via UnifiedPush",
+            Icon = "/spokesapi/Media/Avatar/u2",
+            Category = "chat",
+            ThreadId = "chan-99",
+            ChannelName = "general",
+            IsGroupChat = true,
+            Badge = 5,
+            Sound = "spokesnotif1.wav",
+            Url = "/chat/chan-99"
+        };
+
+        var richJson = builder.BuildUnifiedPushPayloadJson(richRequest, context);
+        Assert.Contains("\"Title\":\"Alex Tremblay\"", richJson);
+        Assert.Contains("\"Body\":\"Hello via UnifiedPush\"", richJson);
+        Assert.Contains("\"ImageUrl\":\"https://chat.acme.test/spokesapi/Media/Avatar/u2\"", richJson);
+        Assert.Contains("\"ServerIconUrl\":\"https://chat.acme.test/icons/spokes.png\"", richJson);
+        Assert.Contains("\"OriginUrl\":\"https://chat.acme.test\"", richJson);
+        Assert.Contains("\"Badge\":5", richJson);
+        Assert.Contains("\"ThreadId\":\"chan-99\"", richJson);
+
+        var clearJson = builder.BuildUnifiedPushPayloadJson(new PushNotificationRequest
+        {
+            UserId = "u1",
+            Title = "",
+            Body = "",
+            Category = "clear_notification",
+            ThreadId = "chan-99"
+        }, context);
+        Assert.Contains("\"Category\":\"clear_notification\"", clearJson);
+        Assert.Contains("\"ThreadId\":\"chan-99\"", clearJson);
+        Assert.Contains("\"OriginUrl\":\"https://chat.acme.test\"", clearJson);
+        Assert.DoesNotContain("\"Title\"", clearJson);
+
+        var oversizedRequest = new PushNotificationRequest
+        {
+            UserId = "u1",
+            Title = "Alex Tremblay",
+            Body = new string('A', 6000),
+            Category = "chat",
+            ThreadId = "chan-99"
+        };
+        var boundedJson = builder.BuildUnifiedPushPayloadJson(oversizedRequest, context);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(boundedJson) <= PushPayloadBuilder.MaxUnifiedPushPayloadBytes);
+        Assert.Contains("...", boundedJson);
     }
 }

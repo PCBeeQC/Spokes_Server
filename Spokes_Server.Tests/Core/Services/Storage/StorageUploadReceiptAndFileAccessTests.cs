@@ -68,7 +68,7 @@ public class StorageUploadReceiptAndFileAccessTests : TestDataTestBase
         var mockAuthProvider = new Mock<AuthenticationStateProvider>();
         mockAuthProvider.Setup(a => a.GetAuthenticationStateAsync()).Returns(authState);
 
-        return new UserService(mockAuthProvider.Object, _employees, _openIdAccounts);
+        return new UserService(mockAuthProvider.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employees, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(null!, _openIdAccounts, null!, _systemConfigs, null!, null!));
     }
 
     [Fact]
@@ -181,7 +181,7 @@ public class StorageUploadReceiptAndFileAccessTests : TestDataTestBase
         var mockAuthProvider = new Mock<AuthenticationStateProvider>();
         mockAuthProvider.Setup(a => a.GetAuthenticationStateAsync())
             .ReturnsAsync(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity())));
-        var anonUserService = new UserService(mockAuthProvider.Object, _employees, _openIdAccounts);
+        var anonUserService = new UserService(mockAuthProvider.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employees, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(null!, _openIdAccounts, null!, _systemConfigs, null!, null!));
         var mockFileAuth = new Mock<IFileAuthorizationService>();
 
         var cfg = _systemConfigs.Get();
@@ -222,12 +222,19 @@ public class StorageUploadReceiptAndFileAccessTests : TestDataTestBase
         var albumRepo = new AlbumRepository(_writer, _config);
         var channelRepo = new ChatChannelRepository(_writer, _config);
         var db = TestDatabaseFactory.Create();
-        var escrow = new ServerEscrowService(db.CompanyProfile, db.ServerConfigs, _mockCrypto.Object);
+        var escrow = new ServerEscrowService(db.CompanyProfile, db.ServerConfigs, _mockCrypto.Object)
+        {
+            EscrowPublicKey = "escrow-pub",
+            DecryptedEscrowPrivateKey = "escrow-priv"
+        };
 
         _employees.Save(new Employee { Id = "u1", IsActive = true, Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
         _mockCrypto.Setup(c => c.GenerateAesKeyBase64()).Returns(Convert.ToBase64String(new byte[32]));
+        _mockCrypto.Setup(c => c.EncryptRsa(It.IsAny<string>(), It.IsAny<string>())).Returns("rsa-enc-key");
 
-        var service = new AlbumService(albumRepo, channelRepo, _mockCrypto.Object, escrow, _employees, new ChatAuthorizationService(channelRepo, new Spokes_Server.Core.Data.Repositories.Projects.ProjectRepository(_writer, _config), new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(_writer, _config), _employees));
+        var srComm = new Spokes_Server.Aggregate.Contexts.CommunicationContext(channelRepo, null!, null!, null!, null!, albumRepo, null!, null!, null!, null!);
+        var srHr = new Spokes_Server.Aggregate.Contexts.HrContext(_employees, new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(_writer, _config), null!);
+        var service = new AlbumService(srComm, srHr, _mockCrypto.Object, escrow, new ChatAuthorizationService(srComm, srHr));
 
         var smuggled = new Album
         {
@@ -308,15 +315,15 @@ public class StorageUploadReceiptAndFileAccessTests : TestDataTestBase
             Attachments = [new ChatAttachment { Id = "att-2", FilePath = uploadedUrl, ContentType = "image/jpeg" }]
         });
 
+        var sr2Comm = new Spokes_Server.Aggregate.Contexts.CommunicationContext(channelRepo, null!, chatMessages, null!, null!, albumRepo, null!, null!, null!, null!);
+        var sr2Hr = new Spokes_Server.Aggregate.Contexts.HrContext(_employees, new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(_writer, _config), null!);
         var service = new AlbumService(
-            albumRepo,
-            channelRepo,
+            sr2Comm,
+            sr2Hr,
             realCrypto,
             escrow,
-            _employees,
-            new ChatAuthorizationService(channelRepo, new Spokes_Server.Core.Data.Repositories.Projects.ProjectRepository(_writer, _config), new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(_writer, _config), _employees),
-            fileService: fileService,
-            chatMessages: chatMessages);
+            new ChatAuthorizationService(sr2Comm, sr2Hr),
+            fileService: fileService);
 
         var res = await service.ImportChatAttachmentsToAlbumAsync(
             "u1",

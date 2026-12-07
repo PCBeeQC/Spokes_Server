@@ -1,0 +1,239 @@
+@typeparam TItem
+@using Spokes_Server.Core.Helpers
+
+<MudAutocomplete @ref="_autocomplete"
+                 T="TItem"
+                 Value="@Value"
+                 ValueChanged="@HandleValueChanged"
+                 SearchFunc="@InternalSearchAsync"
+                 ToStringFunc="@ToStringFunc"
+                 Label="@Label"
+                 Placeholder="@Placeholder"
+                 HelperText="@HelperText"
+                 Variant="@Variant"
+                 Margin="@Margin"
+                 Dense="@Dense"
+                 Underline="@Underline"
+                 Clearable="@Clearable"
+                 Disabled="@Disabled"
+                 ReadOnly="@ReadOnly"
+                 Required="@Required"
+                 ShrinkLabel="@ShrinkLabel"
+                 FullWidth="@FullWidth"
+                 AdornmentIcon="@AdornmentIcon"
+                 AnchorOrigin="@AnchorOrigin"
+                 TransformOrigin="@TransformOrigin"
+                 MaxItems="@EffectiveMaxItems"
+                 MaxHeight="@MaxHeight"
+                 MinCharacters="@MinCharacters"
+                 DebounceInterval="@DebounceInterval"
+                 ShowProgressIndicator="@ShowProgressIndicator"
+                 ProgressIndicatorColor="@ProgressIndicatorColor"
+                 Strict="@Strict"
+                 OpenOnFocus="@OpenOnFocus"
+                 SelectOnActivation="@SelectOnActivation"
+                 ResetValueOnEmptyText="@ResetValueOnEmptyText"
+                 CoerceText="@CoerceText"
+                 CoerceValue="@CoerceValue"
+                 Class="@Class"
+                 Style="@Style"
+                 PopoverClass="@PopoverClass"
+                 ItemTemplate="@ItemTemplate">
+    <MoreItemsTemplate>
+        <div class="px-3 py-2" style="border-top: 1px solid var(--mud-palette-lines-default);">
+            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                @if (_lastTotalMatches > EffectiveMaxItems && EffectiveMaxItems.HasValue)
+                {
+                    @string.Format(Loc["Showing first {0} of {1} matches — type to narrow"].Value, EffectiveMaxItems.Value, _lastTotalMatches)
+                }
+                else
+                {
+                    @Loc["More matches available — type to narrow"]
+                }
+            </MudText>
+        </div>
+    </MoreItemsTemplate>
+    <NoItemsTemplate>
+        <div class="px-3 py-2">
+            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                @(NoItemsText ?? Loc["No matching results"].Value)
+            </MudText>
+        </div>
+    </NoItemsTemplate>
+</MudAutocomplete>
+
+@code {
+    private MudAutocomplete<TItem>? _autocomplete;
+    private int _lastTotalMatches;
+
+    [Parameter] public TItem? Value { get; set; }
+    [Parameter] public EventCallback<TItem?> ValueChanged { get; set; }
+
+    /// <summary>
+    /// Optional in-memory item collection searched automatically with <see cref="AutocompleteSearchHelper"/>.
+    /// Used when <see cref="PagedSearchFunc"/> and <see cref="SearchFunc"/> are not provided.
+    /// </summary>
+    [Parameter] public IEnumerable<TItem>? Items { get; set; }
+
+    /// <summary>
+    /// Optional secondary searchable fields per item (e.g., client name, email, subtitle) used with <see cref="Items"/>.
+    /// </summary>
+    [Parameter] public Func<TItem, IEnumerable<string?>>? SecondarySearchTextSelectors { get; set; }
+
+    /// <summary>
+    /// When true and <see cref="Items"/> is used, preserves the caller's ordering when the search box is empty.
+    /// </summary>
+    [Parameter] public bool PreserveInputOrderOnEmptyQuery { get; set; }
+
+    /// <summary>
+    /// Preferred custom async search delegate returning a page + total match count so the footer shows exact counts.
+    /// </summary>
+    [Parameter] public Func<string?, CancellationToken, Task<AutocompleteSearchPage<TItem>>>? PagedSearchFunc { get; set; }
+
+    /// <summary>
+    /// Standard MudBlazor-compatible async search delegate. When provided, results are bounded to <see cref="MaxItems"/>
+    /// with a +1 probe so <c>MoreItemsTemplate</c> renders accurately whenever more items exist.
+    /// </summary>
+    [Parameter] public Func<string?, CancellationToken, Task<IEnumerable<TItem>>>? SearchFunc { get; set; }
+
+    [Parameter] public Func<TItem?, string?>? ToStringFunc { get; set; }
+    [Parameter] public RenderFragment<TItem>? ItemTemplate { get; set; }
+
+    [Parameter] public string? Label { get; set; }
+    [Parameter] public string? Placeholder { get; set; }
+    [Parameter] public string? HelperText { get; set; }
+    [Parameter] public string? NoItemsText { get; set; }
+    [Parameter] public Variant Variant { get; set; } = Variant.Outlined;
+    [Parameter] public Margin Margin { get; set; } = Margin.Dense;
+    [Parameter] public bool Dense { get; set; } = true;
+    [Parameter] public bool Underline { get; set; } = true;
+    [Parameter] public bool Clearable { get; set; } = true;
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public bool Required { get; set; }
+    [Parameter] public bool ShrinkLabel { get; set; }
+    [Parameter] public bool FullWidth { get; set; } = true;
+    [Parameter] public string? AdornmentIcon { get; set; }
+    [Parameter] public Origin AnchorOrigin { get; set; } = Origin.BottomLeft;
+    [Parameter] public Origin TransformOrigin { get; set; } = Origin.TopLeft;
+
+    /// <summary>
+    /// Maximum rendered items in the dropdown popover. Defaults to 50 to keep Blazor Server circuits responsive.
+    /// Set to null only if a small list explicitly needs unbounded rendering.
+    /// </summary>
+    [Parameter] public int? MaxItems { get; set; } = AutocompleteSearchHelper.DefaultMaxItems;
+    [Parameter] public int MaxHeight { get; set; } = 320;
+    [Parameter] public int MinCharacters { get; set; }
+    [Parameter] public int DebounceInterval { get; set; } = 200;
+    [Parameter] public bool ShowProgressIndicator { get; set; } = true;
+    [Parameter] public Color ProgressIndicatorColor { get; set; } = Color.Primary;
+    [Parameter] public bool Strict { get; set; } = false;
+    [Parameter] public bool OpenOnFocus { get; set; } = true;
+    [Parameter] public bool SelectOnActivation { get; set; } = true;
+    [Parameter] public bool ResetValueOnEmptyText { get; set; } = true;
+    [Parameter] public bool CoerceText { get; set; } = true;
+    [Parameter] public bool CoerceValue { get; set; }
+    [Parameter] public bool ResetOnSelect { get; set; }
+    [Parameter] public string Class { get; set; } = "";
+    [Parameter] public string Style { get; set; } = "";
+    [Parameter] public string PopoverClass { get; set; } = "";
+
+    private int? EffectiveMaxItems => MaxItems is > 0 ? MaxItems : null;
+
+    public Task ClearAsync() => _autocomplete != null ? _autocomplete.ClearAsync() : Task.CompletedTask;
+
+    public ValueTask FocusAsync() => _autocomplete != null ? _autocomplete.FocusAsync() : ValueTask.CompletedTask;
+
+    private async Task HandleValueChanged(TItem? value)
+    {
+        if (ResetOnSelect)
+        {
+            if (value is not null && ValueChanged.HasDelegate)
+            {
+                await ValueChanged.InvokeAsync(value);
+            }
+
+            if (_autocomplete != null)
+            {
+                await _autocomplete.ClearAsync();
+            }
+            return;
+        }
+
+        Value = value;
+        if (ValueChanged.HasDelegate)
+        {
+            await ValueChanged.InvokeAsync(value);
+        }
+    }
+
+    private async Task<IEnumerable<TItem>> InternalSearchAsync(string? query, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+
+        // MudAutocomplete renders MoreItemsTemplate only when SearchFunc returns strictly more than MaxItems elements.
+        // We fetch/return up to (MaxItems + 1) items so MudAutocomplete renders MaxItems and shows our accurate footer.
+        int fetchLimit = EffectiveMaxItems.HasValue ? EffectiveMaxItems.Value + 1 : 0;
+
+        if (PagedSearchFunc != null)
+        {
+            var page = await PagedSearchFunc(query, token);
+            _lastTotalMatches = page.TotalCount;
+            if (EffectiveMaxItems.HasValue && page.TotalCount > EffectiveMaxItems.Value && page.Items.Count <= EffectiveMaxItems.Value && page.Items.Count > 0)
+            {
+                // Pad with a sentinel copy beyond MaxItems (MudAutocomplete slices at MaxItems before rendering)
+                // so MoreItemsTemplate activates even when the caller pre-sliced to MaxItems.
+                var padded = new List<TItem>(EffectiveMaxItems.Value + 1);
+                padded.AddRange(page.Items);
+                while (padded.Count <= EffectiveMaxItems.Value)
+                {
+                    padded.Add(page.Items[^1]);
+                }
+                return padded;
+            }
+            return page.Items;
+        }
+
+        if (SearchFunc != null)
+        {
+            var raw = await SearchFunc(query, token);
+            if (raw == null)
+            {
+                _lastTotalMatches = 0;
+                return [];
+            }
+
+            if (raw is ICollection<TItem> collection)
+            {
+                _lastTotalMatches = collection.Count;
+                return fetchLimit > 0 && collection.Count > fetchLimit
+                    ? collection.Take(fetchLimit)
+                    : collection;
+            }
+
+            var list = raw.ToList();
+            _lastTotalMatches = list.Count;
+            return fetchLimit > 0 && list.Count > fetchLimit
+                ? list.Take(fetchLimit)
+                : list;
+        }
+
+        if (Items != null)
+        {
+            var page = AutocompleteSearchHelper.Search(
+                Items,
+                query,
+                item => ToStringFunc != null ? ToStringFunc(item) : item?.ToString(),
+                SecondarySearchTextSelectors,
+                maxItems: fetchLimit,
+                preserveInputOrderOnEmptyQuery: PreserveInputOrderOnEmptyQuery,
+                cancellationToken: token);
+
+            _lastTotalMatches = page.TotalCount;
+            return page.Items;
+        }
+
+        _lastTotalMatches = 0;
+        return [];
+    }
+}

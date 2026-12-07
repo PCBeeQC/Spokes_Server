@@ -35,6 +35,7 @@ public class SlideshowHubTests : IDisposable
     private readonly Mock<Database> _mockDb;
     private readonly AlbumRepository _albums;
     private readonly EmployeeRepository _employees;
+    private readonly DeviceSessionRepository _deviceSessions;
     private readonly ChatChannelRepository _channels;
     private readonly SlideshowSessionService _sessionService;
     private readonly FileTokenService _fileTokenService;
@@ -61,12 +62,14 @@ public class SlideshowHubTests : IDisposable
 
         _channels = new ChatChannelRepository(_writer, mockConfig.Object);
         _employees = new EmployeeRepository(_writer, mockConfig.Object);
+        _deviceSessions = new DeviceSessionRepository(_writer, mockConfig.Object);
         _albums = new AlbumRepository(_writer, mockConfig.Object);
         var openIdAccounts = new OpenIdAccountRepository(_writer, mockConfig.Object);
 
         _mockDb = new Mock<Database>();
         _mockDb.Setup(d => d.Albums).Returns(_albums);
         _mockDb.Setup(d => d.Employees).Returns(_employees);
+        _mockDb.Setup(d => d.DeviceSessions).Returns(_deviceSessions);
 
         _sessionService = new SlideshowSessionService();
 
@@ -82,10 +85,12 @@ public class SlideshowHubTests : IDisposable
         var companyProfiles = new CompanyProfileRepository(_writer, mockConfig.Object);
         var serverConfigs = new ServerConfigRepository(_writer, mockConfig.Object);
         var escrow = new Mock<ServerEscrowService>(companyProfiles, serverConfigs, new Mock<ICryptoService>().Object, new Mock<ILogger<ServerEscrowService>>().Object, mockConfig.Object);
-        _albumService = new AlbumService(_albums, _channels, new Mock<ICryptoService>().Object, escrow.Object, _employees, new ChatAuthorizationService(_channels, new Spokes_Server.Core.Data.Repositories.Projects.ProjectRepository(_writer, mockConfig.Object), new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(_writer, mockConfig.Object), _employees));
+        var shComm = new Spokes_Server.Aggregate.Contexts.CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!);
+        var shHr = new Spokes_Server.Aggregate.Contexts.HrContext(_employees, new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(_writer, mockConfig.Object), null!);
+        _albumService = new AlbumService(shComm, shHr, new Mock<ICryptoService>().Object, escrow.Object, new ChatAuthorizationService(shComm, shHr));
 
         var mockAuthState = new Mock<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>();
-        _userService = new UserService(mockAuthState.Object, _employees, openIdAccounts);
+        _userService = new UserService(mockAuthState.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employees, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(null!, openIdAccounts, null!, null!, null!, null!));
         _mockChatAccess = new Mock<IChatChannelAccessService>();
 
         _mockClients = new Mock<IHubCallerClients>();
@@ -109,19 +114,20 @@ public class SlideshowHubTests : IDisposable
 
     private SlideshowHub CreateHub(string? userId = "user-1", string connectionId = "conn-1")
     {
+        var contextMock = new Mock<HubCallerContext>();
         if (userId != null)
         {
             var claims = new[] { new Claim("sub", userId), new Claim("EmployeeId", userId) };
             var identity = new ClaimsIdentity(claims, "TestAuthType");
             var principal = new ClaimsPrincipal(identity);
-            _mockContext.Setup(c => c.User).Returns(principal);
+            contextMock.Setup(c => c.User).Returns(principal);
         }
         else
         {
-            _mockContext.Setup(c => c.User).Returns((ClaimsPrincipal?)null);
+            contextMock.Setup(c => c.User).Returns((ClaimsPrincipal?)null);
         }
 
-        _mockContext.Setup(c => c.ConnectionId).Returns(connectionId);
+        contextMock.Setup(c => c.ConnectionId).Returns(connectionId);
 
         return new SlideshowHub(
             _sessionService,
@@ -132,7 +138,7 @@ public class SlideshowHubTests : IDisposable
             new ServiceCollection().BuildServiceProvider(),
             new Mock<ILogger<SlideshowHub>>().Object)
         {
-            Context = _mockContext.Object,
+            Context = contextMock.Object,
             Clients = _mockClients.Object,
             Groups = _mockGroups.Object
         };
@@ -202,9 +208,25 @@ public class SlideshowHubTests : IDisposable
             default), Times.Once);
     }
 
+    private Employee SeedAuthorizedHostAndAlbum(string ownerId = "owner-1", string albumId = "album-1")
+    {
+        var owner = new Employee
+        {
+            Id = ownerId,
+            FirstName = "Host",
+            LastName = "Owner",
+            IsActive = true,
+            Permissions = [AppPermissions.Albums.View]
+        };
+        _employees.Save(owner);
+        _albums.Save(new Album { Id = albumId, Title = "Test Album", OwnerId = ownerId, IsEncrypted = false });
+        return owner;
+    }
+
     [Fact]
     public async Task NavigateSlide_SucceedsForHost_ThrowsForNonHost()
     {
+        var owner = SeedAuthorizedHostAndAlbum();
         var session = _sessionService.CreateSession("tv-screen-conn");
         _sessionService.TryPair(session.PairingPin, "owner-1", "host-conn-verified", "album-1", out _, out _);
 
@@ -217,11 +239,79 @@ public class SlideshowHubTests : IDisposable
         // Non-host caller throws HubException
         var imposterHub = CreateHub("imposter", "imposter-conn");
         await Assert.ThrowsAsync<HubException>(() => imposterHub.NavigateSlide(session.SessionId, 5));
+
+        // Revoking Albums.View mid-session rejects subsequent NavigateSlide & ends session
+        owner.Permissions.Clear();
+        _employees.Save(owner);
+        await Assert.ThrowsAsync<HubException>(() => hostHub.NavigateSlide(session.SessionId, 4));
+        Assert.Null(_sessionService.GetSessionById(session.SessionId));
+    }
+
+    [Theory]
+    [InlineData("VaultLocked")]
+    [InlineData("Revoked")]
+    public async Task NavigateSlide_WhenEncryptedSessionDeviceVaultLockedOrRevoked_RejectsAndEndsSession(string scenario)
+    {
+        var owner = new Employee
+        {
+            Id = $"owner-{scenario}",
+            FirstName = "Host",
+            LastName = "Owner",
+            IsActive = true,
+            Permissions = [AppPermissions.Albums.View]
+        };
+        _employees.Save(owner);
+        _albums.Save(new Album
+        {
+            Id = $"album-enc-{scenario}",
+            Title = "Encrypted Album",
+            OwnerId = owner.Id,
+            IsEncrypted = true,
+            EncryptedAlbumKeys = new Dictionary<string, string> { [owner.Id] = "encrypted-album-key" }
+        });
+
+        var devSession = new Spokes_Server.Core.Models.Core.DeviceSession
+        {
+            Id = $"ds-hub-{scenario}",
+            EmployeeId = owner.Id,
+            HasVaultCookie = true,
+            ExpiresAt = DateTime.UtcNow.AddDays(1)
+        };
+        _deviceSessions.Save(devSession);
+
+        var session = _sessionService.CreateSession("tv-screen-conn");
+        _sessionService.TryPair(
+            session.PairingPin,
+            owner.Id,
+            $"host-conn-{scenario}",
+            $"album-enc-{scenario}",
+            out _,
+            out _,
+            hostDeviceSessionId: devSession.Id,
+            requiresUnlockedVault: true);
+
+        var hostHub = CreateHub(owner.Id, $"host-conn-{scenario}");
+        await hostHub.NavigateSlide(session.SessionId, 1);
+
+        if (scenario == "VaultLocked")
+        {
+            devSession.HasVaultCookie = false;
+        }
+        else
+        {
+            devSession.RevokedAt = DateTime.UtcNow;
+        }
+        _deviceSessions.Save(devSession);
+
+        await Assert.ThrowsAsync<HubException>(() => hostHub.NavigateSlide(session.SessionId, 2));
+        _mockSingleClientProxy.Verify(p => p.SendCoreAsync("SessionEnded", It.IsAny<object[]>(), default), Times.AtLeastOnce);
+        Assert.Null(_sessionService.GetSessionById(session.SessionId));
     }
 
     [Fact]
     public async Task SyncZoom_DispatchesToTvClient()
     {
+        SeedAuthorizedHostAndAlbum();
         var session = _sessionService.CreateSession("tv-screen-conn");
         _sessionService.TryPair(session.PairingPin, "owner-1", "host-conn-verified", "album-1", out _, out _);
 
@@ -234,6 +324,7 @@ public class SlideshowHubTests : IDisposable
     [Fact]
     public async Task SyncVideoControl_DispatchesToTvClient_WithLooping()
     {
+        SeedAuthorizedHostAndAlbum();
         var session = _sessionService.CreateSession("tv-screen-conn");
         _sessionService.TryPair(session.PairingPin, "owner-1", "host-conn-verified", "album-1", out _, out _);
 
@@ -324,5 +415,47 @@ public class SlideshowHubTests : IDisposable
         // TV should receive SessionEnded
         _mockSingleClientProxy.Verify(p => p.SendCoreAsync("SessionEnded", It.IsAny<object[]>(), default), Times.Once);
         Assert.Null(_sessionService.GetSessionById(session.SessionId));
+    }
+
+    [Fact]
+    public async Task ReportTvVideoTelemetry_ValidCastSenderDispatchesEvents_AndRejectsUnauthorizedOrInvalidInputs()
+    {
+        SeedAuthorizedHostAndAlbum();
+        var session = _sessionService.CreateSession("cast-tv-conn", SlideshowDisplayKind.SignalRCastReceiver);
+        _sessionService.TryPair(session.PairingPin, "owner-1", "host-conn-verified", "album-1", out _, out _);
+
+        double? knownDuration = null;
+        var timeUpdates = new List<(double Time, bool Playing, double Duration)>();
+        int endedCount = 0;
+
+        _sessionService.OnTvVideoDurationKnown += (sId, dur) => { if (sId == session.SessionId) knownDuration = dur; };
+        _sessionService.OnTvVideoTimeUpdated += (sId, time, playing, dur) => { if (sId == session.SessionId) timeUpdates.Add((time, playing, dur)); };
+        _sessionService.OnTvVideoEnded += (sId) => { if (sId == session.SessionId) endedCount++; };
+
+        var castHub = CreateHub(userId: null, connectionId: "cast-tv-conn");
+        var wrongConnHub = CreateHub(userId: null, connectionId: "other-conn");
+
+        // Wrong secret, wrong connection, and non-finite/negative values are ignored
+        await castHub.ReportTvVideoDuration(session.SessionId, "wrong-secret", 30.0);
+        await wrongConnHub.ReportTvVideoDuration(session.SessionId, session.TvSecret, 30.0);
+        await castHub.ReportTvVideoDuration(session.SessionId, session.TvSecret, -5.0);
+        await castHub.ReportTvVideoDuration(session.SessionId, session.TvSecret, double.NaN);
+        await castHub.ReportTvVideoTime(session.SessionId, session.TvSecret, -1.0, true, 30.0);
+        await castHub.ReportTvVideoTime(session.SessionId, session.TvSecret, double.PositiveInfinity, true, 30.0);
+        await wrongConnHub.ReportTvVideoEnded(session.SessionId, session.TvSecret);
+
+        Assert.Null(knownDuration);
+        Assert.Empty(timeUpdates);
+        Assert.Equal(0, endedCount);
+
+        // Valid Cast receiver telemetry dispatches cleanly
+        await castHub.ReportTvVideoDuration(session.SessionId, session.TvSecret, 42.5);
+        await castHub.ReportTvVideoTime(session.SessionId, session.TvSecret, 12.4, true, 42.5);
+        await castHub.ReportTvVideoEnded(session.SessionId, session.TvSecret);
+
+        Assert.Equal(42.5, knownDuration);
+        Assert.Single(timeUpdates);
+        Assert.Equal((12.4, true, 42.5), timeUpdates[0]);
+        Assert.Equal(1, endedCount);
     }
 }

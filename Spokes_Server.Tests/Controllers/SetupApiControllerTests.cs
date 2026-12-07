@@ -58,6 +58,7 @@ public class SetupApiControllerTests : TestDataTestBase
             null,
             _encryption,
             null,
+            null,
             null);
 
         _uploadService = new BackupRestoreUploadService(

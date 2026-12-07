@@ -1,11 +1,8 @@
 using System;
-using System.IO.Compression;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.ResponseCompression;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
-using MudBlazor;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.JSInterop;
+using Moq;
 using Spokes_Server.Core.Extensions;
 using Xunit;
 
@@ -14,57 +11,70 @@ namespace Spokes_Server.Tests.Core.Extensions;
 public class WebUiExtensionsTests
 {
     [Fact]
-    public void SnackbarConfiguration_IsScopedPerSession_NotSharedAcrossScopes()
+    public async Task InvokeVoidSafeAsync_InvokesRuntimeAndSwallowsCircuitExceptions()
     {
-        var services = new ServiceCollection();
-        var config = new ConfigurationBuilder().Build();
-        services.AddSingleton<IConfiguration>(config);
-        services.AddLogging();
+        var jsMock = new Mock<IJSRuntime>();
+        jsMock.Setup(x => x.InvokeAsync<Microsoft.JSInterop.Infrastructure.IJSVoidResult>(
+                "spokesTest",
+                It.IsAny<CancellationToken>(),
+                It.IsAny<object?[]?>()))
+            .Returns(new ValueTask<Microsoft.JSInterop.Infrastructure.IJSVoidResult>(Mock.Of<Microsoft.JSInterop.Infrastructure.IJSVoidResult>()));
 
-        // Run Spokes server WebUi service registration
-        services.AddSpokesWebUi();
+        await jsMock.Object.InvokeVoidSafeAsync("spokesTest", "arg1");
+        jsMock.Verify(x => x.InvokeAsync<Microsoft.JSInterop.Infrastructure.IJSVoidResult>(
+            "spokesTest",
+            It.IsAny<CancellationToken>(),
+            It.Is<object?[]?>(a => a != null && a.Length == 1 && (string?)a[0] == "arg1")), Times.Once);
 
-        var provider = services.BuildServiceProvider();
+        foreach (var ex in new Exception[]
+        {
+            new JSDisconnectedException("disconnected"),
+            new TaskCanceledException("canceled"),
+            new ObjectDisposedException("runtime"),
+            new InvalidOperationException("not ready")
+        })
+        {
+            var throwingMock = new Mock<IJSRuntime>();
+            throwingMock.Setup(x => x.InvokeAsync<Microsoft.JSInterop.Infrastructure.IJSVoidResult>(
+                    "spokesTest",
+                    It.IsAny<CancellationToken>(),
+                    It.IsAny<object?[]?>()))
+                .ThrowsAsync(ex);
 
-        using var scope1 = provider.CreateScope();
-        using var scope2 = provider.CreateScope();
-
-        var snackbarConfig1 = scope1.ServiceProvider.GetRequiredService<SnackbarConfiguration>();
-        var snackbarConfig2 = scope2.ServiceProvider.GetRequiredService<SnackbarConfiguration>();
-
-        // Ensure distinct instances per scope
-        Assert.NotSame(snackbarConfig1, snackbarConfig2);
-
-        // Mutating scope1 (e.g. mobile client connecting and setting TopCenter)
-        snackbarConfig1.PositionClass = Defaults.Classes.Position.TopCenter;
-
-        // Verify scope2 remains untouched at default BottomLeft
-        Assert.Equal(Defaults.Classes.Position.TopCenter, snackbarConfig1.PositionClass);
-        Assert.Equal(Defaults.Classes.Position.BottomLeft, snackbarConfig2.PositionClass);
+            await throwingMock.Object.InvokeVoidSafeAsync("spokesTest");
+        }
     }
 
     [Fact]
-    public void ResponseCompression_IncludesRfc9239TextJavascriptAndOptimalLevels()
+    public async Task InvokeSafeAsync_ReturnsValueOrFallbackOnCircuitExceptions()
     {
-        var services = new ServiceCollection();
-        var config = new ConfigurationBuilder().Build();
-        services.AddSingleton<IConfiguration>(config);
-        services.AddLogging();
+        var jsMock = new Mock<IJSRuntime>();
+        jsMock.Setup(x => x.InvokeAsync<bool>(
+                "spokesFlag",
+                It.IsAny<CancellationToken>(),
+                It.IsAny<object?[]?>()))
+            .ReturnsAsync(true);
 
-        services.AddSpokesWebUi();
+        var ok = await jsMock.Object.InvokeSafeAsync("spokesFlag", false);
+        Assert.True(ok);
 
-        using var provider = services.BuildServiceProvider();
-        var compressionOpts = provider.GetRequiredService<IOptions<ResponseCompressionOptions>>().Value;
-        var brotliOpts = provider.GetRequiredService<IOptions<BrotliCompressionProviderOptions>>().Value;
-        var gzipOpts = provider.GetRequiredService<IOptions<GzipCompressionProviderOptions>>().Value;
+        var disconnectedMock = new Mock<IJSRuntime>();
+        disconnectedMock.Setup(x => x.InvokeAsync<bool>(
+                "spokesFlag",
+                It.IsAny<CancellationToken>(),
+                It.IsAny<object?[]?>()))
+            .ThrowsAsync(new JSDisconnectedException("disconnected"));
 
-        Assert.True(compressionOpts.EnableForHttps);
-        Assert.Contains("text/javascript", compressionOpts.MimeTypes);
-        Assert.Contains("application/javascript", compressionOpts.MimeTypes);
-        Assert.Contains("application/manifest+json", compressionOpts.MimeTypes);
-        Assert.Contains("image/svg+xml", compressionOpts.MimeTypes);
-        Assert.Contains("audio/wav", compressionOpts.MimeTypes);
-        Assert.Equal(CompressionLevel.Optimal, brotliOpts.Level);
-        Assert.Equal(CompressionLevel.Optimal, gzipOpts.Level);
+        var fallback = await disconnectedMock.Object.InvokeSafeAsync("spokesFlag", true);
+        Assert.True(fallback);
+
+        var moduleMock = new Mock<IJSObjectReference>();
+        moduleMock.Setup(m => m.InvokeAsync<string>(
+                "getValue",
+                It.IsAny<CancellationToken>(),
+                It.IsAny<object?[]?>()))
+            .ThrowsAsync(new TaskCanceledException("cancelled"));
+        var moduleFallback = await moduleMock.Object.InvokeSafeAsync("getValue", "fallback");
+        Assert.Equal("fallback", moduleFallback);
     }
 }

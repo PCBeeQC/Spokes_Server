@@ -380,7 +380,7 @@ public static class ServerUrlResolver
         return candidate.IsDefaultPort;
     }
 
-    private static Uri? TryParseHttpAuthorityUri(string? rawUrl)
+    internal static Uri? TryParseHttpAuthorityUri(string? rawUrl)
     {
         if (!string.IsNullOrWhiteSpace(rawUrl) &&
             Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri) &&
@@ -394,6 +394,30 @@ public static class ServerUrlResolver
 
         return null;
     }
+
+    internal static bool IsLoopbackAuthority(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl))
+        {
+            return false;
+        }
+
+        return Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri) && uri.IsLoopback;
+    }
+
+    internal static bool IsHttpsAuthority(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl))
+        {
+            return false;
+        }
+
+        return Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri) &&
+               string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool RequiresHttpsMetadata(Spokes_Server.Core.Configuration.IdpType providerType, string? authority) =>
+        providerType == Spokes_Server.Core.Configuration.IdpType.External && IsHttpsAuthority(authority);
 
     private static bool MatchesExpectedAuthority(Uri candidate, HttpContext context, Uri? publicUri)
     {

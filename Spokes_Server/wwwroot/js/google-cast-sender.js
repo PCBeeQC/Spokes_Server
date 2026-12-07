@@ -13,9 +13,58 @@
     let currentAppId = DEFAULT_APP_ID;
     let isApiAvailable = false;
     let activeDotNetRef = null;
+    let activeCallbackOwnerId = null;
+    let lastDeliveredReadyKey = null;
     let pendingInitPayload = null;
     let activeCastSession = null;
     let attachedSessionId = null;
+
+    function attachCallbackTarget(dotNetRef, ownerId) {
+        if (!dotNetRef) return;
+        activeDotNetRef = dotNetRef;
+        activeCallbackOwnerId = ownerId || null;
+        lastDeliveredReadyKey = null;
+    }
+
+    function detachCallbackTarget(ownerId) {
+        if (!ownerId || !activeCallbackOwnerId || activeCallbackOwnerId === ownerId) {
+            activeDotNetRef = null;
+            activeCallbackOwnerId = null;
+        }
+    }
+
+    async function deliverTvReady(sessionId, pairingPin, sourceLabel) {
+        if (!pairingPin) return false;
+        const readyKey = `${sessionId || ''}:${pairingPin}`;
+        if (lastDeliveredReadyKey === readyKey) {
+            return false;
+        }
+        const ref = activeDotNetRef;
+        if (!ref) return false;
+
+        lastDeliveredReadyKey = readyKey;
+        activeDotNetRef = null;
+        activeCallbackOwnerId = null;
+        try {
+            await ref.invokeMethodAsync('OnCastTvReady', sessionId || '', pairingPin);
+            return true;
+        } catch (e) {
+            console.error(`[${sourceLabel || 'Spokes Cast'}] Error invoking OnCastTvReady:`, e);
+            return false;
+        }
+    }
+
+    async function deliverAuthFailed(error, detail, sourceLabel) {
+        const ref = activeDotNetRef;
+        if (!ref) return false;
+        try {
+            await ref.invokeMethodAsync('OnCastAuthFailed', error || 'LICENSE_REQUIRED', detail || 'Spokes Pass required.');
+            return true;
+        } catch (e) {
+            console.error(`[${sourceLabel || 'Spokes Cast'}] Error invoking OnCastAuthFailed:`, e);
+            return false;
+        }
+    }
 
     function getNativeCastPlugin() {
         if (typeof window !== 'undefined' && window.Capacitor?.isPluginAvailable?.('SpokesCastPlugin')) {
@@ -76,9 +125,9 @@
         /**
          * Initializes the Cast context with the specified App ID and Blazor reference.
          */
-        init: async function (appId, dotNetRef) {
+        init: async function (appId, dotNetRef, ownerId) {
             if (appId) currentAppId = appId;
-            if (dotNetRef) activeDotNetRef = dotNetRef;
+            attachCallbackTarget(dotNetRef, ownerId);
 
             if (getNativeCastPlugin()) return true;
 
@@ -92,10 +141,50 @@
         },
 
         /**
+         * Detaches the active Blazor dialog callback reference when the dialog disposes.
+         * Passing the ownerId prevents a closing dialog from clobbering a newly opened dialog.
+         */
+        detachCallbacks: function (ownerId) {
+            detachCallbackTarget(ownerId);
+        },
+
+        /**
+         * Pre-warms native Google Cast LAN discovery (e.g. when the Present to TV dialog opens)
+         * without prompting for local network permissions on app launch.
+         */
+        warmDiscovery: async function (appId) {
+            if (appId) currentAppId = appId;
+            const nativePlugin = getNativeCastPlugin();
+            if (nativePlugin && typeof nativePlugin.warmDiscovery === 'function') {
+                try {
+                    await nativePlugin.warmDiscovery({ appId: currentAppId });
+                    return true;
+                } catch (e) {
+                    console.warn('[Spokes Cast] warmDiscovery note:', e);
+                }
+            }
+            return false;
+        },
+
+        /**
+         * Stops active native discovery when the Present to TV dialog closes without connecting.
+         */
+        coolDiscovery: async function () {
+            const nativePlugin = getNativeCastPlugin();
+            if (nativePlugin && typeof nativePlugin.coolDiscovery === 'function') {
+                try {
+                    await nativePlugin.coolDiscovery();
+                    return true;
+                } catch (e) {}
+            }
+            return false;
+        },
+
+        /**
          * Requests the user to choose a Google Cast device and launches the Web Receiver.
          */
-        requestCastSession: async function (initPayload, dotNetRef) {
-            if (dotNetRef) activeDotNetRef = dotNetRef;
+        requestCastSession: async function (initPayload, dotNetRef, ownerId) {
+            attachCallbackTarget(dotNetRef, ownerId);
             pendingInitPayload = initPayload;
 
             if (initPayload && initPayload.appId) {
@@ -113,21 +202,13 @@
                     try {
                         nativePlugin.addListener('castTvReady', async (res) => {
                             console.log('[Spokes Cast Native Event] TV ready:', res);
-                            if (activeDotNetRef && res && res.pairingPin) {
-                                try {
-                                    await activeDotNetRef.invokeMethodAsync('OnCastTvReady', res.sessionId || '', res.pairingPin);
-                                } catch (e) {
-                                    console.error('[Spokes Cast Native Event] Error invoking OnCastTvReady:', e);
-                                }
+                            if (res && res.pairingPin) {
+                                await deliverTvReady(res.sessionId || '', res.pairingPin, 'Spokes Cast Native Event');
                             }
                         });
                         nativePlugin.addListener('castAuthFailed', async (err) => {
                             console.warn('[Spokes Cast Native Event] Auth failed:', err);
-                            if (activeDotNetRef) {
-                                try {
-                                    await activeDotNetRef.invokeMethodAsync('OnCastAuthFailed', err?.error || 'LICENSE_REQUIRED', err?.detail || 'Spokes Pass required.');
-                                } catch (e) {}
-                            }
+                            await deliverAuthFailed(err?.error || 'LICENSE_REQUIRED', err?.detail || 'Spokes Pass required.', 'Spokes Cast Native Event');
                         });
                     } catch (e) {
                         console.warn('[Spokes Cast] Failed to attach native listeners:', e);
@@ -138,9 +219,7 @@
                     const result = await nativePlugin.requestCastSession(initPayload);
                     if (result && result.pairingPin) {
                         console.log('[Spokes Cast Native] Cast session established with PIN:', result.pairingPin);
-                        if (activeDotNetRef) {
-                            await activeDotNetRef.invokeMethodAsync('OnCastTvReady', result.sessionId || '', result.pairingPin);
-                        }
+                        await deliverTvReady(result.sessionId || '', result.pairingPin, 'Spokes Cast Native');
                         return true;
                     }
                     if (result && (result.cancelled || result.canceled)) {
@@ -154,11 +233,7 @@
                     if (msg.toLowerCase().includes('cancel') || msg.toLowerCase().includes('dismiss') || msg.toLowerCase().includes('abort')) {
                         return false;
                     }
-                    if (activeDotNetRef) {
-                        try {
-                            await activeDotNetRef.invokeMethodAsync('OnCastAuthFailed', err?.code || 'NATIVE_ERROR', msg || 'Failed to connect to Google Cast device.');
-                        } catch (e) {}
-                    }
+                    await deliverAuthFailed(err?.code || 'NATIVE_ERROR', msg || 'Failed to connect to Google Cast device.', 'Spokes Cast Native');
                     return false;
                 }
             }
@@ -168,11 +243,7 @@
 
             if (!castContext) {
                 console.warn('[Spokes Cast] CastContext not available. Browser might not support Cast.');
-                if (activeDotNetRef) {
-                    try {
-                        await activeDotNetRef.invokeMethodAsync('OnCastAuthFailed', 'NOT_SUPPORTED', 'Google Cast is not supported in this browser. Please use the TV PIN pairing code.');
-                    } catch (e) {}
-                }
+                await deliverAuthFailed('NOT_SUPPORTED', 'Google Cast is not supported in this browser. Please use the TV PIN pairing code.');
                 return false;
             }
 
@@ -185,22 +256,14 @@
                     reason = 'Google Cast requires a secure connection (HTTPS or http://localhost). Chrome disables casting over plain HTTP on local network IPs (e.g. 192.168.x.x). Please access the app via https:// or localhost, or use the TV PIN pairing code.';
                 }
                 console.warn('[Spokes Cast] Cast API unavailable:', reason);
-                if (activeDotNetRef) {
-                    try {
-                        await activeDotNetRef.invokeMethodAsync('OnCastAuthFailed', 'INSECURE_OR_UNSUPPORTED', reason);
-                    } catch (e) {}
-                }
+                await deliverAuthFailed('INSECURE_OR_UNSUPPORTED', reason);
                 return false;
             }
 
             try {
                 const optionsOk = applyCastOptions(castContext, currentAppId);
                 if (!optionsOk) {
-                    if (activeDotNetRef) {
-                        try {
-                            await activeDotNetRef.invokeMethodAsync('OnCastAuthFailed', 'OPTIONS_FAILED', 'Failed to configure Google Cast options.');
-                        } catch (e) {}
-                    }
+                    await deliverAuthFailed('OPTIONS_FAILED', 'Failed to configure Google Cast options.');
                     return false;
                 }
 
@@ -227,11 +290,7 @@
             } catch (err) {
                 console.warn('[Spokes Cast] Failed to request Cast session:', err);
                 if (err && err !== 'cancel') {
-                    if (activeDotNetRef) {
-                        try {
-                            await activeDotNetRef.invokeMethodAsync('OnCastAuthFailed', 'REQUEST_ERROR', err.message || 'Cast connection failed.');
-                        } catch (e) {}
-                    }
+                    await deliverAuthFailed('REQUEST_ERROR', err.message || 'Cast connection failed.');
                 }
                 return false;
             }
@@ -300,7 +359,6 @@
             serverUrl: payload.serverUrl || window.location.origin,
             castTicket: payload.castTicket || null,
             serverFingerprint: payload.serverFingerprint || null,
-            databaseCreationVersion: payload.databaseCreationVersion || null,
             isDemo: Boolean(payload.isDemo)
         };
 
@@ -309,9 +367,7 @@
             session.sendMessage(CUSTOM_CHANNEL, msg);
         } catch (err) {
             console.error('[Spokes Cast] Failed to send INIT_SESSION:', err);
-            if (activeDotNetRef) {
-                activeDotNetRef.invokeMethodAsync('OnCastAuthFailed', 'SEND_ERROR', 'Failed to communicate with Cast receiver.');
-            }
+            void deliverAuthFailed('SEND_ERROR', 'Failed to communicate with Cast receiver.');
         }
     }
 
@@ -331,24 +387,14 @@
         switch (data.type) {
             case 'TV_READY':
                 console.log('[Spokes Cast] TV is ready with session:', data.sessionId, 'PIN:', data.pairingPin);
-                if (activeDotNetRef && data.pairingPin) {
-                    try {
-                        await activeDotNetRef.invokeMethodAsync('OnCastTvReady', data.sessionId, data.pairingPin);
-                    } catch (e) {
-                        console.error('[Spokes Cast] Error invoking OnCastTvReady:', e);
-                    }
+                if (data.pairingPin) {
+                    await deliverTvReady(data.sessionId, data.pairingPin, 'Spokes Cast');
                 }
                 break;
 
             case 'AUTH_FAILED':
                 console.warn('[Spokes Cast] Authorization failed on TV:', data.error, data.detail);
-                if (activeDotNetRef) {
-                    try {
-                        await activeDotNetRef.invokeMethodAsync('OnCastAuthFailed', data.error || 'LICENSE_REQUIRED', data.detail || 'Spokes Pass required.');
-                    } catch (e) {
-                        console.error('[Spokes Cast] Error invoking OnCastAuthFailed:', e);
-                    }
-                }
+                await deliverAuthFailed(data.error || 'LICENSE_REQUIRED', data.detail || 'Spokes Pass required.', 'Spokes Cast');
                 window.spokesCast.endCastSession();
                 break;
 

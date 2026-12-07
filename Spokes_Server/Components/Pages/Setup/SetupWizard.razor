@@ -1,7 +1,7 @@
 @page "/setup"
 @attribute [AllowAnonymous]
 @attribute [Spokes_Server.Core.Security.AllowDuringSetup]
-@implements IDisposable
+@inherits SpokesComponentBase
 @layout LoginLayout
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.Extensions.Hosting
@@ -23,6 +23,8 @@
 @inject LicenseValidationService LicenseService
 @inject AppLabelService AppLabels
 @inject IHttpClientFactory HttpClientFactory
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IPermissionCatalogService PermissionCatalog
 @inject IHostApplicationLifetime AppLifetime
 @inject ICompanyBrandingService BrandingService
 @inject ILogger<SetupWizard> Logger
@@ -145,9 +147,9 @@
                        style="position: absolute; width: 0; height: 0; opacity: 0; overflow: hidden; z-index: -1;" />
                 <div class="cursor-pointer"
                      style="width: 100%;"
-                     onclick="@($"window.spokesUpload?.chunked?.openPicker('{_setupBackupInputId}')")"
+                     onclick="@($"window.spokesChunkedUploadOpenPicker('{_setupBackupInputId}')")"
                      ondragover="event.preventDefault();"
-                     ondrop="@($"event.preventDefault(); window.spokesUpload?.chunked?.handleDrop(event, '{_setupBackupInputId}');")">
+                     ondrop="@($"event.preventDefault(); window.spokesChunkedUploadHandleDrop(event, '{_setupBackupInputId}');")">
                     <MudPaper Outlined="true" Class="pa-8 d-flex flex-column align-center justify-center hover-effect" Style="border-style: dashed !important; border-width: 2px !important; width: 100%;">
                         <MudIcon Icon="@Icons.Material.Filled.CloudUpload" Color="Color.Primary" Size="Size.Large" Class="mb-2" />
                         <MudText Typo="Typo.subtitle1"><b>@Loc["Click to browse or drag and drop your backup archive"]</b></MudText>
@@ -542,7 +544,6 @@
     private string? _activeSetupFileToken;
     private readonly string _setupBackupInputId = $"spokes-setup-backup-{Guid.NewGuid():N}";
     private DotNetObjectReference<SetupWizard>? _setupUploadDotNetRef;
-    private bool _isDisposed;
     private IdpType _selectedType = IdpType.None;
     private bool _isProvisioning;
     private bool _isValidatingExternal;
@@ -692,23 +693,17 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_isDisposed || _isLockedPostSetup || _step != -1) return;
-        try
-        {
-            _setupUploadDotNetRef ??= DotNetObjectReference.Create(this);
-            await JSRuntime.InvokeVoidAsync("window.spokesUpload.chunked.initPicker", _setupBackupInputId, _setupUploadDotNetRef, new { onSelectedMethod = nameof(OnSetupBackupFileSelected) });
-        }
-        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
-        {
-        }
+        if (IsDisposed || _isLockedPostSetup || _step != -1) return;
+        _setupUploadDotNetRef ??= DotNetObjectReference.Create(this);
+        await JSRuntime.InvokeVoidSafeAsync("window.spokesChunkedUploadInitPicker", _setupBackupInputId, _setupUploadDotNetRef, new { onSelectedMethod = nameof(OnSetupBackupFileSelected) });
     }
 
     [JSInvokable]
     public async Task OnSetupBackupFileSelected(string fileToken, string fileName, long fileSizeBytes)
     {
-        if (_isDisposed || RejectIfPostSetup())
+        if (IsDisposed || RejectIfPostSetup())
         {
-            try { await JSRuntime.InvokeVoidAsync("window.spokesUpload.chunked.releaseFile", fileToken); } catch { }
+            await JSRuntime.InvokeVoidSafeAsync("window.spokesChunkedUploadRelease", fileToken);
             return;
         }
 
@@ -725,7 +720,7 @@
         {
             _setupUploadDotNetRef ??= DotNetObjectReference.Create(this);
             await JSRuntime.InvokeVoidAsync(
-                "window.spokesUpload.chunked.startUpload",
+                "window.spokesChunkedUploadStart",
                 fileToken,
                 "/setup/api/restore-upload",
                 _setupUploadDotNetRef,
@@ -745,14 +740,14 @@
     {
         if (!string.IsNullOrWhiteSpace(_activeSetupFileToken))
         {
-            try { await JSRuntime.InvokeVoidAsync("window.spokesUpload.chunked.cancelUpload", _activeSetupFileToken); } catch { }
+            await JSRuntime.InvokeVoidSafeAsync("window.spokesChunkedUploadCancel", _activeSetupFileToken);
         }
     }
 
     [JSInvokable]
     public void OnChunkedUploadProgress(double progress, long uploadedBytes, long totalBytes)
     {
-        if (_isDisposed || _isLockedPostSetup || !_isRestoringBackup) return;
+        if (IsDisposed || _isLockedPostSetup || !_isRestoringBackup) return;
         _backupUploadProgress = progress;
         _backupUploadedBytes = uploadedBytes;
         _backupUploadTotalBytes = totalBytes;
@@ -762,7 +757,7 @@
     [JSInvokable]
     public async Task OnChunkedUploadCompleted(string uploadId)
     {
-        if (_isDisposed) return;
+        if (IsDisposed) return;
         _activeSetupFileToken = null;
 
         if (_isLockedPostSetup || !_isRestoringBackup || RejectIfPostSetup())
@@ -780,15 +775,17 @@
 
         var progress = new Progress<BackupRestoreProgress>(p =>
         {
-            if (_isDisposed) return;
-            _backupRestoreStage = p.Stage;
-            _backupRestoreProgress = p.Percentage;
-            _backupRestoreDetail = p.Detail;
-            _ = InvokeAsync(StateHasChanged);
+            if (IsDisposed) return;
+            _ = SafeInvokeAsync(() =>
+            {
+                _backupRestoreStage = p.Stage;
+                _backupRestoreProgress = p.Percentage;
+                _backupRestoreDetail = p.Detail;
+            });
         });
 
         var result = await BackupUploadSvc.RestoreStagedUploadAsync(uploadId, BackupUploadScope.Setup, null, Logger, progress: progress);
-        if (_isDisposed) return;
+        if (IsDisposed) return;
 
         _isRestoringBackup = false;
         if (result.Success)
@@ -806,7 +803,7 @@
     [JSInvokable]
     public void OnChunkedUploadCancelled()
     {
-        if (_isDisposed) return;
+        if (IsDisposed) return;
         _activeSetupFileToken = null;
         _isRestoringBackup = false;
         _isUploadingBackup = false;
@@ -816,7 +813,7 @@
     [JSInvokable]
     public void OnChunkedUploadError(string errorMessage)
     {
-        if (_isDisposed || _isLockedPostSetup || !_isRestoringBackup) return;
+        if (IsDisposed || _isLockedPostSetup || !_isRestoringBackup) return;
         _activeSetupFileToken = null;
         _isRestoringBackup = false;
         _isUploadingBackup = false;
@@ -824,10 +821,10 @@
         StateHasChanged();
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
-        _isDisposed = true;
         _setupUploadDotNetRef?.Dispose();
+        return base.DisposeAsync();
     }
 
     private void AcceptEula()
@@ -892,24 +889,14 @@
  
          if (!profile.PermissionGroups.Any())
          {
-             if (_selectedEdition == "Family")
-             {
-                 var defaults = DefaultPermissionGroups.GetFriendDefaults();
-                 profile.PermissionGroups.AddRange(defaults);
-                 profile.DefaultPermissionGroupId = "friend_member";
-             }
-             else
-             {
-                 var defaults = DefaultPermissionGroups.GetBusinessDefaults();
-                 profile.PermissionGroups.AddRange(defaults);
-                 profile.DefaultPermissionGroupId = "business_employee";
-             }
+             var defaults = PermissionCatalog.GetDefaultPermissionGroups(_selectedEdition);
+             profile.PermissionGroups.AddRange(defaults);
+             profile.DefaultPermissionGroupId = PermissionCatalog.GetDefaultPermissionGroupId(_selectedEdition);
          }
 
         profile.BackupsEnabled = true;
         profile.BackupRetentionCount = 5;
         profile.BackupTimeLocal = "03:00";
-        profile.BackupEmployeeEmails = false;
         
         // Chat defaults
         profile.DefaultPublicChannelSubscription = "All";
@@ -1075,13 +1062,13 @@
     private async Task CopyCasdoorPassword()
     {
         if (_isLockedPostSetup || !_completedInCurrentCircuit) return;
-        await JSRuntime.InvokeVoidAsync("spokesCopyText", _casdoorPassword);
+        await JSRuntime.InvokeVoidSafeAsync("spokesCopyText", _casdoorPassword);
     }
 
     private async Task CopySpokesPassword()
     {
         if (_isLockedPostSetup || !_completedInCurrentCircuit) return;
-        await JSRuntime.InvokeVoidAsync("spokesCopyText", _spokesAdminPassword);
+        await JSRuntime.InvokeVoidSafeAsync("spokesCopyText", _spokesAdminPassword);
     }
 
     private async Task HandleLogoUploaded(IBrowserFile file)
@@ -1150,7 +1137,7 @@
                 {
                     _licensePayload = json;
                     
-                    var newEditions = LicenseValidationService.GetAvailableEditions(validationResult);
+                    var newEditions = ModuleRegistry.FilterAvailableEditions(LicenseValidationService.GetAvailableEditions(validationResult));
                     if (!newEditions.Contains(_selectedEdition))
                     {
                         _selectedEdition = newEditions.FirstOrDefault() ?? "Family";
@@ -1196,6 +1183,6 @@
     {
         var config = Db.ServerConfigs.GetOrCreateGlobalConfig();
         var validationResult = LicenseService.ValidateLicense(_licensePayload, config);
-        return LicenseValidationService.GetAvailableEditions(validationResult);
+        return ModuleRegistry.FilterAvailableEditions(LicenseValidationService.GetAvailableEditions(validationResult)).ToList();
     }
 }

@@ -23,6 +23,13 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
 
     protected volatile bool _isLoaded;
     protected readonly object _loadLock = new();
+    private const int EntityLockStripeCount = 64;
+    private readonly object[] _entityLockStripes = Enumerable.Range(0, EntityLockStripeCount).Select(_ => new object()).ToArray();
+    protected object GetEntityLock(string? id)
+    {
+        int hash = string.IsNullOrEmpty(id) ? 0 : StringComparer.Ordinal.GetHashCode(id);
+        return _entityLockStripes[(hash & 0x7FFFFFFF) % EntityLockStripeCount];
+    }
 
     /// <summary>
     /// Thread-safe in-memory cache. Accessing this property guarantees that <see cref="EnsureLoaded"/> has run.
@@ -92,12 +99,30 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
         return _cache.TryGetValue(id, out var item) ? item : null;
     }
 
+    protected virtual void PrepareForSave(T item) { }
+
+    protected virtual void QueueSaveWrite(T item) => _writer.QueueWrite(GetFilePath(item), item);
+
+    /// <summary>
+    /// Persists the entity to the in-memory cache and disk queue without firing <see cref="OnSaved"/>.
+    /// Use for private, non-structural preference updates (e.g. recent emojis/GIFs) that must survive
+    /// restarts without triggering layout, nav, or access-topology re-renders across the circuit.
+    /// </summary>
+    public virtual void SaveWithoutNotify(T item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        EnsureLoaded();
+        lock (GetEntityLock(item.Id))
+        {
+            PrepareForSave(item);
+            _cache[item.Id] = item;
+            QueueSaveWrite(item);
+        }
+    }
+
     public virtual void Save(T item)
     {
-        EnsureLoaded();
-        _cache[item.Id] = item;
-        var path = GetFilePath(item);
-        _writer.QueueWrite(path, item);
+        SaveWithoutNotify(item);
         RaiseOnSaved(item);
     }
 
@@ -117,11 +142,19 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
     public virtual void Delete(string id)
     {
         EnsureLoaded();
-        if (_cache.TryRemove(id, out var item))
+        T? removed = null;
+        lock (GetEntityLock(id))
         {
-            var path = GetFilePath(item);
-            _writer.QueueDelete(path);
-            RaiseOnDeleted(item);
+            if (_cache.TryRemove(id, out var item))
+            {
+                removed = item;
+                var path = GetFilePath(item);
+                _writer.QueueDelete(path);
+            }
+        }
+        if (removed != null)
+        {
+            RaiseOnDeleted(removed);
         }
     }
 
@@ -212,29 +245,30 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
         return items;
     }
 
+    protected List<T> ReadProjectSubfolderFromDisk(string subfolderName, string entityLabel)
+    {
+        var projectsPath = Path.Combine(_basePath, "Projects");
+        if (!Directory.Exists(projectsPath))
+        {
+            return new List<T>();
+        }
+
+        var files = Directory.GetFiles(projectsPath, "*.json", SearchOption.AllDirectories)
+            .Where(f => f.Contains(subfolderName + Path.DirectorySeparatorChar));
+        return DeserializeJsonFiles(files, entityLabel);
+    }
+
     protected void LoadProjectSubfolderFromDisk(string subfolderName, string entityLabel)
     {
         lock (_loadLock)
         {
-            var projectsPath = Path.Combine(_basePath, "Projects");
-            if (!Directory.Exists(projectsPath))
+            var items = ReadProjectSubfolderFromDisk(subfolderName, entityLabel);
+            RawCache.Clear();
+            foreach (var item in items)
             {
-                RawCache.Clear();
-                _isLoaded = true;
+                RawCache[item.Id] = item;
             }
-            else
-            {
-                var files = Directory.GetFiles(projectsPath, "*.json", SearchOption.AllDirectories)
-                    .Where(f => f.Contains(subfolderName + Path.DirectorySeparatorChar));
-                var items = DeserializeJsonFiles(files, entityLabel);
-
-                RawCache.Clear();
-                foreach (var item in items)
-                {
-                    RawCache[item.Id] = item;
-                }
-                _isLoaded = true;
-            }
+            _isLoaded = true;
         }
         RaiseOnLoaded();
     }

@@ -226,10 +226,7 @@ public class WebDavBackupProvider : IBackupDestinationProvider
                 }
 
                 var fileName = Path.GetFileName(Uri.UnescapeDataString(resolvedUri.AbsolutePath.TrimEnd('/')));
-                if (!fileName.StartsWith("Spokes_Backup_", StringComparison.OrdinalIgnoreCase)) continue;
-                if (fileName.EndsWith(".tmp.zip", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
-                    !fileName.EndsWith(".spkbackup", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!BackupFileScanner.IsCompletedBackupArchiveFileName(fileName, requireSpokesPrefix: true)) continue;
 
                 var prop = responseElem.Descendants(d + "prop").FirstOrDefault();
                 long size = 0;

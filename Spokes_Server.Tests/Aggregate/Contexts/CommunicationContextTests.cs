@@ -52,13 +52,6 @@ public class CommunicationContextTests : TestDataTestBase
         Assert.NotNull(_context.ChatReadStates);
         Assert.NotNull(_context.ReportedMessages);
         Assert.NotNull(_context.Albums);
-        Assert.NotNull(_context.EmailAccounts);
-        Assert.NotNull(_context.EmailInboxes);
-        Assert.NotNull(_context.EmailSendingIdentities);
-        Assert.NotNull(_context.EmailFolders);
-        Assert.NotNull(_context.EmailMessages);
-        Assert.NotNull(_context.PublicContacts);
-        Assert.NotNull(_context.PrivateContacts);
     }
 
     [Fact]
@@ -67,7 +60,6 @@ public class CommunicationContextTests : TestDataTestBase
         var profile = _companyProfileRepo.GetOrCreate();
         profile.Chat.MaxChatCacheSizeMb = 42;
         profile.Push.VapidSubject = "mailto:custom@spokes.local";
-        profile.EmailSettings.IncomingServers.Add(new IncomingServerConfig { Name = "Custom", Host = "imap.custom.local" });
         _companyProfileRepo.Save(profile);
 
         Assert.Equal(42, _context.GetChatConfig().MaxChatCacheSizeMb);
@@ -75,9 +67,6 @@ public class CommunicationContextTests : TestDataTestBase
 
         Assert.Equal("mailto:custom@spokes.local", _context.GetPushConfig().VapidSubject);
         Assert.Equal("mailto:custom@spokes.local", _context.PushConfig.VapidSubject);
-
-        Assert.Single(_context.GetEmailSettings().IncomingServers);
-        Assert.Equal("imap.custom.local", _context.EmailSettings.IncomingServers[0].Host);
     }
 
     [Fact]
@@ -102,17 +91,11 @@ public class CommunicationContextTests : TestDataTestBase
             _context.ChatReadStates,
             _context.ReportedMessages,
             _context.Albums,
-            _context.EmailFolders,
-            _context.EmailMessages,
-            _context.PublicContacts,
-            _context.PrivateContacts,
             companyProfile: null);
 
         Assert.NotNull(manualContext.GetChatConfig());
         Assert.NotNull(manualContext.ChatConfig);
         Assert.NotNull(manualContext.GetPushConfig());
         Assert.NotNull(manualContext.PushConfig);
-        Assert.NotNull(manualContext.GetEmailSettings());
-        Assert.NotNull(manualContext.EmailSettings);
     }
 }

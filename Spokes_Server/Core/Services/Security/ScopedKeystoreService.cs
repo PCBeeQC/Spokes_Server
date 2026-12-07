@@ -13,6 +13,7 @@ using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Security;
+using Spokes_Server.Core.Services.Communication.Chat;
 
 namespace Spokes_Server.Core.Services.Security;
 
@@ -32,8 +33,34 @@ public class ScopedKeystoreService : IDisposable
     private readonly AuthenticationStateProvider? _authStateProvider;
     private readonly SessionService? _sessionService;
     private readonly EmployeeRepository? _employees;
+    private readonly ISlideshowSessionService? _slideshowSessions;
 
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public ScopedKeystoreService(
+        IDataProtectionProvider dataProtection,
+        ICryptoService crypto,
+        GlobalKeystoreService globalKeystore,
+        ILogger<ScopedKeystoreService> logger,
+        FileTokenService fileTokenService,
+        DeviceSessionRepository deviceSessions,
+        AuthenticationStateProvider authStateProvider,
+        SessionService sessionService,
+        HrContext hrContext,
+        ISlideshowSessionService slideshowSessions)
+    {
+        _dataProtection = dataProtection ?? throw new ArgumentNullException(nameof(dataProtection));
+        _crypto = crypto ?? throw new ArgumentNullException(nameof(crypto));
+        _globalKeystore = globalKeystore ?? throw new ArgumentNullException(nameof(globalKeystore));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _fileTokenService = fileTokenService ?? throw new ArgumentNullException(nameof(fileTokenService));
+        _deviceSessions = deviceSessions ?? throw new ArgumentNullException(nameof(deviceSessions));
+        _authStateProvider = authStateProvider ?? throw new ArgumentNullException(nameof(authStateProvider));
+        _sessionService = sessionService ?? throw new ArgumentNullException(nameof(sessionService));
+        _employees = (hrContext ?? throw new ArgumentNullException(nameof(hrContext))).Employees;
+        _slideshowSessions = slideshowSessions ?? throw new ArgumentNullException(nameof(slideshowSessions));
+    }
+
+    internal ScopedKeystoreService(
         IDataProtectionProvider dataProtection,
         ICryptoService? crypto = null,
         GlobalKeystoreService? globalKeystore = null,
@@ -65,12 +92,22 @@ public class ScopedKeystoreService : IDisposable
     private RSA? _cachedRsa;
     private string? _cachedRsaSourceKey;
 
+    private enum VaultUnlockStatus
+    {
+        TransientUnavailable,
+        InvalidOrRevoked,
+        Unlocked
+    }
+
     private readonly record struct SessionUnlockOutcome(
-        bool Unlocked,
+        VaultUnlockStatus Status,
         bool NeedsRenewal,
         bool IsLegacyUpgrade,
         string? Password,
-        DeviceSession? Session);
+        DeviceSession? Session)
+    {
+        public bool Unlocked => Status == VaultUnlockStatus.Unlocked;
+    }
 
     public bool IsUnlocked => !string.IsNullOrEmpty(_plainPrivateKey);
     public bool HasPendingHttpCookieRenewal => _pendingHttpCookieRenewal;
@@ -105,6 +142,7 @@ public class ScopedKeystoreService : IDisposable
         if (!string.IsNullOrWhiteSpace(targetEmployeeId))
         {
             _fileTokenService?.InvalidateUserEncryptedTokens(targetEmployeeId);
+            _slideshowSessions?.EndSessionsForUser(targetEmployeeId, vaultBackedOnly: true);
             _sessionService?.EvictGlobalKeystoreIfNoUnlockedSessions(targetEmployeeId);
         }
         OnLocked?.Invoke();
@@ -240,7 +278,10 @@ public class ScopedKeystoreService : IDisposable
         var outcome = TryUnprotectAndUnlockWithSession(encryptedPwd, sessionId, employeeId, encryptedPrivateKey);
         if (!outcome.Unlocked)
         {
-            TryDeleteVaultCookie(httpContext);
+            if (outcome.Status == VaultUnlockStatus.InvalidOrRevoked)
+            {
+                TryDeleteVaultCookie(httpContext);
+            }
             return false;
         }
 
@@ -248,7 +289,7 @@ public class ScopedKeystoreService : IDisposable
         {
             if (!httpContext.Response.HasStarted)
             {
-                var refreshedToken = TryBuildRefreshedV2Token(outcome, employeeId);
+                var refreshedToken = TryBuildRefreshedV2Token(outcome, employeeId, out _);
                 if (!string.IsNullOrEmpty(refreshedToken))
                 {
                     VaultCookieProtector.AppendVaultCookie(httpContext.Response, refreshedToken);
@@ -257,7 +298,7 @@ public class ScopedKeystoreService : IDisposable
             else
             {
                 // On Blazor WebSocket circuits Response.HasStarted is already true; defer cookie issuance
-                // (and legacy VaultNonce assignment) to POST /spokesapi/vault/renew via MainLayout.OnAfterRenderAsync.
+                // (and legacy PendingVaultNonce staging) to POST /spokesapi/vault/renew via MainLayout.OnAfterRenderAsync.
                 _pendingHttpCookieRenewal = true;
             }
         }
@@ -283,16 +324,26 @@ public class ScopedKeystoreService : IDisposable
         }
     }
 
-    private string? TryBuildRefreshedV2Token(SessionUnlockOutcome outcome, string employeeId)
+    private string? TryBuildRefreshedV2Token(SessionUnlockOutcome outcome, string employeeId, out string? stagedPendingNonce)
     {
+        stagedPendingNonce = null;
         if (outcome.Session == null || string.IsNullOrEmpty(outcome.Password))
         {
             return null;
         }
 
-        string? vaultNonce = outcome.IsLegacyUpgrade
-            ? (_deviceSessions != null ? SessionService.TryAssignLegacyVaultNonce(_deviceSessions, outcome.Session) : null)
-            : outcome.Session.VaultNonce;
+        string? vaultNonce;
+        if (outcome.IsLegacyUpgrade)
+        {
+            stagedPendingNonce = _deviceSessions != null
+                ? SessionService.TryGetOrCreatePendingLegacyVaultNonce(_deviceSessions, outcome.Session)
+                : null;
+            vaultNonce = stagedPendingNonce;
+        }
+        else
+        {
+            vaultNonce = outcome.Session.VaultNonce;
+        }
 
         if (string.IsNullOrEmpty(vaultNonce))
         {
@@ -319,7 +370,7 @@ public class ScopedKeystoreService : IDisposable
             string.IsNullOrEmpty(employeeId) ||
             string.IsNullOrEmpty(encryptedPrivateKey))
         {
-            return default;
+            return new SessionUnlockOutcome(VaultUnlockStatus.TransientUnavailable, false, false, null, null);
         }
 
         var session = _deviceSessions.GetById(sessionId);
@@ -329,7 +380,7 @@ public class ScopedKeystoreService : IDisposable
             !session.HasVaultCookie ||
             !string.Equals(session.EmployeeId, employeeId, StringComparison.Ordinal))
         {
-            return default;
+            return new SessionUnlockOutcome(VaultUnlockStatus.InvalidOrRevoked, false, false, null, null);
         }
 
         if (_employees != null)
@@ -337,7 +388,7 @@ public class ScopedKeystoreService : IDisposable
             var liveEmployee = _employees.GetById(employeeId);
             if (liveEmployee is not { IsActive: true, IsSuspended: false, IsBanned: false })
             {
-                return default;
+                return new SessionUnlockOutcome(VaultUnlockStatus.InvalidOrRevoked, false, false, null, null);
             }
         }
 
@@ -354,40 +405,69 @@ public class ScopedKeystoreService : IDisposable
 
                 if (result == null)
                 {
-                    return default;
+                    return new SessionUnlockOutcome(VaultUnlockStatus.InvalidOrRevoked, false, false, null, null);
                 }
 
                 if (!TryResolvePlainPrivateKey(employeeId, encryptedPrivateKey, result.Payload.Password, cacheOnMiss: true, out var plainKey))
                 {
-                    return default;
+                    return new SessionUnlockOutcome(VaultUnlockStatus.InvalidOrRevoked, false, false, null, null);
                 }
 
                 Unlock(plainKey, employeeId);
-                return new SessionUnlockOutcome(true, result.NeedsRenewal, IsLegacyUpgrade: false, result.Payload.Password, session);
+                return new SessionUnlockOutcome(VaultUnlockStatus.Unlocked, result.NeedsRenewal, IsLegacyUpgrade: false, result.Payload.Password, session);
             }
             else
             {
+                // Two-phase legacy upgrade recovery: if a prior upgrade staged PendingVaultNonce and
+                // the client already durably persisted the v2 token before promotion completed, accept
+                // and promote PendingVaultNonce -> VaultNonce immediately.
+                if (!string.IsNullOrEmpty(session.PendingVaultNonce))
+                {
+                    VaultUnprotectResult? pendingResult = null;
+                    try
+                    {
+                        pendingResult = VaultCookieProtector.TryUnprotectAndValidate(
+                            _dataProtection,
+                            encryptedPwd,
+                            employeeId,
+                            session.Id,
+                            session.PendingVaultNonce);
+                    }
+                    catch (Exception)
+                    {
+                        // Expected when client still holds a legacy v1 ("ChatVaultKey") token; fall through to legacy decode.
+                    }
+
+                    if (pendingResult != null &&
+                        TryResolvePlainPrivateKey(employeeId, encryptedPrivateKey, pendingResult.Payload.Password, cacheOnMiss: true, out var pendingPlainKey))
+                    {
+                        SessionService.TryPromotePendingVaultNonce(_deviceSessions, session, session.PendingVaultNonce);
+                        Unlock(pendingPlainKey, employeeId);
+                        return new SessionUnlockOutcome(VaultUnlockStatus.Unlocked, pendingResult.NeedsRenewal, IsLegacyUpgrade: false, pendingResult.Payload.Password, session);
+                    }
+                }
+
                 // Strict one-time upgrade path for pre-v2 (server-v2026.11.0) sessions loaded from disk
                 // with HasVaultCookie == true and no persisted VaultNonce.
                 var legacyPassword = VaultCookieProtector.TryUnprotectLegacy(_dataProtection, encryptedPwd);
                 if (string.IsNullOrEmpty(legacyPassword))
                 {
-                    return default;
+                    return new SessionUnlockOutcome(VaultUnlockStatus.InvalidOrRevoked, false, false, null, null);
                 }
 
                 if (!TryResolvePlainPrivateKey(employeeId, encryptedPrivateKey, legacyPassword, cacheOnMiss: true, out var plainKey))
                 {
-                    return default;
+                    return new SessionUnlockOutcome(VaultUnlockStatus.InvalidOrRevoked, false, false, null, null);
                 }
 
                 Unlock(plainKey, employeeId);
-                return new SessionUnlockOutcome(true, NeedsRenewal: true, IsLegacyUpgrade: true, legacyPassword, session);
+                return new SessionUnlockOutcome(VaultUnlockStatus.Unlocked, NeedsRenewal: true, IsLegacyUpgrade: true, legacyPassword, session);
             }
         }
         catch (Exception ex)
         {
             _logger?.LogDebug(ex, "[ScopedKeystore] Failed to decrypt vault key from bound session payload for employee {EmployeeId}", employeeId);
-            return default;
+            return new SessionUnlockOutcome(VaultUnlockStatus.InvalidOrRevoked, false, false, null, null);
         }
     }
 
@@ -462,13 +542,21 @@ public class ScopedKeystoreService : IDisposable
         public async Task CompleteAsync(IJSRuntime js, string? storedVaultKey, string? employeeId, string? encryptedPrivateKey)
         {
             if (_owner == null || _tcs == null) return;
+            var checkedDefinitively = true;
             try
             {
                 if (!_owner.IsUnlocked && !string.IsNullOrEmpty(employeeId) && !string.IsNullOrEmpty(encryptedPrivateKey))
                 {
-                    await _owner.TryUnlockFromProtectedDeviceKeyAsync(js, storedVaultKey, employeeId, encryptedPrivateKey);
+                    checkedDefinitively = await _owner.TryUnlockFromProtectedDeviceKeyAsync(js, storedVaultKey, employeeId, encryptedPrivateKey);
                 }
-                _owner._deviceCookieChecked = true;
+                if (checkedDefinitively)
+                {
+                    _owner._deviceCookieChecked = true;
+                }
+                else if (ReferenceEquals(_owner._deviceCookieInitTask, _tcs.Task))
+                {
+                    _owner._deviceCookieInitTask = null;
+                }
             }
             finally
             {
@@ -521,8 +609,15 @@ public class ScopedKeystoreService : IDisposable
                 encryptedPwd = keyProp.GetString();
             }
 
-            await TryUnlockFromProtectedDeviceKeyAsync(js, encryptedPwd, employeeId, encryptedPrivateKey);
-            _deviceCookieChecked = true;
+            var checkedDefinitively = await TryUnlockFromProtectedDeviceKeyAsync(js, encryptedPwd, employeeId, encryptedPrivateKey);
+            if (checkedDefinitively)
+            {
+                _deviceCookieChecked = true;
+            }
+            else
+            {
+                _deviceCookieInitTask = null;
+            }
         }
         catch (Exception ex)
         {
@@ -532,9 +627,9 @@ public class ScopedKeystoreService : IDisposable
         }
     }
 
-    private async Task TryUnlockFromProtectedDeviceKeyAsync(IJSRuntime js, string? encryptedPwd, string employeeId, string encryptedPrivateKey)
+    private async Task<bool> TryUnlockFromProtectedDeviceKeyAsync(IJSRuntime js, string? encryptedPwd, string employeeId, string encryptedPrivateKey)
     {
-        if (IsUnlocked || string.IsNullOrEmpty(encryptedPwd)) return;
+        if (IsUnlocked || string.IsNullOrEmpty(encryptedPwd)) return true;
 
         string? sessionId = null;
         if (_authStateProvider != null)
@@ -550,31 +645,53 @@ public class ScopedKeystoreService : IDisposable
             catch (Exception ex)
             {
                 _logger?.LogDebug(ex, "Failed to resolve authentication state while checking device vault key");
+                return false;
             }
         }
 
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            return false;
+        }
+
         var outcome = TryUnprotectAndUnlockWithSession(encryptedPwd, sessionId, employeeId, encryptedPrivateKey);
-        if (!outcome.Unlocked)
+        if (outcome.Status == VaultUnlockStatus.TransientUnavailable)
+        {
+            return false;
+        }
+
+        if (outcome.Status == VaultUnlockStatus.InvalidOrRevoked)
         {
             await ClearDeviceCookieAsync(js);
-            return;
+            return true;
         }
 
         if (outcome.NeedsRenewal)
         {
-            var refreshedToken = TryBuildRefreshedV2Token(outcome, employeeId);
+            var refreshedToken = TryBuildRefreshedV2Token(outcome, employeeId, out var stagedPendingNonce);
             if (!string.IsNullOrEmpty(refreshedToken))
             {
+                var persisted = false;
                 try
                 {
-                    await js.InvokeVoidAsync("spokesVault.storeVaultKey", refreshedToken);
+                    persisted = await js.InvokeAsync<bool>("spokesVault.storeVaultKey", refreshedToken);
                 }
                 catch (Exception ex)
                 {
                     _logger?.LogDebug(ex, "[ScopedKeystore] Failed to persist refreshed device vault key");
                 }
+
+                if (persisted &&
+                    !string.IsNullOrEmpty(stagedPendingNonce) &&
+                    _deviceSessions != null &&
+                    outcome.Session != null)
+                {
+                    SessionService.TryPromotePendingVaultNonce(_deviceSessions, outcome.Session, stagedPendingNonce);
+                }
             }
         }
+
+        return true;
     }
 
     /// <summary>

@@ -258,4 +258,19 @@ public class DiskPersistenceServiceTests : IDisposable
         mockHealth.Verify(h => h.RecordPersistenceFailure(), Times.Never);
         mockLog.Verify(l => l.LogError(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
     }
+
+    [Fact]
+    public void WriteBytesAtomic_CreatesDirectoryOverwritesCleanly_AndLeavesNoTempFiles()
+    {
+        var nestedPath = Path.Combine(_testDataDir, "atomic_nested", "blob.bin");
+        var firstPayload = new byte[] { 1, 2, 3, 4 };
+        var secondPayload = new byte[] { 9, 8, 7 };
+
+        DiskPersistenceService.WriteBytesAtomic(nestedPath, firstPayload);
+        Assert.Equal(firstPayload, File.ReadAllBytes(nestedPath));
+
+        DiskPersistenceService.WriteBytesAtomic(nestedPath, secondPayload);
+        Assert.Equal(secondPayload, File.ReadAllBytes(nestedPath));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(nestedPath)!, "*.tmp"));
+    }
 }

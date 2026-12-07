@@ -1,6 +1,7 @@
 using Bunit;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using MudBlazor;
@@ -118,46 +119,72 @@ public class CalendarCategoryEditorTests : BunitContext
             new() { Id = "cat-2", Name = "Team Sync", Color = nameof(Color.Info) }
         };
 
-        var authMock = new Mock<AuthenticationStateProvider>();
-        var userServiceMock = new Mock<UserService>(authMock.Object, null!, null!);
-        userServiceMock.Setup(s => s.GetEmployeeAsync()).ReturnsAsync(employee);
-
-        var calendarServiceMock = new Mock<CalendarService>(null!, null, null, null, null, null);
-        calendarServiceMock.Setup(s => s.GetEffectiveCategories(employee.Id)).Returns(initialCategories);
-        List<CalendarCategory>? savedCategories = null;
-        calendarServiceMock
-            .Setup(s => s.UpdateUserCategories(employee.Id, It.IsAny<List<CalendarCategory>>()))
-            .Callback<string, List<CalendarCategory>>((_, cats) => savedCategories = cats)
-            .Returns(SpokesResult.Success());
-
-        Services.AddSingleton(userServiceMock.Object);
-        Services.AddSingleton(calendarServiceMock.Object);
-
-        var popoverProvider = Render<MudPopoverProvider>();
-        var dialogProvider = Render<MudDialogProvider>();
-        var dialogService = Services.GetRequiredService<IDialogService>();
-
-        IDialogReference? dialogRef = null;
-        await dialogProvider.InvokeAsync(async () =>
+        var tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"Spokes_CatEditor_{System.Guid.NewGuid():N}");
+        System.IO.Directory.CreateDirectory(tempDir);
+        try
         {
-            dialogRef = await dialogService.ShowAsync<CalendarCategoryManagerDialog>("");
-        });
+            var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+                .AddInMemoryCollection(new System.Collections.Generic.Dictionary<string, string?>
+                {
+                    ["DataPath"] = tempDir,
+                    ["SPOKES_MASTER_PASSWORD"] = "UnitTest-Master-Password-2026!"
+                })
+                .Build();
+            using var persistence = new Spokes_Server.Core.Data.DiskPersistenceService(
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<Spokes_Server.Core.Data.DiskPersistenceService>.Instance);
+            var employees = new Spokes_Server.Core.Data.Repositories.HR.EmployeeRepository(persistence, config);
+            var openIdAccounts = new Spokes_Server.Core.Data.Repositories.Core.OpenIdAccountRepository(persistence, config);
 
-        // Immediate render: no MudHidden wait, no progress bar stall, zero idle popovers
-        Assert.Empty(dialogProvider.FindComponents<MudHidden>());
-        Assert.Empty(dialogProvider.FindComponents<MudProgressLinear>());
-        Assert.Equal(2, dialogProvider.FindAll(".spokes-cat-row").Count);
-        Assert.Empty(popoverProvider.FindAll(".mud-popover-open"));
+            var authMock = new Mock<AuthenticationStateProvider>();
+            var hrCtx = new Spokes_Server.Aggregate.Contexts.HrContext(employees, null!, null!);
+            var coreCtx = new Spokes_Server.Aggregate.Contexts.CoreContext(null!, openIdAccounts, null!, null!, null!, null!);
+            var userServiceMock = new Mock<UserService>(authMock.Object, hrCtx, coreCtx, (Spokes_Server.Core.Services.Security.SessionService?)null, (Spokes_Server.Core.Services.Communication.Voice.VoiceChannelService?)null);
+            userServiceMock.Setup(s => s.GetEmployeeAsync()).ReturnsAsync(employee);
 
-        // Save invokes CalendarService.UpdateUserCategories and resolves dialog with Ok(true)
-        var saveButton = dialogProvider.FindAll("button").Single(b => b.TextContent.Contains("Save Changes"));
-        saveButton.Click();
+            var calendarServiceMock = new Mock<CalendarService>();
+            calendarServiceMock.Setup(s => s.GetEffectiveCategories(employee.Id)).Returns(initialCategories);
+            List<CalendarCategory>? savedCategories = null;
+            calendarServiceMock
+                .Setup(s => s.UpdateUserCategories(employee.Id, It.IsAny<List<CalendarCategory>>()))
+                .Callback<string, List<CalendarCategory>>((_, cats) => savedCategories = cats)
+                .Returns(SpokesResult.Success());
 
-        var result = await dialogRef!.Result;
-        Assert.NotNull(result);
-        Assert.False(result!.Canceled);
-        Assert.NotNull(savedCategories);
-        Assert.Equal(2, savedCategories!.Count);
-        Assert.Equal("Deep Work", savedCategories[0].Name);
+            Services.AddSingleton(userServiceMock.Object);
+            Services.AddSingleton(calendarServiceMock.Object);
+
+            var popoverProvider = Render<MudPopoverProvider>();
+            var dialogProvider = Render<MudDialogProvider>();
+            var dialogService = Services.GetRequiredService<IDialogService>();
+
+            IDialogReference? dialogRef = null;
+            await dialogProvider.InvokeAsync(async () =>
+            {
+                dialogRef = await dialogService.ShowAsync<CalendarCategoryManagerDialog>("");
+            });
+
+            // Immediate render: no MudHidden wait, no progress bar stall, zero idle popovers
+            Assert.Empty(dialogProvider.FindComponents<MudHidden>());
+            Assert.Empty(dialogProvider.FindComponents<MudProgressLinear>());
+            Assert.Equal(2, dialogProvider.FindAll(".spokes-cat-row").Count);
+            Assert.Empty(popoverProvider.FindAll(".mud-popover-open"));
+
+            // Save invokes CalendarService.UpdateUserCategories and resolves dialog with Ok(true)
+            var saveButton = dialogProvider.FindAll("button").Single(b => b.TextContent.Contains("Save Changes"));
+            saveButton.Click();
+
+            var result = await dialogRef!.Result;
+            Assert.NotNull(result);
+            Assert.False(result!.Canceled);
+            Assert.NotNull(savedCategories);
+            Assert.Equal(2, savedCategories!.Count);
+            Assert.Equal("Deep Work", savedCategories[0].Name);
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(tempDir))
+            {
+                try { System.IO.Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
     }
 }

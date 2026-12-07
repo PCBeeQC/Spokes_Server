@@ -186,6 +186,8 @@ const LONG_PRESS_DURATION_MS = 400;
 const LONG_PRESS_HIGHLIGHT_DELAY_MS = 90;
 const LONG_PRESS_MOVE_SLOP_PX = 10;
 const LONG_PRESS_HANDOFF_TIMEOUT_MS = 500;
+const LONG_PRESS_POST_RELEASE_SUPPRESS_MS = 400;
+const LONG_PRESS_MAX_SUPPRESS_MS = 5000;
 const LONG_PRESS_IGNORED_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
 
 let longPressHost = null;
@@ -193,14 +195,14 @@ let longPressDotNetHelper = null;
 let longPressCleanup = null;
 let longPressCancelActive = null;
 
-function setRowLongPressing(row, isPressing) {
-    if (!row) return;
+function setElementLongPressing(el, isPressing) {
+    if (!el) return;
     if (isPressing) {
-        if (typeof row.setAttribute === 'function') {
-            row.setAttribute('data-long-pressing', 'true');
+        if (typeof el.setAttribute === 'function') {
+            el.setAttribute('data-long-pressing', 'true');
         }
-    } else if (typeof row.removeAttribute === 'function') {
-        row.removeAttribute('data-long-pressing');
+    } else if (typeof el.removeAttribute === 'function') {
+        el.removeAttribute('data-long-pressing');
     }
 }
 
@@ -249,7 +251,11 @@ export function initLongPress(containerOrId, dotNetHelper) {
     let handoffRafId = null;
     let preventClickHandler = null;
     let preventClickTimer = null;
+    let preventClickRoot = null;
+    let preventClickWaitingForRelease = false;
     let pressingRow = null;
+    let pressingTarget = null;
+    let pressingReactionEmoji = null;
     let startX = null;
     let startY = null;
     let moved = false;
@@ -265,6 +271,45 @@ export function initLongPress(containerOrId, dotNetHelper) {
             document.removeEventListener('click', preventClickHandler, true);
             preventClickHandler = null;
         }
+        preventClickRoot = null;
+        preventClickWaitingForRelease = false;
+    };
+
+    const armPreventClick = (rootEl) => {
+        clearPreventClick();
+        if (!rootEl) return;
+        preventClickRoot = rootEl;
+        preventClickWaitingForRelease = true;
+        preventClickHandler = (ev) => {
+            const clickTarget = resolveClosestTarget(ev.target);
+            const isInsidePressedTarget = Boolean(
+                preventClickRoot &&
+                clickTarget &&
+                (clickTarget === preventClickRoot ||
+                    (typeof preventClickRoot.contains === 'function' && preventClickRoot.contains(clickTarget)))
+            );
+            if (isInsidePressedTarget) {
+                ev.stopPropagation();
+                ev.preventDefault();
+                clearPreventClick();
+                return;
+            }
+            // Click landed outside the long-pressed element (e.g. inside the opened dialog or action sheet):
+            // allow it through and clear stale suppression immediately.
+            clearPreventClick();
+        };
+        document.addEventListener('click', preventClickHandler, true);
+        // Safety cap in case touchend never fires (e.g. OS gesture / modal takeover).
+        preventClickTimer = setTimeout(clearPreventClick, LONG_PRESS_MAX_SUPPRESS_MS);
+    };
+
+    const schedulePostReleasePreventClickCleanup = () => {
+        if (!preventClickHandler || !preventClickWaitingForRelease) return;
+        preventClickWaitingForRelease = false;
+        if (preventClickTimer) {
+            clearTimeout(preventClickTimer);
+        }
+        preventClickTimer = setTimeout(clearPreventClick, LONG_PRESS_POST_RELEASE_SUPPRESS_MS);
     };
 
     const clearPendingTimers = () => {
@@ -289,7 +334,7 @@ export function initLongPress(containerOrId, dotNetHelper) {
     const clearActivePress = (forceClearTriggered = false) => {
         if (triggered && !forceClearTriggered) {
             // Long-press already fired and handed off to Blazor; retain data-long-pressing
-            // until OnMobileLongPress settles (or the safety cap expires) so lifting the finger
+            // until the Blazor callback settles (or the safety cap expires) so lifting the finger
             // does not blink before Blazor applies .message-row-action-target.
             if (highlightTimer) {
                 clearTimeout(highlightTimer);
@@ -302,31 +347,35 @@ export function initLongPress(containerOrId, dotNetHelper) {
             return;
         }
         clearPendingTimers();
-        if (pressingRow) {
-            setRowLongPressing(pressingRow, false);
-            pressingRow = null;
+        if (pressingTarget) {
+            setElementLongPressing(pressingTarget, false);
+            pressingTarget = null;
         }
+        pressingRow = null;
+        pressingReactionEmoji = null;
         startX = null;
         startY = null;
         moved = false;
         triggered = false;
     };
 
-    const scheduleHandoffClear = (row, settledSuccessfully) => {
+    const scheduleHandoffClear = (targetEl, isRowTarget, settledSuccessfully) => {
         const finalize = () => {
-            if (pressingRow === row) {
+            if (pressingTarget === targetEl) {
                 clearActivePress(true);
             } else {
-                setRowLongPressing(row, false);
+                setElementLongPressing(targetEl, false);
             }
         };
 
-        if (!settledSuccessfully) {
+        // Reaction pills open an overlay dialog rather than applying .message-row-action-target,
+        // so clear pill highlight immediately once Blazor settles (or on error).
+        if (!settledSuccessfully || !isRowTarget) {
             finalize();
             return;
         }
 
-        if (row.classList && typeof row.classList.contains === 'function' && row.classList.contains('message-row-action-target')) {
+        if (targetEl.classList && typeof targetEl.classList.contains === 'function' && targetEl.classList.contains('message-row-action-target')) {
             finalize();
             return;
         }
@@ -343,6 +392,7 @@ export function initLongPress(containerOrId, dotNetHelper) {
 
     const onTouchStart = (e) => {
         lastInteractionWasTouch = true;
+        clearPreventClick();
         clearActivePress(true);
 
         if (e.touches && e.touches.length !== 1) return;
@@ -355,7 +405,15 @@ export function initLongPress(containerOrId, dotNetHelper) {
         const msgId = row.getAttribute('data-message-id');
         if (!msgId) return;
 
+        const reactionPill = target.closest('.message-reaction-pill[data-reaction-emoji]');
+        const isReactionPress = Boolean(reactionPill && row.contains(reactionPill));
+        const reactionEmoji = isReactionPress ? reactionPill.getAttribute('data-reaction-emoji') : null;
+        const activeTarget = isReactionPress && reactionEmoji ? reactionPill : row;
+        const activeReactionEmoji = isReactionPress && reactionEmoji ? reactionEmoji : null;
+
         pressingRow = row;
+        pressingTarget = activeTarget;
+        pressingReactionEmoji = activeReactionEmoji;
         moved = false;
         triggered = false;
         const touch = e.touches && e.touches[0];
@@ -364,8 +422,8 @@ export function initLongPress(containerOrId, dotNetHelper) {
 
         highlightTimer = setTimeout(() => {
             highlightTimer = null;
-            if (!moved && pressingRow === row && row.isConnected && !window._blazorDisconnected) {
-                setRowLongPressing(row, true);
+            if (!moved && pressingTarget === activeTarget && activeTarget.isConnected && !window._blazorDisconnected) {
+                setElementLongPressing(activeTarget, true);
             }
         }, LONG_PRESS_HIGHLIGHT_DELAY_MS);
 
@@ -376,44 +434,40 @@ export function initLongPress(containerOrId, dotNetHelper) {
                 highlightTimer = null;
             }
 
-            if (moved || pressingRow !== row || !row.isConnected || window._blazorDisconnected || !longPressDotNetHelper) {
+            if (moved || pressingTarget !== activeTarget || !activeTarget.isConnected || window._blazorDisconnected || !longPressDotNetHelper) {
                 clearActivePress(true);
                 return;
             }
 
             triggered = true;
-            setRowLongPressing(row, true);
+            setElementLongPressing(activeTarget, true);
             window.getSelection()?.removeAllRanges();
             if (window.triggerHaptic) { window.triggerHaptic('LIGHT'); } else { try { navigator.vibrate?.(30); } catch (_) { } }
 
             // Safety cap guarantees a stuck highlight can never persist if the circuit stalls or rAF is throttled.
             handoffTimer = setTimeout(() => {
                 handoffTimer = null;
-                if (pressingRow === row) {
+                if (pressingTarget === activeTarget) {
                     clearActivePress(true);
                 } else {
-                    setRowLongPressing(row, false);
+                    setElementLongPressing(activeTarget, false);
                 }
             }, LONG_PRESS_HANDOFF_TIMEOUT_MS);
 
-            const invokePromise = longPressDotNetHelper.invokeMethodAsync('OnMobileLongPress', msgId);
+            const isRowTarget = !activeReactionEmoji;
+            const invokePromise = activeReactionEmoji
+                ? longPressDotNetHelper.invokeMethodAsync('OnMobileReactionLongPress', msgId, activeReactionEmoji)
+                : longPressDotNetHelper.invokeMethodAsync('OnMobileLongPress', msgId);
             if (invokePromise && typeof invokePromise.then === 'function') {
                 invokePromise.then(
-                    () => scheduleHandoffClear(row, true),
-                    () => scheduleHandoffClear(row, false)
+                    () => scheduleHandoffClear(activeTarget, isRowTarget, true),
+                    () => scheduleHandoffClear(activeTarget, isRowTarget, false)
                 );
             } else {
-                scheduleHandoffClear(row, true);
+                scheduleHandoffClear(activeTarget, isRowTarget, true);
             }
 
-            clearPreventClick();
-            preventClickHandler = (ev) => {
-                ev.stopPropagation();
-                ev.preventDefault();
-                clearPreventClick();
-            };
-            document.addEventListener('click', preventClickHandler, true);
-            preventClickTimer = setTimeout(clearPreventClick, 600);
+            armPreventClick(activeTarget);
         }, LONG_PRESS_DURATION_MS);
     };
 
@@ -439,10 +493,12 @@ export function initLongPress(containerOrId, dotNetHelper) {
     };
 
     const onTouchEnd = () => {
+        schedulePostReleasePreventClickCleanup();
         clearActivePress(false);
     };
 
     const onTouchCancel = () => {
+        schedulePostReleasePreventClickCleanup();
         clearActivePress(true);
     };
 
@@ -596,7 +652,7 @@ export function initReadReceiptObserver(containerOrId, dotNetHelper) {
         if (!readReceiptObserver || !container) return;
         const messages = container.querySelectorAll('.message-row[data-message-id]');
         messages.forEach(msg => {
-            if (msg.dataset.messageId) {
+            if (msg.dataset.messageId && msg.dataset.isOwn !== 'true') {
                 readReceiptObserver.observe(msg);
             }
         });
@@ -625,24 +681,37 @@ export function initReadReceiptObserver(containerOrId, dotNetHelper) {
         // Robust addition: MutationObserver to catch dynamically added messages
         readReceiptMutationObserver = new MutationObserver((mutations) => {
             if (!readReceiptObserver) return;
+            const addedOwnRows = new Set();
+            const handleAddedRow = (row) => {
+                if (!row?.dataset?.messageId) return;
+                if (row.dataset.isOwn === 'true') {
+                    addedOwnRows.add(row);
+                } else {
+                    readReceiptObserver.observe(row);
+                }
+            };
+
             mutations.forEach(mutation => {
                 mutation.addedNodes.forEach(node => {
                     if (node.nodeType === 1) { // ELEMENT_NODE
-                        // If the added node itself is a message
                         if (node.classList && node.classList.contains('message-row') && node.dataset && node.dataset.messageId) {
-                            readReceiptObserver.observe(node);
+                            handleAddedRow(node);
                         } else if (node.querySelectorAll) {
-                            // If the added node contains messages
                             const newMsgs = node.querySelectorAll('.message-row[data-message-id]');
-                            newMsgs.forEach(msg => {
-                                if (msg.dataset && msg.dataset.messageId) {
-                                    readReceiptObserver.observe(msg);
-                                }
-                            });
+                            newMsgs.forEach(handleAddedRow);
                         }
                     }
                 });
             });
+
+            // Scroll immediately when the sender's own newly sent message mounts at the newest position (visual bottom).
+            // Checking the first .message-row ensures older-history loads appended at DOM bottom never jump scroll.
+            if (addedOwnRows.size > 0 && !currentScrollAnchor) {
+                const newestRow = container.querySelector('.message-row[data-message-id]');
+                if (newestRow && addedOwnRows.has(newestRow)) {
+                    scrollToBottomWhenLoaded(container);
+                }
+            }
         });
 
         readReceiptMutationObserver.observe(container, {
@@ -838,10 +907,27 @@ function initMessageDelegatedHandlers(containerOrId, dotNetHelper) {
         if (!messageId || !action) return;
 
         const emoji = actionBtn.getAttribute('data-emoji') || null;
-        const invokePromise = delegatedActionsDotNetHelper.invokeMethodAsync('HandleDesktopMessageActionJS', messageId, action, emoji);
-        if (invokePromise && typeof invokePromise.catch === 'function') {
-            invokePromise.catch(() => {});
+        const invokeAction = (actionName, payload) => {
+            const helper = delegatedActionsDotNetHelper;
+            if (!helper || window._blazorDisconnected) return;
+            const invokePromise = helper.invokeMethodAsync('HandleDesktopMessageActionJS', messageId, actionName, payload);
+            if (invokePromise && typeof invokePromise.catch === 'function') {
+                invokePromise.catch(() => {});
+            }
+        };
+
+        if (action === 'emoji-picker') {
+            // The reaction picker opens client-side (zero round trips); only the chosen reaction
+            // reaches the server through the existing "react" action (which re-checks permissions).
+            window.spokesEmojiPicker?.open(actionBtn, {
+                presentation: 'anchored',
+                closeOnEmoji: true,
+                onEmoji: (picked) => invokeAction('react', picked)
+            })?.catch?.(() => {});
+            return;
         }
+
+        invokeAction(action, emoji);
     };
 
     container.addEventListener('pointerover', handleRowHoverOrFocus, { passive: true });

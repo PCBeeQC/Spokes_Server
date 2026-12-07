@@ -37,6 +37,7 @@ public class GitHubBackupProvider : IBackupDestinationProvider
     private readonly string _dataPath;
     private readonly EncryptionService _encryptionService;
     private readonly ILogger<GitHubBackupProvider>? _logger;
+    private readonly IEnumerable<Spokes_Server.Core.Modules.IBackupScopeContributor> _backupScopeContributors;
 
     public BackupDestinationType DestinationType => BackupDestinationType.GitHub;
 
@@ -82,13 +83,15 @@ public class GitHubBackupProvider : IBackupDestinationProvider
         IHttpClientFactory httpClientFactory,
         IConfiguration configuration,
         EncryptionService? encryptionService = null,
-        ILogger<GitHubBackupProvider>? logger = null)
+        ILogger<GitHubBackupProvider>? logger = null,
+        IEnumerable<Spokes_Server.Core.Modules.IBackupScopeContributor>? backupScopeContributors = null)
     {
         _profiles = profiles;
         _httpClientFactory = httpClientFactory;
         _dataPath = configuration["DataPath"] ?? "Data";
         _encryptionService = BackupDestinationPruneHelper.ResolveEncryptionService(encryptionService, profiles, configuration);
         _logger = logger;
+        _backupScopeContributors = backupScopeContributors ?? [];
     }
 
     private string? ResolveStoredToken(string? tokenOverride = null)
@@ -862,9 +865,11 @@ public class GitHubBackupProvider : IBackupDestinationProvider
 
         try
         {
+            var includeEmployeeEmails = _backupScopeContributors.Any(c => c.ShouldBackupEmployeeEmails());
             var (candidateFiles, totalBytes) = BackupFileScanner.ScanCandidateFiles(
                 _dataPath,
-                profile?.BackupEmployeeEmails ?? false);
+                includeEmployeeEmails,
+                _backupScopeContributors);
 
             foreach (var (file, relPath) in candidateFiles)
             {

@@ -1,8 +1,8 @@
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Models.Communication;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication;
 using Spokes_Server.Core.Services.Security;
 
@@ -39,10 +39,14 @@ public class ChatNotificationService : IAsyncDisposable
     private readonly IInAppNotificationDispatcher? _inAppDispatcher;
     private readonly ScopedKeystoreService? _scopedKeystore;
     private readonly IUserPrivacyService? _privacyService;
+    private readonly TeamRepository? _teams;
+    private readonly IChatProjectAccessProvider? _projectAccess;
+    private readonly Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository? _companyProfiles;
     private readonly ILogger<ChatNotificationService>? _logger;
     private readonly object _stateLock = new();
     private string? _currentUserId;
     private bool _isSubscribed;
+    private bool _useDynamicChannelAccess;
     private HashSet<string> _subscribedChannels = new();
 
     // In-memory cache of unread counts (calculated from persistent read states)
@@ -90,13 +94,56 @@ public class ChatNotificationService : IAsyncDisposable
         IWebPushService webPush,
         IChatChannelAccessService chatAccess,
         ISoundService soundService,
+        UserCircuitContext circuitContext,
+        PresenceStateService presenceState,
+        IInAppNotificationDispatcher inAppDispatcher,
+        ScopedKeystoreService scopedKeystore,
+        ILogger<ChatNotificationService> logger,
+        IUserPrivacyService privacyService,
+        CoreContext coreContext,
+        IChatProjectAccessProvider? projectAccess = null)
+        : this(
+            presenter ?? throw new ArgumentNullException(nameof(presenter)),
+            chatState ?? throw new ArgumentNullException(nameof(chatState)),
+            (communicationContext ?? throw new ArgumentNullException(nameof(communicationContext))).ChatReadStates,
+            communicationContext.ChatMessages,
+            communicationContext.ChatChannels,
+            (hrContext ?? throw new ArgumentNullException(nameof(hrContext))).Employees,
+            recipientFilter ?? throw new ArgumentNullException(nameof(recipientFilter)),
+            webPush ?? throw new ArgumentNullException(nameof(webPush)),
+            chatAccess ?? throw new ArgumentNullException(nameof(chatAccess)),
+            soundService ?? throw new ArgumentNullException(nameof(soundService)),
+            circuitContext ?? throw new ArgumentNullException(nameof(circuitContext)),
+            presenceState ?? throw new ArgumentNullException(nameof(presenceState)),
+            inAppDispatcher ?? throw new ArgumentNullException(nameof(inAppDispatcher)),
+            scopedKeystore ?? throw new ArgumentNullException(nameof(scopedKeystore)),
+            logger ?? throw new ArgumentNullException(nameof(logger)),
+            null,
+            privacyService ?? throw new ArgumentNullException(nameof(privacyService)),
+            hrContext.Teams,
+            (coreContext ?? throw new ArgumentNullException(nameof(coreContext))).CompanyProfile,
+            projectAccess)
+    {
+    }
+
+    internal ChatNotificationService(
+        CommunicationContext communicationContext,
+        HrContext hrContext,
+        IUiNotificationPresenter presenter,
+        ChatStateService chatState,
+        NotificationRecipientFilter recipientFilter,
+        IWebPushService webPush,
+        IChatChannelAccessService chatAccess,
+        ISoundService soundService,
         UserCircuitContext? circuitContext = null,
         PresenceStateService? presenceState = null,
         IInAppNotificationDispatcher? inAppDispatcher = null,
         ScopedKeystoreService? scopedKeystore = null,
         ILogger<ChatNotificationService>? logger = null,
         Func<Func<Task>, Task>? backgroundTaskRunner = null,
-        IUserPrivacyService? privacyService = null)
+        IUserPrivacyService? privacyService = null,
+        CoreContext? coreContext = null,
+        IChatProjectAccessProvider? projectAccess = null)
         : this(
             presenter,
             chatState,
@@ -114,7 +161,10 @@ public class ChatNotificationService : IAsyncDisposable
             scopedKeystore,
             logger,
             backgroundTaskRunner,
-            privacyService)
+            privacyService,
+            hrContext.Teams,
+            coreContext?.CompanyProfile,
+            projectAccess)
     {
     }
 
@@ -135,7 +185,10 @@ public class ChatNotificationService : IAsyncDisposable
         ScopedKeystoreService? scopedKeystore = null,
         ILogger<ChatNotificationService>? logger = null,
         Func<Func<Task>, Task>? backgroundTaskRunner = null,
-        IUserPrivacyService? privacyService = null)
+        IUserPrivacyService? privacyService = null,
+        TeamRepository? teams = null,
+        Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository? companyProfiles = null,
+        IChatProjectAccessProvider? projectAccess = null)
     {
         ArgumentNullException.ThrowIfNull(webPush);
         _presenter = presenter ?? NullUiNotificationPresenter.Instance;
@@ -153,6 +206,9 @@ public class ChatNotificationService : IAsyncDisposable
         _inAppDispatcher = inAppDispatcher;
         _scopedKeystore = scopedKeystore;
         _privacyService = privacyService;
+        _teams = teams;
+        _companyProfiles = companyProfiles;
+        _projectAccess = projectAccess;
         _logger = logger;
         if (backgroundTaskRunner != null)
         {
@@ -201,49 +257,21 @@ public class ChatNotificationService : IAsyncDisposable
         {
             if (_currentUserId != null) return Task.CompletedTask; // Already initialized
 
-            var employee = _employees.GetById(userId);
-            if (employee == null ||
-                !employee.IsActive ||
-                employee.IsBanned ||
-                !employee.HasEffectivePermission(Spokes_Server.Core.Constants.AppPermissions.Chat.Use, allowSuspended: true))
+            _currentUserId = userId;
+            _useDynamicChannelAccess = channelIds == null;
+            if (channelIds != null)
             {
-                _subscribedChannels = new HashSet<string>();
-                _unreadByChannel.Clear();
-                _notifiedByChannel.Clear();
-                _clearedPushChannels.Clear();
+                _subscribedChannels = new HashSet<string>(channelIds, StringComparer.Ordinal);
+            }
+
+            if (!SyncSubscribedChannelsLocked())
+            {
+                _currentUserId = null;
                 return Task.CompletedTask;
             }
 
-            _currentUserId = userId;
-            bool canViewArchive = employee.HasEffectivePermission(Spokes_Server.Core.Constants.AppPermissions.Chat.ViewArchive, allowSuspended: true);
-
-            if (channelIds != null)
-            {
-                var filtered = new HashSet<string>();
-                foreach (var channelId in channelIds)
-                {
-                    var ch = _channels.GetById(channelId);
-                    if (ch != null && (!ch.IsArchived || canViewArchive))
-                    {
-                        filtered.Add(channelId);
-                    }
-                }
-                _subscribedChannels = filtered;
-            }
-            else
-            {
-                var channels = _chatAccess.GetChannelsForUser(userId);
-
-                if (!canViewArchive)
-                {
-                    channels = channels.Where(c => !c.IsArchived).ToList();
-                }
-
-                _subscribedChannels = new HashSet<string>(channels.Select(c => c.Id));
-            }
-
-            // Load unread counts from persistent storage
-            ReloadUnreadCountsLocked();
+            // Load unread counts without re-running channel topology sync a second time
+            ReloadUnreadCountsLocked(syncChannels: false);
 
             // Subscribe to local events once
             if (!_isSubscribed)
@@ -251,6 +279,22 @@ public class ChatNotificationService : IAsyncDisposable
                 _chatState.MessageReceived += OnMessageReceived;
                 _chatState.MessageEdited += OnMessageEdited;
                 _chatState.ModerationAlertReceived += OnModerationAlertReceived;
+                _chatState.ChannelCreated += OnAccessTopologyChannelChanged;
+                _chatState.ChannelUpdated += OnAccessTopologyChannelChanged;
+                _employees.OnSaved += OnEmployeeUpdated;
+                if (_teams != null)
+                {
+                    _teams.OnSaved += OnTeamChanged;
+                    _teams.OnDeleted += OnTeamChanged;
+                }
+                if (_projectAccess != null)
+                {
+                    _projectAccess.OnProjectTopologyChanged += OnProjectTopologyChanged;
+                }
+                if (_companyProfiles != null)
+                {
+                    _companyProfiles.OnSaved += OnCompanyProfileSaved;
+                }
                 if (_inAppDispatcher != null)
                 {
                     _inAppDispatcher.OnNotificationDispatched += HandleInAppNotification;
@@ -288,12 +332,124 @@ public class ChatNotificationService : IAsyncDisposable
         }
     }
 
-    private void ReloadUnreadCountsLocked()
+    private void OnAccessTopologyChannelChanged(ChatChannel _) => RefreshSubscribedChannelsAfterTopologyChange();
+
+    private void OnEmployeeUpdated(Spokes_Server.Core.Models.HR.Employee emp)
+    {
+        string? activeUserId;
+        lock (_stateLock)
+        {
+            activeUserId = _currentUserId;
+        }
+        if (activeUserId != null && string.Equals(emp.Id, activeUserId, StringComparison.Ordinal))
+        {
+            RefreshSubscribedChannelsAfterTopologyChange();
+        }
+    }
+
+    private void OnTeamChanged(Spokes_Server.Core.Models.HR.Team _) => RefreshSubscribedChannelsAfterTopologyChange();
+
+    private void OnProjectTopologyChanged() => RefreshSubscribedChannelsAfterTopologyChange();
+
+    private void OnCompanyProfileSaved(Spokes_Server.Core.Models.Core.CompanyProfile _) => RefreshSubscribedChannelsAfterTopologyChange();
+
+    private void RefreshSubscribedChannelsAfterTopologyChange()
+    {
+        bool refreshed = false;
+        lock (_stateLock)
+        {
+            if (_currentUserId == null) return;
+            ReloadUnreadCountsLocked(syncChannels: true);
+            refreshed = true;
+        }
+
+        if (refreshed)
+        {
+            OnUnreadCountChanged?.Invoke();
+        }
+    }
+
+    private bool TryGetChatEligibleEmployee(string userId, out Spokes_Server.Core.Models.HR.Employee employee, out bool canViewArchive)
+    {
+        employee = _employees.GetById(userId)!;
+        if (employee == null ||
+            !employee.HasEffectivePermission(Spokes_Server.Core.Constants.AppPermissions.Chat.Use, allowSuspended: true))
+        {
+            canViewArchive = false;
+            return false;
+        }
+
+        canViewArchive = employee.HasEffectivePermission(Spokes_Server.Core.Constants.AppPermissions.Chat.ViewArchive, allowSuspended: true);
+        return true;
+    }
+
+    private bool HasAccessToSubscribedChannel(ChatChannel ch, Spokes_Server.Core.Models.HR.Employee employee, bool canViewArchive)
+    {
+        if (ch.IsArchived && !canViewArchive)
+        {
+            return false;
+        }
+
+        return _useDynamicChannelAccess
+            ? _chatAccess.CanUserAccessChannel(ch, employee)
+            : (_chatAccess is not IChatAuthorizationService || _chatAccess.CanUserAccessChannel(ch, employee));
+    }
+
+    private bool SyncSubscribedChannelsLocked()
+    {
+        if (_currentUserId == null) return false;
+
+        if (!TryGetChatEligibleEmployee(_currentUserId, out var employee, out bool canViewArchive))
+        {
+            _subscribedChannels.Clear();
+            _unreadByChannel.Clear();
+            _notifiedByChannel.Clear();
+            _clearedPushChannels.Clear();
+            return false;
+        }
+
+        if (_useDynamicChannelAccess)
+        {
+            var allowed = _chatAccess.GetChannelsForUser(_currentUserId);
+            if (!canViewArchive)
+            {
+                allowed = allowed.Where(c => !c.IsArchived).ToList();
+            }
+
+            _subscribedChannels = new HashSet<string>(allowed.Select(c => c.Id));
+        }
+        else
+        {
+            _subscribedChannels.RemoveWhere(id =>
+            {
+                var ch = _channels.GetById(id);
+                return ch == null || !HasAccessToSubscribedChannel(ch, employee, canViewArchive);
+            });
+        }
+
+        foreach (var staleId in _unreadByChannel.Keys.Where(id => !_subscribedChannels.Contains(id)).ToList())
+        {
+            _unreadByChannel.Remove(staleId);
+        }
+        foreach (var staleId in _notifiedByChannel.Keys.Where(id => !_subscribedChannels.Contains(id)).ToList())
+        {
+            _notifiedByChannel.Remove(staleId);
+        }
+        _clearedPushChannels.RemoveWhere(id => !_subscribedChannels.Contains(id));
+
+        return true;
+    }
+
+    private void ReloadUnreadCountsLocked(bool syncChannels = true)
     {
         if (_currentUserId == null) return;
 
         _unreadByChannel.Clear();
         _notifiedByChannel.Clear();
+        if (syncChannels && !SyncSubscribedChannelsLocked())
+        {
+            return;
+        }
 
         foreach (var channelId in _subscribedChannels)
         {
@@ -355,18 +511,21 @@ public class ChatNotificationService : IAsyncDisposable
             // Don't notify for own messages
             if (msg.SenderId == _currentUserId) return;
 
-            // Auto-subscribe to channels we now have access to (e.g. newly created group chats)
             if (!_subscribedChannels.Contains(msg.ChannelId))
             {
-                var myChannels = _chatAccess.GetChannelsForUser(_currentUserId);
-                if (myChannels.Any(c => c.Id == msg.ChannelId))
-                {
-                    _subscribedChannels.Add(msg.ChannelId);
-                }
-                else
-                {
-                    return; // User truly does not have access
-                }
+                return;
+            }
+
+            var targetChannel = _channels.GetById(msg.ChannelId);
+            if (targetChannel == null ||
+                !TryGetChatEligibleEmployee(_currentUserId, out var employee, out bool canViewArchive) ||
+                !HasAccessToSubscribedChannel(targetChannel, employee, canViewArchive))
+            {
+                _subscribedChannels.Remove(msg.ChannelId);
+                _unreadByChannel.Remove(msg.ChannelId);
+                _notifiedByChannel.Remove(msg.ChannelId);
+                _clearedPushChannels.Remove(msg.ChannelId);
+                return;
             }
 
             // A new message arrived in this channel, so its read/push-cleared state is no longer current
@@ -554,6 +713,22 @@ public class ChatNotificationService : IAsyncDisposable
                 _chatState.MessageReceived -= OnMessageReceived;
                 _chatState.MessageEdited -= OnMessageEdited;
                 _chatState.ModerationAlertReceived -= OnModerationAlertReceived;
+                _chatState.ChannelCreated -= OnAccessTopologyChannelChanged;
+                _chatState.ChannelUpdated -= OnAccessTopologyChannelChanged;
+                _employees.OnSaved -= OnEmployeeUpdated;
+                if (_teams != null)
+                {
+                    _teams.OnSaved -= OnTeamChanged;
+                    _teams.OnDeleted -= OnTeamChanged;
+                }
+                if (_projectAccess != null)
+                {
+                    _projectAccess.OnProjectTopologyChanged -= OnProjectTopologyChanged;
+                }
+                if (_companyProfiles != null)
+                {
+                    _companyProfiles.OnSaved -= OnCompanyProfileSaved;
+                }
                 if (_inAppDispatcher != null)
                 {
                     _inAppDispatcher.OnNotificationDispatched -= HandleInAppNotification;

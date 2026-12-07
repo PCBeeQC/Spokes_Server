@@ -27,6 +27,7 @@ Unlike most open-source Discord clones that only work in a desktop browser or re
 | **Photo Albums** | Shared photo albums for private, organized picture and video sharing with your group |
 | **Event Calendar** | Built-in calendar for event planning, availability tracking, and group coordination |
 | **GIF Support** | Built-in GIF search integration |
+| **Multi-Language UI** | Per-user display language preferences synced across devices across [18 supported languages](https://spokes.sh/information/localization/) |
 | **Single Container** | Deploy the entire platform (chat server, LiveKit voice server, OIDC identity, and JSON file storage) in one Docker container with no external database required |
 
 ## Quick Start

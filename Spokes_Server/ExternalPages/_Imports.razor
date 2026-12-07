@@ -1,0 +1,17 @@
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.Extensions.Localization
+@using Microsoft.JSInterop
+@using MudBlazor
+@using Spokes_Server.Components.Shared.Voice
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Security
+@using Spokes_Server.Resources
+@inject IStringLocalizer<AppResources> Loc
+
+@layout Spokes_Server.Components.Layout.ExternalShareLayout
+@attribute [Authorize(Policy = ExternalShareAuthConstants.SessionPolicy)]

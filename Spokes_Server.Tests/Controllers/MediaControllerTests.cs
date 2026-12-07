@@ -72,7 +72,7 @@ public class MediaControllerTests : TestDataTestBase
             .Setup(a => a.GetAuthenticationStateAsync())
             .ReturnsAsync(new Microsoft.AspNetCore.Components.Authorization.AuthenticationState(mockPrincipal));
 
-        _userService = new UserService(mockAuthStateProvider.Object, _employeeRepo, _openIdAccountRepo);
+        _userService = new UserService(mockAuthStateProvider.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employeeRepo, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(null!, _openIdAccountRepo, null!, null!, null!, null!));
         _avatarGenerator = new AvatarGeneratorService(_mockEnv.Object);
 
         _controller = CreateController(mockPrincipal);
@@ -97,7 +97,7 @@ public class MediaControllerTests : TestDataTestBase
         var provs = providers ?? new List<IFileAccessProvider> { new AvatarFileAccessProvider() };
         var dp = dataProtection ?? _dataProtection;
         var fileService = new Spokes_Server.Core.Services.Storage.FileService(_mockConfig.Object, Microsoft.Extensions.Logging.Abstractions.NullLogger<Spokes_Server.Core.Services.Storage.FileService>.Instance, new Spokes_Server.Core.Services.Security.CryptoService());
-        var fileAuth = new Spokes_Server.Core.Services.Storage.FileAuthorizationService(provs);
+        var fileAuth = new Spokes_Server.Core.Services.Storage.FileAuthorizationService(provs, [], _companyRepo);
 
         var controller = new MediaController(
             _companyRepo,

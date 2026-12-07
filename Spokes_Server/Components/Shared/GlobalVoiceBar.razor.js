@@ -3,12 +3,13 @@
 let _controller = null;
 
 class VoiceBarPullDrawerController {
-    constructor(wrapperEl, contentEl, pullTabEl, iconEl, dotNetRef, initialExpanded) {
+    constructor(wrapperEl, contentEl, pullTabEl, iconEl, dotNetRef, initialExpanded, pullTabId) {
         this.wrapperEl = wrapperEl;
         this.contentEl = contentEl;
         this.pullTabEl = pullTabEl;
         this.iconEl = iconEl;
         this.dotNetRef = dotNetRef;
+        this.pullTabId = pullTabId || pullTabEl?.id || null;
         this.isExpanded = Boolean(initialExpanded);
 
         this.isPointerDown = false;
@@ -374,7 +375,7 @@ export function syncVoiceBarPullDrawer(wrapperId, contentId, pullTabId, iconId, 
     const iconEl = document.getElementById(iconId);
 
     if (!wrapperEl || !contentEl || !pullTabEl) {
-        if (_controller) {
+        if (_controller && (!pullTabId || !_controller.pullTabId || _controller.pullTabId === pullTabId)) {
             _controller.destroy();
             _controller = null;
         }
@@ -393,12 +394,12 @@ export function syncVoiceBarPullDrawer(wrapperId, contentId, pullTabId, iconId, 
     if (_controller) {
         _controller.destroy();
     }
-    _controller = new VoiceBarPullDrawerController(wrapperEl, contentEl, pullTabEl, iconEl, dotNetRef, isExpanded);
+    _controller = new VoiceBarPullDrawerController(wrapperEl, contentEl, pullTabEl, iconEl, dotNetRef, isExpanded, pullTabId);
     return true;
 }
 
-export function disposeVoiceBarPullDrawer() {
-    if (_controller) {
+export function disposeVoiceBarPullDrawer(pullTabId = null) {
+    if (_controller && (!pullTabId || !_controller.pullTabId || _controller.pullTabId === pullTabId)) {
         _controller.destroy();
         _controller = null;
     }

@@ -1,28 +1,63 @@
 @inject Database Db
+@inject NavigationManager Nav
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IEnumerable<IHomePageOverride> HomePageOverrides
+@inject IServiceProvider Services
 
-<Router AppAssembly="@typeof(Program).Assembly">
+<Router AppAssembly="@typeof(Program).Assembly" AdditionalAssemblies="@ModuleRegistry.AdditionalComponentAssemblies">
     <Found Context="routeData">
         @{
             RouteData effectiveRouteData = routeData;
-            if (routeData.PageType == typeof(Pages.Home) && Db.CompanyProfile.Get()?.Edition == "Family")
+
+            if (routeData.PageType == typeof(Pages.Home))
             {
-                var values = new Dictionary<string, object?>(routeData.RouteValues)
+                var activeHomeOverride = HomePageOverrides.FirstOrDefault(o => ModuleRegistry.IsModuleActive(o.ModuleId, Services));
+                if (activeHomeOverride != null)
                 {
-                    [nameof(Pages.Chat.Chat.ChannelId)] = null
-                };
-                effectiveRouteData = new RouteData(typeof(Pages.Chat.Chat), values);
+                    effectiveRouteData = new RouteData(activeHomeOverride.HomePageType, routeData.RouteValues);
+                }
+                else
+                {
+                    var values = new Dictionary<string, object?>(routeData.RouteValues)
+                    {
+                        [nameof(Pages.Chat.Chat.ChannelId)] = null
+                    };
+                    effectiveRouteData = new RouteData(typeof(Pages.Chat.Chat), values);
+                }
             }
+            else if (ModuleRegistry.IsPageBlockedByInactiveModule(routeData.PageType, Services))
+            {
+                effectiveRouteData = new RouteData(typeof(Pages.Public.AccessDenied), new Dictionary<string, object?>());
+            }
+
+            var relativePath = "/" + Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].TrimStart('/');
+            bool isExternalShareAppPath = Spokes_Server.Core.Extensions.SpokesRequestClassifier.IsExternalShareAppRoute(relativePath);
         }
-        <AuthorizeRouteView RouteData="@effectiveRouteData" DefaultLayout="@typeof(Layout.MainLayout)">
+        <AuthorizeRouteView RouteData="@effectiveRouteData" DefaultLayout="@(isExternalShareAppPath ? typeof(Layout.ExternalShareLayout) : typeof(Layout.MainLayout))">
             <Authorizing>
-                <LayoutView Layout="@typeof(Layout.MainLayout)">
+                <LayoutView Layout="@(isExternalShareAppPath ? typeof(Layout.ExternalShareLayout) : typeof(Layout.MainLayout))">
                     <div class="d-flex justify-center align-center" style="height: 60vh;">
                         <MudProgressCircular Color="Color.Primary" Indeterminate="true" />
                     </div>
                 </LayoutView>
             </Authorizing>
             <NotAuthorized>
-                <RedirectToLogin />
+                @if (isExternalShareAppPath || string.Equals(context.User?.Identity?.AuthenticationType, Spokes_Server.Core.Security.ExternalShareAuthConstants.SchemeName, StringComparison.Ordinal))
+                {
+                    <LayoutView Layout="@typeof(Layout.ExternalShareLayout)">
+                        <div class="d-flex flex-column align-center justify-center pa-6" style="min-height: 80vh; text-align: center;">
+                            <MudIcon Icon="@Icons.Material.Filled.LinkOff" Size="Size.Large" Color="Color.Warning" Class="mb-3" />
+                            <MudText Typo="Typo.h5" Class="mb-2">@Loc["This link is no longer active"]</MudText>
+                            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                                @Loc["This shared link has expired, been revoked, or you do not have access to this page."]
+                            </MudText>
+                        </div>
+                    </LayoutView>
+                }
+                else
+                {
+                    <RedirectToLogin />
+                }
             </NotAuthorized>
         </AuthorizeRouteView>
     </Found>
@@ -30,9 +65,20 @@
         <PageTitle>Not found</PageTitle>
         <AuthorizeView>
             <Authorized>
-                <LayoutView Layout="@typeof(Layout.MainLayout)">
-                    <p role="alert">Sorry, there's nothing at this address.</p>
-                </LayoutView>
+                @if (string.Equals(context.User?.Identity?.AuthenticationType, Spokes_Server.Core.Security.ExternalShareAuthConstants.SchemeName, StringComparison.Ordinal))
+                {
+                    <LayoutView Layout="@typeof(Layout.ExternalShareLayout)">
+                        <div class="d-flex flex-column align-center justify-center pa-6" style="min-height: 80vh; text-align: center;">
+                            <MudText Typo="Typo.h6">@Loc["Sorry, there's nothing at this address."]</MudText>
+                        </div>
+                    </LayoutView>
+                }
+                else
+                {
+                    <LayoutView Layout="@typeof(Layout.MainLayout)">
+                        <p role="alert">Sorry, there's nothing at this address.</p>
+                    </LayoutView>
+                }
             </Authorized>
             <NotAuthorized>
                 <RedirectToLogin />

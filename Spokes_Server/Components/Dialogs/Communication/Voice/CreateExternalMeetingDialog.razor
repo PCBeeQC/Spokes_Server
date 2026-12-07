@@ -1,0 +1,716 @@
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Components.Shared.ExternalShare
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Voice
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@inject Database Db
+@inject MeetingService MeetingService
+@inject ExternalShareService ShareService
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject AppLabelService AppLabels
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@(IsViewingExistingLink ? Icons.Material.Filled.Link : Icons.Material.Filled.VideoCall)" Color="Color.Primary" />
+            <MudText Typo="Typo.h6">
+                @if (IsViewingExistingLink)
+                {
+                    @(string.IsNullOrWhiteSpace(ExistingLinkTitle) ? Loc["Share Link"].Value : ExistingLinkTitle)
+                }
+                else if (TargetKind == MeetingTargetKind.StandaloneMeeting)
+                {
+                    @Loc["Create Meeting"]
+                }
+                else
+                {
+                    @(CanCreateVoiceChannelLink ? Loc["Invite Guest to Voice Channel"].Value : Loc["Voice Channel Invite Links"].Value)
+                }
+            </MudText>
+        </div>
+    </TitleContent>
+
+    <DialogContent>
+        <div class="d-flex flex-column gap-4 pb-2" style="max-height: 75vh; overflow-y: auto;">
+            @if (!IsShowingLinkResult)
+            {
+                @* ── Voice Channel Existing Links Card ── *@
+                @if (TargetKind == MeetingTargetKind.VoiceChannel && !string.IsNullOrWhiteSpace(ChannelId))
+                {
+                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                        <div class="d-flex align-center justify-space-between px-4 py-3">
+                            <div class="d-flex align-center gap-2">
+                                <MudIcon Icon="@Icons.Material.Filled.Link" Size="Size.Small" Class="flex-shrink-0 text-secondary" />
+                                <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">
+                                    @(CanViewAllChannelLinks ? Loc["All Active Channel Links"].Value : Loc["Your Active Channel Links"].Value)
+                                </MudText>
+                            </div>
+                            <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Style="height: 22px;">
+                                @_channelLinks.Count
+                            </MudChip>
+                        </div>
+                        <MudDivider />
+                        <div class="px-4 py-3 d-flex flex-column gap-3">
+                            @if (_channelLinks.Count == 0)
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="font-italic">
+                                    @Loc["No active guest links for this channel yet."]
+                                </MudText>
+                            }
+                            else
+                            {
+                                @foreach (var link in _channelLinks)
+                                {
+                                    var linkSettings = link.GetSettings<MeetingShareSettings>();
+                                    <div @key="link.Id"
+                                         class="d-flex flex-column gap-2 pa-3 rounded-lg"
+                                         style="background: var(--mud-palette-background-grey); border: 1px solid var(--mud-palette-lines-default);">
+                                        <div class="d-flex align-center justify-space-between gap-2 flex-wrap">
+                                            <div class="d-flex align-center gap-1 flex-wrap">
+                                                @if (link.IsShortCode)
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Pin" Style="height: 22px;">
+                                                        @link.ShortCode
+                                                    </MudChip>
+                                                }
+                                                else
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.VpnKey" Style="height: 22px;">
+                                                        @Loc["Secret Link"]
+                                                    </MudChip>
+                                                }
+                                                @if (link.HasPasscode)
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Lock" Style="height: 22px;">
+                                                        @Loc["Passcode"]
+                                                    </MudChip>
+                                                }
+                                                @if (linkSettings.RequireLobby)
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.MeetingRoom" Style="height: 22px;">
+                                                        @Loc["Waiting Room"]
+                                                    </MudChip>
+                                                }
+                                            </div>
+                                            <div class="d-flex align-center gap-1">
+                                                <MudButton Size="Size.Small"
+                                                           Variant="Variant.Text"
+                                                           Color="Color.Primary"
+                                                           StartIcon="@Icons.Material.Filled.ContentCopy"
+                                                           OnClick="@(() => CopyExistingChannelLinkAsync(link))">
+                                                    @Loc["Copy"]
+                                                </MudButton>
+                                                @if (ShareService.CanRevokeGrant(link, CurrentUser))
+                                                {
+                                                    <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline"
+                                                                   Size="Size.Small"
+                                                                   Color="Color.Error"
+                                                                   title="@Loc["Revoke"].Value"
+                                                                   aria-label="@Loc["Revoke"].Value"
+                                                                   OnClick="@(() => RevokeChannelLinkAsync(link))" />
+                                                }
+                                            </div>
+                                        </div>
+                                        <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                                @if (CanViewAllChannelLinks)
+                                                {
+                                                    <span>@GetCreatorName(link.CreatedByEmployeeId) · </span>
+                                                }
+                                                @string.Format(Loc["{0} uses"].Value, link.RedemptionCount)
+                                            </MudText>
+                                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                                @(link.ExpiresAtUtc.HasValue
+                                                    ? string.Format(Loc["Expires {0}"].Value, link.ExpiresAtUtc.Value.ToLocalTime().ToString("g"))
+                                                    : Loc["Never expires"].Value)
+                                            </MudText>
+                                        </div>
+                                    </div>
+                                }
+                            }
+                        </div>
+                    </MudPaper>
+                }
+
+                @if (CanCreateNewLink)
+                {
+                @* ── Card 1: Meeting Details / New Invite Link ── *@
+                <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                    <div class="d-flex align-center px-4 py-3">
+                        <MudIcon Icon="@(TargetKind == MeetingTargetKind.StandaloneMeeting ? Icons.Material.Filled.VideoCall : Icons.Material.Filled.AddLink)"
+                                 Size="Size.Small" Class="mr-2 flex-shrink-0 text-secondary" />
+                        <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">
+                            @(TargetKind == MeetingTargetKind.StandaloneMeeting ? Loc["Meeting Details"].Value : Loc["Create New Invite Link"].Value)
+                        </MudText>
+                    </div>
+                    <MudDivider />
+                    <div class="px-4 py-4 d-flex flex-column gap-4">
+                        @if (TargetKind == MeetingTargetKind.StandaloneMeeting)
+                        {
+                            <MudTextField @bind-Value="_title"
+                                          Label="@Loc["Meeting Title"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Placeholder="@Loc["e.g. Family Catch-Up or Client Review"]"
+                                          MaxLength="100"
+                                          Required="true" />
+
+                            <div class="d-flex align-center justify-space-between gap-4">
+                                <div>
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Auto-Close When Empty"]</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        @string.Format(Loc["End the meeting automatically {0} minutes after everyone leaves."].Value, _autoCloseMinutes)
+                                    </MudText>
+                                </div>
+                                <MudSwitch @bind-Value="_autoCloseWhenEmpty" Color="Color.Primary" Class="ma-0" />
+                            </div>
+
+                            @if (CanCreateGuestMeetingLink)
+                            {
+                                <MudDivider />
+                                <div class="d-flex align-center justify-space-between gap-4">
+                                    <div>
+                                        <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Create External Guest Link"]</MudText>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                            @Loc["Generate a public share link so guests without an account can join from their browser."]
+                                        </MudText>
+                                    </div>
+                                    <MudSwitch @bind-Value="_createExternalGuestLink" Color="Color.Primary" Class="ma-0" />
+                                </div>
+                            }
+                        }
+                        else
+                        {
+                            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
+                                @string.Format(Loc["Guests will only join voice/video in '{0}' — they cannot view chat history or other channels."].Value, ChannelName)
+                            </MudAlert>
+                        }
+
+                        @if (IsGeneratingExternalLink)
+                        {
+                            <LinkLifetimePicker Duration="@_expiryDuration"
+                                                DurationChanged="OnExpiryDurationChanged"
+                                                Label="@Loc["Link Expires In"]"
+                                                HelperText="@LinkExpiryHelperText"
+                                                AllowNever="@ServerMaxLifetime.IsNever" />
+
+                            @if (ExceedsServerMaxLifetime)
+                            {
+                                <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
+                                    @string.Format(Loc["The server maximum link lifetime is {0}; the link will be capped to this limit."].Value, ServerMaxLifetime.ToDisplayString(Loc))
+                                </MudAlert>
+                            }
+                        }
+                    </div>
+                </MudPaper>
+
+                @if (IsGeneratingExternalLink)
+                {
+                    @* ── Card 2: Access & Security ── *@
+                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                        <div class="d-flex align-center px-4 py-3">
+                            <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Class="mr-2 flex-shrink-0 text-secondary" />
+                            <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Access & Security"]</MudText>
+                        </div>
+                        <MudDivider />
+                        <div class="px-4 py-3 d-flex flex-column gap-3">
+                            <MudTextField @bind-Value="_passcode"
+                                          Label="@Loc["Passcode (Optional)"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          HelperText="@Loc["4–64 characters"]"
+                                          MaxLength="64" />
+
+                            <MudDivider />
+
+                            <div class="d-flex align-center justify-space-between gap-4">
+                                <div>
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Waiting Room (Lobby)"]</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        @Loc["Require host approval before guests enter the call."]
+                                    </MudText>
+                                </div>
+                                <MudSwitch @bind-Value="_requireLobby" Color="Color.Primary" Class="ma-0" />
+                            </div>
+
+                            <div class="d-flex align-center justify-space-between gap-4">
+                                <div>
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Short Code Link"]</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        @Loc["Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room."]
+                                    </MudText>
+                                </div>
+                                <MudSwitch @bind-Value="_useShortCode" Color="Color.Info" Disabled="@(!CanUseShortCode)" Class="ma-0" />
+                            </div>
+                        </div>
+                    </MudPaper>
+
+                    @* ── Card 3: Guest Permissions ── *@
+                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                        <div class="d-flex align-center px-4 py-3">
+                            <MudIcon Icon="@Icons.Material.Filled.AdminPanelSettings" Size="Size.Small" Class="mr-2 flex-shrink-0 text-secondary" />
+                            <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Guest Permissions"]</MudText>
+                        </div>
+                        <MudDivider />
+                        <div class="px-4 py-3 d-flex flex-column gap-3">
+                            <div class="d-flex align-center justify-space-between gap-4">
+                                <div>
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Video Camera"]</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        @Loc["Allow guests to turn on their camera."]
+                                    </MudText>
+                                </div>
+                                <MudSwitch @bind-Value="_allowCamera" Color="Color.Primary" Class="ma-0" />
+                            </div>
+
+                            <div class="d-flex align-center justify-space-between gap-4">
+                                <div>
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Screen Share"]</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        @Loc["Allow guests to share their screen."]
+                                    </MudText>
+                                </div>
+                                <MudSwitch @bind-Value="_allowScreenShare" Color="Color.Primary" Class="ma-0" />
+                            </div>
+
+                            <div class="d-flex align-center justify-space-between gap-4">
+                                <div>
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">
+                                        @(TargetKind == MeetingTargetKind.VoiceChannel ? Loc["Channel Chat (Live Only)"].Value : Loc["Temporary Meeting Chat"].Value)
+                                    </MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        @if (TargetKind == MeetingTargetKind.VoiceChannel)
+                                        {
+                                            @(IsVoiceChannelEncrypted
+                                                ? Loc["Unavailable for encrypted voice channels."].Value
+                                                : Loc["Allow guests to post and read new channel messages while connected (no prior history)."].Value)
+                                        }
+                                        else
+                                        {
+                                            @Loc["Allow guests to send ephemeral in-call chat messages."]
+                                        }
+                                    </MudText>
+                                </div>
+                                <MudSwitch @bind-Value="_allowChat" Color="Color.Primary" Disabled="@IsVoiceChannelEncrypted" Class="ma-0" />
+                            </div>
+
+                            <div class="d-flex align-center justify-space-between gap-4">
+                                <div>
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">@string.Format(Loc["Allow {0} to Admit Guests"].Value, AppLabels.Employees)</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        @string.Format(Loc["Any {0} {1} in the call can admit waiting guests."].Value, AppLabels.Company.ToLower(), AppLabels.Employee.ToLower())
+                                    </MudText>
+                                </div>
+                                <MudSwitch @bind-Value="_allowAnyMemberToAdmit" Color="Color.Primary" Class="ma-0" />
+                            </div>
+                        </div>
+                    </MudPaper>
+                }
+                }
+
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true">@_error</MudAlert>
+                }
+            }
+            else
+            {
+                @* ── Result / View Existing Link Card ── *@
+                <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                    <div class="d-flex align-center px-4 py-3">
+                        <MudIcon Icon="@(EffectiveLink != null ? Icons.Material.Filled.Share : Icons.Material.Filled.VideoCall)" Size="Size.Small" Class="mr-2 flex-shrink-0 text-secondary" />
+                        <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">
+                            @(EffectiveLink != null ? Loc["Guest Invite Link"].Value : Loc["Meeting Link"].Value)
+                        </MudText>
+                    </div>
+                    <MudDivider />
+                    <div class="px-4 py-4 d-flex flex-column gap-3">
+                        @if (EffectiveLink == null)
+                        {
+                            <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true">
+                                @Loc["Meeting created! Share this link with other members to join."]
+                            </MudAlert>
+                        }
+                        else if (!IsViewingExistingLink)
+                        {
+                            <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true">
+                                @Loc["Share link created! Anyone with this link can join according to your security settings."]
+                            </MudAlert>
+                        }
+                        else
+                        {
+                            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
+                                @Loc["Share this link with guests to invite them. You can revoke it at any time from My Shared Links."]
+                            </MudAlert>
+                        }
+
+                        <MudTextField Value="@_fullShareUrl"
+                                      Label="@(EffectiveLink != null ? Loc["Guest Invite Link"].Value : Loc["Meeting Link"].Value)"
+                                      Variant="Variant.Outlined"
+                                      Margin="Margin.Dense"
+                                      ReadOnly="true"
+                                      Adornment="Adornment.End"
+                                      AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                      OnAdornmentClick="CopyLinkAsync" />
+
+                        @if (EffectiveLink != null)
+                        {
+                            <div class="d-flex align-center gap-1 flex-wrap">
+                                @if (EffectiveLink.IsShortCode)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Pin">
+                                        @EffectiveLink.ShortCode
+                                    </MudChip>
+                                }
+                                else
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.VpnKey">
+                                        @Loc["Secret Link"]
+                                    </MudChip>
+                                }
+                                @if (EffectiveLink.HasPasscode || !string.IsNullOrWhiteSpace(_passcode))
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Lock">
+                                        @Loc["Passcode"]
+                                    </MudChip>
+                                }
+                                @if (EffectiveLink.GetSettings<MeetingShareSettings>().RequireLobby)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.MeetingRoom">
+                                        @Loc["Waiting Room"]
+                                    </MudChip>
+                                }
+                            </div>
+
+                            @if (!string.IsNullOrWhiteSpace(_passcode))
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                                    @string.Format(Loc["Passcode: {0}"].Value, _passcode)
+                                </MudText>
+                            }
+                            else if (ExistingShareLink?.HasPasscode == true)
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                    @Loc["This link is protected with a passcode."]
+                                </MudText>
+                            }
+
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                @(EffectiveExpiresAtUtc.HasValue
+                                    ? string.Format(Loc["Expires {0}"].Value, EffectiveExpiresAtUtc.Value.ToLocalTime().ToString("g"))
+                                    : Loc["Never expires"].Value)
+                            </MudText>
+                        }
+                    </div>
+                </MudPaper>
+            }
+        </div>
+    </DialogContent>
+
+    <DialogActions>
+        @if (!IsShowingLinkResult)
+        {
+            @if (CanCreateNewLink)
+            {
+                <MudButton OnClick="Cancel">@Loc["Cancel"]</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateLink" Disabled="@_isSaving">
+                    @(IsGeneratingExternalLink ? Loc["Create Link"].Value : Loc["Create Meeting"].Value)
+                </MudButton>
+            }
+            else
+            {
+                <MudButton OnClick="Cancel">@Loc["Close"]</MudButton>
+            }
+        }
+        else
+        {
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopyLinkAsync">
+                @Loc["Copy Link"]
+            </MudButton>
+            @if (!string.IsNullOrWhiteSpace(JoinableMeetingId) && ShowJoinMeetingButton)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.VideoCall" OnClick="JoinMeeting">
+                    @Loc["Join Meeting"]
+                </MudButton>
+            }
+            <MudButton OnClick="CloseWithResult">@Loc["Done"]</MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public MeetingTargetKind TargetKind { get; set; } = MeetingTargetKind.StandaloneMeeting;
+    [Parameter] public string? ChannelId { get; set; }
+    [Parameter] public string? ChannelName { get; set; }
+
+    // Optional View/Copy existing link mode (reuses the exact same copy-link dialog)
+    [Parameter] public ExternalShareLink? ExistingShareLink { get; set; }
+    [Parameter] public string? ExistingFullUrl { get; set; }
+    [Parameter] public string? ExistingLinkTitle { get; set; }
+    [Parameter] public string? ExistingMeetingId { get; set; }
+    [Parameter] public bool ShowJoinMeetingButton { get; set; } = true;
+
+    private string _title = string.Empty;
+    private LinkLifetimeDuration _expiryDuration = new() { Value = 24, Unit = LinkLifetimeUnit.Hours };
+    private string _passcode = string.Empty;
+    private bool _requireLobby = true;
+    private bool _useShortCode;
+    private bool _autoCloseWhenEmpty = true;
+    private int _autoCloseMinutes = 30;
+    private bool _createExternalGuestLink = true;
+    private bool _allowCamera = true;
+    private bool _allowScreenShare = true;
+    private bool _allowChat = true;
+    private bool _allowAnyMemberToAdmit = true;
+    private bool _isSaving;
+    private string? _error;
+    private MeetingCreateResult? _createdResult;
+    private string _fullShareUrl = string.Empty;
+    private List<ExternalShareLink> _channelLinks = [];
+
+    private LinkLifetimeDuration ServerMaxLifetime => ShareService.GetConfig().MaxLinkLifetime;
+    private bool CanCreateGuestMeetingLink =>
+        TargetKind == MeetingTargetKind.StandaloneMeeting &&
+        CurrentUser is { IsActiveUnsuspended: true } &&
+        Db.CompanyProfile.Get().IsMeetingsEnabled &&
+        ShareService.GetConfig().IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting) &&
+        CurrentUser.HasEffectivePermission(AppPermissions.Meetings.Create, allowSuspended: false);
+    private bool CanCreateVoiceChannelLink =>
+        TargetKind == MeetingTargetKind.VoiceChannel &&
+        CurrentUser is { IsActiveUnsuspended: true } &&
+        Db.CompanyProfile.Get().IsVoiceChannelGuestInvitesEnabled &&
+        CurrentUser.HasEffectivePermission(AppPermissions.Chat.CreateInviteLinks, allowSuspended: false);
+    private bool CanCreateNewLink =>
+        TargetKind == MeetingTargetKind.StandaloneMeeting
+            ? CurrentUser is { IsActiveUnsuspended: true } &&
+              Db.CompanyProfile.Get().IsMeetingsEnabled &&
+              CurrentUser.HasEffectivePermission(AppPermissions.Meetings.Create, allowSuspended: false)
+            : CanCreateVoiceChannelLink;
+    private bool IsGeneratingExternalLink =>
+        TargetKind == MeetingTargetKind.VoiceChannel
+            ? CanCreateVoiceChannelLink
+            : (CanCreateGuestMeetingLink && _createExternalGuestLink);
+    private bool IsViewingExistingLink => !string.IsNullOrWhiteSpace(ExistingFullUrl);
+    private bool IsShowingLinkResult => IsViewingExistingLink || _createdResult != null;
+    private bool CanUseShortCode => _requireLobby || !string.IsNullOrWhiteSpace(_passcode);
+    private bool CanViewAllChannelLinks =>
+        CurrentUser is { IsActiveUnsuspended: true } &&
+        (CurrentUser.IsEffectiveAdmin ||
+         CurrentUser.HasEffectivePermission(AppPermissions.Chat.ViewInviteLinks, allowSuspended: false) ||
+         CurrentUser.HasEffectivePermission(AppPermissions.Chat.Moderator, allowSuspended: false) ||
+         CurrentUser.HasEffectivePermission(AppPermissions.Admin.ManageSettings, allowSuspended: false));
+    private bool IsVoiceChannelEncrypted =>
+        TargetKind == MeetingTargetKind.VoiceChannel &&
+        !string.IsNullOrWhiteSpace(ChannelId) &&
+        Db.ChatChannels.GetById(ChannelId)?.IsEncrypted == true;
+    private ExternalShareLink? EffectiveLink => _createdResult?.Share?.Link ?? ExistingShareLink;
+    private DateTime? EffectiveExpiresAtUtc => EffectiveLink?.ExpiresAtUtc;
+    private string? JoinableMeetingId => _createdResult?.Meeting?.Id ?? ExistingMeetingId;
+
+    private string LinkExpiryHelperText => ServerMaxLifetime.IsNever
+        ? Loc["Guests cannot join after the link expires."].Value
+        : string.Format(Loc["Guests cannot join after the link expires. Server maximum: {0}."].Value, ServerMaxLifetime.ToDisplayString(Loc));
+
+    private bool ExceedsServerMaxLifetime
+    {
+        get
+        {
+            if (ServerMaxLifetime.IsNever) return false;
+            var now = DateTime.UtcNow;
+            var maxUtc = ServerMaxLifetime.ComputeExpiryUtc(now);
+            if (!maxUtc.HasValue) return false;
+            if (_expiryDuration.IsNever) return true;
+            var selectedUtc = _expiryDuration.ComputeExpiryUtc(now);
+            return selectedUtc.HasValue && selectedUtc.Value > maxUtc.Value;
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        if (IsViewingExistingLink)
+        {
+            _fullShareUrl = ExistingFullUrl!;
+            return;
+        }
+
+        var profile = Db.CompanyProfile.Get();
+        var defaultAutoClose = profile.Meetings.DefaultAutoCloseWhenEmptyMinutes;
+        _autoCloseWhenEmpty = defaultAutoClose is > 0;
+        _autoCloseMinutes = defaultAutoClose is > 0 ? Math.Clamp(defaultAutoClose.Value, 1, 1440) : 30;
+
+        if (TargetKind == MeetingTargetKind.VoiceChannel)
+        {
+            _requireLobby = false;
+            _expiryDuration = ClampToServerMax(new LinkLifetimeDuration { Value = 6, Unit = LinkLifetimeUnit.Hours });
+            if (IsVoiceChannelEncrypted)
+            {
+                _allowChat = false;
+            }
+            RefreshChannelLinks();
+        }
+        else
+        {
+            _requireLobby = true;
+            _createExternalGuestLink = CanCreateGuestMeetingLink;
+            _expiryDuration = ClampToServerMax(new LinkLifetimeDuration { Value = 24, Unit = LinkLifetimeUnit.Hours });
+            _title = CurrentUser != null ? string.Format(Loc["{0}'s Meeting"].Value, CurrentUser.FullName) : Loc["Meeting"].Value;
+        }
+    }
+
+    private LinkLifetimeDuration ClampToServerMax(LinkLifetimeDuration desired)
+    {
+        var max = ServerMaxLifetime;
+        if (max.IsNever) return desired;
+        var now = DateTime.UtcNow;
+        var desiredUtc = desired.ComputeExpiryUtc(now);
+        var maxUtc = max.ComputeExpiryUtc(now);
+        if (!desiredUtc.HasValue || (maxUtc.HasValue && desiredUtc.Value > maxUtc.Value))
+        {
+            return max.Clone();
+        }
+        return desired;
+    }
+
+    private void OnExpiryDurationChanged(LinkLifetimeDuration updated)
+    {
+        _expiryDuration = updated;
+    }
+
+    private void RefreshChannelLinks()
+    {
+        if (TargetKind != MeetingTargetKind.VoiceChannel || string.IsNullOrWhiteSpace(ChannelId))
+        {
+            _channelLinks = [];
+            return;
+        }
+
+        _channelLinks = ShareService.GetActiveLinksForResource(
+            ExternalShareCapabilities.ResourceTypeMeeting,
+            ChannelId,
+            CurrentUser);
+    }
+
+    private string GetCreatorName(string employeeId) =>
+        Db.Employees.GetById(employeeId)?.FullName ?? employeeId;
+
+    private async Task CopyExistingChannelLinkAsync(ExternalShareLink link)
+    {
+        var reveal = ShareService.RevealShareRelativeUrl(link.Id, CurrentUser);
+        if (!reveal.IsSuccess || string.IsNullOrWhiteSpace(reveal.Value))
+        {
+            Snackbar.Add(reveal.ErrorMessage ?? Loc["Unable to retrieve share link."].Value, Severity.Warning);
+            return;
+        }
+
+        var fullUrl = Nav.BaseUri.TrimEnd('/') + reveal.Value;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", fullUrl);
+            Snackbar.Add(Loc["Link copied to clipboard."].Value, Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add(Loc["Unable to copy link automatically."].Value, Severity.Warning);
+        }
+    }
+
+    private async Task RevokeChannelLinkAsync(ExternalShareLink link)
+    {
+        var res = await ShareService.RevokeGrantAsync(link.Id, CurrentUser);
+        if (res.IsSuccess)
+        {
+            Snackbar.Add(Loc["Share link revoked."].Value, Severity.Success);
+            RefreshChannelLinks();
+        }
+        else
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to revoke share link."].Value, Severity.Error);
+        }
+    }
+
+    private void CreateLink()
+    {
+        _error = null;
+        if (_useShortCode && !CanUseShortCode)
+        {
+            _useShortCode = false;
+        }
+
+        _isSaving = true;
+        try
+        {
+            var result = TargetKind == MeetingTargetKind.StandaloneMeeting
+                ? MeetingService.CreateStandaloneMeeting(CurrentUser, new CreateStandaloneMeetingRequest(
+                    Title: _title,
+                    RequireLobby: _requireLobby,
+                    AllowGuestCamera: _allowCamera,
+                    AllowGuestScreenShare: _allowScreenShare,
+                    AllowGuestChat: _allowChat,
+                    AllowAnyMemberToAdmit: _allowAnyMemberToAdmit,
+                    Expiry: _expiryDuration.Clone(),
+                    AutoCloseWhenEmptyMinutes: _autoCloseWhenEmpty ? _autoCloseMinutes : null,
+                    Passcode: string.IsNullOrWhiteSpace(_passcode) ? null : _passcode.Trim(),
+                    UseShortCode: _useShortCode,
+                    CreateExternalShareLink: IsGeneratingExternalLink))
+                : MeetingService.CreateVoiceChannelInvite(CurrentUser, new CreateVoiceChannelInviteRequest(
+                    ChannelId: ChannelId ?? string.Empty,
+                    RequireLobby: _requireLobby,
+                    AllowGuestCamera: _allowCamera,
+                    AllowGuestScreenShare: _allowScreenShare,
+                    AllowGuestChat: IsVoiceChannelEncrypted ? false : _allowChat,
+                    AllowAnyMemberToAdmit: _allowAnyMemberToAdmit,
+                    Expiry: _expiryDuration.Clone(),
+                    AutoCloseWhenEmptyMinutes: null,
+                    Passcode: string.IsNullOrWhiteSpace(_passcode) ? null : _passcode.Trim(),
+                    UseShortCode: _useShortCode));
+
+            if (!result.IsSuccess || result.Value == null)
+            {
+                _error = result.ErrorMessage ?? Loc["Failed to create link."].Value;
+                return;
+            }
+
+            _createdResult = result.Value;
+            _fullShareUrl = _createdResult.Share != null
+                ? Nav.BaseUri.TrimEnd('/') + _createdResult.Share.RelativeUrl
+                : (_createdResult.Meeting != null ? $"{Nav.BaseUri.TrimEnd('/')}/meetings/{_createdResult.Meeting.Id}" : string.Empty);
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private async Task CopyLinkAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_fullShareUrl)) return;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", _fullShareUrl);
+            Snackbar.Add(Loc["Link copied to clipboard."].Value, Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add(Loc["Unable to copy link automatically."].Value, Severity.Warning);
+        }
+    }
+
+    private void JoinMeeting()
+    {
+        if (string.IsNullOrWhiteSpace(JoinableMeetingId)) return;
+        var meetingId = JoinableMeetingId;
+        MudDialog.Close(DialogResult.Ok(_createdResult));
+        Nav.NavigateTo($"/meetings/{meetingId}");
+    }
+
+    private void CloseWithResult() => MudDialog.Close(DialogResult.Ok(_createdResult));
+    private void Cancel() => MudDialog.Cancel();
+}

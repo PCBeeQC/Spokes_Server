@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Spokes_Server.Core.Data.Repositories.Core;
 using Yarp.ReverseProxy.Configuration;
 using Yarp.ReverseProxy.Transforms;
 
@@ -50,6 +52,9 @@ public static class ReverseProxyExtensions
                             context.ProxyRequest.Headers.Add("Cookie", string.Join("; ", filteredCookies));
                         }
 
+                        var sysConfigRepo = context.HttpContext.RequestServices?.GetService<SystemConfigRepository>();
+                        ApplyCasdoorForwardedHeaders(context.ProxyRequest.Headers, sysConfigRepo?.Get()?.ServerPublicUrl);
+
                         return ValueTask.CompletedTask;
                     });
 
@@ -62,6 +67,19 @@ public static class ReverseProxyExtensions
             });
 
         return services;
+    }
+
+    internal static void ApplyCasdoorForwardedHeaders(HttpRequestHeaders headers, string? serverPublicUrl)
+    {
+        headers.Remove("X-Forwarded-Host");
+
+        var publicUri = Spokes_Server.Core.Security.ServerUrlResolver.TryParseHttpAuthorityUri(serverPublicUrl);
+        if (publicUri != null)
+        {
+            headers.TryAddWithoutValidation("X-Forwarded-Host", publicUri.Authority);
+            headers.Remove("X-Forwarded-Proto");
+            headers.TryAddWithoutValidation("X-Forwarded-Proto", publicUri.Scheme);
+        }
     }
 
     internal static void ConfigureForwardedHeaders(ForwardedHeadersOptions options, IConfiguration? configuration)
@@ -79,14 +97,34 @@ public static class ReverseProxyExtensions
         options.KnownNetworks.Clear();
         options.KnownProxies.Clear();
 
-        // By default, trust ONLY loopback peers for X-Forwarded-For / X-Forwarded-Proto.
+        // Always trust loopback peers for X-Forwarded-For / X-Forwarded-Proto.
         options.KnownProxies.Add(IPAddress.Loopback);
         options.KnownProxies.Add(IPAddress.IPv6Loopback);
         options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("127.0.0.0"), 8));
 
-        foreach (var entry in EnumerateConfiguredProxyEntries(configuration))
+        var configuredEntries = EnumerateConfiguredProxyEntries(configuration).ToList();
+        if (configuredEntries.Count == 0)
         {
-            TryAddTrustedProxyOrNetwork(options, entry);
+            // Default to RFC 1918 + IPv6 ULA private networks (Docker bridges, NPM, Caddy, Traefik, Cloudflare Tunnel)
+            // with ForwardLimit = 1 so the rightmost hop added by a local/Docker reverse proxy works out of the box.
+            // Admins exposing port 8080 directly without a proxy can set SPOKES_TRUSTED_PROXIES=loopback (or none).
+            options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("10.0.0.0"), 8));
+            options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("172.16.0.0"), 12));
+            options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("192.168.0.0"), 16));
+            options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("fc00::"), 7));
+        }
+        else
+        {
+            foreach (var entry in configuredEntries)
+            {
+                if (string.Equals(entry, "none", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(entry, "loopback", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                TryAddTrustedProxyOrNetwork(options, entry);
+            }
         }
     }
 

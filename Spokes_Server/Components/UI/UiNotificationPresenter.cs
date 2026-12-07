@@ -2,37 +2,43 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.Localization;
 using MudBlazor;
-using Spokes_Server.Components.Shared;
 using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Notifications.InApp;
 using Spokes_Server.Core.Services.Communication.Notifications.Presentation;
 using Spokes_Server.Core.Services.UI;
+using Spokes_Server.Resources;
 
 namespace Spokes_Server.Components.UI;
 
 /// <summary>
 /// Blazor/MudBlazor implementation of IUiNotificationPresenter.
-/// Encapsulates Razor component snackbar rendering and navigation checks so that Core domain services do not depend on the UI layer.
 /// </summary>
 public class UiNotificationPresenter : IUiNotificationPresenter
 {
     private readonly ISnackbar _snackbar;
     private readonly NavigationManager _nav;
     private readonly ISoundService _soundService;
+    private readonly IStringLocalizer<AppResources>? _loc;
 
-    public UiNotificationPresenter(ISnackbar snackbar, NavigationManager nav, ISoundService soundService)
+    public UiNotificationPresenter(
+        ISnackbar snackbar,
+        NavigationManager nav,
+        ISoundService soundService,
+        IStringLocalizer<AppResources>? loc = null)
     {
         _snackbar = snackbar;
         _nav = nav;
         _soundService = soundService;
+        _loc = loc;
     }
 
     public bool IsOnChatChannel(string channelId) =>
         _nav.Uri.Contains($"/chat/{channelId}", StringComparison.OrdinalIgnoreCase);
 
-    public bool IsOnEmailPage() =>
-        _nav.Uri.Contains("/email", StringComparison.OrdinalIgnoreCase);
+    public bool IsOnRoute(string routePrefix) =>
+        !string.IsNullOrEmpty(routePrefix) && _nav.Uri.Contains(routePrefix, StringComparison.OrdinalIgnoreCase);
 
     public void ShowChatNotification(InAppNotification notification) =>
         AddComponentSnackbar<ChatNotificationContent>(
@@ -58,13 +64,13 @@ public class UiNotificationPresenter : IUiNotificationPresenter
     public void ShowModerationAlert(string reporterName, string reason)
     {
         _snackbar.Add(
-            $"{reporterName} reported a message for: {reason}",
+            string.Format(_loc?["{0} reported a message for: {1}"].Value ?? "{0} reported a message for: {1}", reporterName, reason),
             Severity.Warning,
             config =>
             {
                 config.VisibleStateDuration = 10000;
                 config.ShowCloseIcon = true;
-                config.Action = "Review";
+                config.Action = _loc?["Review"].Value ?? "Review";
                 config.ActionColor = Color.Warning;
                 config.OnClick = _ =>
                 {
@@ -74,22 +80,21 @@ public class UiNotificationPresenter : IUiNotificationPresenter
             });
     }
 
-    public void ShowEmailNotification(string fromName, string subject, string snippet) =>
-        AddComponentSnackbar<EmailNotificationContent>(
-            new Dictionary<string, object>
-            {
-                { "SenderName", fromName },
-                { "Subject", subject },
-                { "Snippet", snippet }
-            },
-            visibleStateDuration: 5000,
-            () => _nav.NavigateTo("/email"));
+    public void ShowComponentNotification<TComponent>(
+        Dictionary<string, object> parameters,
+        int visibleStateDuration,
+        string navigateUrl)
+        where TComponent : IComponent =>
+        AddComponentSnackbar<TComponent>(
+            parameters,
+            visibleStateDuration,
+            () => _nav.NavigateTo(navigateUrl));
 
     public void ShowCalendarNotification(CalendarNotificationModel notification) =>
         AddComponentSnackbar<CalendarNotificationContent>(
             new Dictionary<string, object>
             {
-                { "Title", string.IsNullOrWhiteSpace(notification.Title) ? "Untitled Event" : notification.Title },
+                { "Title", string.IsNullOrWhiteSpace(notification.Title) ? (_loc?["Untitled Event"].Value ?? "Untitled Event") : notification.Title },
                 { "TimeDescription", notification.TimeDescription },
                 { "Location", notification.Location },
                 { "EventId", notification.EventId },

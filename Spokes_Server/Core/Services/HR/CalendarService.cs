@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
@@ -23,21 +24,23 @@ public class CalendarService
     private readonly ChatStateService? _chatStateService;
     private readonly NotificationQueueService? _notificationQueue;
 
-    public event Action<CalendarEvent>? EventUpdated;
+    protected CalendarService()
+    {
+        _calendarEvents = null!;
+    }
 
     public CalendarService(
-        CalendarEventRepository calendarEvents,
-        EmployeeRepository? employees = null,
-        CompanyProfileRepository? companyProfiles = null,
+        HrContext hrContext,
+        CoreContext? coreContext = null,
         ChatStateService? chatStateService = null,
-        TeamRepository? teams = null,
         NotificationQueueService? notificationQueue = null)
     {
-        _calendarEvents = calendarEvents;
-        _employees = employees;
-        _companyProfiles = companyProfiles;
+        ArgumentNullException.ThrowIfNull(hrContext);
+        _calendarEvents = hrContext.CalendarEvents;
+        _employees = hrContext.Employees;
+        _companyProfiles = coreContext?.CompanyProfile;
         _chatStateService = chatStateService;
-        _teams = teams;
+        _teams = hrContext.Teams;
         _notificationQueue = notificationQueue;
     }
 
@@ -48,10 +51,7 @@ public class CalendarService
         user != null && user.IsActiveUnsuspended && user.HasEffectivePermission(AppPermissions.Calendar.View, allowSuspended: false);
 
     public static bool HasCalendarAdminOverride(Employee? user) =>
-        user != null && user.IsActiveUnsuspended && (
-            user.IsEffectiveAdmin
-            || user.HasEffectivePermission(AppPermissions.Admin.ManageSettings, allowSuspended: false)
-            || user.HasEffectivePermission(AppPermissions.Admin.ManageUsers, allowSuspended: false));
+        user != null && user.IsActiveUnsuspended && user.IsEffectiveAdmin;
 
     public virtual HashSet<string> GetUserTeamIds(Employee? user)
     {
@@ -77,12 +77,9 @@ public class CalendarService
         return set;
     }
 
-    public virtual bool CanUserViewEvent(CalendarEvent? evt, Employee? user, IEnumerable<string>? userTeamIds = null)
+    public virtual bool CanUserViewEvent(CalendarEvent? evt, Employee? user)
     {
-        var teams = userTeamIds != null
-            ? new HashSet<string>(userTeamIds, StringComparer.OrdinalIgnoreCase)
-            : GetUserTeamIds(user);
-        return CanUserViewEventCore(evt, user, teams);
+        return CanUserViewEventCore(evt, user, GetUserTeamIds(user));
     }
 
     private static bool MatchesEventVisibility(CalendarEvent evt, string userId, IReadOnlySet<string>? userTeamIds) =>
@@ -226,12 +223,11 @@ public class CalendarService
         }
 
         _calendarEvents.Save(evt);
-        EventUpdated?.Invoke(evt);
         _chatStateService?.NotifyCalendarEventUpdated(evt);
         return SpokesResult.Success();
     }
 
-    public virtual List<CalendarEvent> GetEventsForUser(string userId, IEnumerable<string>? teamIds = null)
+    public virtual List<CalendarEvent> GetEventsForUser(string userId)
     {
         if (string.IsNullOrWhiteSpace(userId))
             return new List<CalendarEvent>();
@@ -240,9 +236,7 @@ public class CalendarService
         if (_employees != null && (employee == null || (!HasCalendarViewAccess(employee) && !HasCalendarAdminOverride(employee))))
             return new List<CalendarEvent>();
 
-        var teamSet = teamIds != null
-            ? new HashSet<string>(teamIds, StringComparer.OrdinalIgnoreCase)
-            : GetUserTeamIds(employee);
+        var teamSet = GetUserTeamIds(employee);
 
         return _calendarEvents.GetAll()
             .Where(e => MatchesEventVisibility(e, userId, teamSet))
@@ -310,7 +304,6 @@ public class CalendarService
         }
 
         _calendarEvents.Save(evt);
-        EventUpdated?.Invoke(evt);
         _chatStateService?.NotifyCalendarEventUpdated(evt);
         if (existing != null)
         {
@@ -353,7 +346,6 @@ public class CalendarService
         {
             evt.Attendees.Add(userId);
             _calendarEvents.Save(evt);
-            EventUpdated?.Invoke(evt);
             _chatStateService?.NotifyCalendarEventUpdated(evt);
             return SpokesResult.Success();
         }
@@ -372,7 +364,6 @@ public class CalendarService
         if (evt.Attendees.Remove(userId))
         {
             _calendarEvents.Save(evt);
-            EventUpdated?.Invoke(evt);
             _chatStateService?.NotifyCalendarEventUpdated(evt);
             _notificationQueue?.PurgeForCalendarEvent(eventId, userId);
             return SpokesResult.Success();

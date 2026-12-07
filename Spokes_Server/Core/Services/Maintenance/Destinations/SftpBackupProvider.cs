@@ -490,10 +490,8 @@ public class SftpBackupProvider : IBackupDestinationProvider
     private static List<RemoteBackupItem> FilterAndOrderBackups(IEnumerable<ISftpFile> files, bool excludeManual) =>
         files
             .Where(f => !f.IsDirectory)
-            .Where(f => f.Name.StartsWith("Spokes_Backup_", StringComparison.OrdinalIgnoreCase))
+            .Where(f => BackupFileScanner.IsCompletedBackupArchiveFileName(f.Name, requireSpokesPrefix: true))
             .Where(f => !excludeManual || !f.Name.Contains("_Manual_", StringComparison.OrdinalIgnoreCase))
-            .Where(f => !f.Name.EndsWith(".tmp.zip", StringComparison.OrdinalIgnoreCase))
-            .Where(f => f.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || f.Name.EndsWith(".spkbackup", StringComparison.OrdinalIgnoreCase))
             .Select(f => new RemoteBackupItem(f.FullName, f.Name, f.Length, f.LastWriteTimeUtc, "SFTP"))
             .OrderByDescending(f => f.CreatedAtUtc)
             .ToList();

@@ -14,7 +14,6 @@ public class RelayPushPayload
     public string Token { get; set; } = string.Empty;
 
     public string? ServerId { get; set; }
-    public string? DatabaseCreationVersion { get; set; }
     public string? LicensePayload { get; set; }
 
     /// <summary>Base64url SHA-256 of the escrow public key; identifies this server for the relay's one-time trial.</summary>

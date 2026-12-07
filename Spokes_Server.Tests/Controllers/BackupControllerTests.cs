@@ -76,7 +76,7 @@ public class BackupControllerTests : TestDataTestBase
         var mockAuth = new Mock<AuthenticationStateProvider>();
         mockAuth.Setup(a => a.GetAuthenticationStateAsync())
             .ReturnsAsync(new AuthenticationState(user ?? new ClaimsPrincipal(new ClaimsIdentity())));
-        var userService = new UserService(mockAuth.Object, _employeeRepo, _openIdRepo);
+        var userService = new UserService(mockAuth.Object, new Spokes_Server.Aggregate.Contexts.HrContext(_employeeRepo, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(null!, _openIdRepo, null!, null!, null!, null!));
 
         return new BackupController(_backupService, config, userService, _uploadService)
         {

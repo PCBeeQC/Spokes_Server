@@ -7,17 +7,21 @@ using System.Threading.Tasks;
 using Livekit.Server;
 using Livekit.Server.Sdk.Dotnet;
 using Microsoft.Extensions.Logging;
+using Spokes_Server.Aggregate;
+using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Communication.Notifications;
+using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Notifications.Presentation;
 using Spokes_Server.Core.Services.Communication.Notifications.Routing;
+using Spokes_Server.Core.Services.Security.ExternalShare;
 using ChatMessage = Spokes_Server.Core.Models.Communication.ChatMessage;
 
 namespace Spokes_Server.Core.Services.Communication.Voice;
@@ -38,7 +42,8 @@ public class VoiceChannelService
     private readonly EmployeeRepository _employees;
     private readonly ChatChannelRepository _channels;
     private readonly ChatReadStateRepository _readStates;
-    private readonly IChatAuthorizationService? _chatAuth;
+    private readonly MeetingAuthorizationService _meetingAuth;
+    private readonly IChatAuthorizationService _chatAuth;
     private readonly IVoiceBotService? _voiceBotService;
     private readonly ILogger<VoiceChannelService> _logger;
     private readonly ConcurrentDictionary<(string ChannelId, string UserId), CancellationTokenSource> _pendingWebhookLeaveChimes = new();
@@ -133,37 +138,37 @@ public class VoiceChannelService
         _employees = null!;
         _channels = null!;
         _readStates = null!;
-        _chatAuth = null;
+        _meetingAuth = null!;
+        _chatAuth = null!;
         _voiceBotService = null;
         _logger = null!;
     }
 
-
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
     public VoiceChannelService(
+        Database db,
         VoiceStateService voiceState,
         ChatStateService chatState,
-        ChatMessageRepository messages,
         INotificationRoutingService notificationRouting,
-        SystemConfigRepository systemConfigs,
         LiveKitService liveKitService,
         ILogger<VoiceChannelService> logger,
-        EmployeeRepository employees,
-        ChatChannelRepository channels,
-        ChatReadStateRepository readStates,
-        IChatAuthorizationService? chatAuth = null,
+        MeetingAuthorizationService meetingAuth,
+        IChatAuthorizationService chatAuth,
         IVoiceBotService? voiceBotService = null)
     {
+        ArgumentNullException.ThrowIfNull(db);
         _voiceState = voiceState ?? throw new ArgumentNullException(nameof(voiceState));
         _chatState = chatState ?? throw new ArgumentNullException(nameof(chatState));
-        _messages = messages ?? throw new ArgumentNullException(nameof(messages));
+        _messages = db.ChatMessages ?? throw new ArgumentNullException(nameof(db));
         _notificationRouting = notificationRouting ?? throw new ArgumentNullException(nameof(notificationRouting));
-        _systemConfigs = systemConfigs ?? throw new ArgumentNullException(nameof(systemConfigs));
+        _systemConfigs = db.SystemConfigs ?? throw new ArgumentNullException(nameof(db));
         _liveKitService = liveKitService ?? throw new ArgumentNullException(nameof(liveKitService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        _employees = employees ?? throw new ArgumentNullException(nameof(employees));
-        _channels = channels ?? throw new ArgumentNullException(nameof(channels));
-        _readStates = readStates ?? throw new ArgumentNullException(nameof(readStates));
-        _chatAuth = chatAuth;
+        _employees = db.Employees ?? throw new ArgumentNullException(nameof(db));
+        _channels = db.ChatChannels ?? throw new ArgumentNullException(nameof(db));
+        _readStates = db.ChatReadStates ?? throw new ArgumentNullException(nameof(db));
+        _meetingAuth = meetingAuth ?? throw new ArgumentNullException(nameof(meetingAuth));
+        _chatAuth = chatAuth ?? throw new ArgumentNullException(nameof(chatAuth));
         _voiceBotService = voiceBotService;
     }
 
@@ -238,28 +243,43 @@ public class VoiceChannelService
     public virtual Task JoinVoiceAsync(string channelId, string userId, CancellationToken cancellationToken = default) =>
         JoinVoiceCoreAsync(channelId, userId, voiceSessionId: null, playJoinSound: true, cancellationToken);
 
+    public virtual bool IsJoinDenied(string channelId, string userId) =>
+        !IsAuthorizedForVoiceChannel(channelId, userId, nameof(IsJoinDenied), out _);
+
     private bool IsAuthorizedForVoiceChannel(string channelId, string userId, string operationName) =>
         IsAuthorizedForVoiceChannel(channelId, userId, operationName, out _);
 
     private bool IsAuthorizedForVoiceChannel(string channelId, string userId, string operationName, out Employee? authorizedEmp)
     {
-        authorizedEmp = _employees?.GetById(userId);
-        if (authorizedEmp != null && !authorizedEmp.IsActiveUnsuspended)
+        authorizedEmp = null;
+        if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
         {
-            _logger?.LogWarning("{Operation} denied: User {UserId} is inactive, banned, or suspended for channel {ChannelId}", operationName, userId, channelId);
-            authorizedEmp = null;
             return false;
         }
 
-        if (_chatAuth == null)
+        if (LiveKitService.IsGuestParticipantIdentity(userId))
         {
+            return _meetingAuth.IsGuestAuthorizedForRoom(channelId, userId);
+        }
+
+        authorizedEmp = _employees.GetById(userId);
+        if (LiveKitService.TryExtractMeetingIdFromRoomName(channelId, out _))
+        {
+            if (!_meetingAuth.IsMemberAuthorizedForMeetingRoom(channelId, authorizedEmp, out _))
+            {
+                authorizedEmp = null;
+                return false;
+            }
+
             return true;
         }
 
-        var channel = _channels?.GetById(channelId);
-        if (channel == null || authorizedEmp == null || !authorizedEmp.IsActiveUnsuspended || !_chatAuth.CanUserAccessChannel(channel, authorizedEmp))
+        var channel = _channels.GetById(channelId);
+        if (channel == null ||
+            authorizedEmp is not { IsActiveUnsuspended: true } ||
+            !_chatAuth.CanUserAccessChannel(channel, authorizedEmp))
         {
-            _logger?.LogWarning("{Operation} denied: User {UserId} is not authorized for channel {ChannelId}", operationName, userId, channelId);
+            _logger.LogWarning("{Operation} denied: User {UserId} is not authorized for channel {ChannelId}", operationName, userId, channelId);
             authorizedEmp = null;
             return false;
         }
@@ -593,14 +613,32 @@ public class VoiceChannelService
         }
     }
 
+    public event Action<string, int>? OnMeetingRoomOccupancyChanged;
+
     /// <summary>
     /// Processes a verified LiveKit webhook event using session-fenced lifecycle transitions.
+    /// Supports both <c>channel-{id}</c> voice channels and <c>meeting-{id}</c> standalone guest meetings.
     /// Track events only mutate already-active participants and never resurrect departed users.
     /// </summary>
     public virtual async Task IngestWebhookEventAsync(WebhookEvent webhookEvent, CancellationToken cancellationToken = default)
     {
-        if (webhookEvent == null ||
-            !LiveKitService.TryExtractChannelIdFromRoomName(webhookEvent.Room?.Name, out var channelId))
+        if (webhookEvent == null)
+        {
+            return;
+        }
+
+        string channelId;
+        string? standaloneMeetingId = null;
+        if (LiveKitService.TryExtractChannelIdFromRoomName(webhookEvent.Room?.Name, out var extractedChannelId))
+        {
+            channelId = extractedChannelId;
+        }
+        else if (LiveKitService.TryExtractMeetingIdFromRoomName(webhookEvent.Room?.Name, out var extractedMeetingId))
+        {
+            channelId = LiveKitService.GetMeetingRoomName(extractedMeetingId);
+            standaloneMeetingId = extractedMeetingId;
+        }
+        else
         {
             return;
         }
@@ -608,6 +646,11 @@ public class VoiceChannelService
         var eventName = webhookEvent.Event ?? string.Empty;
         var participant = webhookEvent.Participant;
         var identity = participant?.Identity ?? string.Empty;
+
+        if (participant != null && LiveKitService.IsGuestParticipantIdentity(identity) && !string.IsNullOrWhiteSpace(participant.Name))
+        {
+            _voiceState.SetGuestParticipantDisplayName(channelId, identity, participant.Name);
+        }
 
         switch (eventName)
         {
@@ -620,6 +663,10 @@ public class VoiceChannelService
 
                 var snapshot = LiveKitService.ToParticipantSnapshot(participant);
                 var metadata = VoiceParticipantMetadata.Parse(snapshot.Metadata);
+                if (_voiceState.IsParticipantSidClosed(participant.Sid))
+                {
+                    return;
+                }
                 if (_voiceState.IsVoiceSessionClosed(metadata.VoiceSessionId))
                 {
                     if (_voiceState.CanReopenWebhookClosedSession(metadata.VoiceSessionId, participant.Sid))
@@ -630,6 +677,11 @@ public class VoiceChannelService
                     {
                         return;
                     }
+                }
+                if (!IsAuthorizedForVoiceChannel(channelId, snapshot.Identity, nameof(IngestWebhookEventAsync)))
+                {
+                    await EvictUserFromLiveKitAsync(channelId, snapshot.Identity, cancellationToken);
+                    return;
                 }
 
                 await ReconcileMemberStateAsync(channelId, snapshot.Identity, metadata, snapshot.IsMicMuted, cancellationToken);
@@ -766,6 +818,11 @@ public class VoiceChannelService
                 break;
             }
         }
+
+        if (standaloneMeetingId != null)
+        {
+            OnMeetingRoomOccupancyChanged?.Invoke(standaloneMeetingId, _voiceState.GetVoiceParticipants(channelId).Count);
+        }
     }
 
     /// <summary>
@@ -794,7 +851,7 @@ public class VoiceChannelService
             return Task.FromResult(SpokesResult<ChatMessage>.Failure($"Channel '{channelId}' not found.", "NOT_FOUND"));
         }
 
-        if (_chatAuth != null && (!_chatAuth.CanUserAccessChannel(channel, employee) || !_chatAuth.CanUserPostToChannel(channel, employee)))
+        if (!_chatAuth.CanUserAccessChannel(channel, employee) || !_chatAuth.CanUserPostToChannel(channel, employee))
         {
             _logger.LogWarning("SendCallInvite failed: User {UserId} denied access to Channel {ChannelId}", employee.Id, channelId);
             return Task.FromResult(SpokesResult<ChatMessage>.Failure("User is not authorized to access or post to this channel.", "FORBIDDEN"));
@@ -843,21 +900,18 @@ public class VoiceChannelService
         var message = _messages.GetById(messageId);
         if (message == null || message.MessageType != ChatMessageType.CallInvite) return;
 
-        if (_chatAuth != null)
+        if (string.IsNullOrWhiteSpace(actorUserId))
         {
-            if (string.IsNullOrWhiteSpace(actorUserId))
-            {
-                _logger?.LogWarning("UpdateCallInviteStatusAsync denied: missing actorUserId for message {MessageId}", messageId);
-                return;
-            }
+            _logger.LogWarning("UpdateCallInviteStatusAsync denied: missing actorUserId for message {MessageId}", messageId);
+            return;
+        }
 
-            var channel = _channels?.GetById(message.ChannelId);
-            var emp = _employees?.GetById(actorUserId);
-            if (channel == null || emp == null || !emp.IsActive || emp.IsBanned || emp.IsSuspended || !_chatAuth.CanUserAccessChannel(channel, emp))
-            {
-                _logger?.LogWarning("UpdateCallInviteStatusAsync denied: User {UserId} is not authorized for channel {ChannelId}", actorUserId, message.ChannelId);
-                return;
-            }
+        var channel = _channels.GetById(message.ChannelId);
+        var emp = _employees.GetById(actorUserId);
+        if (channel == null || emp is not { IsActiveUnsuspended: true } || !_chatAuth.CanUserAccessChannel(channel, emp))
+        {
+            _logger.LogWarning("UpdateCallInviteStatusAsync denied: User {UserId} is not authorized for channel {ChannelId}", actorUserId, message.ChannelId);
+            return;
         }
 
         await ApplyCallInviteStatusCoreAsync(message, status, cancellationToken);

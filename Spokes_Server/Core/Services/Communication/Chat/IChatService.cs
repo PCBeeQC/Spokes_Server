@@ -14,8 +14,9 @@ public interface IChatService
     Task<SpokesResult<ChatMessage>> SendMessageAsync(string senderId, string channelId, string content, string? replyToId = null);
     Task<SpokesResult<ChatMessage>> SendMessageAsync(string senderId, string channelId, string content, string? replyToId, CancellationToken cancellationToken);
     Task<SpokesResult<ChatMessage>> SendMessageAsync(SendMessageOptions options, CancellationToken cancellationToken = default);
+    Task<SpokesResult<ChatMessage>> SendGuestVoiceChannelMessageAsync(string channelId, string guestIdentity, string guestDisplayName, string content, CancellationToken cancellationToken = default);
     Task<SpokesResult> EditMessageAsync(string userId, string messageId, string newContent, string? requestingUserPrivateKey = null, CancellationToken cancellationToken = default);
-    Task<SpokesResult<ChatMessage>> ConvertMessageImagesToAlbumAsync(string userId, string messageId, string? targetAlbumId, string? newAlbumTitle, string? privateKey = null, CancellationToken cancellationToken = default);
+    Task<SpokesResult<ChatMessage>> ConvertMessageMediaToAlbumAsync(string userId, string messageId, string? targetAlbumId, string? newAlbumTitle, string? privateKey = null, CancellationToken cancellationToken = default);
     Task<SpokesResult> DeleteMessageAsync(string userId, string messageId, CancellationToken cancellationToken = default);
     Task<SpokesResult> ToggleReactionAsync(string userId, string messageId, string emoji, CancellationToken cancellationToken = default);
     Task<SpokesResult> AddReactionAsync(string userId, string messageId, string emoji, CancellationToken cancellationToken = default);

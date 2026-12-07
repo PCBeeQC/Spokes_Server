@@ -139,8 +139,7 @@ public class S3BackupProvider : IBackupDestinationProvider
                 foreach (var obj in response.S3Objects)
                 {
                     var fileName = Path.GetFileName(obj.Key);
-                    if (fileName.StartsWith("Spokes_Backup_", StringComparison.OrdinalIgnoreCase) &&
-                        (fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || fileName.EndsWith(".spkbackup", StringComparison.OrdinalIgnoreCase)))
+                    if (BackupFileScanner.IsCompletedBackupArchiveFileName(fileName, requireSpokesPrefix: true))
                     {
                         items.Add(new RemoteBackupItem(obj.Key, fileName, obj.Size ?? 0L, (obj.LastModified ?? DateTime.UtcNow).ToUniversalTime(), "S3"));
                     }
@@ -192,37 +191,15 @@ public class S3BackupProvider : IBackupDestinationProvider
         }
     }
 
-    public async Task PruneBackupsAsync(int retentionCount, CancellationToken cancellationToken = default)
+    public Task PruneBackupsAsync(int retentionCount, CancellationToken cancellationToken = default)
     {
         var config = _profiles.Get()?.Backup.S3;
-        if (config == null || !config.IsEnabled || string.IsNullOrWhiteSpace(config.BucketName)) return;
-
-        try
+        if (config == null || !config.IsEnabled || string.IsNullOrWhiteSpace(config.BucketName))
         {
-            var backups = await ListBackupsAsync(cancellationToken);
-            var scheduled = backups.Where(b => !b.FileName.Contains("_Manual_", StringComparison.OrdinalIgnoreCase)).ToList();
+            return Task.CompletedTask;
+        }
 
-            if (scheduled.Count > retentionCount)
-            {
-                using var client = CreateClient();
-                foreach (var old in scheduled.Skip(retentionCount))
-                {
-                    try
-                    {
-                        await client.DeleteObjectAsync(config.BucketName, old.Id, cancellationToken);
-                        _logger?.LogInformation("[S3Backup] Pruned old backup from S3: {Key}", old.Id);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger?.LogWarning(ex, "[S3Backup] Failed to prune {Key}", old.Id);
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "[S3Backup] Error during S3 pruning");
-        }
+        return BackupDestinationPruneHelper.PruneScheduledBackupsAsync(this, retentionCount, _logger, "S3Backup", cancellationToken);
     }
 
     public async Task<TestConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default)

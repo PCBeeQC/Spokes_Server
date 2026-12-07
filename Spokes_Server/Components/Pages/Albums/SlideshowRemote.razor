@@ -1,6 +1,6 @@
 @page "/albums/{AlbumId}/remote/{SessionId}"
 @attribute [Authorize(Policy = AppPermissions.Albums.View)]
-@implements IDisposable
+@inherits SpokesComponentBase
 @using Microsoft.AspNetCore.SignalR
 @using Spokes_Server.Components.Layout
 @using Spokes_Server.Core.Constants
@@ -146,6 +146,17 @@
         flex-shrink: 0;
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
     }
+    .remote-caption-notes {
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 10px;
+        padding: 8px 12px;
+        max-height: 88px;
+        overflow-y: auto;
+        flex-shrink: 0;
+        margin-bottom: 8px;
+        user-select: text;
+    }
 </style>
 
 <div class="remote-root">
@@ -154,8 +165,8 @@
         <MudText Typo="Typo.h6" Style="font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
             @_album?.Title
         </MudText>
-        <div class="d-flex align-center justify-space-between mt-1">
-            <div class="d-flex align-center gap-2">
+        <div class="d-flex align-center justify-space-between mt-1 gap-2">
+            <div class="d-flex align-center gap-2" style="min-width: 0;">
                 <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined" Class="ma-0">
                     <MudIcon Icon="@Icons.Material.Filled.Tv" Size="Size.Small" Class="mr-1" />
                     @Loc["Connected to TV"]
@@ -171,9 +182,19 @@
                     }
                 </MudText>
             </div>
-            <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small" StartIcon="@Icons.Material.Filled.TvOff" OnClick="Disconnect">
-                @Loc["Disconnect"]
-            </MudButton>
+            <div class="d-flex align-center gap-1 flex-shrink-0">
+                <MudTooltip Text="@(_showCaptionsOnTv ? Loc["Hide captions on TV"] : Loc["Show captions on TV"])">
+                    <MudIconButton Icon="@(_showCaptionsOnTv ? Icons.Material.Filled.ClosedCaption : Icons.Material.Filled.ClosedCaptionDisabled)"
+                                   Color="@(_showCaptionsOnTv ? Color.Primary : Color.Default)"
+                                   Variant="@(_showCaptionsOnTv ? Variant.Filled : Variant.Outlined)"
+                                   Size="Size.Small"
+                                   OnClick="ToggleTvCaptions"
+                                   aria-label="@Loc["Toggle captions on TV"]" />
+                </MudTooltip>
+                <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small" StartIcon="@Icons.Material.Filled.TvOff" OnClick="Disconnect">
+                    @Loc["Disconnect"]
+                </MudButton>
+            </div>
         </div>
     </div>
 
@@ -301,6 +322,46 @@
             }
         </div>
 
+        @* --- PRESENTER CAPTION NOTES (ALWAYS VISIBLE ON REMOTE WHEN PRESENT) --- *@
+        var currentMeta = GetMediaMetadata(CurrentMedia.Id);
+        var nextMeta = IsDualPortrait && NextMedia != null ? GetMediaMetadata(NextMedia.Id) : null;
+        @if (currentMeta?.HasTitleOrCaption == true || nextMeta?.HasTitleOrCaption == true)
+        {
+            <div class="remote-caption-notes">
+                @if (currentMeta?.HasTitleOrCaption == true)
+                {
+                    <div>
+                        @if (IsDualPortrait)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Primary" Style="font-weight: 700; margin-right: 4px;">@($"#{_currentIndex + 1}")</MudText>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(currentMeta.Title))
+                        {
+                            <MudText Typo="Typo.subtitle2" Style="font-weight: 700; display: inline; overflow-wrap: anywhere;">@currentMeta.Title</MudText>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(currentMeta.Caption))
+                        {
+                            <MudText Typo="Typo.body2" Color="Color.Secondary" Style="white-space: pre-line; overflow-wrap: anywhere; line-height: 1.35;">@currentMeta.Caption</MudText>
+                        }
+                    </div>
+                }
+                @if (nextMeta?.HasTitleOrCaption == true)
+                {
+                    <div class="@(currentMeta?.HasTitleOrCaption == true ? "mt-2 pt-2" : "")" style="@(currentMeta?.HasTitleOrCaption == true ? "border-top: 1px solid rgba(255,255,255,0.1);" : "")">
+                        <MudText Typo="Typo.caption" Color="Color.Primary" Style="font-weight: 700; margin-right: 4px;">@($"#{_currentIndex + 2}")</MudText>
+                        @if (!string.IsNullOrWhiteSpace(nextMeta.Title))
+                        {
+                            <MudText Typo="Typo.subtitle2" Style="font-weight: 700; display: inline; overflow-wrap: anywhere;">@nextMeta.Title</MudText>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(nextMeta.Caption))
+                        {
+                            <MudText Typo="Typo.body2" Color="Color.Secondary" Style="white-space: pre-line; overflow-wrap: anywhere; line-height: 1.35;">@nextMeta.Caption</MudText>
+                        }
+                    </div>
+                }
+            </div>
+        }
+
         @* --- UP NEXT & SKIP ACTION --- *@
         @if (UpcomingMedia != null)
         {
@@ -377,9 +438,15 @@
     private Album? _album;
     private Employee? _currentUser;
     private bool _authorized;
+    private SlideshowDisplayKind _displayKind = SlideshowDisplayKind.BlazorPinStage;
+    private bool _isDisconnecting;
+    private bool _externalDisplayListenerRegistered;
+    private readonly string _externalDisplayOwnerId = Guid.NewGuid().ToString("N");
     private List<AlbumMedia> _mediaItems = [];
+    private Dictionary<string, AlbumMediaMetadata> _decryptedMediaMetadata = new(StringComparer.Ordinal);
     private int _currentIndex = 0;
     private string? _cachedPlainAlbumKey;
+    private bool _showCaptionsOnTv = true;
 
     private const double MinZoom = 1.0;
     private const double MaxZoom = 10.0;
@@ -395,6 +462,7 @@
     private double _videoCurrentTime = 0;
     private double _videoDuration = 0;
     private bool _isScrubbing = false;
+    private DateTime _lastScrubInputUtc = DateTime.MinValue;
     private DateTime _lastScrubBroadcast = DateTime.MinValue;
     private DateTime _lastPlayToggleUtc = DateTime.MinValue;
     private string? _lastRenderedMediaId;
@@ -431,12 +499,11 @@
     private void HandleTvVideoDurationKnown(string sessionId, double duration)
     {
         if (sessionId != SessionId) return;
-        InvokeAsync(() =>
+        _ = SafeInvokeAsync(() =>
         {
             if (duration > 0 && Math.Abs(_videoDuration - duration) > 0.1)
             {
                 _videoDuration = duration;
-                StateHasChanged();
             }
         });
     }
@@ -444,9 +511,16 @@
     private void HandleTvVideoTimeUpdated(string sessionId, double currentTime, bool isPlaying, double duration)
     {
         if (sessionId != SessionId) return;
-        if (_isScrubbing) return;
+        if (_isScrubbing)
+        {
+            if ((DateTime.UtcNow - _lastScrubInputUtc).TotalSeconds < 2.5)
+            {
+                return;
+            }
+            _isScrubbing = false;
+        }
 
-        InvokeAsync(() =>
+        _ = SafeInvokeAsync(() =>
         {
             _videoCurrentTime = currentTime;
             if ((DateTime.UtcNow - _lastPlayToggleUtc).TotalMilliseconds >= 800)
@@ -457,29 +531,41 @@
             {
                 _videoDuration = duration;
             }
-            StateHasChanged();
         });
     }
 
     private void HandleTvVideoEnded(string sessionId)
     {
         if (sessionId != SessionId) return;
-        InvokeAsync(() =>
+        _ = SafeInvokeAsync(() =>
         {
             _isVideoPlaying = false;
             _videoCurrentTime = _videoDuration;
-            StateHasChanged();
         });
     }
 
     private bool IsAuthorizedSessionOwner(out SlideshowSession? session)
     {
         session = SessionService.GetSessionById(SessionId);
-        return _authorized &&
-               _currentUser != null &&
-               session != null &&
-               string.Equals(session.HostUserId, _currentUser.Id, StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(session.AlbumId, AlbumId, StringComparison.OrdinalIgnoreCase);
+        if (!_authorized || _currentUser == null || session == null)
+        {
+            return false;
+        }
+
+        var liveUser = Db.Employees.GetById(_currentUser.Id);
+        if (liveUser is not { IsActiveUnsuspended: true } ||
+            !liveUser.HasPermission(AppPermissions.Albums.View) ||
+            !string.Equals(session.HostUserId, liveUser.Id, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(session.AlbumId, AlbumId, StringComparison.OrdinalIgnoreCase) ||
+            !AlbumService.CanUserViewAlbum(AlbumId, liveUser.Id))
+        {
+            _authorized = false;
+            SessionService.EndSession(SessionId);
+            return false;
+        }
+
+        _currentUser = liveUser;
+        return true;
     }
 
     protected override async Task OnInitializedAsync()
@@ -487,7 +573,8 @@
         _currentUser = await UserService.GetEmployeeAsync();
         var session = SessionService.GetSessionById(SessionId);
 
-        if (_currentUser == null ||
+        if (_currentUser is not { IsActiveUnsuspended: true } ||
+            !_currentUser.HasPermission(AppPermissions.Albums.View) ||
             session == null ||
             !string.Equals(session.HostUserId, _currentUser.Id, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(session.AlbumId, AlbumId, StringComparison.OrdinalIgnoreCase) ||
@@ -499,6 +586,7 @@
         }
 
         _authorized = true;
+        _displayKind = session.DisplayKind;
         _sessionTvSecret = session.TvSecret;
         _album = Db.Albums.GetById(AlbumId);
 
@@ -510,8 +598,10 @@
                 var privateKey = KeystoreService.IsUnlocked ? KeystoreService.GetPrivateKey() : null;
                 _cachedPlainAlbumKey = AlbumService.GetPlainAlbumKey(_album, _currentUser.Id, privateKey);
             }
+            _decryptedMediaMetadata = AlbumService.DecryptAllMediaMetadata(_album, _cachedPlainAlbumKey);
         }
 
+        _showCaptionsOnTv = session.ShowCaptionsOnTv;
         _currentIndex = session.CurrentIndex;
         if (_currentIndex >= 0 && _currentIndex < _mediaItems.Count)
         {
@@ -523,9 +613,29 @@
         }
         if (session.FileBridge == null && _album != null)
         {
-            var allowedMedia = _album.Media.ToDictionary(m => m.Id, m => System.IO.Path.GetFileName(m.FilePath));
-            var bridge = new UserScopedSlideshowBridge(ServiceProvider, _currentUser, _album.Id, _cachedPlainAlbumKey, allowedMedia);
-            SessionService.AttachBridge(session.SessionId, bridge);
+            string? hostDeviceSessionId = session.HostDeviceSessionId ?? await UserService.GetSessionIdAsync();
+            UserScopedSlideshowBridge.AttachToSession(
+                ServiceProvider,
+                SessionService,
+                _currentUser,
+                _album,
+                _cachedPlainAlbumKey,
+                session.SessionId,
+                hostDeviceSessionId);
+        }
+    }
+
+    private AlbumMediaMetadata? GetMediaMetadata(string mediaId) =>
+        _decryptedMediaMetadata.TryGetValue(mediaId, out var meta) ? meta : null;
+
+    private async Task ToggleTvCaptions()
+    {
+        if (!IsAuthorizedSessionOwner(out var session)) return;
+        _showCaptionsOnTv = !_showCaptionsOnTv;
+        SessionService.NotifyCaptionVisibilityChanged(SessionId, _showCaptionsOnTv);
+        if (session != null && !string.IsNullOrEmpty(session.TvConnectionId))
+        {
+            await HubContext.Clients.Client(session.TvConnectionId).SendAsync("CaptionVisibilityChanged", _showCaptionsOnTv);
         }
     }
 
@@ -690,6 +800,7 @@
         if (e.Value != null && double.TryParse(e.Value.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var targetTime))
         {
             _isScrubbing = true;
+            _lastScrubInputUtc = DateTime.UtcNow;
             _videoCurrentTime = targetTime;
 
             if ((DateTime.UtcNow - _lastScrubBroadcast).TotalMilliseconds >= 100)
@@ -736,25 +847,34 @@
 
     private async Task Disconnect()
     {
+        if (_isDisconnecting) return;
+        _isDisconnecting = true;
+
+        bool wasAuthorized = _authorized;
         if (!IsAuthorizedSessionOwner(out var session))
         {
-            Nav.NavigateTo("/albums");
+            if (wasAuthorized && _displayKind == SlideshowDisplayKind.DirectExternalDisplay)
+            {
+                await JS.InvokeVoidSafeAsync("spokesExternalDisplay.stopPresentation");
+            }
+            var fallbackRoute = _authorized && !string.IsNullOrWhiteSpace(AlbumId)
+                ? $"/albums/{AlbumId}"
+                : "/albums";
+            Nav.NavigateTo(fallbackRoute);
             return;
         }
 
-        try
+        switch (session!.DisplayKind)
         {
-            await JS.InvokeVoidAsync("spokesCast.endCastSession");
+            case SlideshowDisplayKind.SignalRCastReceiver:
+                await JS.InvokeVoidSafeAsync("SpokesBridge.cast.endSession");
+                break;
+            case SlideshowDisplayKind.DirectExternalDisplay:
+                await JS.InvokeVoidSafeAsync("spokesExternalDisplay.stopPresentation");
+                break;
         }
-        catch { }
 
-        try
-        {
-            await JS.InvokeVoidAsync("spokesExternalDisplay.stopPresentation");
-        }
-        catch { }
-
-        if (session != null && !string.IsNullOrEmpty(session.TvConnectionId))
+        if (!string.IsNullOrEmpty(session.TvConnectionId))
         {
             await HubContext.Clients.Client(session.TvConnectionId).SendAsync("SessionEnded");
         }
@@ -782,20 +902,18 @@
     }
 
     private DotNetObjectReference<SlideshowRemote>? _dotNetRef;
-    private bool _jsInitialized = false;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender || !_jsInitialized)
+        if (_dotNetRef == null)
         {
-            try
-            {
-                _dotNetRef?.Dispose();
-                _dotNetRef = DotNetObjectReference.Create(this);
-                await JS.InvokeVoidAsync("spokesExternalDisplay.initListener", _dotNetRef);
-                _jsInitialized = true;
-            }
-            catch { }
+            _dotNetRef = DotNetObjectReference.Create(this);
+        }
+
+        if (_authorized && _displayKind == SlideshowDisplayKind.DirectExternalDisplay && !_externalDisplayListenerRegistered)
+        {
+            _externalDisplayListenerRegistered = true;
+            await JS.InvokeVoidSafeAsync("spokesExternalDisplay.initListener", _dotNetRef, _externalDisplayOwnerId);
         }
 
         if (CurrentMedia != null && (firstRender || CurrentMedia.Id != _lastRenderedMediaId))
@@ -803,11 +921,7 @@
             _lastRenderedMediaId = CurrentMedia.Id;
             if (!CurrentMedia.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
             {
-                try
-                {
-                    await JS.InvokeVoidAsync("initSlideshowRemoteDrag", "remote-photo-wrapper", "remote-stage-container", _dotNetRef);
-                }
-                catch { }
+                await JS.InvokeVoidSafeAsync("initSlideshowRemoteDrag", "remote-photo-wrapper", "remote-stage-container", _dotNetRef);
             }
         }
     }
@@ -823,22 +937,24 @@
     [JSInvokable]
     public async Task OnExternalDisplayChanged(bool isConnected)
     {
-        if (!isConnected)
+        if (!isConnected && _displayKind == SlideshowDisplayKind.DirectExternalDisplay && !_isDisconnecting)
         {
-            await InvokeAsync(Disconnect);
+            await SafeInvokeAsync(Disconnect);
         }
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         SessionService.OnTvVideoDurationKnown -= HandleTvVideoDurationKnown;
         SessionService.OnTvVideoTimeUpdated -= HandleTvVideoTimeUpdated;
         SessionService.OnTvVideoEnded -= HandleTvVideoEnded;
-        try
+        if (_externalDisplayListenerRegistered)
         {
-            _ = JS.InvokeVoidAsync("cleanupSlideshowRemoteDrag", "remote-photo-wrapper");
+            _externalDisplayListenerRegistered = false;
+            _ = JS.InvokeVoidSafeAsync("spokesExternalDisplay.removeListener", _externalDisplayOwnerId);
         }
-        catch { }
+        _ = JS.InvokeVoidSafeAsync("cleanupSlideshowRemoteDrag", "remote-photo-wrapper");
         _dotNetRef?.Dispose();
+        return base.DisposeAsync();
     }
 }

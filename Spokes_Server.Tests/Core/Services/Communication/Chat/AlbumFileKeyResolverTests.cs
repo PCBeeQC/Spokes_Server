@@ -57,7 +57,9 @@ public class AlbumFileKeyResolverTests : IDisposable
         _escrow = new ServerEscrowService(companyProfiles, serverConfigs, realCrypto, configuration: config);
         _escrow.Initialize();
 
-        _albumService = new AlbumService(_albums, _channels, _mockCrypto.Object, _escrow, _employees, new ChatAuthorizationService(_channels, new Spokes_Server.Core.Data.Repositories.Projects.ProjectRepository(_persistence, config), new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(_persistence, config), _employees));
+        var aComm = new Spokes_Server.Aggregate.Contexts.CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!);
+        var aHr = new Spokes_Server.Aggregate.Contexts.HrContext(_employees, new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(_persistence, config), null!);
+        _albumService = new AlbumService(aComm, aHr, _mockCrypto.Object, _escrow, new ChatAuthorizationService(aComm, aHr));
         _resolver = new AlbumFileKeyResolver(_albums, _albumService, _keystore);
     }
 

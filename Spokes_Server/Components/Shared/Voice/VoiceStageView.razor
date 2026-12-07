@@ -1,0 +1,497 @@
+@using Microsoft.JSInterop
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Components.Pages.Chat
+@using Spokes_Server.Components.Shared
+@using Spokes_Server.Components.UI
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Presence
+@using Spokes_Server.Core.Services.Communication.Voice
+@using Spokes_Server.Core.Services.Identity
+@inject Database Db
+@inject GlobalVoiceService VoiceService
+@inject IVoiceUiStateService VoiceUiState
+@inject VoiceStateService VoiceState
+@inject PhysicalVoiceRoomService PhysicalRoomService
+@inject IUserPrivacyService PrivacyService
+@inject UserCircuitContext CircuitContext
+@inherits SpokesComponentBase
+
+@{
+    var activeVoiceRoomKey = VoiceService.IsInVoiceCall
+        ? VoiceService.CurrentChannelId
+        : (VoiceService.IsConnecting ? VoiceService.ConnectingChannelId : null);
+    bool shouldDockVoiceBar = VoiceUiState.IsCallStageVisible
+        && (VoiceService.IsInVoiceCall || VoiceService.IsConnecting)
+        && !string.IsNullOrEmpty(RoomKey)
+        && string.Equals(activeVoiceRoomKey, RoomKey, StringComparison.Ordinal);
+
+    var activeRoomKey = !string.IsNullOrEmpty(VoiceService.CurrentChannelId) ? VoiceService.CurrentChannelId : (RoomKey ?? string.Empty);
+    var verifiedVoiceParticipants = !string.IsNullOrEmpty(activeRoomKey)
+        ? VoiceState.GetVoiceParticipants(activeRoomKey).ToHashSet(StringComparer.Ordinal)
+        : new HashSet<string>(StringComparer.Ordinal);
+    var effectiveRingingCallee = (!IsConnecting && !IsDisconnected) ? RingingCallee : null;
+    var stagePresentation = VoiceUiState.ComputeStagePresentationState(verifiedVoiceParticipants, effectiveRingingCallee?.Id);
+    var focusedParticipantId = stagePresentation.FocusedParticipantId;
+    bool isFaceTimeLayoutGlobal = !IsConnecting && !IsDisconnected && !VoiceUiState.IsOsPipActive && stagePresentation.IsFaceTimeLayout;
+    bool isGridFocusedGlobal = !IsConnecting && !IsDisconnected && !VoiceUiState.IsOsPipActive && !isFaceTimeLayoutGlobal && !string.IsNullOrEmpty(focusedParticipantId);
+}
+
+<div class="voice-stage-shell flex-grow-1 d-flex flex-column @(shouldDockVoiceBar ? "has-docked-voice-bar" : "")" style="min-height: 0; min-width: 0; overflow: hidden;">
+    @if (shouldDockVoiceBar)
+    {
+        <GlobalVoiceBar IsStageDocked="true" />
+    }
+    <div class="flex-grow-1 d-flex flex-column voice-video-area" style="background: #1e1e1e; position: relative; min-height: 0; overflow: hidden;">
+    @if (LobbyContent != null)
+    {
+        @LobbyContent
+    }
+
+    <div id="voice-video-container" class="voice-stage-grid flex-grow-1 @(isFaceTimeLayoutGlobal ? "is-facetime-layout" : (isGridFocusedGlobal ? "has-grid-focus" : ""))">
+        @if (IsConnecting)
+        {
+            <div class="d-flex flex-column align-center justify-center w-100 h-100" style="min-height: 300px;">
+                <MudProgressCircular Color="Color.Primary" Indeterminate="true" Size="Size.Large" Class="mb-4" />
+                <MudText Typo="Typo.h6" Style="color: white;">@Loc["Connecting to voice..."]</MudText>
+                <MudText Typo="Typo.body2" Style="color: rgba(255,255,255,0.68);" Class="mt-1">@VoiceService.ConnectingStage.GetLocalizedStageText(Loc)</MudText>
+            </div>
+        }
+        else if (IsDisconnected)
+        {
+            <div class="d-flex flex-column align-center justify-center w-100 h-100" style="min-height: 300px;">
+                <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Large" OnClick="OnConnectClicked"
+                           Disabled="@(!CanConnect)"
+                           StartIcon="@Icons.Material.Filled.Call">
+                    @(string.IsNullOrWhiteSpace(ConnectButtonText) ? Loc["Connect to Voice"].Value : ConnectButtonText)
+                </MudButton>
+            </div>
+        }
+        else
+        {
+            @if (VoiceUiState.IsOsPipActive)
+            {
+                <div class="d-flex flex-column align-center justify-center w-100 h-100 pa-6 text-center" style="min-height: 300px; max-width: 420px;">
+                    <MudAvatar Style="width: 64px; height: 64px; background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.85);" Class="mb-4">
+                        <MudIcon Icon="@Icons.Material.Filled.PictureInPictureAlt" Size="Size.Large" />
+                    </MudAvatar>
+                    <MudText Typo="Typo.h6" Style="color: white; font-weight: 600;" Class="mb-1">
+                        @Loc["Call is in Picture in Picture"]
+                    </MudText>
+                    <MudText Typo="Typo.body2" Style="color: rgba(255,255,255,0.65);" Class="mb-5">
+                        @Loc["Video playback is active in the floating window."]
+                    </MudText>
+                    <MudButton Variant="Variant.Outlined"
+                               Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.CallReceived"
+                               OnClick="@(() => VoiceUiState.ToggleOsPipAsync())">
+                        @Loc["Bring back to stage"]
+                    </MudButton>
+                </div>
+            }
+
+            var channelRoomEnrollments = ShowPhysicalRoomBadges && !string.IsNullOrEmpty(RoomKey)
+                ? PhysicalRoomService.GetParticipantRoomMap(RoomKey)
+                : new Dictionary<string, (PhysicalVoiceRoom Room, PhysicalRoomDeviceEnrollment Enrollment)>();
+            string? viewerPhysicalRoomId = ShowPhysicalRoomBadges &&
+                                           !string.IsNullOrEmpty(VoiceService.CurrentUserId) &&
+                                           channelRoomEnrollments.TryGetValue(VoiceService.CurrentUserId, out var viewerRoomEntry)
+                ? viewerRoomEntry.Room?.Id
+                : null;
+            bool canManageAllPhysicalRooms = ShowPhysicalRoomBadges &&
+                                             PhysicalRoomService.CanUserManagePhysicalRooms(VoiceService.CurrentUserId);
+
+            foreach (var pId in VoiceService.GetOrderedCallParticipants())
+            {
+                if (pId != VoiceService.CurrentUserId && !verifiedVoiceParticipants.Contains(pId)) continue;
+                var emp = ResolveParticipantEmployee(activeRoomKey, pId);
+                if (emp == null) continue;
+
+                bool isSelf = pId == VoiceService.CurrentUserId;
+                bool isGuest = LiveKitService.IsGuestParticipantIdentity(pId);
+                bool isMuted = VoiceService.IsParticipantMuted(pId);
+                bool isFocused = focusedParticipantId == pId;
+                bool isFullscreenStage = !isSelf && VoiceUiState.FullscreenParticipantId == pId;
+                bool hasActiveRemoteStream = !isSelf && (VoiceService.ActiveScreenShareParticipants.Contains(pId) || VoiceService.ActiveCameraParticipants.Contains(pId));
+                channelRoomEnrollments.TryGetValue(pId, out var physicalRoomEntry);
+
+                string focusLayoutClass = isFaceTimeLayoutGlobal
+                    ? (isFocused ? "is-facetime-focused" : "is-facetime-corner")
+                    : (focusedParticipantId == null
+                        ? ""
+                        : (isFocused ? "is-grid-focused" : "is-grid-unfocused"));
+
+                bool showPhysicalRoomBadge = ShowPhysicalRoomBadges && !isGuest && physicalRoomEntry.Room != null && (
+                    isSelf ||
+                    canManageAllPhysicalRooms ||
+                    (!string.IsNullOrEmpty(viewerPhysicalRoomId) &&
+                     string.Equals(viewerPhysicalRoomId, physicalRoomEntry.Room.Id, StringComparison.Ordinal)) ||
+                    (CurrentUser != null &&
+                     PrivacyService.CanDiscoverUser(CurrentUser, emp) &&
+                     PhysicalRoomService.CanUserDiscoverPhysicalRoom(physicalRoomEntry.Room, CurrentUser)));
+
+                <MudPaper Elevation="4" @key="pId"
+                          id="@($"participant-rect-{pId}")"
+                          data-voice-speaker-channel="@RoomKey"
+                          data-voice-speaker-user="@pId"
+                          data-voice-muted="@(isMuted ? "true" : null)"
+                          @onclick="@(() => HandleTileClickAsync(pId, isFullscreenStage))"
+                          Class="@($"participant-rect {focusLayoutClass} {(isFullscreenStage ? "is-fullscreen-stage" : "")} {(isFullscreenStage && _fullscreenRotationDeg == 90 ? "is-rotated-90" : "")} {(VoiceUiState.IsOsPipActive ? "d-none" : "")}")">
+
+                    <div class="participant-large-avatar">
+                        <div class="participant-avatar-wrap">
+                            <EmployeeAvatar Employee="@emp" Class="participant-tile-avatar" />
+                            @if (isMuted)
+                            {
+                                <div class="participant-mute-badge">
+                                    <MudIcon Icon="@Icons.Material.Filled.MicOff" Class="participant-mute-badge-icon" />
+                                </div>
+                            }
+                        </div>
+                        <div class="participant-name-row">
+                            <MudText Typo="@(isFocused ? Typo.h6 : Typo.subtitle2)" Class="participant-name-text">@emp.FullName</MudText>
+                            @if (isGuest)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Class="ml-1" Style="height: 20px; font-size: 0.7rem;">@Loc["Guest"]</MudChip>
+                            }
+                            @if (pId != VoiceService.CurrentUserId && VoiceService.RemoteScreenAudioParticipants.Contains(pId))
+                            {
+                                var isScreenAudioMuted = VoiceService.MutedRemoteScreenAudioParticipants.Contains(pId);
+                                var streamAudioTitle = isScreenAudioMuted ? Loc["Unmute Stream Audio"].Value : Loc["Mute Stream Audio"].Value;
+                                <span @onclick:stopPropagation="true" style="display: inline-flex; flex-shrink: 0;">
+                                    <MudIconButton Icon="@(isScreenAudioMuted ? Icons.Material.Filled.VolumeOff : Icons.Material.Filled.VolumeUp)"
+                                                   Color="@(isScreenAudioMuted ? Color.Error : Color.Inherit)"
+                                                   Size="Size.Small"
+                                                   Style="padding: 2px; color: white;"
+                                                   title="@streamAudioTitle"
+                                                   aria-label="@streamAudioTitle"
+                                                   OnClick="@(() => VoiceService.ToggleRemoteScreenAudioMuteAsync(pId))" />
+                                </span>
+                            }
+                        </div>
+                    </div>
+
+                    @if (showPhysicalRoomBadge)
+                    {
+                        <div class="participant-room-chip" title="@physicalRoomEntry.Room!.Name">
+                            <MudIcon Icon="@Icons.Material.Filled.MeetingRoom" Class="participant-room-chip-icon" />
+                            <span class="participant-room-chip-label">@physicalRoomEntry.Room!.Name</span>
+                        </div>
+                    }
+
+                    <ParticipantVideoSlot ParticipantId="@pId" />
+
+                    <div class="participant-small-overlay">
+                        <div class="participant-overlay-avatar-wrap">
+                            <EmployeeAvatar Employee="@emp" Size="Size.Small" Class="participant-overlay-avatar" />
+                            @if (isMuted)
+                            {
+                                <div class="participant-overlay-mute-badge">
+                                    <MudIcon Icon="@Icons.Material.Filled.MicOff" Color="Color.Error" Class="participant-overlay-mute-icon" />
+                                </div>
+                            }
+                        </div>
+                        <MudText Typo="Typo.caption" Class="participant-overlay-name">@emp.FullName</MudText>
+                        @if (pId != VoiceService.CurrentUserId && VoiceService.RemoteScreenAudioParticipants.Contains(pId))
+                        {
+                            var isScreenAudioMuted = VoiceService.MutedRemoteScreenAudioParticipants.Contains(pId);
+                            var streamAudioTitle = isScreenAudioMuted ? Loc["Unmute Stream Audio"].Value : Loc["Mute Stream Audio"].Value;
+                            <span @onclick:stopPropagation="true" style="display: inline-flex; flex-shrink: 0;">
+                                <MudIconButton Icon="@(isScreenAudioMuted ? Icons.Material.Filled.VolumeOff : Icons.Material.Filled.VolumeUp)"
+                                               Color="@(isScreenAudioMuted ? Color.Error : Color.Inherit)"
+                                               Size="Size.Small"
+                                               Style="padding: 2px; color: white;"
+                                               title="@streamAudioTitle"
+                                               aria-label="@streamAudioTitle"
+                                               OnClick="@(() => VoiceService.ToggleRemoteScreenAudioMuteAsync(pId))" />
+                            </span>
+                        }
+                        @if (CanKickGuests && isGuest && !isSelf && OnKickGuest.HasDelegate)
+                        {
+                            <span @onclick:stopPropagation="true" class="ml-1">
+                                <MudIconButton Icon="@Icons.Material.Filled.PersonRemove"
+                                               Size="Size.Small"
+                                               Color="Color.Error"
+                                               Style="padding: 2px;"
+                                               OnClick="@(() => OnKickGuest.InvokeAsync(pId))"
+                                               title="@Loc["Remove Guest"].Value" />
+                            </span>
+                        }
+                    </div>
+
+                    @if (!isSelf && !isFullscreenStage)
+                    {
+                        <button type="button"
+                                class="participant-fullscreen-btn @(hasActiveRemoteStream ? "has-active-stream" : "")"
+                                title="@Loc["Fullscreen"]"
+                                aria-label="@Loc["Fullscreen"]"
+                                @onclick:stopPropagation="true"
+                                @onclick="@(() => EnterParticipantFullscreenAsync(pId))">
+                            <MudIcon Icon="@Icons.Material.Filled.Fullscreen" Size="Size.Small" Style="color: white;" />
+                        </button>
+                    }
+
+                    @if (isFullscreenStage)
+                    {
+                        <div class="participant-fullscreen-hud @(_isFullscreenHudHidden ? "is-hud-hidden" : "")"
+                             @onclick:stopPropagation="true">
+                            <div class="participant-fullscreen-hud-pill">
+                                <div style="position: relative; display: inline-flex;">
+                                    <EmployeeAvatar Employee="@emp" Style="height: 26px; width: 26px;" />
+                                    @if (isMuted)
+                                    {
+                                        <div style="position: absolute; bottom: -2px; right: -2px; background: rgba(0,0,0,0.85); border-radius: 50%; padding: 1px; display: flex; align-items: center; justify-content: center;">
+                                            <MudIcon Icon="@Icons.Material.Filled.MicOff" Color="Color.Error" Style="font-size: 10px;" />
+                                        </div>
+                                    }
+                                </div>
+                                <MudText Typo="Typo.caption" Style="color: white; font-weight: 700;">@emp.FullName</MudText>
+                                @if (VoiceService.RemoteScreenAudioParticipants.Contains(pId))
+                                {
+                                    var isScreenAudioMuted = VoiceService.MutedRemoteScreenAudioParticipants.Contains(pId);
+                                    <MudIconButton Icon="@(isScreenAudioMuted ? Icons.Material.Filled.VolumeOff : Icons.Material.Filled.VolumeUp)"
+                                                   Color="@(isScreenAudioMuted ? Color.Error : Color.Inherit)"
+                                                   Size="Size.Small"
+                                                   Style="padding: 4px; color: white;"
+                                                   title="@(isScreenAudioMuted ? Loc["Unmute Stream Audio"] : Loc["Mute Stream Audio"])"
+                                                   OnClick="@(() => VoiceService.ToggleRemoteScreenAudioMuteAsync(pId))" />
+                                }
+                            </div>
+
+                            <div class="participant-fullscreen-hud-actions">
+                                @if (_fullscreenZoomPercent > 100)
+                                {
+                                    <MudButton Variant="Variant.Text"
+                                               Size="Size.Small"
+                                               StartIcon="@Icons.Material.Filled.RestartAlt"
+                                               OnClick="ResetParticipantFullscreenZoomAsync"
+                                               Style="color: white; font-weight: 600; min-width: 0; padding: 2px 8px; font-size: 0.78rem;">
+                                        @($"{_fullscreenZoomPercent}%")
+                                    </MudButton>
+                                }
+                                <MudIconButton Icon="@Icons.Material.Filled.ScreenRotation"
+                                               Color="@(_fullscreenRotationDeg == 90 ? Color.Primary : Color.Inherit)"
+                                               Size="Size.Small"
+                                               Style="padding: 6px; color: white;"
+                                               title="@Loc["Rotate 90°"]"
+                                               aria-label="@Loc["Rotate 90°"]"
+                                               OnClick="ToggleParticipantFullscreenRotationAsync" />
+                                <MudIconButton Icon="@Icons.Material.Filled.FullscreenExit"
+                                               Color="Color.Inherit"
+                                               Size="Size.Small"
+                                               Style="padding: 6px; color: white;"
+                                               title="@Loc["Exit fullscreen"]"
+                                               aria-label="@Loc["Exit fullscreen"]"
+                                               OnClick="@(() => ExitParticipantFullscreenAsync(true))" />
+                            </div>
+                        </div>
+                    }
+                </MudPaper>
+            }
+
+            if (effectiveRingingCallee != null)
+            {
+                bool isRingingFocused = focusedParticipantId == effectiveRingingCallee.Id;
+                string ringingLayoutClass = isFaceTimeLayoutGlobal
+                    ? (isRingingFocused ? "is-facetime-focused" : "is-facetime-corner")
+                    : (focusedParticipantId != null ? "is-grid-unfocused" : "");
+                <MudPaper Elevation="4" @key="@($"ringing-{effectiveRingingCallee.Id}")"
+                          id="@($"participant-rect-{effectiveRingingCallee.Id}")"
+                          Class="@($"participant-rect is-ringing {ringingLayoutClass} {(VoiceUiState.IsOsPipActive ? "d-none" : "")}")">
+                    <div class="participant-large-avatar">
+                        <div class="participant-avatar-wrap ringing-avatar-wrapper">
+                            <EmployeeAvatar Employee="@effectiveRingingCallee" Class="participant-tile-avatar" />
+                            <div class="ringing-phone-badge">
+                                <MudIcon Icon="@Icons.Material.Filled.RingVolume" Class="ringing-phone-badge-icon" />
+                            </div>
+                        </div>
+                        <div class="participant-name-row">
+                            <MudText Typo="@(isRingingFocused ? Typo.h6 : Typo.subtitle2)" Class="participant-name-text">@effectiveRingingCallee.FullName</MudText>
+                        </div>
+                        <div class="ringing-status-pill">
+                            <span>@Loc["Ringing..."]</span>
+                        </div>
+                    </div>
+                </MudPaper>
+            }
+        }
+    </div>
+
+    <div class="d-flex align-center gap-2 voice-stage-fab-actions">
+        @if (ShowOsPipButton && VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, RoomKey, StringComparison.Ordinal) && !CircuitContext.IsCapacitorApp && !CircuitContext.IsMobile && !VoiceService.IsNativePlatform)
+        {
+            var pipLabel = VoiceUiState.IsOsPipActive ? Loc["Exit Picture in Picture"].Value : Loc["Picture in Picture"].Value;
+            <MudFab Color="@(VoiceUiState.IsOsPipActive ? Color.Success : Color.Dark)"
+                    Size="Size.Small"
+                    StartIcon="@Icons.Material.Filled.PictureInPictureAlt"
+                    title="@pipLabel"
+                    aria-label="@pipLabel"
+                    OnClick="@(() => VoiceUiState.ToggleOsPipAsync())" />
+        }
+        @if (ExtraFabActions != null)
+        {
+            @ExtraFabActions
+        }
+    </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string? RoomKey { get; set; }
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public bool IsConnecting { get; set; }
+    [Parameter] public bool IsDisconnected { get; set; }
+    [Parameter] public bool CanConnect { get; set; } = true;
+    [Parameter] public string? ConnectButtonText { get; set; }
+    [Parameter] public EventCallback OnConnectClicked { get; set; }
+    [Parameter] public Employee? RingingCallee { get; set; }
+    [Parameter] public Func<string, Employee?>? ResolveParticipant { get; set; }
+    [Parameter] public bool ShowPhysicalRoomBadges { get; set; }
+    [Parameter] public bool CanKickGuests { get; set; }
+    [Parameter] public EventCallback<string> OnKickGuest { get; set; }
+    [Parameter] public bool ShowOsPipButton { get; set; } = true;
+
+    [Parameter] public EventCallback<(string ParticipantId, bool IsFullscreen)> OnParticipantClicked { get; set; }
+
+    [Parameter] public RenderFragment? LobbyContent { get; set; }
+    [Parameter] public RenderFragment? ExtraFabActions { get; set; }
+
+    private DotNetObjectReference<VoiceStageView>? _fullscreenDotNetRef;
+    private int _fullscreenZoomPercent = 100;
+    private int _fullscreenRotationDeg;
+    private bool _isFullscreenHudHidden;
+
+    protected override void OnParametersSet()
+    {
+        if ((IsDisconnected || IsConnecting || string.IsNullOrEmpty(VoiceUiState.FullscreenParticipantId)) &&
+            (_fullscreenZoomPercent != 100 || _fullscreenRotationDeg != 0 || _isFullscreenHudHidden))
+        {
+            _fullscreenZoomPercent = 100;
+            _fullscreenRotationDeg = 0;
+            _isFullscreenHudHidden = false;
+        }
+    }
+
+    private async Task EnterParticipantFullscreenAsync(string participantId)
+    {
+        if (string.IsNullOrWhiteSpace(participantId) || string.Equals(participantId, VoiceService.CurrentUserId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _fullscreenZoomPercent = 100;
+        _fullscreenRotationDeg = 0;
+        _isFullscreenHudHidden = false;
+        _fullscreenDotNetRef ??= DotNetObjectReference.Create(this);
+        VoiceUiState.SetFullscreenParticipant(participantId);
+        StateHasChanged();
+
+        await Task.Yield();
+        await VoiceUiState.EnterParticipantFullscreenAsync(participantId, _fullscreenDotNetRef);
+    }
+
+    private async Task ToggleParticipantFullscreenRotationAsync()
+    {
+        _fullscreenRotationDeg = _fullscreenRotationDeg == 90 ? 0 : 90;
+        _fullscreenZoomPercent = 100;
+        StateHasChanged();
+        await VoiceUiState.SetParticipantFullscreenRotationAsync(_fullscreenRotationDeg);
+    }
+
+    private async Task ResetParticipantFullscreenZoomAsync()
+    {
+        _fullscreenZoomPercent = 100;
+        StateHasChanged();
+        await VoiceUiState.ResetParticipantFullscreenZoomAsync();
+    }
+
+    private async Task ExitParticipantFullscreenAsync(bool goBack = true)
+    {
+        _fullscreenZoomPercent = 100;
+        _fullscreenRotationDeg = 0;
+        _isFullscreenHudHidden = false;
+        await VoiceUiState.ExitParticipantFullscreenAsync(goBack);
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public void OnFullscreenZoomChanged(int zoomPercent)
+    {
+        if (_fullscreenZoomPercent != zoomPercent)
+        {
+            _fullscreenZoomPercent = zoomPercent;
+            _ = SafeInvokeAsync(() => { });
+        }
+    }
+
+    [JSInvokable]
+    public void OnFullscreenSingleTap()
+    {
+        _isFullscreenHudHidden = !_isFullscreenHudHidden;
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    [JSInvokable]
+    public Task OnFullscreenExitRequested() => SafeInvokeAsync(() => ExitParticipantFullscreenAsync(goBack: true));
+
+    [JSInvokable]
+    public Task OnFullscreenBackRequested() => SafeInvokeAsync(() => ExitParticipantFullscreenAsync(goBack: false));
+
+    [JSInvokable]
+    public async Task OnFullscreenEscapeRequested()
+    {
+        await SafeInvokeAsync(async () =>
+        {
+            if (_fullscreenZoomPercent > 100)
+            {
+                await ResetParticipantFullscreenZoomAsync();
+                return;
+            }
+            await ExitParticipantFullscreenAsync(goBack: true);
+        });
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (!string.IsNullOrEmpty(VoiceUiState.FullscreenParticipantId))
+        {
+            try { await VoiceUiState.ExitParticipantFullscreenAsync(goBack: false); } catch { }
+        }
+        _fullscreenDotNetRef?.Dispose();
+        await base.DisposeAsync();
+    }
+
+    private Employee? ResolveParticipantEmployee(string roomKey, string participantId)
+    {
+        if (ResolveParticipant != null)
+        {
+            return ResolveParticipant(participantId);
+        }
+
+        if (string.IsNullOrWhiteSpace(participantId)) return null;
+        if (LiveKitService.IsGuestParticipantIdentity(participantId))
+        {
+            return VoiceState.CreateGuestEmployeePlaceholder(roomKey, participantId, Loc["Guest"].Value);
+        }
+
+        return Db.Employees.GetById(participantId);
+    }
+
+    private async Task HandleTileClickAsync(string participantId, bool isFullscreenStage)
+    {
+        if (OnParticipantClicked.HasDelegate)
+        {
+            await OnParticipantClicked.InvokeAsync((participantId, isFullscreenStage));
+            return;
+        }
+
+        if (string.Equals(VoiceUiState.FocusedParticipantId, participantId, StringComparison.Ordinal))
+        {
+            VoiceUiState.SetFocusedParticipant(null);
+        }
+        else
+        {
+            VoiceUiState.SetFocusedParticipant(participantId);
+        }
+    }
+}

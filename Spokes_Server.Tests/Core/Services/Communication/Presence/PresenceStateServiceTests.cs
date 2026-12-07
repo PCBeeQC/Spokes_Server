@@ -839,4 +839,41 @@ public class PresenceStateServiceTests : IDisposable
 
         Assert.False(_service.IsConnectionActivelyViewed("sub-meta"));
     }
+
+    [Fact]
+    public void PresenceNotifications_SuppressedWhenBadgeUnchanged_AndDuplicateSequenceIgnored_WhileRealTransitionsEmitOnce()
+    {
+        int notifyCount = 0;
+        _service.OnUserPresenceChanged += u =>
+        {
+            if (u == "user-storm") notifyCount++;
+        };
+
+        // 1. Offline -> OnlineDesktop emits once
+        Register("user-storm", "sub-1", DeviceType.Desktop, hasPushEnabled: false, isFocused: true);
+        Assert.Equal(1, notifyCount);
+
+        // 2. Heartbeat pings, navigation pings, focus changes that keep OnlineDesktop, and Active->Active must NOT broadcast
+        _service.PingDeviceActive("sub-1");
+        _service.PingUserActive("user-storm");
+        _service.SetConnectionFocus("user-storm", "sub-1", false, sequence: 10);
+        _service.SetConnectionFocus("user-storm", "sub-1", true, sequence: 11);
+        Assert.True(_service.SetConnectionPresenceState("sub-1", ConnectionPresenceState.Active, sequence: 12));
+        // Duplicate HTTP + WS delivery with identical sequence & state is rejected
+        Assert.False(_service.SetConnectionPresenceState("sub-1", ConnectionPresenceState.Active, sequence: 12));
+        Assert.Equal(1, notifyCount);
+
+        // 3. Real transition: OnlineDesktop -> Away emits once, duplicate same-seq Idle is ignored
+        Assert.True(_service.SetConnectionPresenceState("sub-1", ConnectionPresenceState.Idle, sequence: 13));
+        Assert.Equal(UserPresenceBadge.Away, _service.GetUserPresenceBadge("user-storm"));
+        Assert.Equal(2, notifyCount);
+
+        Assert.False(_service.SetConnectionPresenceState("sub-1", ConnectionPresenceState.Idle, sequence: 13));
+        Assert.Equal(2, notifyCount);
+
+        // 4. Real transition: Away -> OnlineDesktop via PingDeviceActive emits once
+        _service.PingDeviceActive("sub-1");
+        Assert.Equal(UserPresenceBadge.OnlineDesktop, _service.GetUserPresenceBadge("user-storm"));
+        Assert.Equal(3, notifyCount);
+    }
 }

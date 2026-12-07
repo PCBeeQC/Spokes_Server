@@ -1,4 +1,6 @@
+using Microsoft.Extensions.Localization;
 using Spokes_Server.Core.Models.Communication.Notifications;
+using Spokes_Server.Resources;
 
 namespace Spokes_Server.Core.Services.Communication.Notifications.Presentation;
 
@@ -153,6 +155,8 @@ public static class NotificationSoundCatalog
             {
                 Id = NotificationSoundIds.SpokesDefault,
                 DisplayName = defaultDisplayName,
+                BaseDisplayName = defaultSound?.DisplayName ?? "Spokes Default",
+                IsDefaultForCategory = defaultSound != null,
                 FileName = defaultSound?.FileName,
                 Description = $"Default sound for {category?.DisplayName ?? categoryId}.",
                 SupportedCategories = [categoryId],
@@ -177,22 +181,57 @@ public static class NotificationSoundCatalog
         return result;
     }
 
-    public static string GetSoundDisplayName(string categoryId, string? soundId)
+    public static string GetSoundDisplayName(string categoryId, string? soundId) =>
+        GetSoundDisplayName(categoryId, soundId, _loc: null);
+
+    public static string GetSoundDisplayName(string categoryId, string? soundId, IStringLocalizer<AppResources>? _loc)
     {
         if (string.IsNullOrEmpty(soundId) || string.Equals(soundId, NotificationSoundIds.SpokesDefault, StringComparison.OrdinalIgnoreCase))
         {
             var (_, defaultSound) = ResolveCategoryDefault(categoryId);
-            return defaultSound != null ? $"{defaultSound.DisplayName} (Default)" : "Spokes Default";
+            if (defaultSound == null)
+            {
+                return _loc?["Spokes Default"].Value ?? "Spokes Default";
+            }
+
+            var localizedBase = GetLocalizedSoundName(defaultSound.DisplayName, _loc);
+            return string.Format(_loc?["{0} (Default)"].Value ?? "{0} (Default)", localizedBase);
         }
 
         if (string.Equals(soundId, NotificationSoundIds.SystemDefault, StringComparison.OrdinalIgnoreCase))
         {
-            return "System Default";
+            return _loc?["System Default"].Value ?? "System Default";
         }
 
         var match = GetSoundById(soundId);
-        return match?.DisplayName ?? soundId;
+        return match != null ? GetLocalizedSoundName(match.DisplayName, _loc) : soundId;
     }
+
+    public static string GetLocalizedSoundDisplayName(NotificationSoundDefinition sound, IStringLocalizer<AppResources> _loc)
+    {
+        if (sound.IsDefaultForCategory && !string.IsNullOrEmpty(sound.BaseDisplayName))
+        {
+            return string.Format(_loc["{0} (Default)"].Value, GetLocalizedSoundName(sound.BaseDisplayName, _loc));
+        }
+
+        return GetLocalizedSoundName(sound.DisplayName, _loc);
+    }
+
+    private static string GetLocalizedSoundName(string displayName, IStringLocalizer<AppResources>? _loc) => displayName switch
+    {
+        "Spokes Default" => _loc?["Spokes Default"].Value ?? "Spokes Default",
+        "System Default" => _loc?["System Default"].Value ?? "System Default",
+        "Spokes Chime" => _loc?["Spokes Chime"].Value ?? "Spokes Chime",
+        "Quick Chime" => _loc?["Quick Chime"].Value ?? "Quick Chime",
+        "Marimba Ringtone" => _loc?["Marimba Ringtone"].Value ?? "Marimba Ringtone",
+        "Cowbell Hit" => _loc?["Cowbell Hit"].Value ?? "Cowbell Hit",
+        "Happy Bell" => _loc?["Happy Bell"].Value ?? "Happy Bell",
+        "Uplifting Bells" => _loc?["Uplifting Bells"].Value ?? "Uplifting Bells",
+        "Pop" => _loc?["Pop"].Value ?? "Pop",
+        "Vintage Phone" => _loc?["Vintage Phone"].Value ?? "Vintage Phone",
+        "On-Hold Ringtone" => _loc?["On-Hold Ringtone"].Value ?? "On-Hold Ringtone",
+        _ => _loc?[displayName].Value ?? displayName
+    };
 
     public static NotificationSoundDefinition? GetSoundById(string soundId) =>
         _sounds.FirstOrDefault(s => string.Equals(s.Id, soundId, StringComparison.OrdinalIgnoreCase));

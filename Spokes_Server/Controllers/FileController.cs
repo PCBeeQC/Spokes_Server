@@ -101,12 +101,12 @@ public class FileController : SpokesControllerBase
     }
 
     // Extensions that should be forced to download instead of inline display (XSS prevention)
-    private static readonly HashSet<string> ForceDownloadExtensions = new(StringComparer.OrdinalIgnoreCase)
+    public static readonly HashSet<string> ForceDownloadExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".html", ".htm", ".svg", ".xml", ".xhtml"
     };
 
-    private static readonly HashSet<string> SafeInlineContentTypes = new(StringComparer.OrdinalIgnoreCase)
+    public static readonly HashSet<string> SafeInlineContentTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "application/pdf"
     };
@@ -597,161 +597,6 @@ public class FileController : SpokesControllerBase
                 uploadStream.Dispose();
             }
         }
-    }
-
-    [HttpGet("email/{messageId}/{attachmentId}")]
-    [HttpHead("email/{messageId}/{attachmentId}")]
-    [HttpGet("/internal/attachments/email/{messageId}/{attachmentId}")]
-    [HttpHead("/internal/attachments/email/{messageId}/{attachmentId}")]
-    [HttpGet("/spokesapi/attachments/email/{messageId}/{attachmentId}")]
-    [HttpHead("/spokesapi/attachments/email/{messageId}/{attachmentId}")]
-    public IActionResult GetEmailAttachment(
-        string messageId,
-        string attachmentId,
-        [FromQuery] string? employeeId = null, [FromQuery] string? accountId = null,
-        [FromQuery] string? ct = null,
-        [FromQuery] string? fn = null)
-    {
-        // Validate authenticated user (suspended users retain read-only download access)
-        var user = _userService.GetEmployee(User);
-        if (user == null || !user.IsActive || user.IsBanned)
-        {
-            return UnauthorizedError("Authentication required.", "UNAUTHORIZED");
-        }
-
-        employeeId = !string.IsNullOrEmpty(accountId) ? accountId : employeeId;
-        if (string.IsNullOrEmpty(employeeId))
-        {
-            return BadRequestError("employeeId is required");
-        }
-
-        // Prevent path traversal and delimiter injection before scoping access check
-        if (string.IsNullOrWhiteSpace(messageId) || messageId.Contains("..") || messageId.Contains('/') || messageId.Contains('\\') ||
-            string.IsNullOrWhiteSpace(attachmentId) || attachmentId.Contains("..") || attachmentId.Contains('/') || attachmentId.Contains('\\') ||
-            employeeId.Contains("..") || employeeId.Contains('/') || employeeId.Contains('\\') || employeeId.Contains(':'))
-        {
-            return BadRequestError("Invalid path parameters");
-        }
-
-        // Enforce message-scoped ownership via EmailFileAccessProvider ("accountId:messageId")
-        if (!_fileAuthService.CanAccess("email", $"{employeeId}:{messageId}", user))
-        {
-            return ForbiddenError("Access to email attachment forbidden.", "FORBIDDEN");
-        }
-
-        var emailInboxService = HttpContext?.RequestServices?.GetService<Spokes_Server.Core.Services.Communication.Email.IEmailInboxService>();
-        if (emailInboxService != null && !employeeId.Equals(Spokes_Server.Core.Constants.CompanyBillInboxConstants.SystemEmployeeId, StringComparison.OrdinalIgnoreCase))
-        {
-            if (!emailInboxService.CanUserAccessEmailMessage(user, employeeId, messageId))
-            {
-                return ForbiddenError("Access to email attachment forbidden.", "FORBIDDEN");
-            }
-        }
-
-        string filePath;
-        try
-        {
-            filePath = _fileService.GetEmailAttachmentPhysicalPath(employeeId, messageId, attachmentId);
-        }
-        catch (ArgumentException)
-        {
-            return BadRequestError("Invalid path parameters");
-        }
-
-        if (!System.IO.File.Exists(filePath))
-        {
-            try
-            {
-                var attachmentsDir = Path.GetDirectoryName(filePath);
-                var attachmentsRootDir = Directory.GetParent(attachmentsDir ?? "")?.FullName;
-                var emailAccountDir = Directory.GetParent(attachmentsRootDir ?? "")?.FullName;
-                if (!string.IsNullOrEmpty(emailAccountDir))
-                {
-                    string? mimePath = Path.Combine(emailAccountDir, "Mime", $"{messageId}.eml");
-                    if (!System.IO.File.Exists(mimePath))
-                    {
-                        if (!string.IsNullOrEmpty(attachmentsRootDir))
-                        {
-                            var legacyMimePath = Path.Combine(attachmentsRootDir, "Mime", $"{messageId}.eml");
-                            mimePath = System.IO.File.Exists(legacyMimePath) ? legacyMimePath : null;
-                        }
-                        else
-                        {
-                            mimePath = null;
-                        }
-                    }
-
-                    if (!string.IsNullOrEmpty(mimePath))
-                    {
-                        using var stream = System.IO.File.OpenRead(mimePath);
-                        var mime = MimeKit.MimeMessage.Load(stream);
-                        var part = mime.Attachments.OfType<MimeKit.MimePart>()
-                            .FirstOrDefault(p => !string.IsNullOrEmpty(fn) && string.Equals(p.FileName, fn, StringComparison.Ordinal));
-                        if (part != null && part.Content != null)
-                        {
-                            Directory.CreateDirectory(attachmentsDir!);
-                            using var outStream = System.IO.File.Create(filePath);
-                            part.Content.DecodeTo(outStream);
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to extract missing email attachment from MIME for message {MessageId}", messageId);
-            }
-        }
-
-        if (!System.IO.File.Exists(filePath))
-        {
-            return NotFoundError("Attachment not found");
-        }
-
-        var originalFileName = !string.IsNullOrEmpty(fn) ? fn : attachmentId;
-        var extension = Path.GetExtension(originalFileName);
-        var inferredContentType = !string.IsNullOrEmpty(extension)
-            ? _fileService.GetContentType(originalFileName)
-            : _fileService.GetContentType(filePath);
-
-        string contentType;
-        if (!string.IsNullOrWhiteSpace(ct) && !ct.Contains('\r') && !ct.Contains('\n'))
-        {
-            contentType = ct.Trim();
-            if (SafeInlineContentTypes.Contains(contentType) &&
-                !string.IsNullOrEmpty(extension) &&
-                !string.Equals(inferredContentType, contentType, StringComparison.OrdinalIgnoreCase))
-            {
-                contentType = inferredContentType;
-            }
-        }
-        else
-        {
-            contentType = inferredContentType;
-        }
-
-        Response.Headers.Append("X-Content-Type-Options", "nosniff");
-        Response.Headers.Append("Referrer-Policy", "no-referrer");
-        Response.Headers["Cache-Control"] = "private, no-store";
-        Response.Headers["Vary"] = "Cookie, Authorization";
-        Response.Headers["Priority"] = "u=3, i=?0";
-
-        bool forceDownload = Request.Query.ContainsKey("download") || 
-                             ForceDownloadExtensions.Contains(extension) || 
-                             !SafeInlineContentTypes.Contains(contentType);
-        bool enableRange = SupportsByteRangeProcessing(contentType, forceDownload);
-
-        // Support download mode or force download for dangerous types
-        if (forceDownload)
-        {
-            return PhysicalFile(filePath, contentType, originalFileName, enableRangeProcessing: enableRange);
-        }
-
-        // Serve inline — set Content-Disposition: inline to prevent browser auto-download
-        // Use ASCII-safe filename + RFC 5987 UTF-8 encoding for non-ASCII characters
-        var safeFileName = new string(originalFileName.Select(c => c > 127 ? '_' : c).ToArray());
-        var encodedFileName = Uri.EscapeDataString(originalFileName);
-        Response.Headers.ContentDisposition = $"inline; filename=\"{safeFileName}\"; filename*=UTF-8''{encodedFileName}";
-        return PhysicalFile(filePath, contentType, enableRangeProcessing: enableRange);
     }
 
     private Task<IActionResult> GetFileInternalAsync(
@@ -1379,7 +1224,7 @@ public class FileController : SpokesControllerBase
         return info.Exists ? info : null;
     }
 
-    private static bool SupportsByteRangeProcessing(string? contentType, bool forceDownload) =>
+    public static bool SupportsByteRangeProcessing(string? contentType, bool forceDownload) =>
         forceDownload ||
         string.IsNullOrWhiteSpace(contentType) ||
         !contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);

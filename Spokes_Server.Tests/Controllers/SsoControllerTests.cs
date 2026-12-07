@@ -53,7 +53,7 @@ public class SsoControllerTests : TestDataTestBase
         services.AddSingleton<EncryptionService>();
         services.AddSingleton<IOpenIdConfigurationProvider, OpenIdConfigurationProvider>();
         services.AddSpokesDatabase();
-        services.AddScoped<SessionService>();
+        Spokes_Server.Tests.TestHelpers.TestIdentityServiceExtensions.AddTestSessionService(services);
 
         _serviceProvider = services.BuildServiceProvider();
         _db = _serviceProvider.GetRequiredService<Database>();

@@ -5,11 +5,9 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using Spokes_Server.Aggregate;
 using Spokes_Server.Core.Data;
-using Spokes_Server.Core.Data.Repositories.Accounting;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Models.Accounting;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
@@ -240,39 +238,6 @@ public class MigrationServicesTests : TestDataTestBase
 
         step1Mock.Verify(s => s.ExecuteAsync(It.IsAny<CancellationToken>()), Times.Once);
         step2Mock.Verify(s => s.ExecuteAsync(It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Fact]
-    public void SupplierRepository_Save_PreservesContactsWithoutMutatingInfo()
-    {
-        var supplierRepo = new SupplierRepository(_persistence, _configMock.Object);
-        var supplier = new Supplier
-        {
-            Id = "sup-sync-1",
-            ContactInfo = new Spokes_Server.Core.Models.Core.ClientInfo
-            {
-                BusinessName = "Acme Supplies"
-            },
-            Contacts = new List<ContactPerson>
-            {
-                new ContactPerson
-                {
-                    Name = "Jane Smith",
-                    Title = "Lead",
-                    Email = "jane@smith.com",
-                    IsPrimary = true
-                }
-            }
-        };
-
-        supplierRepo.Save(supplier);
-
-        var saved = supplierRepo.GetById("sup-sync-1");
-        Assert.NotNull(saved);
-        Assert.Single(saved.Contacts);
-        Assert.Equal("Jane Smith", saved.Contacts[0].Name);
-        Assert.Equal("Acme Supplies", saved.ContactInfo.BusinessName);
-        Assert.Equal(string.Empty, saved.ContactInfo.ContactPersonName);
     }
 
     [Fact]

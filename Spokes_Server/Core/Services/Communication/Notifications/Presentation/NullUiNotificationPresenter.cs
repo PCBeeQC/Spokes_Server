@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using Microsoft.AspNetCore.Components;
 using Spokes_Server.Core.Services.Communication.Notifications.InApp;
 
 namespace Spokes_Server.Core.Services.Communication.Notifications.Presentation;
@@ -12,8 +14,11 @@ public class NullUiNotificationPresenter : IUiNotificationPresenter
 
     public void ShowChatNotification(InAppNotification notification) { }
     public void ShowModerationAlert(string reporterName, string reason) { }
-    public void ShowEmailNotification(string fromName, string subject, string snippet) { }
     public void ShowCalendarNotification(CalendarNotificationModel notification) { }
+    public void ShowComponentNotification<TComponent>(
+        Dictionary<string, object> parameters,
+        int visibleStateDurationMs = 6000,
+        string snackbarClass = "spokes-chat-snackbar") where TComponent : IComponent { }
     public bool IsOnChatChannel(string channelId) => false;
-    public bool IsOnEmailPage() => false;
+    public bool IsOnRoute(string routePrefix) => false;
 }

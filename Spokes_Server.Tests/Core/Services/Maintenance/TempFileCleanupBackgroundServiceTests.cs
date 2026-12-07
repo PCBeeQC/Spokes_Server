@@ -101,7 +101,8 @@ public class TempFileCleanupBackgroundServiceTests
             var mockMaint = new Mock<Spokes_Server.Core.Services.Maintenance.StorageMaintenanceService>(
                 db,
                 config,
-                Microsoft.Extensions.Logging.Abstractions.NullLogger<Spokes_Server.Core.Services.Maintenance.StorageMaintenanceService>.Instance);
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<Spokes_Server.Core.Services.Maintenance.StorageMaintenanceService>.Instance,
+                (IEnumerable<Spokes_Server.Core.Modules.IStorageMaintenanceContributor>?)null);
             mockMaint.Setup(m => m.PurgeOrphanedUploadsAsync(It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new Spokes_Server.Core.Services.Maintenance.OrphanCleanupResult());
             mockMaint.Setup(m => m.PurgeOrphanedPdfsAsync(It.IsAny<TimeSpan?>(), It.IsAny<CancellationToken>()))

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using Spokes_Server.Core.Modules;
 
 namespace Spokes_Server.Core.Services.Maintenance;
 
@@ -12,7 +14,8 @@ public static class BackupFileScanner
 {
     public static (List<(FileInfo File, string RelativePath)> Files, long TotalBytes) ScanCandidateFiles(
         string dataPath,
-        bool includeEmployeeEmails)
+        bool includeEmployeeEmails,
+        IEnumerable<IBackupScopeContributor>? scopeContributors = null)
     {
         var candidateFiles = new List<(FileInfo File, string RelativePath)>();
         long totalBytes = 0;
@@ -27,6 +30,11 @@ public static class BackupFileScanner
         {
             return (candidateFiles, 0);
         }
+
+        var exclusionFilters = scopeContributors?
+            .Where(c => c != null)
+            .Select(c => c.CreatePathExclusionFilter(includeEmployeeEmails))
+            .ToList();
 
         foreach (var file in dataDir.GetFiles("*", SearchOption.AllDirectories))
         {
@@ -45,7 +53,7 @@ public static class BackupFileScanner
 
             var normalizedRelPath = relativePath.Replace('\\', '/');
 
-            if (!includeEmployeeEmails && IsExcludedEmployeeEmailFile(normalizedRelPath))
+            if (exclusionFilters != null && IsExcludedByContributors(normalizedRelPath, exclusionFilters))
             {
                 continue;
             }
@@ -57,48 +65,28 @@ public static class BackupFileScanner
         return (candidateFiles, totalBytes);
     }
 
-    internal static bool IsExcludedEmployeeEmailFile(string normalizedRelPath)
+    private static bool IsExcludedByContributors(string normalizedRelPath, List<Func<string, bool>> exclusionFilters)
     {
-        if (string.IsNullOrWhiteSpace(normalizedRelPath))
+        for (int i = 0; i < exclusionFilters.Count; i++)
         {
-            return false;
-        }
-
-        // Legacy employee-centric mailbox storage: Employees/{EmployeeId}/Email/...
-        if (normalizedRelPath.StartsWith("Employees/", StringComparison.OrdinalIgnoreCase) &&
-            normalizedRelPath.Contains("/Email/", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        // Legacy pre-migration top-level mailbox directories
-        if (normalizedRelPath.StartsWith("EmailFolders/", StringComparison.OrdinalIgnoreCase) ||
-            normalizedRelPath.StartsWith("EmailMessages/", StringComparison.OrdinalIgnoreCase) ||
-            normalizedRelPath.StartsWith("Emails/", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        // Current account-centric storage: EmailAccounts/{AccountId}/...
-        // Preserve EmailAccounts/{AccountId}/Account.json (account configuration),
-        // but exclude synced mailbox contents (Messages/, Bodies/, Mime/, Attachments/, Folders/, index.json).
-        const string emailAccountsPrefix = "EmailAccounts/";
-        if (normalizedRelPath.StartsWith(emailAccountsPrefix, StringComparison.OrdinalIgnoreCase))
-        {
-            var remainder = normalizedRelPath.AsSpan(emailAccountsPrefix.Length);
-            var slashIndex = remainder.IndexOf('/');
-            if (slashIndex > 0)
+            if (exclusionFilters[i](normalizedRelPath))
             {
-                var afterAccountId = remainder[(slashIndex + 1)..];
-                if (afterAccountId.Equals("Account.json", StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
+                return true;
             }
-
-            return true;
         }
 
         return false;
+    }
+
+    public static bool IsCompletedBackupArchiveFileName(string? fileName, bool requireSpokesPrefix = false)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        var name = Path.GetFileName(fileName.Trim());
+        if (name.StartsWith(".", StringComparison.Ordinal)) return false;
+        if (name.EndsWith(".tmp.zip", StringComparison.OrdinalIgnoreCase)) return false;
+        if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return false;
+        if (requireSpokesPrefix && !name.StartsWith("Spokes_Backup_", StringComparison.OrdinalIgnoreCase)) return false;
+        return name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith(".spkbackup", StringComparison.OrdinalIgnoreCase);
     }
 }

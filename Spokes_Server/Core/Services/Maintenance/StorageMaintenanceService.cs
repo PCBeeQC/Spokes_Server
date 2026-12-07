@@ -12,6 +12,8 @@ using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Middleware;
 using Spokes_Server.Core.Models.Core;
+using Spokes_Server.Core.Modules;
+using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Storage;
 
 namespace Spokes_Server.Core.Services.Maintenance;
@@ -37,16 +39,19 @@ public partial class StorageMaintenanceService
 
     private readonly Database _db;
     private readonly ILogger<StorageMaintenanceService> _logger;
+    private readonly IReadOnlyList<IStorageMaintenanceContributor> _contributors;
     private readonly string _uploadsBasePath;
     private readonly string _pdfsBasePath;
 
     public StorageMaintenanceService(
         Database db,
         IConfiguration config,
-        ILogger<StorageMaintenanceService> logger)
+        ILogger<StorageMaintenanceService> logger,
+        IEnumerable<IStorageMaintenanceContributor>? contributors = null)
     {
         _db = db;
         _logger = logger;
+        _contributors = contributors?.ToList() ?? [];
 
         var dataPath = config["DataPath"] ?? "Data";
         _uploadsBasePath = Path.Combine(dataPath, "Uploads");
@@ -126,7 +131,7 @@ public partial class StorageMaintenanceService
 
         foreach (var session in sessionsRepo.GetAll().ToList())
         {
-            var isLegacySystemRenderer = string.Equals(session.EmployeeId, RenderTokenMiddleware.SystemRendererId, StringComparison.OrdinalIgnoreCase);
+            var isLegacySystemRenderer = string.Equals(session.EmployeeId, SpokesInternalAuthConstants.SystemRendererId, StringComparison.OrdinalIgnoreCase);
             if (isLegacySystemRenderer)
             {
                 sessionsRepo.Delete(session.Id);
@@ -134,7 +139,7 @@ public partial class StorageMaintenanceService
                 continue;
             }
 
-            var isHeadlessRenderer = string.Equals(session.DeviceName, RenderTokenMiddleware.HeadlessRendererName, StringComparison.Ordinal);
+            var isHeadlessRenderer = string.Equals(session.DeviceName, SpokesInternalAuthConstants.HeadlessRendererName, StringComparison.Ordinal);
             if (isHeadlessRenderer)
             {
                 if (session.RevokedAt != null || session.ExpiresAt <= now)
@@ -263,15 +268,6 @@ public partial class StorageMaintenanceService
             }
         }
 
-        void HarvestEmbeddedUrls(string? text)
-        {
-            if (string.IsNullOrWhiteSpace(text)) return;
-            foreach (Match match in EmbeddedFileUrlRegex().Matches(text))
-            {
-                Register(match.Value);
-            }
-        }
-
         void Harvest(IHasAssociatedFiles? entity)
         {
             if (entity == null) return;
@@ -288,97 +284,35 @@ public partial class StorageMaintenanceService
             }
         }
 
-        // Project Notes & Attachments
-        if (_db.ProjectNotes != null)
-            foreach (var note in _db.ProjectNotes.GetAll()) Harvest(note);
-
         // Chat Messages & Attachments
         if (_db.ChatMessages != null)
             foreach (var msg in _db.ChatMessages.GetAll()) Harvest(msg);
-
-        // Project Documents & Business Documents (including embedded /spokesapi/files/ URLs in Blocks & ResolvedBody)
-        if (_db.ProjectDocuments != null)
-        {
-            foreach (var doc in _db.ProjectDocuments.GetAll())
-            {
-                Harvest(doc);
-                HarvestEmbeddedUrls(doc.ResolvedBody);
-                foreach (var block in doc.Blocks)
-                {
-                    foreach (var val in block.Properties.Values)
-                    {
-                        HarvestEmbeddedUrls(val);
-                    }
-                }
-            }
-        }
-
-        // Standard Business Documents (including embedded /spokesapi/files/ URLs in Body & Blocks)
-        if (_db.StandardDocuments != null)
-        {
-            foreach (var doc in _db.StandardDocuments.GetAll())
-            {
-                HarvestEmbeddedUrls(doc.Body);
-                foreach (var block in doc.Blocks)
-                {
-                    foreach (var val in block.Properties.Values)
-                    {
-                        HarvestEmbeddedUrls(val);
-                    }
-                }
-            }
-        }
-
-        // Project Reports
-        if (_db.ProjectReports != null)
-            foreach (var report in _db.ProjectReports.GetAll()) Harvest(report);
-
-        // Projects & Client POs
-        if (_db.Projects != null)
-            foreach (var proj in _db.Projects.GetAll()) Harvest(proj);
-
-        // Quotes, Invoices, Purchase Orders, Bills, Bank Statements
-        if (_db.Quotes != null)
-            foreach (var quote in _db.Quotes.GetAll()) Harvest(quote);
-
-        if (_db.Invoices != null)
-            foreach (var invoice in _db.Invoices.GetAll()) Harvest(invoice);
-
-        if (_db.PurchaseOrders != null)
-            foreach (var po in _db.PurchaseOrders.GetAll()) Harvest(po);
-
-        if (_db.Bills != null)
-            foreach (var bill in _db.Bills.GetAll()) Harvest(bill);
-
-        if (_db.BankStatements != null)
-            foreach (var statement in _db.BankStatements.GetAll()) Harvest(statement);
-
-        // Recurring Expenses & Billing Records
-        if (_db.RecurringExpenses != null)
-            foreach (var rec in _db.RecurringExpenses.GetAll()) Harvest(rec);
 
         // Photo Albums & Media
         if (_db.Albums != null)
             foreach (var album in _db.Albums.GetAll()) Harvest(album);
 
-        // Employees (Avatars & Signatures)
+        // Employees (Avatars)
         if (_db.Employees != null)
             foreach (var emp in _db.Employees.GetAll()) Harvest(emp);
 
-        // Expense Reports & Receipts
-        if (_db.ExpenseReports != null)
-            foreach (var report in _db.ExpenseReports.GetAll()) Harvest(report);
-
-        // PayRuns (PayStub PDFs)
-        if (_db.PayRuns != null)
-            foreach (var run in _db.PayRuns.GetAll()) Harvest(run);
-
-        // Email Messages (Bill inbox matched attachments) & Sending Identities (Signature images)
-        if (_db.EmailMessages != null)
-            foreach (var email in _db.EmailMessages.GetAll()) Register(email.MatchedAttachmentPath);
-
-        if (_db.EmailSendingIdentities != null)
-            foreach (var identity in _db.EmailSendingIdentities.GetAll()) HarvestEmbeddedUrls(identity.SignatureHtml);
+        // Module-contributed file references (e.g. Business Projects, Invoices, Bills, Documents, PayRuns, Emails)
+        foreach (var contributor in _contributors)
+        {
+            try
+            {
+                var modulePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                contributor.CollectReferencedFilePaths(modulePaths);
+                foreach (var p in modulePaths)
+                {
+                    Register(p);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[StorageMaintenance] Error harvesting module file paths from {ModuleId}", contributor.ModuleId);
+            }
+        }
 
         return activePaths;
     }
@@ -387,29 +321,27 @@ public partial class StorageMaintenanceService
     {
         var activePdfPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void RegisterPdf(string? pdfPath)
+        foreach (var contributor in _contributors)
         {
-            if (string.IsNullOrWhiteSpace(pdfPath)) return;
-            var key = NormalizePdfRelativePath(pdfPath);
-            if (!string.IsNullOrEmpty(key))
+            try
             {
-                activePdfPaths.Add(key);
+                var rawPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                contributor.CollectActivePdfRelativePaths(rawPaths);
+                foreach (var pdfPath in rawPaths)
+                {
+                    if (string.IsNullOrWhiteSpace(pdfPath)) continue;
+                    var key = NormalizePdfRelativePath(pdfPath);
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        activePdfPaths.Add(key);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[StorageMaintenance] Error harvesting module PDF paths from {ModuleId}", contributor.ModuleId);
             }
         }
-
-        if (_db.Quotes != null)
-            foreach (var q in _db.Quotes.GetAll()) RegisterPdf(q.PdfPath);
-        if (_db.Invoices != null)
-            foreach (var i in _db.Invoices.GetAll()) RegisterPdf(i.PdfPath);
-        if (_db.PurchaseOrders != null)
-            foreach (var p in _db.PurchaseOrders.GetAll()) RegisterPdf(p.PdfPath);
-        if (_db.ProjectDocuments != null)
-            foreach (var d in _db.ProjectDocuments.GetAll()) RegisterPdf(d.PdfPath);
-        if (_db.ProjectReports != null)
-            foreach (var r in _db.ProjectReports.GetAll()) RegisterPdf(r.PdfPath);
-        if (_db.PayRuns != null)
-            foreach (var run in _db.PayRuns.GetAll())
-                foreach (var stub in run.Stubs) RegisterPdf(stub.PdfPath);
 
         return activePdfPaths;
     }

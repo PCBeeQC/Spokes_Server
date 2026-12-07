@@ -1,0 +1,523 @@
+@page "/s/app/meeting/{ShareId}"
+@using Microsoft.JSInterop
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Communication.Voice
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@using Spokes_Server.Core.Services.UI
+@using Spokes_Server.Components.Shared
+@using Spokes_Server.Core.Extensions
+@inject Database Db
+@inject ExternalShareService ShareService
+@inject MeetingService MeetingService
+@inject ChatStateService ChatState
+@inject AuthenticationStateProvider AuthStateProvider
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject Microsoft.AspNetCore.Http.IHttpContextAccessor HttpContextAccessor
+@inject AppLabelService AppLabels
+@inherits SpokesComponentBase
+
+<PageTitle>@PageTitleText</PageTitle>
+
+@if (_endedMessage != null)
+{
+    <div class="d-flex flex-column align-center justify-center pa-6" style="min-height: 100dvh; text-align: center;">
+        <MudPaper Class="pa-8" Elevation="2" Style="max-width: 460px; width: 100%; border-radius: 16px;">
+            @if (_profile?.HasCustomLogo == true)
+            {
+                <img src="@($"/spokesapi/Media/Logo?v={_profile.LogoVersion}&h=96")" alt="@_profile.CompanyName" style="max-height: 44px; max-width: 180px; object-fit: contain; margin-bottom: 12px;" />
+            }
+            else if (_profile?.HasCustomIcon == true)
+            {
+                <img src="@($"/spokesapi/Media/Icon?v={_profile.IconVersion}&h=96")" alt="@_profile.CompanyName" style="height: 44px; width: 44px; border-radius: 10px; object-fit: contain; margin-bottom: 12px;" />
+            }
+            <div>
+                <MudIcon Icon="@Icons.Material.Filled.CallEnd" Size="Size.Large" Color="Color.Warning" Class="mb-3" />
+            </div>
+            <MudText Typo="Typo.h5" Class="mb-2" Style="font-weight: 700;">@_endedMessage</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-4">
+                @Loc["You may close this tab or rejoin if the link is still active."]
+            </MudText>
+            @if (_canRejoin)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ResetToPreJoin">
+                    @Loc["Rejoin"]
+                </MudButton>
+            }
+        </MudPaper>
+    </div>
+}
+else if (_meetingState == null)
+{
+    <div class="d-flex justify-center align-center" style="min-height: 100dvh;">
+        <MudProgressCircular Color="Color.Primary" Indeterminate="true" />
+    </div>
+}
+else if (_joinToken != null && _selection != null)
+{
+    <MeetingCallStage ShareId="@ShareId"
+                      RoomKey="@_roomKey"
+                      Title="@_meetingState.Title"
+                      ServerProfile="@_profile"
+                      LiveKitUrl="@_joinToken.LiveKitUrl"
+                      JoinToken="@_joinToken.Token"
+                      LocalDisplayName="@_selection.DisplayName"
+                      AudioDeviceId="@_selection.AudioDeviceId"
+                      VideoDeviceId="@_selection.VideoDeviceId"
+                      StartMuted="@_selection.StartMuted"
+                      StartCameraOn="@_selection.StartCameraOn"
+                      AllowCamera="@_meetingState.AllowGuestCamera"
+                      AllowScreenShare="@_meetingState.AllowGuestScreenShare"
+                      AllowChat="@_meetingState.AllowGuestChat"
+                      IsLocked="@_meetingState.IsLocked"
+                      UseServerChatBridge="@_meetingState.IsVoiceChannelInvite"
+                      ServerChatMessages="@_voiceChannelChatMessages"
+                      OnSendServerChat="HandleSendVoiceChannelChatAsync"
+                      OnDisconnected="HandleDisconnected" />
+}
+else if (_meetingState.LobbyStatus == MeetingLobbyStatus.Pending)
+{
+    <div class="d-flex flex-column align-center justify-center pa-6" style="min-height: 100dvh; text-align: center;">
+        <MudPaper Class="pa-8" Elevation="2" Style="max-width: 460px; width: 100%; border-radius: 16px;">
+            @if (_profile?.HasCustomLogo == true)
+            {
+                <img src="@($"/spokesapi/Media/Logo?v={_profile.LogoVersion}&h=96")" alt="@_profile.CompanyName" style="max-height: 44px; max-width: 180px; object-fit: contain; margin-bottom: 12px;" />
+            }
+            else if (_profile?.HasCustomIcon == true)
+            {
+                <img src="@($"/spokesapi/Media/Icon?v={_profile.IconVersion}&h=96")" alt="@_profile.CompanyName" style="height: 44px; width: 44px; border-radius: 10px; object-fit: contain; margin-bottom: 12px;" />
+            }
+            <div>
+                <MudProgressCircular Color="Color.Primary" Indeterminate="true" Size="Size.Large" Class="mb-4" />
+            </div>
+            <MudText Typo="Typo.h5" Class="mb-2" Style="font-weight: 700;">@Loc["Waiting for the host..."]</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-5">
+                @string.Format(Loc["Someone in '{0}' will let you in shortly."].Value, _meetingState.Title)
+            </MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Default" OnClick="HandleCancelWaiting">
+                @Loc["Cancel"]
+            </MudButton>
+        </MudPaper>
+    </div>
+}
+else
+{
+    <div class="d-flex align-center justify-center pa-4" style="min-height: 100dvh;">
+        <MeetingPreJoinPanel Title="@_meetingState.Title"
+                             HostDisplayName="@_meetingState.HostDisplayName"
+                             IsChannelInvite="@_meetingState.IsVoiceChannelInvite"
+                             ServerProfile="@_profile"
+                             InitialDisplayName="@InitialGuestDisplayName"
+                             ShowDisplayNameInput="true"
+                             AllowCamera="@_meetingState.AllowGuestCamera"
+                             RequireLobby="@_meetingState.RequireLobby"
+                             IsLocked="@_meetingState.IsLocked"
+                             IsConnecting="@_isConnecting"
+                             OnConnect="HandlePreJoinConnectAsync" />
+    </div>
+}
+
+@code {
+    private sealed class SavedGuestPrefsDto
+    {
+        public string DisplayName { get; set; } = string.Empty;
+        public string AudioDeviceId { get; set; } = string.Empty;
+        public string VideoDeviceId { get; set; } = string.Empty;
+        public bool StartMuted { get; set; }
+        public bool StartCameraOn { get; set; }
+    }
+
+    [Parameter] public string ShareId { get; set; } = string.Empty;
+
+    private CompanyProfile? _profile;
+    private ExternalShareLink? _grant;
+    private ExternalGuestSession? _session;
+    private PublicMeetingStateDto? _meetingState;
+    private PublicMeetingJoinTokenDto? _joinToken;
+    private MeetingPreJoinPanel.PreJoinSelection? _selection;
+    private string _roomKey = string.Empty;
+    private bool _isConnecting;
+    private string? _endedMessage;
+    private bool _canRejoin;
+    private string _cookieDisplayName = string.Empty;
+    private bool _hydratedPendingSelection;
+    private IJSObjectReference? _prefsModule;
+
+    // Live-only persistent voice channel chat feed (strictly >= connect timestamp, zero prior history)
+    private DateTime? _voiceChatConnectedAtUtc;
+    private readonly List<MeetingChatMessageDto> _voiceChannelChatMessages = [];
+
+    private string InitialGuestDisplayName =>
+        !string.IsNullOrWhiteSpace(_meetingState?.DisplayName)
+            ? _meetingState.DisplayName
+            : _cookieDisplayName;
+
+    private string PageTitleText =>
+        !string.IsNullOrWhiteSpace(_meetingState?.Title) && !string.IsNullOrWhiteSpace(_profile?.CompanyName)
+            ? $"{_meetingState.Title} — {_profile.CompanyName}"
+            : (_meetingState?.Title ?? (!string.IsNullOrWhiteSpace(_profile?.CompanyName) ? _profile.CompanyName : Loc["Meeting"].Value));
+
+    protected override async Task OnInitializedAsync()
+    {
+        _profile = Db.CompanyProfile.Get();
+        var rawCookieName = HttpContextAccessor.HttpContext?.Request.Cookies["Spokes_Guest_Prefs"];
+        if (!string.IsNullOrWhiteSpace(rawCookieName))
+        {
+            try
+            {
+                var decoded = Uri.UnescapeDataString(rawCookieName).Trim();
+                _cookieDisplayName = decoded.Length > 48 ? decoded[..48] : decoded;
+            }
+            catch
+            {
+                _cookieDisplayName = string.Empty;
+            }
+        }
+        MeetingService.OnLobbyUpdated += HandleLobbyUpdated;
+        ShareService.OnGrantRevoked += HandleGrantRevoked;
+        ShareService.OnGuestSessionRevoked += HandleSessionRevoked;
+        ChatState.MessageReceived += HandleVoiceChannelMessageReceived;
+        ChatState.MessageEdited += HandleVoiceChannelMessageEdited;
+        ChatState.MessageDeleted += HandleVoiceChannelMessageDeleted;
+
+        await LoadSessionAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // If guest refreshed the browser while waiting in the lobby, hydrate _selection from saved prefs
+        // so host admission connects immediately instead of dropping them back to Pre-Join.
+        if (_meetingState?.LobbyStatus == MeetingLobbyStatus.Pending && _selection == null && !_hydratedPendingSelection)
+        {
+            _hydratedPendingSelection = true;
+            await EnsureSelectionFromSavedPrefsAsync();
+        }
+    }
+
+    private async Task EnsureSelectionFromSavedPrefsAsync()
+    {
+        if (_selection != null) return;
+        string displayName = !string.IsNullOrWhiteSpace(_meetingState?.DisplayName)
+            ? _meetingState.DisplayName
+            : (!string.IsNullOrWhiteSpace(_cookieDisplayName) ? _cookieDisplayName : Loc["Guest"].Value);
+        string audioId = string.Empty;
+        string videoId = string.Empty;
+        bool startMuted = false;
+        bool startCameraOn = false;
+
+        try
+        {
+            var modulePath = await JS.InvokeSafeAsync<string>("spokesResolveAssetUrl", "/js/meetingRoom.js", "/js/meetingRoom.js");
+            _prefsModule ??= await JS.InvokeSafeAsync<IJSObjectReference?>("import", null, modulePath);
+            var prefs = _prefsModule != null ? await _prefsModule.InvokeSafeAsync<SavedGuestPrefsDto?>("loadGuestPrefs", null) : null;
+            if (prefs != null)
+            {
+                if (!string.IsNullOrWhiteSpace(prefs.DisplayName)) displayName = prefs.DisplayName;
+                audioId = prefs.AudioDeviceId ?? string.Empty;
+                videoId = prefs.VideoDeviceId ?? string.Empty;
+                startMuted = prefs.StartMuted;
+                startCameraOn = (_meetingState?.AllowGuestCamera == true) && prefs.StartCameraOn;
+            }
+        }
+        catch { }
+
+        _selection ??= new MeetingPreJoinPanel.PreJoinSelection(displayName, audioId, videoId, startMuted, startCameraOn);
+    }
+
+    private async Task LoadSessionAsync()
+    {
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        var validated = ShareService.ValidateGuestPrincipal(authState.User);
+        if (validated == null || !ShareService.AuthorizeGuestAccess(authState.User, ExternalShareCapabilities.ResourceTypeMeeting, ShareId, ExternalShareCapabilities.Meeting.Join))
+        {
+            _endedMessage = Loc["This link is no longer active."].Value;
+            _canRejoin = false;
+            return;
+        }
+
+        (_grant, _session) = validated.Value;
+        var settings = _grant.GetSettings<MeetingShareSettings>();
+        _roomKey = MeetingService.GetRoomKey(settings.TargetKind, _grant.ResourceId);
+        _meetingState = MeetingService.BuildGuestMeetingState(_grant, _session, Nav.BaseUri);
+
+        if (_meetingState == null)
+        {
+            _endedMessage = Loc["This meeting has ended."].Value;
+            _canRejoin = false;
+        }
+    }
+
+    private Task HandlePreJoinConnectAsync(MeetingPreJoinPanel.PreJoinSelection selection)
+    {
+        if (_grant == null || _session == null) return Task.CompletedTask;
+
+        _selection = selection;
+        _isConnecting = true;
+        try
+        {
+            var res = MeetingService.RequestGuestConnect(_grant, _session, selection.DisplayName, Nav.BaseUri);
+            if (!res.IsSuccess || res.Value == null)
+            {
+                if (string.Equals(res.Code, "MEETING_LOCKED", StringComparison.Ordinal))
+                {
+                    _meetingState = MeetingService.BuildGuestMeetingState(_grant, _session, Nav.BaseUri);
+                    Snackbar.Add(res.ErrorMessage ?? Loc["This meeting is locked by the host."].Value, Severity.Warning);
+                    return Task.CompletedTask;
+                }
+
+                _endedMessage = res.ErrorMessage ?? Loc["Unable to connect to meeting."].Value;
+                _canRejoin = false;
+                return Task.CompletedTask;
+            }
+
+            _meetingState = res.Value;
+            if (_meetingState.LobbyStatus == MeetingLobbyStatus.Admitted)
+            {
+                TryMintJoinToken();
+            }
+        }
+        finally
+        {
+            _isConnecting = false;
+        }
+        return Task.CompletedTask;
+    }
+
+    private void HandleCancelWaiting()
+    {
+        if (_grant == null || _session == null) return;
+        MeetingService.CancelGuestLobbyRequest(_grant, _session);
+        _meetingState = MeetingService.BuildGuestMeetingState(_grant, _session, Nav.BaseUri);
+        _selection = null;
+        _hydratedPendingSelection = false;
+        StateHasChanged();
+    }
+
+    private void TryMintJoinToken()
+    {
+        if (_grant == null || _session == null) return;
+        var tokenRes = MeetingService.GenerateGuestLiveKitToken(_grant, _session, Nav.BaseUri);
+        if (tokenRes.IsSuccess && tokenRes.Value != null)
+        {
+            _joinToken = tokenRes.Value;
+            if (_meetingState?.IsVoiceChannelInvite == true)
+            {
+                _voiceChatConnectedAtUtc = DateTime.UtcNow;
+                _voiceChannelChatMessages.Clear();
+            }
+        }
+        else
+        {
+            _endedMessage = tokenRes.ErrorMessage ?? Loc["Unable to connect to meeting."].Value;
+            _canRejoin = false;
+        }
+    }
+
+    private async Task<bool> HandleSendVoiceChannelChatAsync(string text)
+    {
+        if (_grant == null || _session == null || _meetingState?.IsVoiceChannelInvite != true || !_meetingState.AllowGuestChat)
+        {
+            return false;
+        }
+
+        var res = await MeetingService.SendGuestVoiceChannelMessageAsync(_grant, _session, text);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to send message."].Value, Severity.Warning);
+            return false;
+        }
+
+        return true;
+    }
+
+    private void HandleVoiceChannelMessageReceived(ChatMessage msg)
+    {
+        if (_meetingState?.IsVoiceChannelInvite != true ||
+            !_meetingState.AllowGuestChat ||
+            _joinToken == null ||
+            !_voiceChatConnectedAtUtc.HasValue ||
+            msg == null ||
+            msg.IsDeleted ||
+            msg.IsEncrypted ||
+            !string.Equals(msg.ChannelId, _roomKey, StringComparison.Ordinal) ||
+            msg.SentAt < _voiceChatConnectedAtUtc.Value)
+        {
+            return;
+        }
+
+        var text = !string.IsNullOrWhiteSpace(msg.Content)
+            ? msg.Content
+            : (msg.Attachments?.Count > 0 ? Loc["[Attachment]"].Value : string.Empty);
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        bool isGuest = msg.IsGuestMessage;
+        string senderName = isGuest
+            ? (!string.IsNullOrWhiteSpace(msg.GuestSenderName) ? msg.GuestSenderName : Loc["Guest"].Value)
+            : (Db.Employees.GetById(msg.SenderId)?.FullName ?? AppLabels.Employee);
+
+        var dto = new MeetingChatMessageDto
+        {
+            Id = msg.Id,
+            SenderIdentity = msg.SenderId,
+            SenderName = senderName,
+            IsGuest = isGuest,
+            Text = text,
+            SentAtUtc = msg.SentAt
+        };
+
+        _ = SafeInvokeAsync(() =>
+        {
+            if (!_voiceChannelChatMessages.Any(m => string.Equals(m.Id, dto.Id, StringComparison.Ordinal)))
+            {
+                _voiceChannelChatMessages.Add(dto);
+            }
+        });
+    }
+
+    private void HandleVoiceChannelMessageEdited(ChatMessage msg)
+    {
+        if (_meetingState?.IsVoiceChannelInvite != true || msg == null || msg.IsEncrypted || !string.Equals(msg.ChannelId, _roomKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _ = SafeInvokeAsync(() =>
+        {
+            var existing = _voiceChannelChatMessages.FirstOrDefault(m => string.Equals(m.Id, msg.Id, StringComparison.Ordinal));
+            if (existing != null)
+            {
+                existing.Text = msg.Content ?? string.Empty;
+            }
+        });
+    }
+
+    private void HandleVoiceChannelMessageDeleted(string channelId, string messageId)
+    {
+        if (_meetingState?.IsVoiceChannelInvite != true || !string.Equals(channelId, _roomKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _ = SafeInvokeAsync(() =>
+        {
+            _voiceChannelChatMessages.RemoveAll(m => string.Equals(m.Id, messageId, StringComparison.Ordinal));
+        });
+    }
+
+    private void HandleLobbyUpdated(string updatedRoomKey)
+    {
+        if (!string.Equals(updatedRoomKey, _roomKey, StringComparison.Ordinal) || _grant == null || _session == null)
+        {
+            return;
+        }
+
+        _ = SafeInvokeAsync(async () =>
+        {
+            var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+            var validated = ShareService.ValidateGuestPrincipal(authState.User);
+            if (validated == null)
+            {
+                _joinToken = null;
+                _voiceChatConnectedAtUtc = null;
+                _voiceChannelChatMessages.Clear();
+                _endedMessage = Loc["Your access to this meeting has ended."].Value;
+                _canRejoin = false;
+                return;
+            }
+
+            (_grant, _session) = validated.Value;
+            _meetingState = MeetingService.BuildGuestMeetingState(_grant, _session, Nav.BaseUri);
+            if (_meetingState == null)
+            {
+                _joinToken = null;
+                _voiceChatConnectedAtUtc = null;
+                _voiceChannelChatMessages.Clear();
+                _endedMessage = Loc["This meeting has ended."].Value;
+                _canRejoin = false;
+            }
+            else if (_meetingState.LobbyStatus == MeetingLobbyStatus.Admitted && _joinToken == null)
+            {
+                if (_selection == null)
+                {
+                    await EnsureSelectionFromSavedPrefsAsync();
+                }
+                TryMintJoinToken();
+            }
+            else if (_meetingState.LobbyStatus is MeetingLobbyStatus.Denied or MeetingLobbyStatus.Kicked)
+            {
+                _joinToken = null;
+                _voiceChatConnectedAtUtc = null;
+                _voiceChannelChatMessages.Clear();
+                _endedMessage = _meetingState.LobbyStatus == MeetingLobbyStatus.Kicked
+                    ? Loc["You were removed from the meeting by the host."].Value
+                    : Loc["Your request to join was declined."].Value;
+                _canRejoin = false;
+            }
+        });
+    }
+
+    private void HandleGrantRevoked(string revokedShareId)
+    {
+        if (_grant == null || !string.Equals(revokedShareId, _grant.Id, StringComparison.Ordinal)) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            _joinToken = null;
+            _voiceChatConnectedAtUtc = null;
+            _voiceChannelChatMessages.Clear();
+            _endedMessage = Loc["This meeting link has been revoked by the host."].Value;
+            _canRejoin = false;
+        });
+    }
+
+    private void HandleSessionRevoked(string revokedSessionId)
+    {
+        if (_session == null || !string.Equals(revokedSessionId, _session.Id, StringComparison.Ordinal)) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            _joinToken = null;
+            _voiceChatConnectedAtUtc = null;
+            _voiceChannelChatMessages.Clear();
+            _endedMessage = Loc["You were disconnected from this meeting."].Value;
+            _canRejoin = false;
+        });
+    }
+
+    private void HandleDisconnected(string reason)
+    {
+        _joinToken = null;
+        _voiceChatConnectedAtUtc = null;
+        _voiceChannelChatMessages.Clear();
+        if (_endedMessage == null)
+        {
+            _endedMessage = string.Equals(reason, "left", StringComparison.OrdinalIgnoreCase)
+                ? Loc["You left the meeting."].Value
+                : Loc["Disconnected from the meeting."].Value;
+            _canRejoin = _grant?.IsActive == true && _session?.IsActive == true;
+        }
+        StateHasChanged();
+    }
+
+    private void ResetToPreJoin()
+    {
+        _endedMessage = null;
+        _joinToken = null;
+        _voiceChatConnectedAtUtc = null;
+        _voiceChannelChatMessages.Clear();
+        StateHasChanged();
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        MeetingService.OnLobbyUpdated -= HandleLobbyUpdated;
+        ShareService.OnGrantRevoked -= HandleGrantRevoked;
+        ShareService.OnGuestSessionRevoked -= HandleSessionRevoked;
+        ChatState.MessageReceived -= HandleVoiceChannelMessageReceived;
+        ChatState.MessageEdited -= HandleVoiceChannelMessageEdited;
+        ChatState.MessageDeleted -= HandleVoiceChannelMessageDeleted;
+        await _prefsModule.DisposeSafeAsync();
+        await base.DisposeAsync();
+    }
+}

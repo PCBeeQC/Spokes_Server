@@ -5,8 +5,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Spokes_Server.Core.Configuration;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Modules;
 
-public class CommunicationContext
+public class CommunicationContext : ISpokesDataContext
 {
     private readonly CompanyProfileRepository? _companyProfile;
 
@@ -16,15 +17,9 @@ public class CommunicationContext
     public virtual ChatReadStateRepository ChatReadStates { get; }
     public virtual ReportedMessageRepository ReportedMessages { get; }
     public virtual AlbumRepository Albums { get; }
-    public virtual EmailAccountRepository EmailAccounts { get; }
-    public virtual EmailInboxRepository EmailInboxes { get; }
-    public virtual EmailSendingIdentityRepository EmailSendingIdentities { get; }
-    public virtual EmailFolderRepository EmailFolders { get; }
-    public virtual EmailMessageRepository EmailMessages { get; }
-    public virtual PublicContactRepository PublicContacts { get; }
-    public virtual PrivateContactRepository PrivateContacts { get; }
     public virtual PhysicalVoiceRoomRepository PhysicalVoiceRooms { get; }
     public virtual ChatPollRepository ChatPolls { get; }
+    public virtual MeetingRoomRepository MeetingRooms { get; }
 
     protected CommunicationContext()
     {
@@ -34,15 +29,9 @@ public class CommunicationContext
         ChatReadStates = null!;
         ReportedMessages = null!;
         Albums = null!;
-        EmailAccounts = null!;
-        EmailInboxes = null!;
-        EmailSendingIdentities = null!;
-        EmailFolders = null!;
-        EmailMessages = null!;
-        PublicContacts = null!;
-        PrivateContacts = null!;
         PhysicalVoiceRooms = null!;
         ChatPolls = null!;
+        MeetingRooms = null!;
     }
 
     [ActivatorUtilitiesConstructor]
@@ -53,16 +42,10 @@ public class CommunicationContext
         ChatReadStateRepository chatReadStates,
         ReportedMessageRepository reportedMessages,
         AlbumRepository albums,
-        EmailFolderRepository emailFolders,
-        EmailMessageRepository emailMessages,
-        PublicContactRepository publicContacts,
-        PrivateContactRepository privateContacts,
         CompanyProfileRepository? companyProfile = null,
-        EmailAccountRepository? emailAccounts = null,
-        EmailInboxRepository? emailInboxes = null,
-        EmailSendingIdentityRepository? emailSendingIdentities = null,
         PhysicalVoiceRoomRepository? physicalVoiceRooms = null,
-        ChatPollRepository? chatPolls = null)
+        ChatPollRepository? chatPolls = null,
+        MeetingRoomRepository? meetingRooms = null)
     {
         ChatChannels = chatChannels;
         ChatCategories = chatCategories;
@@ -70,36 +53,17 @@ public class CommunicationContext
         ChatReadStates = chatReadStates;
         ReportedMessages = reportedMessages;
         Albums = albums;
-        EmailAccounts = emailAccounts!;
-        EmailInboxes = emailInboxes!;
-        EmailSendingIdentities = emailSendingIdentities!;
-        EmailFolders = emailFolders;
-        EmailMessages = emailMessages;
-        PublicContacts = publicContacts;
-        PrivateContacts = privateContacts;
         PhysicalVoiceRooms = physicalVoiceRooms!;
         ChatPolls = chatPolls!;
+        MeetingRooms = meetingRooms!;
         _companyProfile = companyProfile;
     }
 
-    /// <summary>
-    /// Exposes domain-owned chat configuration decomposed from the global company profile.
-    /// </summary>
     public virtual ChatConfig GetChatConfig() => _companyProfile?.GetChat() ?? new ChatConfig();
-
-    /// <summary>
-    /// Exposes domain-owned push notification configuration decomposed from the global company profile.
-    /// </summary>
     public virtual PushConfig GetPushConfig() => _companyProfile?.GetPush() ?? new PushConfig();
-
-    /// <summary>
-    /// Exposes domain-owned email server settings decomposed from the global company profile.
-    /// </summary>
-    public virtual EmailServerSettings GetEmailSettings() => _companyProfile?.GetEmailSettings() ?? new EmailServerSettings();
 
     public virtual ChatConfig ChatConfig => GetChatConfig();
     public virtual PushConfig PushConfig => GetPushConfig();
-    public virtual EmailServerSettings EmailSettings => GetEmailSettings();
 
     public virtual void Initialize()
     {
@@ -110,15 +74,9 @@ public class CommunicationContext
             () => ChatReadStates.LoadFromDisk(),
             () => ReportedMessages.LoadFromDisk(),
             () => Albums.LoadFromDisk(),
-            () => EmailAccounts?.LoadFromDisk(),
-            () => EmailInboxes?.LoadFromDisk(),
-            () => EmailSendingIdentities?.LoadFromDisk(),
-            () => EmailFolders.LoadFromDisk(),
-            () => EmailMessages.LoadFromDisk(),
-            () => PublicContacts.LoadFromDisk(),
-            () => PrivateContacts.LoadFromDisk(),
             () => PhysicalVoiceRooms?.LoadFromDisk(),
-            () => ChatPolls?.LoadFromDisk()
+            () => ChatPolls?.LoadFromDisk(),
+            () => MeetingRooms?.LoadFromDisk()
         );
 
         ChatChannels.GetOrCreateDefaultGeneral();

@@ -35,7 +35,7 @@ public class SoundServiceTests : IDisposable
         var openIds = new OpenIdAccountRepository(persistence, config);
 
         var mockAuth = new Mock<AuthenticationStateProvider>();
-        _userService = new UserService(mockAuth.Object, employees, openIds);
+        _userService = new UserService(mockAuth.Object, new Spokes_Server.Aggregate.Contexts.HrContext(employees, null!, null!), new Spokes_Server.Aggregate.Contexts.CoreContext(null!, openIds, null!, null!, null!, null!));
 
         _mockJs = new Mock<IJSRuntime>();
         _soundService = new SoundService(_mockJs.Object, _userService);

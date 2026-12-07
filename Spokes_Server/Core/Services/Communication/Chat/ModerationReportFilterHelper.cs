@@ -24,9 +24,7 @@ public sealed class ModerationReportItem
     public bool CanAct { get; init; } = true;
 
     public bool CanModerateReportedUser =>
-        ReportedUser is { IsSystem: false } &&
-        !ReportedUser.IsAdmin &&
-        !ReportedUser.HasPermission(AppPermissions.Chat.Moderator);
+        !Identity.UserService.IsProtectedModerationTarget(ReportedUser);
 }
 
 /// <summary>

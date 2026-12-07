@@ -826,7 +826,7 @@ public class AcousticRoomProcessorTests
 
         var snapshot = processor.GetDiagnosticSnapshot();
         Assert.Empty(snapshot.Calibrations);
-        Assert.Contains(snapshot.Warnings, w => w.Contains("Low vocal activity detected", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(snapshot.Warnings, w => w.Code == AcousticDiagnosticWarningCode.LowVocalActivity);
 
         string report = AcousticRoomDiagnosticReportFormatter.FormatLiveRoomReport(
             snapshot,
@@ -2399,7 +2399,7 @@ public class AcousticRoomProcessorTests
         Assert.InRange(peerADiag.EffectiveLookaheadMs, AcousticRoomProcessor.MinCalibratedLookaheadMs, 50);
         Assert.NotNull(calPeerAToAdminFinal);
         Assert.False(calPeerAToAdminFinal!.IsReciprocalPrior, "Expected peerA -> admin live DirectLock never to be wiped by a low-WaveCorr envelope alias");
-        Assert.DoesNotContain(finalSnap.Warnings, w => w.Contains(peerAId, StringComparison.Ordinal) && w.Contains("not been directly calibrated", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(finalSnap.Warnings, w => w.Code == AcousticDiagnosticWarningCode.DirectionUncalibrated && w.PrimaryUserId == peerAId);
         if (calAdminToPeerAFinal != null)
         {
             Assert.True(calAdminToPeerAFinal.DelayMs > -30.0, $"Expected admin -> peerA never to false-lock at -186.2ms, got {calAdminToPeerAFinal.DelayMs:F1}ms");
@@ -3015,7 +3015,7 @@ public class AcousticRoomProcessorTests
         Assert.True(calAB.BleedGainLinear < AcousticRoomProcessor.NegligibleBleedGainThreshold);
 
         // No false warning claiming headset_user_a hasn't been calibrated yet
-        Assert.DoesNotContain(snap.Warnings, w => w.Contains($"Direction from {headsetA}", StringComparison.Ordinal));
+        Assert.DoesNotContain(snap.Warnings, w => w.Code == AcousticDiagnosticWarningCode.DirectionUncalibrated && w.PrimaryUserId == headsetA);
 
         var diagA = snap.Participants.First(p => p.UserId == headsetA);
         var diagB = snap.Participants.First(p => p.UserId == headsetB);

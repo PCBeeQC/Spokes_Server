@@ -1,0 +1,230 @@
+@using Spokes_Server.Components.Dialogs.Common
+@using Spokes_Server.Components.Dialogs.Communication.Voice
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@inject Database Db
+@inject ExternalShareService ShareService
+@inject IDialogService DialogService
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<MudStack Spacing="3">
+    <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+        <div>
+            <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">
+                @(ShowAllUsers ? Loc["All Active Shared Links"].Value : Loc["My Active Shared Links"].Value)
+            </MudText>
+            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                @Loc["Revoking a link immediately disconnects active guests and blocks further access."]
+            </MudText>
+        </div>
+
+        <div class="d-flex align-center gap-2">
+            <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="Refresh" title="@Loc["Refresh"].Value" />
+            @if (ShowAllUsers && _links.Count > 0 && CanManageAll)
+            {
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Error"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.DeleteSweep"
+                           OnClick="RevokeAllAsync">
+                    @Loc["Revoke All Links"]
+                </MudButton>
+            }
+        </div>
+    </div>
+
+    @if (_links.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="py-4">
+            @Loc["No active external share links."]
+        </MudText>
+    }
+    else
+    {
+        <MudTable Items="_links" Dense="true" Hover="true" Outlined="true" Elevation="0">
+            <HeaderContent>
+                <MudTh>@Loc["Label"]</MudTh>
+                <MudTh>@Loc["Type"]</MudTh>
+                @if (ShowAllUsers)
+                {
+                    <MudTh>@Loc["Created By"]</MudTh>
+                }
+                <MudTh>@Loc["Security"]</MudTh>
+                <MudTh>@Loc["Uses"]</MudTh>
+                <MudTh>@Loc["Expires"]</MudTh>
+                <MudTh Style="text-align: right;">@Loc["Actions"]</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                @{
+                    var isMeeting = string.Equals(context.ResourceType, ExternalShareCapabilities.ResourceTypeMeeting, StringComparison.OrdinalIgnoreCase);
+                    var meetingSettings = isMeeting ? context.GetSettings<MeetingShareSettings>() : null;
+                }
+                <MudTd DataLabel="@Loc["Label"]">
+                    <MudText Typo="Typo.body2" Style="font-weight: 500;">
+                        @(string.IsNullOrWhiteSpace(context.Label) ? context.ResourceId : context.Label)
+                    </MudText>
+                </MudTd>
+                <MudTd DataLabel="@Loc["Type"]">
+                    <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">
+                        @context.ResourceType
+                    </MudChip>
+                </MudTd>
+                @if (ShowAllUsers)
+                {
+                    <MudTd DataLabel="@Loc["Created By"]">
+                        @GetCreatorName(context.CreatedByEmployeeId)
+                    </MudTd>
+                }
+                <MudTd DataLabel="@Loc["Security"]">
+                    <div class="d-flex align-center gap-1 flex-wrap">
+                        @if (context.IsShortCode)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Pin">
+                                @context.ShortCode
+                            </MudChip>
+                        }
+                        else
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.VpnKey">
+                                @Loc["Secret Link"]
+                            </MudChip>
+                        }
+                        @if (context.HasPasscode)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Lock">
+                                @Loc["Passcode"]
+                            </MudChip>
+                        }
+                        @if (meetingSettings?.RequireLobby == true)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.MeetingRoom">
+                                @Loc["Waiting Room"]
+                            </MudChip>
+                        }
+                    </div>
+                </MudTd>
+                <MudTd DataLabel="@Loc["Uses"]">@context.RedemptionCount</MudTd>
+                <MudTd DataLabel="@Loc["Expires"]">
+                    @(context.ExpiresAtUtc.HasValue ? context.ExpiresAtUtc.Value.ToLocalTime().ToString("g") : Loc["Never"].Value)
+                </MudTd>
+                <MudTd DataLabel="@Loc["Actions"]" Style="text-align: right;">
+                    <div class="d-flex align-center justify-end gap-1">
+                        <MudButton Size="Size.Small"
+                                   Variant="Variant.Text"
+                                   Color="Color.Primary"
+                                   StartIcon="@Icons.Material.Filled.Link"
+                                   OnClick="@(() => ViewLinkAsync(context))">
+                            @Loc["View Link"]
+                        </MudButton>
+                        @if (ShareService.CanRevokeGrant(context, CurrentUser))
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="@(() => RevokeSingleAsync(context))">
+                                @Loc["Revoke"]
+                            </MudButton>
+                        }
+                    </div>
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+</MudStack>
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public bool ShowAllUsers { get; set; }
+    [Parameter] public MeetingTargetKind? FilterMeetingTargetKind { get; set; }
+
+    private List<ExternalShareLink> _links = [];
+
+    private bool CanManageAll => ExternalShareService.CanManageServerShares(CurrentUser);
+
+    protected override void OnParametersSet()
+    {
+        Refresh();
+    }
+
+    public void Refresh()
+    {
+        var links = ShareService.GetActiveLinksForUser(CurrentUser, includeAll: ShowAllUsers);
+        if (FilterMeetingTargetKind.HasValue)
+        {
+            var expectedKind = FilterMeetingTargetKind.Value;
+            links = links
+                .Where(l =>
+                    !string.Equals(l.ResourceType, ExternalShareCapabilities.ResourceTypeMeeting, StringComparison.OrdinalIgnoreCase) ||
+                    l.GetSettings<MeetingShareSettings>().TargetKind == expectedKind)
+                .ToList();
+        }
+
+        _links = links;
+    }
+
+    private string GetCreatorName(string employeeId) =>
+        Db.Employees.GetById(employeeId)?.FullName ?? employeeId;
+
+    private async Task ViewLinkAsync(ExternalShareLink link)
+    {
+        var reveal = ShareService.RevealShareRelativeUrl(link.Id, CurrentUser);
+        if (!reveal.IsSuccess || string.IsNullOrWhiteSpace(reveal.Value))
+        {
+            Snackbar.Add(reveal.ErrorMessage ?? Loc["Unable to retrieve share link."].Value, Severity.Warning);
+            return;
+        }
+
+        var fullUrl = Nav.BaseUri.TrimEnd('/') + reveal.Value;
+        string? joinableMeetingId = null;
+        if (string.Equals(link.ResourceType, ExternalShareCapabilities.ResourceTypeMeeting, StringComparison.OrdinalIgnoreCase) &&
+            link.GetSettings<MeetingShareSettings>().TargetKind == MeetingTargetKind.StandaloneMeeting &&
+            Db.MeetingRooms.GetById(link.ResourceId)?.IsActive == true)
+        {
+            joinableMeetingId = link.ResourceId;
+        }
+
+        var parameters = new DialogParameters<CreateExternalMeetingDialog>
+        {
+            { x => x.ExistingShareLink, link },
+            { x => x.ExistingFullUrl, fullUrl },
+            { x => x.ExistingLinkTitle, string.IsNullOrWhiteSpace(link.Label) ? Loc["Share Link"].Value : link.Label },
+            { x => x.ExistingMeetingId, joinableMeetingId },
+            { x => x.ShowJoinMeetingButton, !string.IsNullOrWhiteSpace(joinableMeetingId) }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true };
+        await DialogService.ShowAsync<CreateExternalMeetingDialog>(Loc["Share Link"].Value, parameters, options);
+    }
+
+    private async Task RevokeSingleAsync(ExternalShareLink link)
+    {
+        var res = await ShareService.RevokeGrantAsync(link.Id, CurrentUser);
+        if (res.IsSuccess)
+        {
+            Snackbar.Add(Loc["Share link revoked."].Value, Severity.Success);
+            Refresh();
+        }
+        else
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to revoke share link."].Value, Severity.Error);
+        }
+    }
+
+    private async Task RevokeAllAsync()
+    {
+        if (CurrentUser == null) return;
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { x => x.ContentText, Loc["Revoke all active external share links across the entire server? Connected guests will be disconnected immediately."].Value },
+            { x => x.ButtonText, Loc["Revoke All"].Value },
+            { x => x.Color, Color.Error }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(Loc["Revoke All Links"].Value, parameters);
+        var result = await dialog.Result;
+        if (result == null || result.Canceled) return;
+
+        var count = await ShareService.RevokeAllActiveGrantsAsync(CurrentUser);
+        Snackbar.Add(string.Format(Loc["Revoked {0} external share link(s)."].Value, count), Severity.Success);
+        Refresh();
+    }
+}

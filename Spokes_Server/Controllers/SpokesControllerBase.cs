@@ -2,6 +2,7 @@ using System;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Security;
@@ -56,6 +57,15 @@ public abstract class SpokesControllerBase : ControllerBase
 
     protected ObjectResult ForbiddenError(string message = "Access forbidden.", string? code = null)
         => StatusCode(403, SpokesResult.Failure(message, code));
+
+    protected IActionResult MapBackupUploadError(string? message, string? code) => code switch
+    {
+        "SESSION_NOT_FOUND" => NotFoundError(message ?? "Upload session not found.", code),
+        "SESSION_FORBIDDEN" => ForbiddenError(message ?? "Upload session forbidden.", code),
+        "INSUFFICIENT_STORAGE" => StatusCodeError(StatusCodes.Status507InsufficientStorage, message ?? "Insufficient storage.", code),
+        "TOO_MANY_UPLOADS" => StatusCodeError(StatusCodes.Status429TooManyRequests, message ?? "Another upload is already in progress.", code),
+        _ => BadRequestError(message ?? "Backup upload failed.", code)
+    };
 
     /// <summary>
     /// Translates a domain LogoutHandoffResult into the appropriate presentation IActionResult

@@ -7,7 +7,7 @@
 @using Spokes_Server.Core.Services.Security
 @using Spokes_Server.Aggregate
 @using Spokes_Server.Components.Shared
-@implements IDisposable
+@inherits SpokesComponentBase
 @inject GlobalVoiceService VoiceService
 @inject PhysicalVoiceRoomService PhysicalRoomService
 @inject VoiceStateService VoiceState
@@ -333,7 +333,6 @@
     private string? _editingRoomId;
     private string _editingRoomName = string.Empty;
     private bool _canManagePhysicalRooms = false;
-    private bool _isDisposed;
     private string? _lastUserId;
 
     protected override void OnInitialized()
@@ -366,12 +365,11 @@
 
     private void OnVoiceOrRoomStateChanged()
     {
-        if (_isDisposed) return;
-        InvokeAsync(() =>
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
         {
-            if (_isDisposed) return;
+            if (IsDisposed) return;
             RefreshPhysicalRoomsState();
-            StateHasChanged();
         });
     }
 
@@ -389,12 +387,12 @@
             syncedDeviceName = await PhysicalRoomService.SyncEnrolledDeviceNameAsync(CurrentUser.Id, _currentDeviceId, _currentDeviceName);
         }
         RefreshPhysicalRoomsState();
-        if (!_isDisposed &&
+        if (!IsDisposed &&
             (syncedDeviceName ||
              !string.Equals(previousDeviceId, _currentDeviceId, StringComparison.Ordinal) ||
              !string.Equals(previousDeviceName, _currentDeviceName, StringComparison.Ordinal)))
         {
-            await InvokeAsync(StateHasChanged);
+            await SafeInvokeAsync(() => { });
         }
     }
 
@@ -578,13 +576,13 @@
             cancelText: Loc["Cancel"].Value,
             options: options);
 
-        if (_isDisposed || confirmed != true)
+        if (IsDisposed || confirmed != true)
         {
             return;
         }
 
         var res = await PhysicalRoomService.DeleteRoomAsync(room.Id, CurrentUser.Id);
-        if (_isDisposed)
+        if (IsDisposed)
         {
             return;
         }
@@ -825,11 +823,11 @@
         StateHasChanged();
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
-        _isDisposed = true;
         VoiceService.OnChange -= OnVoiceOrRoomStateChanged;
         VoiceService.OnDiagnosticsOrSettingsChanged -= OnVoiceOrRoomStateChanged;
         VoiceState.PhysicalRoomsChanged -= OnVoiceOrRoomStateChanged;
+        return base.DisposeAsync();
     }
 }

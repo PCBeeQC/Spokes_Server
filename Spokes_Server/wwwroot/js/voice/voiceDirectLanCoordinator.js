@@ -9,7 +9,7 @@ import {
 let _callbacks = {
     reconcileAudioRouting: () => {},
     flushLocalCaptureFifoIfAvailable: () => {},
-    resolveSelectedMicLabel: async () => '',
+    getActiveRawMicCaptureSource: () => ({ track: null, audioContext: null }),
     resolveSelectedSpeakerLabel: async () => ''
 };
 
@@ -33,6 +33,25 @@ export function buildDirectPeerVolumesPayload() {
     return peerVolumes;
 }
 
+export function syncDirectCaptureSource(forceFlush = false) {
+    const bridge = getDirectRoomAudioBridge();
+    if (!bridge || typeof bridge.setCaptureSource !== 'function') return;
+    try {
+        if (!voiceState.directSessionActive || isEffectiveLocalMicMuted()) {
+            bridge.setCaptureSource(null, null, false)?.catch?.(() => {});
+            return;
+        }
+        const source = _callbacks.getActiveRawMicCaptureSource?.() || null;
+        const rawTrack = source?.track || null;
+        const audioContext = source?.audioContext || null;
+        if (!rawTrack || rawTrack.readyState === 'ended') {
+            bridge.setCaptureSource(null, null, false)?.catch?.(() => {});
+            return;
+        }
+        bridge.setCaptureSource(rawTrack, audioContext, Boolean(forceFlush))?.catch?.(() => {});
+    } catch {}
+}
+
 export function pushDirectRoomControlsUpdate(partial = {}) {
     if (!voiceState.directSessionActive) return;
     const bridge = getDirectRoomAudioBridge();
@@ -45,6 +64,9 @@ export function pushDirectRoomControlsUpdate(partial = {}) {
             incomingVoiceNormalization: Boolean(voiceState.incomingVoiceNormalization)
         }, partial);
         bridge.updateControls(payload)?.catch?.(() => {});
+        if ('isMuted' in partial) {
+            syncDirectCaptureSource(false);
+        }
     } catch {}
 }
 
@@ -64,6 +86,9 @@ export function stopDirectRoomAudioInternal() {
         voiceState.directBridgeStatusUnsub = null;
     }
     const bridge = getDirectRoomAudioBridge();
+    if (bridge && typeof bridge.setCaptureSource === 'function') {
+        try { bridge.setCaptureSource(null, null, false)?.catch?.(() => {}); } catch {}
+    }
     if (bridge && typeof bridge.stop === 'function') {
         try { bridge.stop()?.catch?.(() => {}); } catch {}
     }
@@ -238,14 +263,14 @@ export async function prepareDirectRoomEndpoints() {
     }
 }
 
-function buildDirectSessionFingerprint(descriptor, inputDeviceLabel, outputDeviceLabel) {
+function buildDirectSessionFingerprint(descriptor, outputDeviceLabel) {
     if (!descriptor) return '';
     const peers = Array.isArray(descriptor.peers) ? descriptor.peers : [];
     const peerKey = peers
         .map(p => `${p.userId}:${p.peerToken}:${Array.isArray(p.endpoints) ? p.endpoints.join('|') : ''}`)
         .sort()
         .join(',');
-    return `${descriptor.channelId}|${descriptor.roomId}|${descriptor.audioMode}|${descriptor.keyEpoch}|${descriptor.localPeerToken}|${descriptor.sessionKeyBase64}|${inputDeviceLabel}|${outputDeviceLabel}|${peerKey}`;
+    return `${descriptor.channelId}|${descriptor.roomId}|${descriptor.audioMode}|${descriptor.keyEpoch}|${descriptor.localPeerToken}|${descriptor.sessionKeyBase64}|${outputDeviceLabel}|${peerKey}`;
 }
 
 export async function syncDirectRoomSession(descriptor, isLocalMuted = false) {
@@ -257,15 +282,13 @@ export async function syncDirectRoomSession(descriptor, isLocalMuted = false) {
     }
 
     ensureDirectBridgeStatusSubscription();
-    const [inputDeviceLabel, outputDeviceLabel] = await Promise.all([
-        _callbacks.resolveSelectedMicLabel(),
-        _callbacks.resolveSelectedSpeakerLabel()
-    ]);
+    const outputDeviceLabel = await _callbacks.resolveSelectedSpeakerLabel();
 
-    const nextFingerprint = buildDirectSessionFingerprint(descriptor, inputDeviceLabel, outputDeviceLabel);
+    const nextFingerprint = buildDirectSessionFingerprint(descriptor, outputDeviceLabel);
     const effectiveMuted = Boolean(isLocalMuted || isEffectiveLocalMicMuted());
     if (voiceState.directSessionActive && nextFingerprint === voiceState.lastDirectSessionFingerprint) {
         pushDirectRoomControlsUpdate({ isMuted: effectiveMuted });
+        syncDirectCaptureSource(false);
         return;
     }
 
@@ -294,13 +317,13 @@ export async function syncDirectRoomSession(descriptor, isLocalMuted = false) {
             sessionKeyBase64: descriptor.sessionKeyBase64,
             localPeerToken: descriptor.localPeerToken,
             peers,
-            inputDeviceLabel,
             outputDeviceLabel,
             isMuted: effectiveMuted,
             masterVolume: voiceState.masterVolume,
             peerVolumes: buildDirectPeerVolumesPayload(),
             incomingVoiceNormalization: Boolean(voiceState.incomingVoiceNormalization)
         });
+        syncDirectCaptureSource(true);
         if (status) {
             handleDirectBridgeStatus(status);
         }

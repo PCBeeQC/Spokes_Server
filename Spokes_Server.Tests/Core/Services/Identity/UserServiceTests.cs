@@ -3,13 +3,13 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
 using Spokes_Server.Core.Services.Migrations;
 
 namespace Spokes_Server.Tests.Core.Services.Identity;
@@ -43,7 +43,9 @@ public class UserServiceTests : IDisposable
             _teams = new TeamRepository(_persistence, _config);
             _mockAuth = new Mock<AuthenticationStateProvider>();
 
-            _service = new UserService(_mockAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams);
+            var hrCtx = new HrContext(_employees, _teams, null!);
+            var coreCtx = new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!);
+            _service = new UserService(_mockAuth.Object, hrCtx, coreCtx);
         }
 
         public void Dispose()
@@ -67,7 +69,7 @@ public class UserServiceTests : IDisposable
         public void Constructor_WithNullAuthStateProvider_ThrowsArgumentNullException()
         {
             Assert.Throws<ArgumentNullException>(() =>
-                new UserService(null!, _employees, _openIdAccounts, _companyProfiles, _teams));
+                new UserService(null!, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!)));
         }
 
         [Fact]
@@ -180,8 +182,8 @@ public class UserServiceTests : IDisposable
         {
             var identity = new ClaimsIdentity([
                 new Claim("sub", "headless-renderer"),
-                new Claim("EmployeeId", "system-renderer"),
-                new Claim("Spokes_InternalRenderer", "true")
+                new Claim("EmployeeId", Spokes_Server.Core.Security.SpokesInternalAuthConstants.SystemRendererId),
+                new Claim(Spokes_Server.Core.Security.SpokesInternalAuthConstants.InternalRendererClaimType, "true")
             ], "test");
             var user = new ClaimsPrincipal(identity);
             _mockAuth.Setup(a => a.GetAuthenticationStateAsync())
@@ -200,7 +202,7 @@ public class UserServiceTests : IDisposable
                 FirstName = "Alice",
                 LastName = "Engineer",
                 IsActive = true,
-                Permissions = [AppPermissions.Projects.View]
+                Permissions = [AppPermissions.Chat.Use]
             };
             _employees.Save(initiator);
 
@@ -208,8 +210,8 @@ public class UserServiceTests : IDisposable
                 new Claim(ClaimTypes.NameIdentifier, initiator.Id),
                 new Claim("sub", initiator.Id),
                 new Claim("EmployeeId", initiator.Id),
-                new Claim("Spokes_InternalRenderer", "true"),
-                new Claim("RenderScope", "DocumentExport")
+                new Claim(Spokes_Server.Core.Security.SpokesInternalAuthConstants.InternalRendererClaimType, "true"),
+                new Claim(Spokes_Server.Core.Security.SpokesInternalAuthConstants.RenderScopeClaimType, Spokes_Server.Core.Security.SpokesInternalAuthConstants.DocumentExportScope)
             ], "test");
             var user = new ClaimsPrincipal(identity);
 
@@ -218,7 +220,7 @@ public class UserServiceTests : IDisposable
             Assert.NotNull(result);
             Assert.Equal(initiator.Id, result.Id);
             Assert.False(result.IsSystem);
-            Assert.Contains(AppPermissions.Projects.View, result.Permissions);
+            Assert.Contains(AppPermissions.Chat.Use, result.Permissions);
         }
 
         [Fact]
@@ -322,212 +324,6 @@ public class UserServiceTests : IDisposable
             var updatedAccount = _openIdAccounts.GetBySub(sub);
             Assert.NotNull(updatedAccount);
             Assert.Equal(emp.Id, updatedAccount.LinkedEmployeeId);
-        }
-
-        [Fact]
-        public async Task CanViewProjectAsync_EmployeeNull_ReturnsFalse()
-        {
-            var identity = new ClaimsIdentity();
-            var user = new ClaimsPrincipal(identity);
-            _mockAuth.Setup(a => a.GetAuthenticationStateAsync())
-                     .ReturnsAsync(new AuthenticationState(user));
-
-            var project = new Project { Id = "proj-1", AccessPolicy = ProjectAccessPolicy.Public };
-
-            var result = await _service.CanViewProjectAsync(project);
-
-            Assert.False(result);
-        }
-
-        [Fact]
-        public async Task CanViewProjectAsync_Admin_ReturnsTrue()
-        {
-            var sub = "admin-user";
-            var emp = new Employee { Id = "emp-admin", IsAdmin = true };
-            _employees.Save(emp);
-            _openIdAccounts.Save(new OpenIdAccount { Sub = sub, LinkedEmployeeId = emp.Id });
-            SetupUser(sub);
-
-            var project = new Project { Id = "proj-restricted", AccessPolicy = ProjectAccessPolicy.Restricted };
-
-            var result = await _service.CanViewProjectAsync(project);
-
-            Assert.True(result);
-        }
-
-        [Fact]
-        public async Task CanViewProjectAsync_MissingViewPermission_ReturnsFalse()
-        {
-            var sub = "user-no-view";
-            var emp = new Employee { Id = "emp-no-view", IsAdmin = false, Permissions = [] };
-            _employees.Save(emp);
-            _openIdAccounts.Save(new OpenIdAccount { Sub = sub, LinkedEmployeeId = emp.Id });
-            SetupUser(sub);
-
-            var project = new Project { Id = "proj-public", AccessPolicy = ProjectAccessPolicy.Public };
-
-            var result = await _service.CanViewProjectAsync(project);
-
-            Assert.False(result);
-        }
-
-        [Fact]
-        public async Task CanViewProjectAsync_PublicPolicy_ReturnsTrue()
-        {
-            var sub = "user-view-public";
-            var emp = new Employee
-            {
-                Id = "emp-view-1",
-                IsAdmin = false,
-                Permissions = [AppPermissions.Projects.View]
-            };
-            _employees.Save(emp);
-            _openIdAccounts.Save(new OpenIdAccount { Sub = sub, LinkedEmployeeId = emp.Id });
-            SetupUser(sub);
-
-            var project = new Project { Id = "proj-public", AccessPolicy = ProjectAccessPolicy.Public };
-
-            var result = await _service.CanViewProjectAsync(project);
-
-            Assert.True(result);
-        }
-
-        [Fact]
-        public async Task CanViewProjectAsync_AllowedUser_ReturnsTrue()
-        {
-            var sub = "user-allowed";
-            var emp = new Employee
-            {
-                Id = "emp-allowed-1",
-                IsAdmin = false,
-                Permissions = [AppPermissions.Projects.View]
-            };
-            _employees.Save(emp);
-            _openIdAccounts.Save(new OpenIdAccount { Sub = sub, LinkedEmployeeId = emp.Id });
-            SetupUser(sub);
-
-            var project = new Project
-            {
-                Id = "proj-restricted",
-                AccessPolicy = ProjectAccessPolicy.Restricted,
-                AllowedUserIds = [emp.Id]
-            };
-
-            var result = await _service.CanViewProjectAsync(project);
-
-            Assert.True(result);
-        }
-
-        [Fact]
-        public async Task CanViewProjectAsync_AllowedTeam_ReturnsTrue()
-        {
-            var sub = "team-user";
-            var emp = new Employee
-            {
-                Id = "emp-team-1",
-                TeamId = "team-1",
-                IsAdmin = false,
-                Permissions = [AppPermissions.Projects.View]
-            };
-            _employees.Save(emp);
-            _openIdAccounts.Save(new OpenIdAccount { Sub = sub, LinkedEmployeeId = emp.Id });
-            SetupUser(sub);
-
-            var project = new Project
-            {
-                Id = "proj-team",
-                AccessPolicy = ProjectAccessPolicy.Restricted,
-                AllowedTeamIds = ["team-1"]
-            };
-
-            var result = await _service.CanViewProjectAsync(project);
-
-            Assert.True(result);
-        }
-
-        [Fact]
-        public async Task CanViewProjectAsync_ProjectManager_ReturnsTrue()
-        {
-            var sub = "pm-user";
-            var emp = new Employee
-            {
-                Id = "emp-pm-1",
-                IsAdmin = false,
-                Permissions = [AppPermissions.Projects.View]
-            };
-            _employees.Save(emp);
-            _openIdAccounts.Save(new OpenIdAccount { Sub = sub, LinkedEmployeeId = emp.Id });
-            SetupUser(sub);
-
-            var project = new Project
-            {
-                Id = "proj-pm",
-                AccessPolicy = ProjectAccessPolicy.Restricted,
-                ProjectManagerId = emp.Id
-            };
-
-            var result = await _service.CanViewProjectAsync(project);
-
-            Assert.True(result);
-        }
-
-        [Fact]
-        public async Task CanViewProjectAsync_RestrictedProject_ReturnsFalse()
-        {
-            var sub = "restricted-user";
-            var emp = new Employee
-            {
-                Id = "emp-restricted-1",
-                TeamId = "team-user",
-                IsAdmin = false,
-                Permissions = [AppPermissions.Projects.View]
-            };
-            _employees.Save(emp);
-            _openIdAccounts.Save(new OpenIdAccount { Sub = sub, LinkedEmployeeId = emp.Id });
-            SetupUser(sub);
-
-            var project = new Project
-            {
-                Id = "proj-restricted",
-                AccessPolicy = ProjectAccessPolicy.Restricted,
-                AllowedUserIds = ["other-user"],
-                AllowedTeamIds = ["other-team"],
-                ProjectManagerId = "other-pm"
-            };
-
-            var result = await _service.CanViewProjectAsync(project);
-
-            Assert.False(result);
-        }
-
-        [Fact]
-        public async Task CanViewProjectAsync_LeaderOfAllowedTeam_ReturnsTrue()
-        {
-            var sub = "leader-user";
-            var emp = new Employee
-            {
-                Id = "emp-leader-1",
-                TeamId = "other-team",
-                IsAdmin = false,
-                Permissions = [AppPermissions.Projects.View]
-            };
-            _employees.Save(emp);
-            _openIdAccounts.Save(new OpenIdAccount { Sub = sub, LinkedEmployeeId = emp.Id });
-            SetupUser(sub);
-
-            var team = new Team { Id = "allowed-team", LeaderId = emp.Id };
-            _teams.Save(team);
-
-            var project = new Project
-            {
-                Id = "proj-team-led",
-                AccessPolicy = ProjectAccessPolicy.Restricted,
-                AllowedTeamIds = ["allowed-team"]
-            };
-
-            var result = await _service.CanViewProjectAsync(project);
-
-            Assert.True(result);
         }
 
         [Fact]
@@ -647,7 +443,7 @@ public class UserServiceTests : IDisposable
             };
             _employees.Save(emp);
 
-            var service = new UserService(_mockAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams);
+            var service = new UserService(_mockAuth.Object, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!));
             var result = service.ProvisionOrSyncOidcUser("sub-pending", "Target Admin", "target@example.com");
 
             Assert.True(result.IsFirstTimeLogin);
@@ -711,7 +507,7 @@ public class UserServiceTests : IDisposable
                 _employees,
                 globalKeystore: globalKeystore);
 
-            var service = new UserService(_mockAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams, sessionService: sessionService);
+            var service = new UserService(_mockAuth.Object, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!), sessionService: sessionService);
 
             service.SetUserActiveState(emp.Id, isActive: false);
             Assert.False(_employees.GetById(emp.Id)!.IsActive);
@@ -760,7 +556,7 @@ public class UserServiceTests : IDisposable
             });
 
             var sessionService = new Spokes_Server.Core.Services.Security.SessionService(deviceSessions, _employees);
-            var service = new UserService(_mockAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams, sessionService: sessionService);
+            var service = new UserService(_mockAuth.Object, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!), sessionService: sessionService);
 
             Assert.True(UserService.CanModerateUserTarget(moderator, regular));
             Assert.False(UserService.CanModerateUserTarget(moderator, admin));
@@ -838,7 +634,7 @@ public class UserServiceTests : IDisposable
             sessionService.OnSessionBanned += id => bannedSessions.Add(id);
             sessionService.OnSessionRevoked += id => revokedSessions.Add(id);
 
-            var service = new UserService(_mockAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams, sessionService: sessionService);
+            var service = new UserService(_mockAuth.Object, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!), sessionService: sessionService);
 
             service.SetUserBanState(emp.Id, isBanned: true);
 
@@ -856,7 +652,7 @@ public class UserServiceTests : IDisposable
         [Fact]
         public void ProvisionOrSyncOidcUser_BlankName_FallsBackToEmailLocalPart()
         {
-            var service = new UserService(_mockAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams);
+            var service = new UserService(_mockAuth.Object, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!));
 
             var result = service.ProvisionOrSyncOidcUser("oidc-sub-blank", "   ", "alex.mercer@example.com");
 
@@ -893,7 +689,7 @@ public class UserServiceTests : IDisposable
             mockAuth.Setup(a => a.GetAuthenticationStateAsync()).ReturnsAsync(new AuthenticationState(principal));
 
             var sessionService = new Spokes_Server.Core.Services.Security.SessionService(deviceSessions, _employees);
-            var service = new UserService(mockAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams, sessionService: sessionService);
+            var service = new UserService(mockAuth.Object, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!), sessionService: sessionService);
 
             Assert.NotNull(await service.GetEmployeeAsync());
 
@@ -918,7 +714,7 @@ public class UserServiceTests : IDisposable
             ], "TestCookie"));
             var mockExpiredAuth = new Mock<AuthenticationStateProvider>();
             mockExpiredAuth.Setup(a => a.GetAuthenticationStateAsync()).ReturnsAsync(new AuthenticationState(expiredPrincipal));
-            var expiredService = new UserService(mockExpiredAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams, sessionService: sessionService);
+            var expiredService = new UserService(mockExpiredAuth.Object, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!), sessionService: sessionService);
 
             Assert.Null(await expiredService.GetEmployeeAsync());
         }
@@ -984,5 +780,39 @@ public class UserServiceTests : IDisposable
             _service.SetUserActiveState(admin1.Id, isActive: false);
             Assert.False(_employees.GetById(admin1.Id)!.IsActive);
             Assert.True(UserService.IsSoleActiveAdmin(_employees, admin2.Id));
+        }
+
+        [Fact]
+        public void ChatModerator_CannotModerateDelegatedAdmins_OrSanctionedPeerModerators()
+        {
+            var globalAdmin = new Employee { Id = "emp-ga-1", FirstName = "Global", LastName = "Admin", IsActive = true, IsAdmin = true };
+            var modActor = new Employee { Id = "emp-mod-a", FirstName = "Mod", LastName = "One", IsActive = true, Permissions = [AppPermissions.Chat.Moderator] };
+            var suspendedPeerMod = new Employee { Id = "emp-mod-b", FirstName = "Mod", LastName = "Two", IsActive = true, IsSuspended = true, Permissions = [AppPermissions.Chat.Moderator] };
+            var bannedPeerMod = new Employee { Id = "emp-mod-c", FirstName = "Mod", LastName = "Three", IsActive = true, IsBanned = true, Permissions = [AppPermissions.Chat.Moderator] };
+            var delUsersAdmin = new Employee { Id = "emp-del-u", FirstName = "Del", LastName = "Users", IsActive = true, Permissions = [AppPermissions.Admin.ManageUsers] };
+            var delSettingsAdmin = new Employee { Id = "emp-del-s", FirstName = "Del", LastName = "Settings", IsActive = true, Permissions = [AppPermissions.Admin.ManageSettings] };
+
+            _employees.Save(globalAdmin);
+            _employees.Save(modActor);
+            _employees.Save(suspendedPeerMod);
+            _employees.Save(bannedPeerMod);
+            _employees.Save(delUsersAdmin);
+            _employees.Save(delSettingsAdmin);
+
+            Assert.False(UserService.CanModerateUserTarget(modActor, suspendedPeerMod));
+            Assert.False(UserService.CanModerateUserTarget(modActor, bannedPeerMod));
+            Assert.False(UserService.CanModerateUserTarget(modActor, delUsersAdmin));
+            Assert.False(UserService.CanModerateUserTarget(modActor, delSettingsAdmin));
+
+            Assert.True(UserService.CanModerateUserTarget(globalAdmin, suspendedPeerMod));
+            Assert.True(UserService.CanModerateUserTarget(globalAdmin, delUsersAdmin));
+
+            Assert.Equal("FORBIDDEN_TARGET", _service.ToggleModerationSuspension(modActor.Id, suspendedPeerMod.Id).Code);
+            Assert.Equal("FORBIDDEN_TARGET", _service.ToggleModerationBan(modActor.Id, bannedPeerMod.Id).Code);
+            Assert.Equal("FORBIDDEN_TARGET", _service.ToggleModerationBan(modActor.Id, delUsersAdmin.Id).Code);
+            Assert.Equal("FORBIDDEN_TARGET", _service.ToggleModerationSuspension(modActor.Id, delSettingsAdmin.Id).Code);
+            Assert.True(_employees.GetById(suspendedPeerMod.Id)!.IsSuspended);
+            Assert.True(_employees.GetById(bannedPeerMod.Id)!.IsBanned);
+            Assert.False(_employees.GetById(delUsersAdmin.Id)!.IsBanned);
         }
     }

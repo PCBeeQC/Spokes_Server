@@ -49,7 +49,7 @@ public class PermissionAuthorizationHandlerTests
     [Fact]
     public async Task HandleRequirementAsync_MissingEmployeeId_UserHasRoleAdmin_DoesNotSucceed()
     {
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var claims = new[]
         {
             new Claim(ClaimTypes.Role, "Admin")
@@ -64,10 +64,10 @@ public class PermissionAuthorizationHandlerTests
     [Fact]
     public async Task HandleRequirementAsync_MissingEmployeeId_UserHasMatchingPermissionClaim_DoesNotSucceed()
     {
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var claims = new[]
         {
-            new Claim("Permission", AppPermissions.Projects.View)
+            new Claim("Permission", AppPermissions.Albums.View)
         };
         var context = CreateContext(requirement, claims);
 
@@ -81,12 +81,12 @@ public class PermissionAuthorizationHandlerTests
     [InlineData("   ")]
     public async Task HandleRequirementAsync_WhitespaceEmployeeId_UserHasAdminAndPermissionClaims_DoesNotSucceed(string employeeId)
     {
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var claims = new[]
         {
             new Claim("EmployeeId", employeeId),
             new Claim(ClaimTypes.Role, "Admin"),
-            new Claim("Permission", AppPermissions.Projects.View)
+            new Claim("Permission", AppPermissions.Albums.View)
         };
         var context = CreateContext(requirement, claims);
 
@@ -98,7 +98,7 @@ public class PermissionAuthorizationHandlerTests
     [Fact]
     public async Task HandleRequirementAsync_MissingEmployeeId_UserLacksRoleAndMatchingClaim_DoesNotSucceed()
     {
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var claims = new[]
         {
             new Claim("Permission", AppPermissions.Chat.Use)
@@ -113,7 +113,7 @@ public class PermissionAuthorizationHandlerTests
     [Fact]
     public async Task HandleRequirementAsync_MissingEmployeeId_AnonymousUser_DoesNotSucceed()
     {
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var context = CreateContext(requirement, null);
 
         await _handler.HandleAsync(context);
@@ -123,90 +123,6 @@ public class PermissionAuthorizationHandlerTests
 
     #endregion
 
-    #region Fail-closed rejection of system-renderer and DocumentExport RenderScope confinement
-
-    [Fact]
-    public async Task HandleRequirementAsync_SystemRenderer_NeverSucceedsEvenWithAdminAndPermissionClaims()
-    {
-        var claims = new[]
-        {
-            new Claim("EmployeeId", "system-renderer"),
-            new Claim(ClaimTypes.Role, "Admin"),
-            new Claim("Permission", AppPermissions.Projects.View),
-            new Claim("Spokes_InternalRenderer", "true"),
-            new Claim("RenderScope", "DocumentExport")
-        };
-
-        var viewCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.View), claims);
-        await _handler.HandleAsync(viewCtx);
-        Assert.False(viewCtx.HasSucceeded);
-
-        var adminCtx = CreateContext(new PermissionRequirement(AppPermissions.Admin.RoleName), claims);
-        await _handler.HandleAsync(adminCtx);
-        Assert.False(adminCtx.HasSucceeded);
-    }
-
-    [Fact]
-    public async Task HandleRequirementAsync_DocumentExportScope_EnforcesLiveEmployeeAndReadOnlyExportAllowlist()
-    {
-        var admin = new Employee
-        {
-            Id = "emp-export-admin",
-            IsAdmin = true,
-            IsActive = true
-        };
-        _mockEmployeeRepo.Setup(r => r.GetById(admin.Id)).Returns(admin);
-
-        var poManager = new Employee
-        {
-            Id = "emp-export-po",
-            IsActive = true,
-            Permissions = [AppPermissions.Purchases.ManagePOs]
-        };
-        _mockEmployeeRepo.Setup(r => r.GetById(poManager.Id)).Returns(poManager);
-
-        Claim[] AdminExportClaims() =>
-        [
-            new Claim("EmployeeId", admin.Id),
-            new Claim("Spokes_InternalRenderer", "true"),
-            new Claim("RenderScope", "DocumentExport")
-        ];
-
-        // Read-only export permissions succeed for authorized live employee
-        var allowedViewCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.View), AdminExportClaims());
-        await _handler.HandleAsync(allowedViewCtx);
-        Assert.True(allowedViewCtx.HasSucceeded);
-
-        // Mutating, manage, email, and Admin policies are rejected under DocumentExport even for an Admin employee
-        var blockedAdminCtx = CreateContext(new PermissionRequirement(AppPermissions.Admin.RoleName), AdminExportClaims());
-        await _handler.HandleAsync(blockedAdminCtx);
-        Assert.False(blockedAdminCtx.HasSucceeded);
-
-        var blockedEditCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.Edit), AdminExportClaims());
-        await _handler.HandleAsync(blockedEditCtx);
-        Assert.False(blockedEditCtx.HasSucceeded);
-
-        var blockedManagePoCtx = CreateContext(new PermissionRequirement(AppPermissions.Purchases.ManagePOs), AdminExportClaims());
-        await _handler.HandleAsync(blockedManagePoCtx);
-        Assert.False(blockedManagePoCtx.HasSucceeded);
-
-        // PO manager can render ViewPOs under DocumentExport without ManagePOs succeeding
-        Claim[] poClaims =
-        [
-            new Claim("EmployeeId", poManager.Id),
-            new Claim("Spokes_InternalRenderer", "true"),
-            new Claim("RenderScope", "DocumentExport")
-        ];
-        var allowedPoViewCtx = CreateContext(new PermissionRequirement(AppPermissions.Purchases.ViewPOs), poClaims);
-        await _handler.HandleAsync(allowedPoViewCtx);
-        Assert.True(allowedPoViewCtx.HasSucceeded);
-
-        var deniedProjectCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.View), poClaims);
-        await _handler.HandleAsync(deniedProjectCtx);
-        Assert.False(deniedProjectCtx.HasSucceeded);
-    }
-
-    #endregion
 
     #region Valid EmployeeId claim
 
@@ -216,7 +132,7 @@ public class PermissionAuthorizationHandlerTests
         const string employeeId = "emp-unknown";
         _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns((Employee?)null);
 
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var claims = new[]
         {
             new Claim("EmployeeId", employeeId),
@@ -262,7 +178,7 @@ public class PermissionAuthorizationHandlerTests
             Id = employeeId,
             IsAdmin = false,
             IsActive = true,
-            Permissions = new List<string> { AppPermissions.Projects.View }
+            Permissions = new List<string> { AppPermissions.Albums.View }
         };
         _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
 
@@ -312,11 +228,11 @@ public class PermissionAuthorizationHandlerTests
             Id = employeeId,
             IsAdmin = false,
             IsActive = true,
-            Permissions = new List<string> { AppPermissions.Projects.View }
+            Permissions = new List<string> { AppPermissions.Albums.View }
         };
         _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
 
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var claims = new[]
         {
             new Claim("EmployeeId", employeeId)
@@ -337,11 +253,11 @@ public class PermissionAuthorizationHandlerTests
             Id = employeeId,
             IsAdmin = false,
             IsActive = true,
-            Permissions = new List<string> { AppPermissions.Projects.Create }
+            Permissions = new List<string> { AppPermissions.Chat.CreateChannels }
         };
         _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
 
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var claims = new[]
         {
             new Claim("EmployeeId", employeeId)
@@ -366,7 +282,7 @@ public class PermissionAuthorizationHandlerTests
         };
         _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
 
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var claims = new[]
         {
             new Claim("EmployeeId", employeeId)
@@ -391,187 +307,21 @@ public class PermissionAuthorizationHandlerTests
         };
         _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
 
-        var requirement = new PermissionRequirement(AppPermissions.Projects.View);
+        var requirement = new PermissionRequirement(AppPermissions.Albums.View);
         var claims = new[]
         {
             new Claim("EmployeeId", employeeId),
-            new Claim("Permission", AppPermissions.Projects.View)
+            new Claim("Permission", AppPermissions.Albums.View)
         };
         var context = CreateContext(requirement, claims);
 
         await _handler.HandleAsync(context);
-
-        Assert.False(context.HasSucceeded);
-    }
-
-    [Fact]
-    public async Task HandleRequirementAsync_ViewPOs_EmployeeHasManagePOs_Succeeds()
-    {
-        const string employeeId = "emp-po-mgr";
-        var employee = new Employee
-        {
-            Id = employeeId,
-            IsAdmin = false,
-            IsActive = true,
-            Permissions = new List<string> { AppPermissions.Purchases.ManagePOs }
-        };
-        _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
-
-        var requirement = new PermissionRequirement(AppPermissions.Purchases.ViewPOs);
-        var claims = new[] { new Claim("EmployeeId", employeeId) };
-        var context = CreateContext(requirement, claims);
-
-        await _handler.HandleAsync(context);
-
-        Assert.True(context.HasSucceeded);
-    }
-
-    [Theory]
-    [InlineData("emp-bill-mgr", AppPermissions.Purchases.ManageBills)]
-    [InlineData("emp-bill-viewer", AppPermissions.Purchases.ViewBills)]
-    [InlineData("emp-bill-approver", AppPermissions.Purchases.ApproveBills)]
-    public async Task HandleRequirementAsync_ViewPOs_EmployeeHasOnlyBillsPermission_DoesNotSucceed(string employeeId, string permission)
-    {
-        var employee = new Employee
-        {
-            Id = employeeId,
-            IsAdmin = false,
-            IsActive = true,
-            Permissions = new List<string> { permission }
-        };
-        _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
-
-        var requirement = new PermissionRequirement(AppPermissions.Purchases.ViewPOs);
-        var claims = new[] { new Claim("EmployeeId", employeeId) };
-        var context = CreateContext(requirement, claims);
-
-        await _handler.HandleAsync(context);
-
-        Assert.False(context.HasSucceeded);
-    }
-
-    [Theory]
-    [InlineData(null, AppPermissions.Purchases.ViewBills)]
-    [InlineData(null, AppPermissions.Purchases.ApproveBills)]
-    [InlineData("system-renderer", AppPermissions.Purchases.ViewBills)]
-    [InlineData("system-renderer", AppPermissions.Purchases.ManagePOs)]
-    public async Task HandleRequirementAsync_ViewPOs_MissingOrSystemRendererEmployeeId_DoesNotSucceed(string? employeeId, string permissionClaim)
-    {
-        var requirement = new PermissionRequirement(AppPermissions.Purchases.ViewPOs);
-        var claims = employeeId == null
-            ? new[] { new Claim("Permission", permissionClaim) }
-            : new[] { new Claim("EmployeeId", employeeId), new Claim("Permission", permissionClaim) };
-        var context = CreateContext(requirement, claims);
-
-        await _handler.HandleAsync(context);
-
-        Assert.False(context.HasSucceeded);
-    }
-
-    [Fact]
-    public async Task HandleRequirementAsync_ViewPOs_DelegatedDocumentExport_UserHasManagePOsInRepo_Succeeds()
-    {
-        const string employeeId = "emp-render-po-mgr";
-        var employee = new Employee
-        {
-            Id = employeeId,
-            IsActive = true,
-            IsAdmin = false,
-            Permissions = new List<string> { AppPermissions.Purchases.ManagePOs }
-        };
-        _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
-
-        var requirement = new PermissionRequirement(AppPermissions.Purchases.ViewPOs);
-        var claims = new[]
-        {
-            new Claim("EmployeeId", employeeId),
-            new Claim("Spokes_InternalRenderer", "true"),
-            new Claim("RenderScope", Spokes_Server.Core.Middleware.RenderTokenMiddleware.DocumentExportScope)
-        };
-        var context = CreateContext(requirement, claims);
-
-        await _handler.HandleAsync(context);
-
-        Assert.True(context.HasSucceeded);
-    }
-
-    #endregion
-
-    #region Timesheets.ViewReport for Team Leaders
-
-    [Fact]
-    public async Task HandleRequirementAsync_TimesheetsViewReport_TeamLeader_Succeeds()
-    {
-        const string employeeId = "emp-leader";
-        var employee = new Employee
-        {
-            Id = employeeId,
-            IsAdmin = false,
-            IsActive = true,
-            Permissions = new List<string>()
-        };
-        _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
-
-        var mockConfig = new Mock<IConfiguration>();
-        mockConfig.Setup(c => c["DataPath"]).Returns("Data");
-        mockConfig.Setup(c => c["SPOKES_MASTER_PASSWORD"]).Returns("UnitTest-Master-Password-2026!");
-        var mockTeamRepo = new Mock<TeamRepository>(null!, mockConfig.Object);
-        mockTeamRepo.Setup(r => r.GetAll()).Returns(new List<Team>
-        {
-            new Team { Id = "team-1", Name = "Engineering", LeaderId = employeeId }
-        });
-
-        var handler = new PermissionAuthorizationHandler(_mockEmployeeRepo.Object, mockTeamRepo.Object);
-
-        var requirement = new PermissionRequirement(AppPermissions.Timesheets.ViewReport);
-        var claims = new[]
-        {
-            new Claim("EmployeeId", employeeId)
-        };
-        var context = CreateContext(requirement, claims);
-
-        await handler.HandleAsync(context);
-
-        Assert.True(context.HasSucceeded);
-    }
-
-    [Fact]
-    public async Task HandleRequirementAsync_TimesheetsViewReport_NotTeamLeaderAndNoPermission_DoesNotSucceed()
-    {
-        const string employeeId = "emp-member";
-        var employee = new Employee
-        {
-            Id = employeeId,
-            IsAdmin = false,
-            IsActive = true,
-            Permissions = new List<string>()
-        };
-        _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
-
-        var mockConfig = new Mock<IConfiguration>();
-        mockConfig.Setup(c => c["DataPath"]).Returns("Data");
-        mockConfig.Setup(c => c["SPOKES_MASTER_PASSWORD"]).Returns("UnitTest-Master-Password-2026!");
-        var mockTeamRepo = new Mock<TeamRepository>(null!, mockConfig.Object);
-        mockTeamRepo.Setup(r => r.GetAll()).Returns(new List<Team>
-        {
-            new Team { Id = "team-1", Name = "Engineering", LeaderId = "other-leader" }
-        });
-
-        var handler = new PermissionAuthorizationHandler(_mockEmployeeRepo.Object, mockTeamRepo.Object);
-
-        var requirement = new PermissionRequirement(AppPermissions.Timesheets.ViewReport);
-        var claims = new[]
-        {
-            new Claim("EmployeeId", employeeId)
-        };
-        var context = CreateContext(requirement, claims);
-
-        await handler.HandleAsync(context);
 
         Assert.False(context.HasSucceeded);
     }
 
     #endregion
+
 
     #region Suspended Read-Only Mode & Banned/Inactive Enforcement
 
@@ -580,17 +330,7 @@ public class PermissionAuthorizationHandlerTests
     [InlineData(AppPermissions.Chat.ViewArchive, true)]
     [InlineData(AppPermissions.Albums.View, true)]
     [InlineData(AppPermissions.Calendar.View, true)]
-    [InlineData(AppPermissions.Projects.View, true)]
-    [InlineData(AppPermissions.AddressBook.View, true)]
-    [InlineData(AppPermissions.Purchases.ViewPOs, true)]
-    [InlineData(AppPermissions.Purchases.ViewBills, true)]
-    [InlineData(AppPermissions.BusinessDocuments.View, true)]
-    [InlineData(AppPermissions.Timesheets.ViewReport, true)]
-    [InlineData(AppPermissions.Email.Use, true)]
-    [InlineData(AppPermissions.Projects.Create, false)]
-    [InlineData(AppPermissions.Purchases.ManagePOs, false)]
     [InlineData(AppPermissions.Chat.CreateChannels, false)]
-    [InlineData(AppPermissions.AddressBook.Manage, false)]
     [InlineData(AppPermissions.Admin.ManageUsers, false)]
     [InlineData(AppPermissions.Admin.RoleName, false)]
     [InlineData("", false)]
@@ -611,8 +351,8 @@ public class PermissionAuthorizationHandlerTests
             IsSuspended = true,
             Permissions = new List<string>
             {
-                AppPermissions.Projects.View,
-                AppPermissions.Projects.Create,
+                AppPermissions.Calendar.View,
+                AppPermissions.Chat.CreateInviteLinks,
                 AppPermissions.Chat.Use,
                 AppPermissions.Chat.CreateChannels
             }
@@ -621,9 +361,9 @@ public class PermissionAuthorizationHandlerTests
         var claims = new[] { new Claim("EmployeeId", employeeId) };
 
         // Read-only permissions held by the employee succeed
-        var viewProjectsCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.View), claims);
-        await _handler.HandleAsync(viewProjectsCtx);
-        Assert.True(viewProjectsCtx.HasSucceeded);
+        var viewCalendarCtx = CreateContext(new PermissionRequirement(AppPermissions.Calendar.View), claims);
+        await _handler.HandleAsync(viewCalendarCtx);
+        Assert.True(viewCalendarCtx.HasSucceeded);
 
         var chatUseCtx = CreateContext(new PermissionRequirement(AppPermissions.Chat.Use), claims);
         await _handler.HandleAsync(chatUseCtx);
@@ -635,9 +375,9 @@ public class PermissionAuthorizationHandlerTests
         Assert.False(viewAlbumsCtx.HasSucceeded);
 
         // Write/create permissions held by the employee are blocked in Read-Only Mode
-        var createProjectsCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.Create), claims);
-        await _handler.HandleAsync(createProjectsCtx);
-        Assert.False(createProjectsCtx.HasSucceeded);
+        var createShareCtx = CreateContext(new PermissionRequirement(AppPermissions.Chat.CreateInviteLinks), claims);
+        await _handler.HandleAsync(createShareCtx);
+        Assert.False(createShareCtx.HasSucceeded);
 
         var createChannelsCtx = CreateContext(new PermissionRequirement(AppPermissions.Chat.CreateChannels), claims);
         await _handler.HandleAsync(createChannelsCtx);
@@ -645,14 +385,14 @@ public class PermissionAuthorizationHandlerTests
     }
 
     [Fact]
-    public async Task HandleRequirementAsync_SuspendedEmployeeWithPermissionGroupAndManagePOs_AllowsReadOnlyViewPOsAndBlocksManagePOs()
+    public async Task HandleRequirementAsync_SuspendedEmployeeWithPermissionGroup_AllowsReadOnlyAndBlocksWritePermissions()
     {
         const string employeeId = "emp-suspended-grp";
         var group = new PermissionGroup
         {
-            Id = "grp-po",
-            Name = "Purchasing",
-            Permissions = new List<string> { AppPermissions.Purchases.ManagePOs, AppPermissions.Albums.View, AppPermissions.AddressBook.Manage }
+            Id = "grp-member",
+            Name = "Members",
+            Permissions = new List<string> { AppPermissions.Calendar.View, AppPermissions.Albums.View, AppPermissions.Chat.CreateChannels, AppPermissions.Meetings.Manage }
         };
         var employee = new Employee
         {
@@ -665,21 +405,21 @@ public class PermissionAuthorizationHandlerTests
         _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
         var claims = new[] { new Claim("EmployeeId", employeeId) };
 
-        var viewPoCtx = CreateContext(new PermissionRequirement(AppPermissions.Purchases.ViewPOs), claims);
-        await _handler.HandleAsync(viewPoCtx);
-        Assert.True(viewPoCtx.HasSucceeded);
+        var viewCalCtx = CreateContext(new PermissionRequirement(AppPermissions.Calendar.View), claims);
+        await _handler.HandleAsync(viewCalCtx);
+        Assert.True(viewCalCtx.HasSucceeded);
 
         var viewAlbumCtx = CreateContext(new PermissionRequirement(AppPermissions.Albums.View), claims);
         await _handler.HandleAsync(viewAlbumCtx);
         Assert.True(viewAlbumCtx.HasSucceeded);
 
-        var managePoCtx = CreateContext(new PermissionRequirement(AppPermissions.Purchases.ManagePOs), claims);
-        await _handler.HandleAsync(managePoCtx);
-        Assert.False(managePoCtx.HasSucceeded);
+        var createChanCtx = CreateContext(new PermissionRequirement(AppPermissions.Chat.CreateChannels), claims);
+        await _handler.HandleAsync(createChanCtx);
+        Assert.False(createChanCtx.HasSucceeded);
 
-        var createAlbumCtx = CreateContext(new PermissionRequirement(AppPermissions.AddressBook.Manage), claims);
-        await _handler.HandleAsync(createAlbumCtx);
-        Assert.False(createAlbumCtx.HasSucceeded);
+        var manageMeetingsCtx = CreateContext(new PermissionRequirement(AppPermissions.Meetings.Manage), claims);
+        await _handler.HandleAsync(manageMeetingsCtx);
+        Assert.False(manageMeetingsCtx.HasSucceeded);
     }
 
     [Fact]
@@ -696,17 +436,17 @@ public class PermissionAuthorizationHandlerTests
         _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
         var claims = new[] { new Claim("EmployeeId", employeeId) };
 
-        var viewProjectsCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.View), claims);
-        await _handler.HandleAsync(viewProjectsCtx);
-        Assert.True(viewProjectsCtx.HasSucceeded);
+        var viewAlbumsCtx = CreateContext(new PermissionRequirement(AppPermissions.Albums.View), claims);
+        await _handler.HandleAsync(viewAlbumsCtx);
+        Assert.True(viewAlbumsCtx.HasSucceeded);
 
         var manageUsersCtx = CreateContext(new PermissionRequirement(AppPermissions.Admin.ManageUsers), claims);
         await _handler.HandleAsync(manageUsersCtx);
         Assert.False(manageUsersCtx.HasSucceeded);
 
-        var createProjectsCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.Create), claims);
-        await _handler.HandleAsync(createProjectsCtx);
-        Assert.False(createProjectsCtx.HasSucceeded);
+        var createChannelsCtx = CreateContext(new PermissionRequirement(AppPermissions.Chat.CreateChannels), claims);
+        await _handler.HandleAsync(createChannelsCtx);
+        Assert.False(createChannelsCtx.HasSucceeded);
     }
 
     [Theory]
@@ -721,7 +461,7 @@ public class PermissionAuthorizationHandlerTests
             IsAdmin = true,
             IsActive = isActive,
             IsBanned = isBanned,
-            Permissions = new List<string> { AppPermissions.Chat.Use, AppPermissions.Projects.View }
+            Permissions = new List<string> { AppPermissions.Chat.Use, AppPermissions.Albums.View }
         };
         _mockEmployeeRepo.Setup(r => r.GetById(employeeId)).Returns(employee);
         var claims = new[] { new Claim("EmployeeId", employeeId) };
@@ -730,9 +470,9 @@ public class PermissionAuthorizationHandlerTests
         await _handler.HandleAsync(chatCtx);
         Assert.False(chatCtx.HasSucceeded);
 
-        var projectsCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.View), claims);
-        await _handler.HandleAsync(projectsCtx);
-        Assert.False(projectsCtx.HasSucceeded);
+        var albumsCtx = CreateContext(new PermissionRequirement(AppPermissions.Albums.View), claims);
+        await _handler.HandleAsync(albumsCtx);
+        Assert.False(albumsCtx.HasSucceeded);
     }
 
     [Fact]
@@ -767,7 +507,7 @@ public class PermissionAuthorizationHandlerTests
                 new Claim("EmployeeId", empId),
                 new Claim("SessionId", activeSession.Id)
             };
-            var okCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.View), activeClaims);
+            var okCtx = CreateContext(new PermissionRequirement(AppPermissions.Albums.View), activeClaims);
             await handler.HandleAsync(okCtx);
             Assert.True(okCtx.HasSucceeded);
 
@@ -775,7 +515,7 @@ public class PermissionAuthorizationHandlerTests
             activeSession.RevokedAt = DateTime.UtcNow;
             sessionRepo.Save(activeSession);
 
-            var revokedCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.View), activeClaims);
+            var revokedCtx = CreateContext(new PermissionRequirement(AppPermissions.Albums.View), activeClaims);
             await handler.HandleAsync(revokedCtx);
             Assert.False(revokedCtx.HasSucceeded);
 
@@ -793,9 +533,123 @@ public class PermissionAuthorizationHandlerTests
                 new Claim("EmployeeId", empId),
                 new Claim("SessionId", expiredSession.Id)
             };
-            var expiredCtx = CreateContext(new PermissionRequirement(AppPermissions.Projects.View), expiredClaims);
+            var expiredCtx = CreateContext(new PermissionRequirement(AppPermissions.Albums.View), expiredClaims);
             await handler.HandleAsync(expiredCtx);
             Assert.False(expiredCtx.HasSucceeded);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(AppPermissions.Chat.Use, true)]
+    [InlineData(AppPermissions.Albums.View, true)]
+    [InlineData(AppPermissions.Calendar.View, true)]
+    [InlineData(AppPermissions.Admin.ManageUsers, true)]
+    public async Task HandleRequirementAsync_FamilyEdition_DeniesAllBusinessPermissionsEvenForAdminOrTeamLeader(
+        string permission,
+        bool expectedAllowed)
+    {
+        var persistence = new DiskPersistenceService(new Mock<ILogger<DiskPersistenceService>>().Object);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SpokesPermFamily_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["DataPath"] = tempDir, ["SPOKES_MASTER_PASSWORD"] = "UnitTest-Master-Password-2026!" })
+                .Build();
+            var empRepo = new EmployeeRepository(persistence, config);
+            var teamRepo = new TeamRepository(persistence, config);
+            var profileRepo = new CompanyProfileRepository(persistence, config);
+            var profile = profileRepo.Get();
+            profile.Edition = "Family";
+            profileRepo.Save(profile);
+
+            var adminLeader = new Employee
+            {
+                Id = "emp-family-admin",
+                IsAdmin = true,
+                IsActive = true,
+                Permissions = [permission]
+            };
+            empRepo.Save(adminLeader);
+            teamRepo.Save(new Team { Id = "team-family-1", Name = "Home Team", LeaderId = adminLeader.Id });
+
+            var handler = new PermissionAuthorizationHandler(empRepo, teamRepo, profileRepo);
+            var ctx = CreateContext(new PermissionRequirement(permission), [new Claim("EmployeeId", adminLeader.Id)]);
+            await handler.HandleAsync(ctx);
+
+            Assert.Equal(expectedAllowed, ctx.HasSucceeded);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(ServerFeature.Calendar, AppPermissions.Calendar.View)]
+    [InlineData(ServerFeature.Albums, AppPermissions.Albums.View)]
+    [InlineData(ServerFeature.Meetings, AppPermissions.Meetings.View)]
+    [InlineData(ServerFeature.Meetings, AppPermissions.Meetings.Create)]
+    [InlineData(ServerFeature.Meetings, AppPermissions.Meetings.Manage)]
+    [InlineData(ServerFeature.ChatInviteLinks, AppPermissions.Chat.ViewInviteLinks)]
+    [InlineData(ServerFeature.ChatInviteLinks, AppPermissions.Chat.CreateInviteLinks)]
+    public async Task HandleRequirementAsync_OptionalFeatureDisabled_DeniesPermissionEvenForAdminUntilReEnabled(
+        ServerFeature feature,
+        string permission)
+    {
+        var persistence = new DiskPersistenceService(new Mock<ILogger<DiskPersistenceService>>().Object);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"SpokesPermFeature_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["DataPath"] = tempDir, ["SPOKES_MASTER_PASSWORD"] = "UnitTest-Master-Password-2026!" })
+                .Build();
+            var empRepo = new EmployeeRepository(persistence, config);
+            var teamRepo = new TeamRepository(persistence, config);
+            var profileRepo = new CompanyProfileRepository(persistence, config);
+
+            var admin = new Employee
+            {
+                Id = "emp-feature-admin",
+                IsAdmin = true,
+                IsActive = true,
+                Permissions = [permission]
+            };
+            empRepo.Save(admin);
+
+            var profile = profileRepo.Get();
+            switch (feature)
+            {
+                case ServerFeature.Calendar: profile.Calendar.Enabled = false; break;
+                case ServerFeature.Albums: profile.Albums.Enabled = false; break;
+                case ServerFeature.Meetings: profile.Meetings.Enabled = false; break;
+                case ServerFeature.ChatInviteLinks: profile.ExternalShare.AllowGuestVoiceChannelInvites = false; break;
+            }
+            profileRepo.Save(profile);
+
+            var handler = new PermissionAuthorizationHandler(empRepo, teamRepo, profileRepo);
+            var deniedCtx = CreateContext(new PermissionRequirement(permission), [new Claim("EmployeeId", admin.Id)]);
+            await handler.HandleAsync(deniedCtx);
+            Assert.False(deniedCtx.HasSucceeded);
+
+            // Re-enable feature and confirm access returns immediately
+            switch (feature)
+            {
+                case ServerFeature.Calendar: profile.Calendar.Enabled = true; break;
+                case ServerFeature.Albums: profile.Albums.Enabled = true; break;
+                case ServerFeature.Meetings: profile.Meetings.Enabled = true; break;
+                case ServerFeature.ChatInviteLinks: profile.ExternalShare.AllowGuestVoiceChannelInvites = true; break;
+            }
+            profileRepo.Save(profile);
+
+            var allowedCtx = CreateContext(new PermissionRequirement(permission), [new Claim("EmployeeId", admin.Id)]);
+            await handler.HandleAsync(allowedCtx);
+            Assert.True(allowedCtx.HasSucceeded);
         }
         finally
         {

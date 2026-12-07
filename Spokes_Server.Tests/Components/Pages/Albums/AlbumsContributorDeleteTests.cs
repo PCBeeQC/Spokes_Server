@@ -33,6 +33,26 @@ public class AlbumsContributorDeleteTests : BunitContext
     private readonly Database _db;
     private readonly Mock<IFileService> _fileServiceMock;
     private readonly List<string> _deletedFilePaths = [];
+    private int _decryptAllMetadataCalls;
+
+    private sealed class CountingAlbumService(
+        Spokes_Server.Aggregate.Contexts.CommunicationContext comm,
+        Spokes_Server.Aggregate.Contexts.HrContext hr,
+        ICryptoService crypto,
+        ServerEscrowService escrow,
+        Spokes_Server.Core.Services.Communication.Chat.IChatAuthorizationService chatAuth,
+        Microsoft.Extensions.Logging.ILogger<Spokes_Server.Core.Services.Communication.Chat.AlbumService>? logger,
+        FileTokenService? fileTokenService,
+        IFileService? fileService,
+        Action onDecryptAll)
+        : Spokes_Server.Core.Services.Communication.Chat.AlbumService(comm, hr, crypto, escrow, chatAuth, logger, fileTokenService, fileService)
+    {
+        public override Dictionary<string, AlbumMediaMetadata> DecryptAllMediaMetadata(Album? album, string? plainAlbumKey)
+        {
+            onDecryptAll();
+            return base.DecryptAllMediaMetadata(album, plainAlbumKey);
+        }
+    }
 
     private readonly Employee _owner;
     private readonly Employee _contributorA;
@@ -73,7 +93,7 @@ public class AlbumsContributorDeleteTests : BunitContext
         Services.AddSpokesConfiguration(config);
         Services.AddSpokesDatabase();
         Services.AddSpokesCoreServices();
-        Services.AddSingleton<SessionService>();
+        Spokes_Server.Tests.TestHelpers.TestIdentityServiceExtensions.AddTestSessionService(Services, asSingleton: true);
 
         _fileServiceMock = new Mock<IFileService>();
         _fileServiceMock
@@ -81,6 +101,17 @@ public class AlbumsContributorDeleteTests : BunitContext
             .Callback<string>(p => _deletedFilePaths.Add(p))
             .ReturnsAsync(true);
         Services.Replace(ServiceDescriptor.Singleton(_fileServiceMock.Object));
+        Services.Replace(ServiceDescriptor.Singleton<Spokes_Server.Core.Services.Communication.Chat.AlbumService>(sp =>
+            new CountingAlbumService(
+                sp.GetRequiredService<Spokes_Server.Aggregate.Contexts.CommunicationContext>(),
+                sp.GetRequiredService<Spokes_Server.Aggregate.Contexts.HrContext>(),
+                sp.GetRequiredService<ICryptoService>(),
+                sp.GetRequiredService<ServerEscrowService>(),
+                sp.GetRequiredService<Spokes_Server.Core.Services.Communication.Chat.IChatAuthorizationService>(),
+                sp.GetService<Microsoft.Extensions.Logging.ILogger<Spokes_Server.Core.Services.Communication.Chat.AlbumService>>(),
+                sp.GetService<FileTokenService>(),
+                sp.GetService<IFileService>(),
+                () => _decryptAllMetadataCalls++)));
 
         _owner = new Employee
         {
@@ -187,6 +218,7 @@ public class AlbumsContributorDeleteTests : BunitContext
 
         cut.WaitForAssertion(() => Assert.Equal(2, cut.FindAll(".album-media-card").Count));
 
+        // Contributor with no own uploads sees neither Select nor hover delete buttons
         Assert.Empty(cut.FindAll("button.media-delete-btn"));
         Assert.DoesNotContain(cut.FindAll("button"), b => b.TextContent.Trim() == "Select");
     }
@@ -213,33 +245,39 @@ public class AlbumsContributorDeleteTests : BunitContext
         Assert.Single(cards[1].QuerySelectorAll("button.media-delete-btn"));
         Assert.Empty(cards[2].QuerySelectorAll("button.media-delete-btn"));
 
-        // 2. Enter selection mode
+        // 2. Enter selection mode -> unified sticky bar shows Cancel & Delete Selected (0), no Batch Caption button
         var selectBtn = cut.FindAll("button").First(b => b.TextContent.Trim() == "Select");
         await cut.InvokeAsync(() => selectBtn.Click());
 
         cut.WaitForAssertion(() =>
         {
-            var deleteSelected = cut.FindAll("button").FirstOrDefault(b => b.TextContent.Contains("Delete Selected (0)", StringComparison.Ordinal));
-            Assert.NotNull(deleteSelected);
+            var deleteSelectedButtons = cut.FindAll("button").Where(b => b.TextContent.Contains("Delete Selected (0)", StringComparison.Ordinal)).ToList();
+            Assert.Single(deleteSelectedButtons);
+            Assert.DoesNotContain(cut.FindAll("button"), b => b.TextContent.Contains("Caption Selected", StringComparison.Ordinal));
         });
 
-        // Only Alice's own card displays a selection badge; owner's and Bob's cards are marked non-deletable
+        // Unified sticky selection bar renders both Cancel and Delete Selected
+        var stickyHeader = cut.Find(".album-sticky-header");
+        Assert.Contains(stickyHeader.QuerySelectorAll("button"), b => b.TextContent.Trim() == "Cancel");
+        Assert.Contains(stickyHeader.QuerySelectorAll("button"), b => b.TextContent.Contains("Delete Selected (0)", StringComparison.Ordinal));
+
+        // Only Alice's own photo is selectable; owner's and Bob's cards are marked non-deletable with no selection badge
         cards = cut.FindAll(".album-media-card");
         Assert.Contains("album-media-not-deletable", cards[0].ClassList);
         Assert.Empty(cards[0].QuerySelectorAll(".album-selection-badge"));
-
         Assert.DoesNotContain("album-media-not-deletable", cards[1].ClassList);
         Assert.Single(cards[1].QuerySelectorAll(".album-selection-badge"));
-
         Assert.Contains("album-media-not-deletable", cards[2].ClassList);
         Assert.Empty(cards[2].QuerySelectorAll(".album-selection-badge"));
 
-        // 3. Clicking owner's and Bob's cards must NOT select them
+        // 3. Clicking owner's and Bob's cards keeps Delete Selected at (0) and disabled
         await cut.InvokeAsync(() => cut.FindAll(".album-media-card")[0].Click());
         await cut.InvokeAsync(() => cut.FindAll(".album-media-card")[2].Click());
-        Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains("Delete Selected (0)", StringComparison.Ordinal) && b.HasAttribute("disabled"));
+        Assert.All(
+            cut.FindAll("button").Where(b => b.TextContent.Contains("Delete Selected (0)", StringComparison.Ordinal)),
+            b => Assert.True(b.HasAttribute("disabled")));
 
-        // 4. Clicking Alice's own card selects it -> Delete Selected (1)
+        // 4. Clicking Alice's own card enables Delete Selected (1)
         await cut.InvokeAsync(() => cut.FindAll(".album-media-card")[1].Click());
         var deleteSelectedBtn = cut.FindAll("button").First(b => b.TextContent.Contains("Delete Selected (1)", StringComparison.Ordinal));
         Assert.False(deleteSelectedBtn.HasAttribute("disabled"));
@@ -263,9 +301,6 @@ public class AlbumsContributorDeleteTests : BunitContext
 
         Assert.Single(_deletedFilePaths);
         Assert.Equal("/spokesapi/files/albums/alb-mixed-bulk/alice.jpg", _deletedFilePaths[0]);
-
-        // Select button is now hidden because Alice has no remaining uploaded items
-        Assert.DoesNotContain(cut.FindAll("button"), b => b.TextContent.Trim() == "Select");
     }
 
     [Fact]
@@ -317,13 +352,78 @@ public class AlbumsContributorDeleteTests : BunitContext
 
         cut.WaitForAssertion(() => Assert.Equal(3, cut.FindAll(".album-media-card").Count));
 
-        // Owner sees hover delete button on every media tile
+        // Owner sees hover delete button on every media tile and Present to TV + Share actions in the sticky header bar
         Assert.Equal(3, cut.FindAll("button.media-delete-btn").Count);
+        var stickyHeader = cut.Find(".album-sticky-header");
+        Assert.NotNull(stickyHeader.QuerySelector("button[aria-label='Present to TV']"));
+        Assert.Contains(stickyHeader.QuerySelectorAll("button"), b => b.TextContent.Trim() == "Share");
 
         var selectBtn = cut.FindAll("button").First(b => b.TextContent.Trim() == "Select");
         await cut.InvokeAsync(() => selectBtn.Click());
 
         cut.WaitForAssertion(() => Assert.Equal(3, cut.FindAll(".album-selection-badge").Count));
         Assert.Empty(cut.FindAll(".album-media-not-deletable"));
+    }
+
+    [Fact]
+    public async Task OpeningAlbumDetail_ResolvesAndDecryptsMetadataOnceAcrossInitAndParametersSet()
+    {
+        _activeCaller = _owner;
+        var circuitContext = Services.GetRequiredService<UserCircuitContext>();
+        circuitContext.SessionId = $"sess-{_owner.Id}";
+
+        var album = SeedAlbum("alb-single-resolve", [
+            new AlbumMedia { Id = "m-1", FileName = "pic1.jpg", FilePath = "/spokesapi/files/albums/alb-single-resolve/pic1.jpg", ContentType = "image/jpeg", AddedByUserId = _owner.Id },
+            new AlbumMedia { Id = "m-2", FileName = "pic2.jpg", FilePath = "/spokesapi/files/albums/alb-single-resolve/pic2.jpg", ContentType = "image/jpeg", AddedByUserId = _owner.Id }
+        ]);
+        album.Description = "Initial album story";
+        _db.Albums.Save(album);
+
+        _decryptAllMetadataCalls = 0;
+
+        Render<MudPopoverProvider>();
+        Render<MudDialogProvider>();
+        var cut = Render<Spokes_Server.Components.Pages.Albums.Albums>(p => p.Add(x => x.Id, album.Id));
+
+        cut.WaitForAssertion(() => Assert.Equal(2, cut.FindAll(".album-media-card").Count));
+        Assert.Equal(1, _decryptAllMetadataCalls);
+
+        // Re-passing the exact same Id must not re-run full album metadata decryption
+        cut.Render(p => p.Add(x => x.Id, album.Id));
+        Assert.Equal(1, _decryptAllMetadataCalls);
+
+        // Switching to a different album triggers a fresh resolution
+        var album2 = SeedAlbum("alb-single-resolve-2", [
+            new AlbumMedia { Id = "m-3", FileName = "pic3.jpg", FilePath = "/spokesapi/files/albums/alb-single-resolve-2/pic3.jpg", ContentType = "image/jpeg", AddedByUserId = _owner.Id }
+        ]);
+        cut.Render(p => p.Add(x => x.Id, album2.Id));
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll(".album-media-card")));
+        Assert.Equal(2, _decryptAllMetadataCalls);
+    }
+
+    [Fact]
+    public async Task ClickingAlbumCard_NavigatesWithoutBlockingScrollTopInterop()
+    {
+        _activeCaller = _owner;
+        var circuitContext = Services.GetRequiredService<UserCircuitContext>();
+        circuitContext.SessionId = $"sess-{_owner.Id}";
+
+        var album = SeedAlbum("alb-0rtt-nav", [
+            new AlbumMedia { Id = "m-1", FileName = "pic1.jpg", FilePath = "/spokesapi/files/albums/alb-0rtt-nav/pic1.jpg", ContentType = "image/jpeg", AddedByUserId = _owner.Id }
+        ]);
+
+        Render<MudPopoverProvider>();
+        Render<MudDialogProvider>();
+        var cut = Render<Spokes_Server.Components.Pages.Albums.Albums>();
+
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-diag-label='album-card']")));
+        var card = cut.Find("[data-diag-label='album-card']");
+        Assert.Equal("albums", card.GetAttribute("data-spokes-save-scroll"));
+
+        await cut.InvokeAsync(() => card.Click());
+
+        var nav = Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        Assert.EndsWith($"/albums/{album.Id}", nav.Uri, StringComparison.Ordinal);
+        Assert.DoesNotContain(JSInterop.Invocations, inv => inv.Identifier == "spokesMainScroll.getScrollTop");
     }
 }

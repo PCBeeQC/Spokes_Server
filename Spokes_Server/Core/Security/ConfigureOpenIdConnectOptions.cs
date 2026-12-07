@@ -15,7 +15,7 @@ namespace Spokes_Server.Core.Security;
 /// Configures <see cref="OpenIdConnectOptions"/> dynamically from <see cref="SystemConfigRepository"/>,
 /// invalidating cached options whenever system configuration changes or is reloaded at runtime.
 /// </summary>
-public class ConfigureOpenIdConnectOptions : IConfigureNamedOptions<OpenIdConnectOptions>, IPostConfigureOptions<OpenIdConnectOptions>
+public class ConfigureOpenIdConnectOptions : IConfigureNamedOptions<OpenIdConnectOptions>
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly IOptionsMonitorCache<OpenIdConnectOptions> _optionsCache;
@@ -87,16 +87,6 @@ public class ConfigureOpenIdConnectOptions : IConfigureNamedOptions<OpenIdConnec
         Configure(OpenIdConnectDefaults.AuthenticationScheme, options);
     }
 
-    public void PostConfigure(string? name, OpenIdConnectOptions options)
-    {
-        if (name != null && name != OpenIdConnectDefaults.AuthenticationScheme)
-        {
-            return;
-        }
-
-        Apply(options);
-    }
-
     private void Apply(OpenIdConnectOptions options)
     {
         TrySubscribe();
@@ -119,7 +109,7 @@ public class ConfigureOpenIdConnectOptions : IConfigureNamedOptions<OpenIdConnec
         }
 
         options.Authority = string.IsNullOrWhiteSpace(authorityUrl) ? "https://dummy.authority.for.setup" : authorityUrl;
-        options.RequireHttpsMetadata = false;
+        options.RequireHttpsMetadata = ServerUrlResolver.RequiresHttpsMetadata(systemConfig.ProviderType, options.Authority);
 
         HttpMessageHandler handler = systemConfig.ProviderType == IdpType.BuiltInCasdoor
             ? new CasdoorLoopbackHandler()
@@ -127,7 +117,9 @@ public class ConfigureOpenIdConnectOptions : IConfigureNamedOptions<OpenIdConnec
 
         options.BackchannelHttpHandler = handler;
 
-        var backchannelClient = new HttpClient(handler);
+        var httpClientFactory = _serviceProvider.GetService<IHttpClientFactory>();
+        var clientName = systemConfig.ProviderType == IdpType.BuiltInCasdoor ? "CasdoorOidc" : "OidcBackchannel";
+        var backchannelClient = httpClientFactory?.CreateClient(clientName) ?? new HttpClient(handler);
         var documentRetriever = new AbsoluteUriDocumentRetriever(backchannelClient, options.Authority)
         {
             RequireHttps = options.RequireHttpsMetadata

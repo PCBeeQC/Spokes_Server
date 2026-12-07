@@ -4,7 +4,7 @@
 @using Spokes_Server.Core.Services.Maintenance.Destinations
 @using Spokes_Server.Core.Services.Licensing
 @using Spokes_Server.Core.Services.Security
-@implements IDisposable
+@inherits SpokesComponentBase
 @inject Database Db
 @inject BackupDestinationCoordinator DestinationCoordinator
 @inject LicenseValidationService LicenseValidationService
@@ -523,8 +523,7 @@ else
     private void HandleDestinationStatusChanged(BackupDestinationType type, DestinationUploadStatus status)
     {
         if (!_isEffectiveAdmin) return;
-        SyncPersistedBackupSecrets(type);
-        _ = InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => SyncPersistedBackupSecrets(type));
     }
 
     private void SyncPersistedBackupSecrets(BackupDestinationType type)
@@ -541,9 +540,10 @@ else
         }
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         DestinationCoordinator.OnDestinationStatusChanged -= HandleDestinationStatusChanged;
+        return base.DisposeAsync();
     }
 
     private async Task ToggleOpenAsync(BackupDestinationType type)

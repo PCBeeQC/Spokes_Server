@@ -9,7 +9,7 @@
 @inject IServiceProvider ServiceProvider
 @inject Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository CompanyProfiles
 @inject StartupTimingService StartupTimings
-@implements IAsyncDisposable
+@inherits SpokesComponentBase
 
 <div class="api-file-upload d-inline-block @Class" style="@Style">
     <input type="file"
@@ -51,15 +51,15 @@
             <MudProgressCircular Size="Size.Small" Indeterminate="@(_progress < 0)" Value="@(_progress < 0 ? 0 : _progress)" Max="100" Color="Color.Primary" />
             <MudText Typo="Typo.caption" Color="Color.Secondary">
                 @if (_isDownloadingFromICloud) {
-                    <text>Downloading from iCloud @(Math.Round(_progress))%</text>
+                    <text>@string.Format(Loc["Downloading from iCloud {0}%"].Value, Math.Round(_progress))</text>
                 } else if (_isCompressing) {
                     if (_progress < 0) {
-                        <text>Preparing...</text>
+                        <text>@Loc["Preparing..."]</text>
                     } else {
-                        <text>Compressing @(Math.Round(_progress))%</text>
+                        <text>@string.Format(Loc["Compressing {0}%"].Value, Math.Round(_progress))</text>
                     }
                 } else if (_isProcessing) {
-                    <text>@(_processingStatusText ?? "Finishing up...")</text>
+                    <text>@(_processingStatusText ?? Loc["Finishing up..."].Value)</text>
                 } else {
                     <text>@(Math.Round(_progress))%</text>
                 }
@@ -249,16 +249,17 @@
                     ? $"/spokesapi/files/{Category}/{ContextId}" 
                     : UploadUrl;
 
-                var jsonResult = await JS.InvokeAsync<string>("spokesUpload.importDemoMedia", effectiveUrl, filename);
+                var jsonResult = await JS.InvokeAsync<string>("window.spokesImportDemoMedia", effectiveUrl, filename);
                 await OnUploadCompletedCallback(jsonResult);
             }
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Failed to import demo media file {FileName}", filename);
+                var importError = Loc["Failed to import sample media."].Value;
                 if (OnUploadError.HasDelegate)
-                    await OnUploadError.InvokeAsync("Failed to import sample media.");
+                    await OnUploadError.InvokeAsync(importError);
                 else
-                    Snackbar.Add("Failed to import sample media.", Severity.Error);
+                    Snackbar.Add(importError, Severity.Error);
             }
         }
     }
@@ -304,7 +305,7 @@
                 if (!verification.IsSuccess || verification.VerifiedResults.Count == 0)
                 {
                     Logger.LogWarning("Rejected upload completion callback for {InputId}: {Error}", _inputId, verification.ErrorMessage);
-                    await OnUploadError.InvokeAsync(verification.ErrorMessage ?? "Upload verification failed.");
+                    await OnUploadError.InvokeAsync(verification.ErrorMessage ?? Loc["Upload verification failed."].Value);
                     if (ShowProgress) StateHasChanged();
                     return;
                 }
@@ -315,16 +316,17 @@
             else 
             {
                 Logger.LogWarning("Upload finished for {InputId} but results were empty.", _inputId);
-                await OnUploadError.InvokeAsync("Upload completed but server returned no file data.");
+                await OnUploadError.InvokeAsync(Loc["Upload completed but server returned no file data."].Value);
             }
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Error parsing upload results for {InputId}.", _inputId);
+            var parseError = Loc["Failed to process upload results."].Value;
             if (OnUploadError.HasDelegate)
-                await OnUploadError.InvokeAsync("Failed to process upload results.");
+                await OnUploadError.InvokeAsync(parseError);
             else
-                Snackbar.Add("Failed to process upload results.", Severity.Error);
+                Snackbar.Add(parseError, Severity.Error);
         }
         
         if (ShowProgress)
@@ -371,7 +373,7 @@
 
         if (ShowProgress)
         {
-            await InvokeAsync(StateHasChanged);
+            await SafeInvokeAsync(() => { });
         }
     }
 
@@ -396,7 +398,7 @@
 
         if (ShowProgress)
         {
-            await InvokeAsync(StateHasChanged);
+            await SafeInvokeAsync(() => { });
         }
     }
 
@@ -422,7 +424,7 @@
 
         if (ShowProgress)
         {
-            await InvokeAsync(StateHasChanged);
+            await SafeInvokeAsync(() => { });
         }
     }
 
@@ -442,23 +444,16 @@
 
         if (ShowProgress)
         {
-            await InvokeAsync(StateHasChanged);
+            await SafeInvokeAsync(() => { });
         }
     }
 
-    public async Task AbortUpload()
-    {
-        try
-        {
-            await JS.InvokeVoidAsync("spokesUpload.abortUpload");
-        }
-        catch { /* Ignore */ }
-    }
+    public Task AbortUpload() => JS.InvokeVoidSafeAsync("window.spokesAbortUpload").AsTask();
 
-    public async ValueTask DisposeAsync()
+    public override ValueTask DisposeAsync()
     {
         _objRef?.Dispose();
-        await Task.CompletedTask;
+        return base.DisposeAsync();
     }
 
     public class UploadResult
@@ -474,5 +469,6 @@
         public string Category { get; set; } = "";
         public string ContextId { get; set; } = "";
         public string? UploadToken { get; set; }
+        public Spokes_Server.Core.Models.Communication.AlbumMediaMetadata? ExtractedMetadata { get; set; }
     }
 }

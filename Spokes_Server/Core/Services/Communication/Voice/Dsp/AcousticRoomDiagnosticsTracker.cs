@@ -236,33 +236,41 @@ internal sealed class AcousticRoomDiagnosticsTracker
         return results;
     }
 
-    private static List<string> BuildDiagnosticWarnings(
+    internal static List<AcousticRoomDiagnosticWarning> BuildDiagnosticWarnings(
         IReadOnlyList<ParticipantRoomDspTelemetry> participants,
         IReadOnlyList<PairwiseAcousticCalibration> calibrations)
     {
-        var warnings = new List<string>();
+        var warnings = new List<AcousticRoomDiagnosticWarning>();
         if (participants.Count < 2)
         {
-            warnings.Add("Fewer than 2 devices are currently active in this physical room.");
+            warnings.Add(new AcousticRoomDiagnosticWarning(AcousticDiagnosticWarningCode.InsufficientDevices));
             return warnings;
         }
 
         int totalSpeechSubFrames = participants.Sum(p => p.SpeechSubFrames);
         if (totalSpeechSubFrames < 40)
         {
-            warnings.Add($"Low vocal activity detected ({Math.Round(totalSpeechSubFrames * 0.010, 2):F2}s of speech across room) — speak a full sentence for reliable calibration (short coughs or brief noises are ignored).");
+            warnings.Add(new AcousticRoomDiagnosticWarning(
+                AcousticDiagnosticWarningCode.LowVocalActivity,
+                MetricValue: Math.Round(totalSpeechSubFrames * 0.010, 2)));
         }
 
         foreach (var p in participants)
         {
             if (p.ClippedSampleCount > 0 || p.PeakRawInputDbFs > -0.3)
             {
-                warnings.Add($"Input clipping detected on {p.UserId}'s microphone (Peak={p.PeakRawInputDbFs:F1} dBFS, ClippedSamples={p.ClippedSampleCount}) — non-linear mic clipping distorts waveforms and degrades echo cancellation; lower hardware microphone boost.");
+                warnings.Add(new AcousticRoomDiagnosticWarning(
+                    AcousticDiagnosticWarningCode.InputClipping,
+                    PrimaryUserId: p.UserId,
+                    MetricValue: p.PeakRawInputDbFs,
+                    IntValue: p.ClippedSampleCount));
             }
 
             if (!calibrations.Any(c => c.SourceUserId == p.UserId && !c.IsReciprocalPrior && c.Confidence >= 0.30))
             {
-                warnings.Add($"Direction from {p.UserId} -> roommates has not been directly calibrated yet (have {p.UserId} speak a short phrase).");
+                warnings.Add(new AcousticRoomDiagnosticWarning(
+                    AcousticDiagnosticWarningCode.DirectionUncalibrated,
+                    PrimaryUserId: p.UserId));
             }
         }
 
@@ -272,11 +280,19 @@ internal sealed class AcousticRoomDiagnosticsTracker
             {
                 if (c.BleedAttenuationDb > 0.5)
                 {
-                    warnings.Add($"Target mic {c.TargetUserId} applies hardware/AGC gain boost (+{c.BleedAttenuationDb:F1} dB relative to {c.SourceUserId}) — far-field room speech is amplified by {c.TargetUserId}'s device.");
+                    warnings.Add(new AcousticRoomDiagnosticWarning(
+                        AcousticDiagnosticWarningCode.TargetMicAgcBoost,
+                        PrimaryUserId: c.TargetUserId,
+                        SecondaryUserId: c.SourceUserId,
+                        MetricValue: c.BleedAttenuationDb));
                 }
                 else if (c.BleedAttenuationDb > -7.0)
                 {
-                    warnings.Add($"High acoustic bleed ({c.BleedAttenuationDb:F1} dB) from {c.SourceUserId} into {c.TargetUserId}'s mic — consider moving microphones further apart or lowering mic gain.");
+                    warnings.Add(new AcousticRoomDiagnosticWarning(
+                        AcousticDiagnosticWarningCode.HighAcousticBleed,
+                        PrimaryUserId: c.SourceUserId,
+                        SecondaryUserId: c.TargetUserId,
+                        MetricValue: c.BleedAttenuationDb));
                 }
             }
 
@@ -284,7 +300,12 @@ internal sealed class AcousticRoomDiagnosticsTracker
             {
                 var targetDiag = participants.FirstOrDefault(p => string.Equals(p.UserId, c.TargetUserId, StringComparison.Ordinal));
                 int targetLookaheadMs = targetDiag?.EffectiveLookaheadMs ?? LookaheadMs;
-                warnings.Add($"Large negative latency offset ({c.DelayMs:F1} ms) detected from {c.SourceUserId} -> {c.TargetUserId} (capture/filter pipeline delay on {c.SourceUserId}; adaptive lookahead at {targetLookaheadMs} ms).");
+                warnings.Add(new AcousticRoomDiagnosticWarning(
+                    AcousticDiagnosticWarningCode.LargeNegativeLatency,
+                    PrimaryUserId: c.SourceUserId,
+                    SecondaryUserId: c.TargetUserId,
+                    MetricValue: c.DelayMs,
+                    IntValue: targetLookaheadMs));
             }
         }
 

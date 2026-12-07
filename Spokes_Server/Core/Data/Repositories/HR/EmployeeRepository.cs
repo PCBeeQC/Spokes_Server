@@ -18,12 +18,8 @@ public class EmployeeRepository : JsonRepository<Employee>
 
     private static readonly EncryptedStringSlot[] EncryptedStringSlots =
     [
-        new(nameof(Employee.SocialInsuranceNumber), e => e.SocialInsuranceNumber, (e, v) => e.SocialInsuranceNumber = v),
         new(nameof(Employee.PhoneNumber), e => e.PhoneNumber, (e, v) => e.PhoneNumber = v),
-        new(nameof(Employee.Address), e => e.Address, (e, v) => e.Address = v),
-        new(nameof(Employee.EmergencyContact), e => e.EmergencyContact, (e, v) => e.EmergencyContact = v),
-        new(nameof(Employee.EmergencyContactPhone), e => e.EmergencyContactPhone, (e, v) => e.EmergencyContactPhone = v),
-        new(nameof(Employee.PersonalEmail), e => e.PersonalEmail, (e, v) => e.PersonalEmail = v)
+        new(nameof(Employee.Address), e => e.Address, (e, v) => e.Address = v)
     ];
 
     private readonly EncryptedFieldCipherCache _cipherCache;
@@ -58,15 +54,9 @@ public class EmployeeRepository : JsonRepository<Employee>
     /// </summary>
     public virtual List<Employee> GetActiveEmployees() => GetAll().Where(e => e.IsSelectable).ToList();
 
-    public override void Save(Employee item)
-    {
-        ArgumentNullException.ThrowIfNull(item);
-        EnsureLoaded();
-        NormalizeInMemoryFields(item);
-        _cache[item.Id] = item;
-        QueueEncryptedWrite(item);
-        RaiseOnSaved(item);
-    }
+    protected override void PrepareForSave(Employee item) => NormalizeInMemoryFields(item);
+
+    protected override void QueueSaveWrite(Employee item) => QueueEncryptedWrite(item);
 
     public override void LoadFromDisk()
     {
@@ -107,25 +97,6 @@ public class EmployeeRepository : JsonRepository<Employee>
                     var emp = rootNode.Deserialize<Employee>();
                     if (emp == null) continue;
 
-                    if (!string.IsNullOrEmpty(emp.AvatarBase64))
-                    {
-                        try
-                        {
-                            if (DataUriHelper.TryParse(emp.AvatarBase64, out var bytes, out _))
-                            {
-                                var filePath = Path.Combine(_basePath, emp.Id, "avatar.png");
-                                File.WriteAllBytes(filePath, bytes);
-                                emp.AvatarFile = "avatar.png";
-                                emp.AvatarBase64 = null;
-                                needsMigrationWrite = true;
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger?.LogWarning(ex, "[EmployeeRepository] Failed to migrate avatar for {EmployeeId}", emp.Id);
-                        }
-                    }
-
                     RawCache[emp.Id] = emp;
                     if (needsMigrationWrite)
                     {
@@ -160,61 +131,7 @@ public class EmployeeRepository : JsonRepository<Employee>
             }
         }
 
-        // DateOfBirth (stored encrypted as ISO DateOnly "O" string when encrypted, or DateOnly string in plaintext)
-        if (_cipherCache.DecryptStringNode(rootNode, nameof(Employee.DateOfBirth), CacheKey(employeeId, nameof(Employee.DateOfBirth))))
-        {
-            needsMigrationWrite = true;
-        }
-
-        // HourlyRate (stored encrypted as string, or number in legacy plaintext)
-        if (DecryptDecimalNode(rootNode, nameof(Employee.HourlyRate), employeeId, nameof(Employee.HourlyRate)))
-        {
-            needsMigrationWrite = true;
-        }
-
-        // Payroll.AnnualSalary
-        if (rootNode[nameof(Employee.Payroll)] is JsonObject payrollObj &&
-            DecryptDecimalNode(payrollObj, nameof(EmployeePayrollProfile.AnnualSalary), employeeId, "Payroll.AnnualSalary"))
-        {
-            needsMigrationWrite = true;
-        }
-
         return needsMigrationWrite;
-    }
-
-    private bool DecryptDecimalNode(JsonObject container, string propertyName, string employeeId, string fieldKey)
-    {
-        var node = container[propertyName];
-        if (node == null) return false;
-
-        if (node is JsonValue jv && jv.TryGetValue<decimal>(out _))
-        {
-            // Legacy unencrypted numeric value on disk
-            return true;
-        }
-
-        var raw = EncryptedFieldCipherCache.GetStringNodeValue(node);
-        if (string.IsNullOrEmpty(raw)) return false;
-
-        if (_cipherCache.EncryptionService.TryDecrypt(raw, out var decrypted) &&
-            decimal.TryParse(decrypted, NumberStyles.Any, CultureInfo.InvariantCulture, out var parsedDecimal))
-        {
-            container[propertyName] = parsedDecimal;
-            if (raw.StartsWith(EncryptedFieldCipherCache.EncryptedV2Prefix, StringComparison.Ordinal))
-            {
-                _cipherCache.SetCached(CacheKey(employeeId, fieldKey), parsedDecimal.ToString(CultureInfo.InvariantCulture), raw);
-                return false;
-            }
-            return true;
-        }
-
-        if (decimal.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var plainDecimal))
-        {
-            container[propertyName] = plainDecimal;
-            return true;
-        }
-
-        return false;
     }
 
     private void NormalizeInMemoryFields(Employee item)
@@ -233,27 +150,6 @@ public class EmployeeRepository : JsonRepository<Employee>
         foreach (var slot in EncryptedStringSlots)
         {
             rootNode[slot.FieldName] = _cipherCache.EncryptForDisk(CacheKey(item.Id, slot.FieldName), slot.Getter(item));
-        }
-
-        if (item.DateOfBirth.HasValue)
-        {
-            var dobString = item.DateOfBirth.Value.ToString("O", CultureInfo.InvariantCulture);
-            rootNode[nameof(Employee.DateOfBirth)] = _cipherCache.EncryptForDisk(CacheKey(item.Id, nameof(Employee.DateOfBirth)), dobString);
-        }
-        else
-        {
-            _cipherCache.Remove(CacheKey(item.Id, nameof(Employee.DateOfBirth)));
-        }
-
-        rootNode[nameof(Employee.HourlyRate)] = _cipherCache.EncryptForDisk(
-            CacheKey(item.Id, nameof(Employee.HourlyRate)),
-            item.HourlyRate.ToString(CultureInfo.InvariantCulture));
-
-        if (item.Payroll != null && rootNode[nameof(Employee.Payroll)] is JsonObject payrollObj)
-        {
-            payrollObj[nameof(EmployeePayrollProfile.AnnualSalary)] = _cipherCache.EncryptForDisk(
-                CacheKey(item.Id, "Payroll.AnnualSalary"),
-                item.Payroll.AnnualSalary.ToString(CultureInfo.InvariantCulture));
         }
 
         var utf8Bytes = JsonSerializer.SerializeToUtf8Bytes(rootNode, EncryptedFieldCipherCache.WriteIndentedOptions);

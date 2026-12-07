@@ -11,7 +11,7 @@ namespace Spokes_Server.Core.Data;
 /// Prevents redundant PBKDF2/AES-GCM re-encryption on unchanged fields during disk persistence
 /// while supporting transparent on-load decryption and legacy plaintext migration detection.
 /// </summary>
-internal sealed class EncryptedFieldCipherCache
+public sealed class EncryptedFieldCipherCache
 {
     public const string EncryptedV2Prefix = "v2:";
     public static readonly JsonSerializerOptions WriteIndentedOptions = new() { WriteIndented = true };

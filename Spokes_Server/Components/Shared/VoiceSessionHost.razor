@@ -1,0 +1,238 @@
+@using Microsoft.Extensions.Configuration
+@using Microsoft.Extensions.DependencyInjection
+@using Spokes_Server.Components.Dialogs.Communication.Voice
+@using Spokes_Server.Core.Services.Communication.Voice
+@using Spokes_Server.Core.Services.UI
+@inject GlobalVoiceService VoiceService
+@inject IVoiceDeviceService VoiceDeviceService
+@inject IDemoVoiceAdapter DemoVoiceAdapter
+@inject IVoiceUiStateService VoiceUiState
+@inject Database Db
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject IConfiguration Config
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject UserService UserService
+@inject IServiceProvider Services
+@inject ILogger<VoiceSessionHost> Logger
+@inherits SpokesComponentBase
+
+<div id="voice-audio-container" class="voice-audio-container"></div>
+
+@code {
+    private bool _hasRenderedOnce;
+    private bool _hasCheckedIosViPrompt;
+    private string? _lastChannelId;
+    private int _lastLobbyCount;
+    private string? _lastLobbyRoomKey;
+    private MeetingService? _meetingService;
+    private ISoundService? _soundService;
+
+    protected override void OnInitialized()
+    {
+        _lastChannelId = VoiceService.CurrentChannelId;
+        _meetingService = Services.GetService<MeetingService>();
+        _soundService = Services.GetService<ISoundService>();
+        VoiceService.OnChange += OnVoiceServiceChanged;
+        VoiceService.OnOutgoingCallDeclined += OnOutgoingCallDeclined;
+        if (_meetingService != null)
+        {
+            _meetingService.OnLobbyUpdated += OnLobbyUpdated;
+        }
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (!_hasRenderedOnce)
+        {
+            _hasRenderedOnce = true;
+            return true;
+        }
+
+        // Only allow a render cycle when an OnAfterRenderAsync circuit check needs to execute.
+        // The #voice-audio-container DOM node itself is static and never changes.
+        return VoiceService.RequiresIntegrityCheck
+            || (VoiceService.IsInVoiceCall && VoiceService.IsIOS && !_hasCheckedIosViPrompt);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _ = PrewarmVoiceContextAsync();
+        }
+
+        if (VoiceService.RequiresIntegrityCheck)
+        {
+            await VoiceService.VerifyServerStateIntegrityAsync();
+        }
+
+        if (VoiceService.IsInVoiceCall && VoiceService.IsIOS && !_hasCheckedIosViPrompt)
+        {
+            await CheckIosVoiceIsolationPromptAsync();
+        }
+    }
+
+    private void OnVoiceServiceChanged()
+    {
+        if (!string.Equals(_lastChannelId, VoiceService.CurrentChannelId, StringComparison.Ordinal))
+        {
+            _lastChannelId = VoiceService.CurrentChannelId;
+            if (string.IsNullOrEmpty(_lastChannelId))
+            {
+                _hasCheckedIosViPrompt = false;
+                _lastLobbyCount = 0;
+                _lastLobbyRoomKey = null;
+            }
+            else
+            {
+                _ = SafeInvokeAsync(() => SyncLobbyCountAsync(playChimeOnIncrease: false));
+            }
+        }
+
+        if (VoiceService.RequiresIntegrityCheck || (VoiceService.IsInVoiceCall && VoiceService.IsIOS && !_hasCheckedIosViPrompt))
+        {
+            _ = SafeInvokeAsync(() => { });
+        }
+    }
+
+    private void OnLobbyUpdated(string roomKey)
+    {
+        if (IsDisposed || !VoiceService.IsInVoiceCall || !string.Equals(roomKey, VoiceService.CurrentChannelId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _ = SafeInvokeAsync(() => SyncLobbyCountAsync(playChimeOnIncrease: true));
+    }
+
+    private async Task SyncLobbyCountAsync(bool playChimeOnIncrease)
+    {
+        if (IsDisposed || _meetingService == null) return;
+
+        var roomKey = VoiceService.IsInVoiceCall ? VoiceService.CurrentChannelId : null;
+        if (string.IsNullOrWhiteSpace(roomKey))
+        {
+            _lastLobbyCount = 0;
+            _lastLobbyRoomKey = null;
+            return;
+        }
+
+        var emp = !string.IsNullOrWhiteSpace(VoiceService.CurrentUserId)
+            ? Db.Employees.GetById(VoiceService.CurrentUserId)
+            : await UserService.GetEmployeeAsync();
+
+        int nextCount = (emp != null && _meetingService.CanModerateRoom(emp, roomKey))
+            ? _meetingService.GetPendingLobbyEntries(roomKey).Count
+            : 0;
+
+        bool sameRoom = string.Equals(_lastLobbyRoomKey, roomKey, StringComparison.Ordinal);
+        bool increased = sameRoom ? nextCount > _lastLobbyCount : nextCount > 0;
+        _lastLobbyRoomKey = roomKey;
+        _lastLobbyCount = nextCount;
+
+        if (playChimeOnIncrease && increased && _soundService != null)
+        {
+            try
+            {
+                await _soundService.PlaySoundAsync("spokesnotif1", isPreview: false);
+            }
+            catch { }
+        }
+    }
+
+    private void OnOutgoingCallDeclined(string channelId)
+    {
+        _ = SafeInvokeAsync(async () =>
+        {
+            if (VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, channelId, StringComparison.Ordinal))
+            {
+                if (Config.GetValue<bool>("Spokes_DemoMode"))
+                {
+                    DemoVoiceAdapter.DisconnectMock();
+                }
+                else
+                {
+                    await VoiceService.DisconnectAsync();
+                }
+                Snackbar.Add(Loc["Call was declined."].Value, Severity.Info);
+            }
+        });
+    }
+
+    private async Task PrewarmVoiceContextAsync()
+    {
+        try
+        {
+            var identityTask = string.IsNullOrWhiteSpace(VoiceService.CurrentDeviceId)
+                ? VoiceService.GetOrCreatePhysicalDeviceIdentityAsync()
+                : Task.CompletedTask;
+            var settingsTask = !VoiceUiState.HasLoadedVoiceSettings
+                ? VoiceUiState.LoadDeviceVoiceSettingsAsync()
+                : Task.CompletedTask;
+            Task prepareConnectionTask = Task.CompletedTask;
+            if (!Config.GetValue<bool>("Spokes_DemoMode"))
+            {
+                var livekitUrl = LiveKitService.ResolveClientWebSocketUrl(Config, Db.SystemConfigs.Get(), Nav.BaseUri);
+                prepareConnectionTask = VoiceService.PrepareConnectionAsync(livekitUrl);
+            }
+            await Task.WhenAll(identityTask, settingsTask, prepareConnectionTask);
+        }
+        catch (JSDisconnectedException) { }
+        catch (TaskCanceledException) { }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "PrewarmVoiceContextAsync skipped.");
+        }
+    }
+
+    private async Task CheckIosVoiceIsolationPromptAsync()
+    {
+        if (!VoiceService.IsInVoiceCall || !VoiceService.IsIOS || _hasCheckedIosViPrompt)
+        {
+            return;
+        }
+
+        _hasCheckedIosViPrompt = true;
+
+        try
+        {
+            var mode = await VoiceDeviceService.GetIosMicrophoneModeAsync(VoiceService.IsIOS);
+            if (mode == "voiceIsolation" || mode == "unsupported")
+            {
+                return;
+            }
+
+            var alreadyPrompted = await JS.InvokeSafeAsync<string?>("localStorage.getItem", null, "spokes_ios_vi_prompted");
+            if (!string.IsNullOrEmpty(alreadyPrompted))
+            {
+                return;
+            }
+
+            var options = new DialogOptions
+            {
+                MaxWidth = MaxWidth.ExtraSmall,
+                FullWidth = true,
+                CloseButton = false,
+                CloseOnEscapeKey = false
+            };
+            await DialogService.ShowAsync<IosVoiceIsolationDialog>(Loc["Apple Voice Isolation"].Value, options);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "CheckIosVoiceIsolationPromptAsync error.");
+        }
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        VoiceService.OnChange -= OnVoiceServiceChanged;
+        VoiceService.OnOutgoingCallDeclined -= OnOutgoingCallDeclined;
+        if (_meetingService != null)
+        {
+            _meetingService.OnLobbyUpdated -= OnLobbyUpdated;
+        }
+        return base.DisposeAsync();
+    }
+}

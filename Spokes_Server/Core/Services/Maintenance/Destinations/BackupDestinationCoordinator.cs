@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Core.Configuration;
 using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Helpers;
 
 namespace Spokes_Server.Core.Services.Maintenance.Destinations;
 
@@ -98,7 +99,7 @@ public class BackupDestinationCoordinator
 
             var lastReportTime = DateTime.MinValue;
             var lastReportPct = -1.0;
-            var progress = new Progress<BackupUploadProgress>(p =>
+            var progress = new SynchronousProgress<BackupUploadProgress>(p =>
             {
                 // Guard against race conditions: do not overwrite terminal states
                 if (status.State == RemoteUploadState.Success || status.State == RemoteUploadState.Failed)

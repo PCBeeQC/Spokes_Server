@@ -6,7 +6,8 @@
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
 @inject IUserPrivacyService PrivacyService
-@implements IDisposable
+@inject ChatStateService ChatState
+@inherits SpokesComponentBase
 
 @if (_event == null)
 {
@@ -195,23 +196,34 @@ else
     protected override void OnInitialized()
     {
         _event = ResolveAuthorizedEvent(CalendarService.GetEventById(EventId));
-        CalendarService.EventUpdated += HandleCalendarEventUpdated;
+        ChatState.CalendarEventUpdated += HandleCalendarEventUpdated;
+        ChatState.CalendarEventDeleted += HandleCalendarEventDeleted;
     }
 
     protected override void OnParametersSet()
     {
-        if (_event == null || _event.Id != EventId)
-        {
-            _event = ResolveAuthorizedEvent(CalendarService.GetEventById(EventId));
-        }
+        _event = ResolveAuthorizedEvent(CalendarService.GetEventById(EventId));
     }
 
     private void HandleCalendarEventUpdated(CalendarEvent updatedEvent)
     {
         if (updatedEvent.Id == EventId)
         {
-            _event = ResolveAuthorizedEvent(updatedEvent);
-            InvokeAsync(StateHasChanged);
+            _ = SafeInvokeAsync(() =>
+            {
+                _event = ResolveAuthorizedEvent(updatedEvent);
+            });
+        }
+    }
+
+    private void HandleCalendarEventDeleted(string deletedEventId)
+    {
+        if (string.Equals(deletedEventId, EventId, StringComparison.Ordinal))
+        {
+            _ = SafeInvokeAsync(() =>
+            {
+                _event = null;
+            });
         }
     }
 
@@ -256,14 +268,16 @@ else
 
     private async Task OpenAttendeesDialog()
     {
-        if (_event?.Attendees == null || !_event.Attendees.Any()) return;
+        var liveEvent = ResolveAuthorizedEvent(CalendarService.GetEventById(EventId));
+        _event = liveEvent;
+        if (liveEvent?.Attendees == null || !liveEvent.Attendees.Any()) return;
         bool anonymize = ShouldHideAttendeeIdentities();
-        var safeAttendeeIds = new List<string>(_event.Attendees.Count);
+        var safeAttendeeIds = new List<string>(liveEvent.Attendees.Count);
         var discoverableEmployees = new List<Employee>();
         var addedEmployeeIds = new HashSet<string>(StringComparer.Ordinal);
-        for (int i = 0; i < _event.Attendees.Count; i++)
+        for (int i = 0; i < liveEvent.Attendees.Count; i++)
         {
-            var attendeeId = _event.Attendees[i];
+            var attendeeId = liveEvent.Attendees[i];
             var emp = Employees.FirstOrDefault(e => e.Id == attendeeId);
             if (!anonymize && emp != null && CanDiscoverEmployee(emp))
             {
@@ -286,7 +300,7 @@ else
             { x => x.AttendeeUserIds, safeAttendeeIds },
             { x => x.Employees, discoverableEmployees },
             { x => x.AnonymizeUsers, anonymize },
-            { x => x.CustomTitle, string.Format(Loc["{0} Attendees"].Value, _event.Title) }
+            { x => x.CustomTitle, string.Format(Loc["{0} Attendees"].Value, liveEvent.Title) }
         };
         var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true };
         await DialogService.ShowAsync<MessageReactionsDialog>(Loc["Event Attendees"].Value, parameters, options);
@@ -295,7 +309,7 @@ else
     private async Task OpenEventDetailsDialog()
     {
         var currentEmp = ResolveLiveCurrentUser();
-        var latestEvent = CalendarService.GetEventById(EventId) ?? _event;
+        var latestEvent = CalendarService.GetEventById(EventId);
         var authorized = ResolveAuthorizedEvent(latestEvent);
         if (authorized == null || currentEmp == null)
         {
@@ -308,5 +322,10 @@ else
         await DialogService.ShowAsync<CalendarEventDialog>(Loc["Event Details"].Value, parameters, options);
     }
 
-    public void Dispose() => CalendarService.EventUpdated -= HandleCalendarEventUpdated;
+    public override ValueTask DisposeAsync()
+    {
+        ChatState.CalendarEventUpdated -= HandleCalendarEventUpdated;
+        ChatState.CalendarEventDeleted -= HandleCalendarEventDeleted;
+        return base.DisposeAsync();
+    }
 }

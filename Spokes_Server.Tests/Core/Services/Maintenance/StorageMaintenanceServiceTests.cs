@@ -9,7 +9,6 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Spokes_Server.Aggregate;
 using Spokes_Server.Core.Data;
-using Spokes_Server.Core.Models.Projects;
 using Spokes_Server.Core.Services.Maintenance;
 using Spokes_Server.Core.Services.Storage;
 using Xunit;
@@ -85,41 +84,40 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
     [Fact]
     public async Task PurgeOrphanedUploadsAsync_WhenFileIsActiveReference_PreservesFile()
     {
-        var noteFolder = Path.Combine(_uploadsDir, "notes", "note-123");
-        Directory.CreateDirectory(noteFolder);
-        var activeFile = Path.Combine(noteFolder, "design.pdf");
+        var albumFolder = Path.Combine(_uploadsDir, "albums", "alb-123");
+        Directory.CreateDirectory(albumFolder);
+        var activeFile = Path.Combine(albumFolder, "design.pdf");
         File.WriteAllText(activeFile, "active document content");
         File.SetLastWriteTimeUtc(activeFile, DateTime.UtcNow.AddHours(-1));
 
         // Register active reference in Database
-        var note = new ProjectNote
+        var album = new Spokes_Server.Core.Models.Communication.Album
         {
-            Id = "note-123",
-            ProjectId = "proj-1",
-            Attachments =
+            Id = "alb-123",
+            Media =
             [
-                new NoteAttachment
+                new Spokes_Server.Core.Models.Communication.AlbumMedia
                 {
                     FileName = "design.pdf",
-                    FilePath = "/spokesapi/files/notes/note-123/design.pdf",
+                    FilePath = "/spokesapi/files/albums/alb-123/design.pdf",
                     FileSizeBytes = 100
                 }
             ]
         };
-        _db.ProjectNotes.Save(note);
+        _db.Albums.Save(album);
 
         var result = await _maintenanceService.PurgeOrphanedUploadsAsync(TimeSpan.FromMinutes(15));
 
         Assert.Equal(1, result.FilesScanned);
         Assert.Equal(0, result.OrphansDeleted);
         Assert.True(File.Exists(activeFile));
-        Assert.True(Directory.Exists(noteFolder));
+        Assert.True(Directory.Exists(albumFolder));
     }
 
     [Fact]
     public async Task PurgeOrphanedUploadsAsync_WhenFileIsWithinSafetyWindow_PreservesFile()
     {
-        var noteFolder = Path.Combine(_uploadsDir, "notes", "in-flight");
+        var noteFolder = Path.Combine(_uploadsDir, "albums", "in-flight");
         Directory.CreateDirectory(noteFolder);
         var inFlightFile = Path.Combine(noteFolder, "uploading.bin");
         File.WriteAllText(inFlightFile, "in-flight content");
@@ -151,30 +149,29 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
     [Fact]
     public async Task PurgeOrphanedUploadsAsync_PreservesCompanionThumbnail_WhenParentIsActive()
     {
-        var noteFolder = Path.Combine(_uploadsDir, "notes", "note-thumb");
-        Directory.CreateDirectory(noteFolder);
-        var imgFile = Path.Combine(noteFolder, "photo.jpg");
-        var thumbFile = Path.Combine(noteFolder, "photo_thumb.jpg");
+        var albumFolder = Path.Combine(_uploadsDir, "albums", "alb-thumb");
+        Directory.CreateDirectory(albumFolder);
+        var imgFile = Path.Combine(albumFolder, "photo.jpg");
+        var thumbFile = Path.Combine(albumFolder, "photo_thumb.jpg");
         File.WriteAllText(imgFile, "photo image");
         File.WriteAllText(thumbFile, "thumbnail image");
         File.SetLastWriteTimeUtc(imgFile, DateTime.UtcNow.AddHours(-1));
         File.SetLastWriteTimeUtc(thumbFile, DateTime.UtcNow.AddHours(-1));
 
-        var note = new ProjectNote
+        var album = new Spokes_Server.Core.Models.Communication.Album
         {
-            Id = "note-thumb",
-            ProjectId = "proj-1",
-            Attachments =
+            Id = "alb-thumb",
+            Media =
             [
-                new NoteAttachment
+                new Spokes_Server.Core.Models.Communication.AlbumMedia
                 {
                     FileName = "photo.jpg",
-                    FilePath = "/spokesapi/files/notes/note-thumb/photo.jpg",
+                    FilePath = "/spokesapi/files/albums/alb-thumb/photo.jpg",
                     FileSizeBytes = 100
                 }
             ]
         };
-        _db.ProjectNotes.Save(note);
+        _db.Albums.Save(album);
 
         var result = await _maintenanceService.PurgeOrphanedUploadsAsync(TimeSpan.FromMinutes(15));
 
@@ -196,13 +193,13 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
         File.SetLastWriteTimeUtc(imgFile, DateTime.UtcNow.AddHours(-1));
         File.SetLastWriteTimeUtc(canonicalThumbFile, DateTime.UtcNow.AddHours(-1));
 
-        var note = new ProjectNote
+        var msg = new Spokes_Server.Core.Models.Communication.ChatMessage
         {
-            Id = "note-chat-thumb",
-            ProjectId = "proj-1",
+            Id = "msg-chat-thumb",
+            ChannelId = "chan-thumb",
             Attachments =
             [
-                new NoteAttachment
+                new Spokes_Server.Core.Models.Communication.ChatAttachment
                 {
                     FileName = "photo.jpg",
                     FilePath = "/spokesapi/files/chat/chan-thumb/639258792452643189_33f81df7.jpg",
@@ -210,7 +207,7 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
                 }
             ]
         };
-        _db.ProjectNotes.Save(note);
+        _db.ChatMessages.Save(msg);
 
         var result = await _maintenanceService.PurgeOrphanedUploadsAsync(TimeSpan.FromMinutes(15));
 
@@ -221,7 +218,7 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public async Task PurgeOrphanedPdfsAsync_PreservesActiveAndDeletesOrphans()
+    public async Task PurgeOrphanedPdfsAsync_PreservesContributorActiveAndDeletesOrphans()
     {
         var pdfQuotesDir = Path.Combine(_testDataPath, "PDFs", "Quotes");
         Directory.CreateDirectory(pdfQuotesDir);
@@ -232,9 +229,19 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
         File.SetLastWriteTimeUtc(activePdf, DateTime.UtcNow.AddHours(-1));
         File.SetLastWriteTimeUtc(orphanPdf, DateTime.UtcNow.AddHours(-1));
 
-        _db.Quotes.Save(new Quote { Id = "q-active", ProjectId = "p1", PdfPath = activePdf });
+        var mockContributor = new Mock<Spokes_Server.Core.Modules.IStorageMaintenanceContributor>();
+        mockContributor.SetupGet(c => c.ModuleId).Returns("TestModule");
+        mockContributor.Setup(c => c.CollectActivePdfRelativePaths(It.IsAny<HashSet<string>>()))
+            .Callback<HashSet<string>>(set => set.Add(activePdf));
 
-        var result = await _maintenanceService.PurgeOrphanedPdfsAsync(TimeSpan.FromMinutes(15));
+        var config = _serviceProvider.GetRequiredService<IConfiguration>();
+        var serviceWithContributor = new StorageMaintenanceService(
+            _db,
+            config,
+            NullLogger<StorageMaintenanceService>.Instance,
+            [mockContributor.Object]);
+
+        var result = await serviceWithContributor.PurgeOrphanedPdfsAsync(TimeSpan.FromMinutes(15));
 
         Assert.Equal(2, result.FilesScanned);
         Assert.Equal(1, result.OrphansDeleted);
@@ -243,7 +250,7 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public async Task PurgeOrphanedUploadsAsync_PreservesQuotePdfImagesAndDocumentEmbeddedUrls()
+    public async Task PurgeOrphanedUploadsAsync_PreservesModuleContributorReferencedPaths()
     {
         var docFolder = Path.Combine(_uploadsDir, "signatures", "emp-1");
         Directory.CreateDirectory(docFolder);
@@ -251,14 +258,19 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
         File.WriteAllText(sigFile, "png bytes");
         File.SetLastWriteTimeUtc(sigFile, DateTime.UtcNow.AddHours(-1));
 
-        _db.ProjectDocuments.Save(new ProjectDocument
-        {
-            Id = "doc-1",
-            ProjectId = "",
-            ResolvedBody = "<img src=\"/spokesapi/files/signatures/emp-1/sig.png\" />"
-        });
+        var mockContributor = new Mock<Spokes_Server.Core.Modules.IStorageMaintenanceContributor>();
+        mockContributor.SetupGet(c => c.ModuleId).Returns("TestModule");
+        mockContributor.Setup(c => c.CollectReferencedFilePaths(It.IsAny<HashSet<string>>()))
+            .Callback<HashSet<string>>(set => set.Add("/spokesapi/files/signatures/emp-1/sig.png"));
 
-        var result = await _maintenanceService.PurgeOrphanedUploadsAsync(TimeSpan.FromMinutes(15));
+        var config = _serviceProvider.GetRequiredService<IConfiguration>();
+        var serviceWithContributor = new StorageMaintenanceService(
+            _db,
+            config,
+            NullLogger<StorageMaintenanceService>.Instance,
+            [mockContributor.Object]);
+
+        var result = await serviceWithContributor.PurgeOrphanedUploadsAsync(TimeSpan.FromMinutes(15));
 
         Assert.Equal(1, result.FilesScanned);
         Assert.Equal(0, result.OrphansDeleted);
@@ -271,21 +283,21 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
         _db.DeviceSessions.Save(new Spokes_Server.Core.Models.Core.DeviceSession
         {
             Id = "sr-legacy",
-            EmployeeId = Spokes_Server.Core.Middleware.RenderTokenMiddleware.SystemRendererId,
+            EmployeeId = Spokes_Server.Core.Security.SpokesInternalAuthConstants.SystemRendererId,
             ExpiresAt = DateTime.UtcNow.AddMinutes(5)
         });
         _db.DeviceSessions.Save(new Spokes_Server.Core.Models.Core.DeviceSession
         {
             Id = "hl-expired",
             EmployeeId = "emp-1",
-            DeviceName = Spokes_Server.Core.Middleware.RenderTokenMiddleware.HeadlessRendererName,
+            DeviceName = Spokes_Server.Core.Security.SpokesInternalAuthConstants.HeadlessRendererName,
             ExpiresAt = DateTime.UtcNow.AddMinutes(-1)
         });
         _db.DeviceSessions.Save(new Spokes_Server.Core.Models.Core.DeviceSession
         {
             Id = "hl-active",
             EmployeeId = "emp-1",
-            DeviceName = Spokes_Server.Core.Middleware.RenderTokenMiddleware.HeadlessRendererName,
+            DeviceName = Spokes_Server.Core.Security.SpokesInternalAuthConstants.HeadlessRendererName,
             ExpiresAt = DateTime.UtcNow.AddMinutes(5)
         });
         _db.DeviceSessions.Save(new Spokes_Server.Core.Models.Core.DeviceSession

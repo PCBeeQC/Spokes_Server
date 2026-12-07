@@ -58,8 +58,11 @@ public static class ChatSearchSuggestionService
         int cursorPosition,
         string? currentUserId,
         IEnumerable<Employee> channelMembers,
-        Func<Employee, bool>? canSeeEmail = null)
+        Func<Employee, bool>? canSeeEmail = null,
+        Func<string, string>? localize = null,
+        string? memberFallbackLabel = null)
     {
+        string L(string key) => localize != null ? localize(key) : key;
         var suggestions = new List<SearchSuggestion>();
         var (token, tokenStart, tokenLength) = ExtractTokenAtCursor(query, cursorPosition);
         var visibleMembers = channelMembers.Where(m =>
@@ -74,7 +77,7 @@ public static class ChatSearchSuggestionService
         if (token.StartsWith("from:", StringComparison.OrdinalIgnoreCase))
         {
             var valuePrefix = token[5..].Trim('"').TrimStart().ToLowerInvariant();
-            AddMemberTagSuggestions(suggestions, visibleMembers, CanMatchEmail, "from", "My own messages", "Icons.Material.Filled.PersonPin", "Icons.Material.Filled.AccountCircle", valuePrefix, tokenStart, tokenLength);
+            AddMemberTagSuggestions(suggestions, visibleMembers, CanMatchEmail, "from", L("My own messages"), "Icons.Material.Filled.PersonPin", "Icons.Material.Filled.AccountCircle", valuePrefix, tokenStart, tokenLength, L, memberFallbackLabel);
             return suggestions.Take(8).ToList();
         }
 
@@ -83,7 +86,7 @@ public static class ChatSearchSuggestionService
         {
             int colonIdx = token.IndexOf(':');
             var valuePrefix = token[(colonIdx + 1)..].Trim('"').TrimStart().ToLowerInvariant();
-            AddMemberTagSuggestions(suggestions, visibleMembers, CanMatchEmail, "mentions", "Messages mentioning me", "Icons.Material.Filled.AlternateEmail", "Icons.Material.Filled.AlternateEmail", valuePrefix, tokenStart, tokenLength);
+            AddMemberTagSuggestions(suggestions, visibleMembers, CanMatchEmail, "mentions", L("Messages mentioning me"), "Icons.Material.Filled.AlternateEmail", "Icons.Material.Filled.AlternateEmail", valuePrefix, tokenStart, tokenLength, L, memberFallbackLabel);
             return suggestions.Take(8).ToList();
         }
 
@@ -254,7 +257,9 @@ public static class ChatSearchSuggestionService
         string memberIcon,
         string valuePrefix,
         int tokenStart,
-        int tokenLength)
+        int tokenLength,
+        Func<string, string> localize,
+        string? memberFallbackLabel)
     {
         if (string.IsNullOrEmpty(valuePrefix) || "me".StartsWith(valuePrefix))
         {
@@ -263,21 +268,24 @@ public static class ChatSearchSuggestionService
 
         if (string.IsNullOrEmpty(valuePrefix) || "admin".StartsWith(valuePrefix) || "administrator".StartsWith(valuePrefix))
         {
-            suggestions.Add(new SearchSuggestion($"{tagPrefix}:admin", $"{tagPrefix}:admin ", "Administrator accounts", "Icons.Material.Filled.AdminPanelSettings", tokenStart, tokenLength));
+            suggestions.Add(new SearchSuggestion($"{tagPrefix}:admin", $"{tagPrefix}:admin ", localize("Administrator accounts"), "Icons.Material.Filled.AdminPanelSettings", tokenStart, tokenLength));
         }
+
+        var fallbackSubtitle = !string.IsNullOrWhiteSpace(memberFallbackLabel) ? memberFallbackLabel : localize("Member");
 
         foreach (var m in visibleMembers)
         {
             var fullName = m.FullName;
+            var displaySubtitle = m.GetDisplaySubtitle(canMatchEmail(m));
             if (string.IsNullOrEmpty(valuePrefix) ||
                 fullName.ToLowerInvariant().Contains(valuePrefix) ||
                 (!string.IsNullOrEmpty(m.FirstName) && m.FirstName.ToLowerInvariant().Contains(valuePrefix)) ||
                 (!string.IsNullOrEmpty(m.LastName) && m.LastName.ToLowerInvariant().Contains(valuePrefix)) ||
                 (canMatchEmail(m) && !string.IsNullOrEmpty(m.Email) && m.Email.ToLowerInvariant().Contains(valuePrefix)) ||
-                (!string.IsNullOrEmpty(m.Position) && m.Position.ToLowerInvariant().Contains(valuePrefix)))
+                (!string.IsNullOrEmpty(displaySubtitle) && displaySubtitle.ToLowerInvariant().Contains(valuePrefix)))
             {
                 var formattedValue = fullName.Contains(' ') ? $"{tagPrefix}:\"{fullName}\" " : $"{tagPrefix}:{fullName} ";
-                var subtitle = !string.IsNullOrWhiteSpace(m.DisplaySubtitle) ? m.DisplaySubtitle : "Member";
+                var subtitle = !string.IsNullOrWhiteSpace(displaySubtitle) ? displaySubtitle : fallbackSubtitle;
                 suggestions.Add(new SearchSuggestion(
                     fullName,
                     formattedValue,

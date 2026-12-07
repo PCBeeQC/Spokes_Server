@@ -14,15 +14,19 @@ using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using Moq;
 using Spokes_Server.Aggregate;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Controllers;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
+using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Voice;
+using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Security.ExternalShare;
 using Xunit;
 
 namespace Spokes_Server.Tests.Controllers;
@@ -65,18 +69,33 @@ public class LiveKitWebhookControllerTests : IDisposable
         var employees = new EmployeeRepository(_persistence, config);
         var channels = new ChatChannelRepository(_persistence, config);
         var readStates = new ChatReadStateRepository(_persistence, config, companies);
+        var meetings = new MeetingRoomRepository(_persistence, config);
+        var shareLinks = new ExternalShareLinkRepository(_persistence, config);
+        var guestSessions = new ExternalGuestSessionRepository(_persistence, config);
+        var teams = new TeamRepository(_persistence, config);
+
+        employees.Save(new Employee { Id = "user-1", FirstName = "Webhook", LastName = "User", IsActive = true, Permissions = [Spokes_Server.Core.Constants.AppPermissions.Chat.Use] });
+        channels.Save(new ChatChannel { Id = "ch-webhook", Name = "Webhook Voice", IsVoiceChannel = true });
+
+        var commCtx = new CommunicationContext(channels, null!, messages, readStates, null!, null!, companies, meetingRooms: meetings);
+        var hrCtx = new HrContext(employees, teams, null!);
+        var coreCtx = new CoreContext(companies, null!, null!, _systemConfigs, null!, null!, externalShareLinks: shareLinks, externalGuestSessions: guestSessions);
+        var db = new Database(hrCtx, commCtx, coreCtx);
+        var chatAuth = new ChatAuthorizationService(commCtx, hrCtx);
+        var shareProvider = new MeetingShareProvider(db, liveKit, chatAuth);
+        var shareService = new ExternalShareService(coreCtx, hrCtx, [shareProvider]);
+        var privacyService = new UserPrivacyService(companies, employees, teams);
+        var meetingAuth = new MeetingAuthorizationService(db, shareService, _voiceState, chatAuth, privacyService);
 
         _voiceChannelService = new VoiceChannelService(
+            db,
             _voiceState,
             _chatState,
-            messages,
             notifications.Object,
-            _systemConfigs,
             liveKit,
             Mock.Of<ILogger<VoiceChannelService>>(),
-            employees,
-            channels,
-            readStates);
+            meetingAuth,
+            chatAuth);
 
         _controller = new LiveKitWebhookController(
             _voiceChannelService,
@@ -267,5 +286,69 @@ public class LiveKitWebhookControllerTests : IDisposable
         await _controller.HandleWebhookAsync(CancellationToken.None);
         Assert.Contains("user-1", _voiceState.GetVoiceParticipants("ch-webhook"));
         Assert.False(_voiceState.IsVoiceSessionClosed("sess-2"));
+    }
+
+    private sealed class ThrowingReadStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => 0;
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new InvalidOperationException("Body stream must not be read before JWT verification.");
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => throw new InvalidOperationException("Body stream must not be read before JWT verification.");
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData("Bearer invalid")]
+    [InlineData("not-a-jwt")]
+    public async Task HandleWebhookAsync_MalformedAuthorizationHeader_RejectsWith401WithoutReadingBody(string authHeader)
+    {
+        var ctx = new DefaultHttpContext();
+        ctx.Request.Method = HttpMethods.Post;
+        ctx.Request.Headers.Authorization = authHeader;
+        ctx.Request.Body = new ThrowingReadStream();
+        _controller.ControllerContext = new ControllerContext { HttpContext = ctx };
+
+        var result = await _controller.HandleWebhookAsync(CancellationToken.None);
+        var obj = Assert.IsType<UnauthorizedObjectResult>(result);
+        Assert.Equal(StatusCodes.Status401Unauthorized, obj.StatusCode);
+    }
+
+    [Fact]
+    public async Task HandleWebhookAsync_InvalidJwtSignature_RejectsWith401WithoutReadingBody()
+    {
+        var badToken = CreateSignedWebhookToken("{\"event\":\"participant_joined\"}", ApiKey, "wrong-secret-0123456789abcdef0123456789");
+        var ctx = new DefaultHttpContext();
+        ctx.Request.Method = HttpMethods.Post;
+        ctx.Request.Headers.Authorization = badToken;
+        ctx.Request.Body = new ThrowingReadStream();
+        _controller.ControllerContext = new ControllerContext { HttpContext = ctx };
+
+        var result = await _controller.HandleWebhookAsync(CancellationToken.None);
+        var obj = Assert.IsType<UnauthorizedObjectResult>(result);
+        Assert.Equal(StatusCodes.Status401Unauthorized, obj.StatusCode);
+    }
+
+    [Fact]
+    public async Task HandleWebhookAsync_OversizedBodyWithValidJwt_Returns413()
+    {
+        var oversizedBytes = new byte[LiveKitWebhookController.MaxWebhookBodyBytes + 128];
+        Array.Fill(oversizedBytes, (byte)'a');
+        var validJwt = CreateSignedWebhookToken("{}");
+
+        var ctx = new DefaultHttpContext();
+        ctx.Request.Method = HttpMethods.Post;
+        ctx.Request.Headers.Authorization = validJwt;
+        ctx.Request.Body = new MemoryStream(oversizedBytes);
+        _controller.ControllerContext = new ControllerContext { HttpContext = ctx };
+
+        var result = await _controller.HandleWebhookAsync(CancellationToken.None);
+        var obj = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, obj.StatusCode);
     }
 }

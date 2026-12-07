@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Caching.Memory;
 using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Helpers;
 
 namespace Spokes_Server.Core.Services.Security;
 
@@ -136,9 +137,9 @@ public class FileTokenService
         string safeFileName,
         string userId)
     {
-        if (!IsValidReceiptSegment(category) ||
-            !IsValidReceiptSegment(contextId) ||
-            !IsValidReceiptSegment(safeFileName) ||
+        if (!FileHelper.IsValidPathSegment(category) ||
+            !FileHelper.IsValidPathSegment(contextId) ||
+            !FileHelper.IsValidPathSegment(safeFileName) ||
             string.IsNullOrWhiteSpace(userId))
         {
             throw new ArgumentException("Invalid upload receipt parameters.");
@@ -172,8 +173,8 @@ public class FileTokenService
         safeFileName = string.Empty;
 
         if (string.IsNullOrWhiteSpace(token) ||
-            !IsValidReceiptSegment(expectedCategory) ||
-            !IsValidReceiptSegment(expectedContextId) ||
+            !FileHelper.IsValidPathSegment(expectedCategory) ||
+            !FileHelper.IsValidPathSegment(expectedContextId) ||
             string.IsNullOrWhiteSpace(expectedUserId))
         {
             return false;
@@ -192,7 +193,7 @@ public class FileTokenService
                 !string.Equals(payload.Category, expectedCategory, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(payload.ContextId, expectedContextId, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(payload.UserId, expectedUserId, StringComparison.Ordinal) ||
-                !IsValidReceiptSegment(payload.SafeFileName) ||
+                !FileHelper.IsValidPathSegment(payload.SafeFileName) ||
                 string.IsNullOrWhiteSpace(payload.Nonce))
             {
                 return false;
@@ -232,13 +233,6 @@ public class FileTokenService
             return false;
         }
     }
-
-    private static bool IsValidReceiptSegment(string? segment) =>
-        !string.IsNullOrWhiteSpace(segment) &&
-        !segment.Contains("..", StringComparison.Ordinal) &&
-        !segment.Contains('/') &&
-        !segment.Contains('\\') &&
-        segment.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
 
     /// <summary>
     /// Invalidates all previously generated file tokens for the specified user
@@ -541,9 +535,9 @@ public class FileTokenService
             return false;
         }
 
-        if (!IsValidReceiptSegment(parsedCategory) ||
-            !IsValidReceiptSegment(parsedContextId) ||
-            !IsValidReceiptSegment(parsedFileName) ||
+        if (!FileHelper.IsValidPathSegment(parsedCategory) ||
+            !FileHelper.IsValidPathSegment(parsedContextId) ||
+            !FileHelper.IsValidPathSegment(parsedFileName) ||
             parsedFileName is "." or "..")
         {
             return false;

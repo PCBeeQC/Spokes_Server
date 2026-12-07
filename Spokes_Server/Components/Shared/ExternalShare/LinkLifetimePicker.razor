@@ -1,0 +1,128 @@
+@using Spokes_Server.Core.Models.Core
+
+@* Reusable duration picker (number + Hours/Days/Years/Never), styled after CalendarReminderRow *@
+<div class="w-100">
+    @if (!string.IsNullOrWhiteSpace(Label))
+    {
+        <MudText Typo="Typo.body2" Style="font-weight: 500;" Class="mb-1">@Label</MudText>
+    }
+    <MudPaper Elevation="0" Outlined="true" Class="px-2 px-sm-3 py-2 rounded-lg w-100" Style="background-color: var(--mud-palette-background-grey);">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="w-100" Justify="Justify.FlexStart" StretchItems="StretchItems.None">
+            <MudIcon Icon="@Icon" Size="Size.Small" Color="@IconColor" Class="flex-shrink-0" />
+            @if (!Duration.IsNever)
+            {
+                <MudNumericField T="int"
+                                 Value="@Duration.Value"
+                                 ValueChanged="@HandleValueChanged"
+                                 Min="1"
+                                 Max="@LinkLifetimeDuration.GetMaxValueForUnit(Duration.Unit)"
+                                 HideSpinButtons="true"
+                                 Style="width: 76px; flex-shrink: 0;"
+                                 Margin="Margin.Dense"
+                                 Variant="Variant.Outlined"
+                                 Disabled="@Disabled"
+                                 aria-label="@Loc["Duration amount"]" />
+            }
+            <MudSelect T="LinkLifetimeUnit"
+                       Value="@Duration.Unit"
+                       ValueChanged="@HandleUnitChanged"
+                       ToStringFunc="@FormatUnit"
+                       Margin="Margin.Dense"
+                       Variant="Variant.Outlined"
+                       Dense="true"
+                       Class="flex-grow-1 min-w-0"
+                       Disabled="@Disabled"
+                       aria-label="@Loc["Duration unit"]">
+                <MudSelectItem Value="LinkLifetimeUnit.Hours">@Loc["Hours"]</MudSelectItem>
+                <MudSelectItem Value="LinkLifetimeUnit.Days">@Loc["Days"]</MudSelectItem>
+                <MudSelectItem Value="LinkLifetimeUnit.Years">@Loc["Years"]</MudSelectItem>
+                @if (AllowNever)
+                {
+                    <MudSelectItem Value="LinkLifetimeUnit.Never">@Loc["Never"]</MudSelectItem>
+                }
+            </MudSelect>
+        </MudStack>
+    </MudPaper>
+    @if (!string.IsNullOrWhiteSpace(HelperText))
+    {
+        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-1 d-block">@HelperText</MudText>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public LinkLifetimeDuration Duration { get; set; } = new();
+
+    [Parameter]
+    public EventCallback<LinkLifetimeDuration> DurationChanged { get; set; }
+
+    [Parameter]
+    public string? Label { get; set; }
+
+    [Parameter]
+    public string? HelperText { get; set; }
+
+    [Parameter]
+    public string Icon { get; set; } = Icons.Material.Filled.Schedule;
+
+    [Parameter]
+    public Color IconColor { get; set; } = Color.Primary;
+
+    [Parameter]
+    public bool AllowNever { get; set; } = true;
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        Duration ??= new LinkLifetimeDuration();
+        if (!AllowNever && Duration.IsNever)
+        {
+            Duration.Unit = LinkLifetimeUnit.Days;
+            Duration.Value = Math.Max(1, Duration.Value);
+        }
+    }
+
+    private string FormatUnit(LinkLifetimeUnit unit)
+    {
+        if (unit == LinkLifetimeUnit.Never)
+        {
+            return Loc["Never"].Value;
+        }
+
+        var isSingular = (Duration?.Value ?? 0) == 1;
+        return unit switch
+        {
+            LinkLifetimeUnit.Hours => isSingular ? Loc["Hour"].Value : Loc["Hours"].Value,
+            LinkLifetimeUnit.Days => isSingular ? Loc["Day"].Value : Loc["Days"].Value,
+            LinkLifetimeUnit.Years => isSingular ? Loc["Year"].Value : Loc["Years"].Value,
+            _ => Loc["Days"].Value
+        };
+    }
+
+    private async Task HandleValueChanged(int val)
+    {
+        Duration.Value = Math.Clamp(val, 1, LinkLifetimeDuration.GetMaxValueForUnit(Duration.Unit));
+        if (DurationChanged.HasDelegate)
+        {
+            await DurationChanged.InvokeAsync(Duration);
+        }
+        StateHasChanged();
+    }
+
+    private async Task HandleUnitChanged(LinkLifetimeUnit unit)
+    {
+        Duration.Unit = unit;
+        if (!Duration.IsNever)
+        {
+            Duration.Value = Duration.GetClampedValue();
+        }
+
+        if (DurationChanged.HasDelegate)
+        {
+            await DurationChanged.InvokeAsync(Duration);
+        }
+        StateHasChanged();
+    }
+}

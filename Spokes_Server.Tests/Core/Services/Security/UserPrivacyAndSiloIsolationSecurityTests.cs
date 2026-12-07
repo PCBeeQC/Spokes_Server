@@ -12,20 +12,18 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 using Moq;
+using Spokes_Server.Aggregate;
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Configuration;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
-using Spokes_Server.Core.Data.Repositories.Accounting;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Communication.Notifications.Routing;
 using Spokes_Server.Core.Services.Communication.Notifications.WebPush;
@@ -46,7 +44,6 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
     private readonly ServerConfigRepository _serverConfigs;
     private readonly EmployeeRepository _employees;
     private readonly TeamRepository _teams;
-    private readonly ProjectRepository _projects;
     private readonly OpenIdAccountRepository _openIdAccounts;
     private readonly ChatChannelRepository _channels;
     private readonly ChatMessageRepository _messages;
@@ -70,7 +67,6 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         _serverConfigs = new ServerConfigRepository(_persistence, _config);
         _employees = new EmployeeRepository(_persistence, _config);
         _teams = new TeamRepository(_persistence, _config);
-        _projects = new ProjectRepository(_persistence, _config);
         _openIdAccounts = new OpenIdAccountRepository(_persistence, _config);
         _channels = new ChatChannelRepository(_persistence, _config);
         _messages = new ChatMessageRepository(_persistence, _config, _companyProfiles);
@@ -97,7 +93,7 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         ], "TestAuth"));
         var mockAuth = new Mock<AuthenticationStateProvider>();
         mockAuth.Setup(a => a.GetAuthenticationStateAsync()).ReturnsAsync(new AuthenticationState(principal));
-        return new UserService(mockAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams, sessionService: null);
+        return new UserService(mockAuth.Object, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!));
     }
 
     [Fact]
@@ -141,7 +137,7 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
             LastName = "Manager",
             Email = "uma@example.com",
             IsActive = true,
-            Permissions = [AppPermissions.Admin.ManageUsers, AppPermissions.Hr.ManageEmployees]
+            Permissions = [AppPermissions.Admin.ManageUsers]
         };
         var regular = new Employee
         {
@@ -190,7 +186,7 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         _companyProfiles.Save(profile);
 
         var viewer = new Employee { Id = "emp-viewer", FirstName = "Victor", LastName = "Viewer", Email = "viewer@example.com", IsActive = true };
-        var hiddenEmailPeer = new Employee { Id = "emp-peer", FirstName = "Penny", LastName = "Peer", Email = "secret-penny-alias@example.com", IsActive = true, IsEmailPublic = false, Position = "Designer" };
+        var hiddenEmailPeer = new Employee { Id = "emp-peer", FirstName = "Penny", LastName = "Peer", Email = "secret-penny-alias@example.com", IsActive = true, IsEmailPublic = false };
         var publicEmailPeer = new Employee { Id = "emp-pub", FirstName = "Paul", LastName = "Public", Email = "public-paul@example.com", IsActive = true, IsEmailPublic = true };
         var stealthAdmin = new Employee { Id = "admin-hidden", FirstName = "Shadow", LastName = "Admin", Email = "shadow@example.com", IsActive = true, IsAdmin = true };
 
@@ -216,6 +212,43 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
             [viewer, hiddenEmailPeer, publicEmailPeer],
             emp => _privacyService.CanViewUserEmail(viewer, emp));
         Assert.DoesNotContain(suggestionsByPrivateEmail, s => s.Employee?.Id == hiddenEmailPeer.Id);
+    }
+
+    [Fact]
+    public void CanViewUserEmail_InBusinessEdition_IgnoresIsEmailPublic_WhileEnforcingDiscoverySilos()
+    {
+        var profile = _companyProfiles.Get() ?? new CompanyProfile();
+        profile.Edition = "Business";
+        profile.Privacy = new PrivacyConfig
+        {
+            BaseScope = NetworkScope.SameTeam,
+            DiscoveryMethod = UserDiscoveryMethod.OpenSearch,
+            AdminVisibility = AdminVisibilityMode.None,
+            AllowDirectoryBrowsing = true
+        };
+        _companyProfiles.Save(profile);
+
+        var teamA = new Team { Id = "team-biz-a", Name = "Engineering" };
+        var teamB = new Team { Id = "team-biz-b", Name = "Sales" };
+        _teams.Save(teamA);
+        _teams.Save(teamB);
+
+        var viewer = new Employee { Id = "emp-biz-v", FirstName = "Alex", LastName = "Viewer", Email = "alex@acme.test", IsActive = true, TeamId = teamA.Id, IsEmailPublic = false };
+        var sameTeamPeer = new Employee { Id = "emp-biz-same", FirstName = "Sam", LastName = "Peer", Email = "sam@acme.test", IsActive = true, TeamId = teamA.Id, IsEmailPublic = false };
+        var otherTeamPeer = new Employee { Id = "emp-biz-other", FirstName = "Pat", LastName = "Other", Email = "pat@acme.test", IsActive = true, TeamId = teamB.Id, IsEmailPublic = false };
+        var stealthAdmin = new Employee { Id = "emp-biz-admin", FirstName = "Root", LastName = "Stealth", Email = "root@acme.test", IsActive = true, IsAdmin = true, IsEmailPublic = false };
+
+        _employees.Save(viewer);
+        _employees.Save(sameTeamPeer);
+        _employees.Save(otherTeamPeer);
+        _employees.Save(stealthAdmin);
+
+        // Business Edition ignores IsEmailPublic for discoverable colleagues
+        Assert.True(_privacyService.CanViewUserEmail(viewer, sameTeamPeer));
+
+        // Discovery silos and stealth admin boundaries still apply in Business Edition
+        Assert.False(_privacyService.CanViewUserEmail(viewer, otherTeamPeer));
+        Assert.False(_privacyService.CanViewUserEmail(viewer, stealthAdmin));
     }
 
     [Fact]
@@ -247,7 +280,9 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         var escrow = new ServerEscrowService(_companyProfiles, _serverConfigs, mockCrypto.Object);
         var mockChatAuth = new Mock<IChatAuthorizationService>();
         mockChatAuth.Setup(a => a.CanUserAccessChannel(It.IsAny<ChatChannel>(), It.IsAny<Employee>())).Returns(true);
-        var albumService = new AlbumService(_albums, _channels, mockCrypto.Object, escrow, _employees, mockChatAuth.Object);
+        var albCommCtx = new CommunicationContext(_channels, null!, _messages, null!, null!, _albums, null!, null!, null!, null!);
+        var albHrCtx = new HrContext(_employees, _teams, null!);
+        var albumService = new AlbumService(albCommCtx, albHrCtx, mockCrypto.Object, escrow, mockChatAuth.Object);
 
         var secService = new ChatSecurityService(
             _employees,
@@ -282,28 +317,19 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         _companyProfiles.Save(profile);
 
         var viewer = new Employee { Id = "emp-search-v", FirstName = "Nora", LastName = "Normal", Email = "nora@corp.test", IsActive = true };
-        var peer = new Employee { Id = "emp-search-p", FirstName = "Evan", LastName = "HiddenMail", Email = "verysecret99@corp.test", IsActive = true, IsEmailPublic = false, Position = "QA" };
+        var peer = new Employee { Id = "emp-search-p", FirstName = "Evan", LastName = "HiddenMail", Email = "verysecret99@corp.test", IsActive = true, IsEmailPublic = false };
         _employees.Save(viewer);
         _employees.Save(peer);
 
         var userService = CreateUserService(viewer);
-        var mockSeq = new Mock<SequenceService>(_config);
-        var searchService = new SearchService(
-            _projects,
-            _employees,
-            new QuoteRepository(_persistence, _config, mockSeq.Object, NullLogger<QuoteRepository>.Instance),
-            new InvoiceRepository(_persistence, _config, mockSeq.Object),
-            new PurchaseOrderRepository(_persistence, _config, mockSeq.Object),
-            new ExpenseReportRepository(_persistence, _config, mockSeq.Object),
-            new BoardCardRepository(_persistence, _config),
-            new BoardRepository(_persistence, _config),
-            _privacyService,
-            userService);
+        var hrCtx = new HrContext(_employees, null!, null!);
+        var db = new Database(hrCtx, null!, null!);
+        var searchService = new SearchService(db, _privacyService, userService);
 
         // Private email cannot be matched or shown in Subtitle (#43)
         Assert.Empty(searchService.Search("verysecret99"));
         var byName = searchService.Search("Evan HiddenMail");
-        var empHit = Assert.Single(byName, r => r.Type == "Employee");
+        var empHit = Assert.Single(byName, r => r.Category == SearchResultCategory.Employee);
         Assert.DoesNotContain("verysecret99", empHit.Subtitle, StringComparison.OrdinalIgnoreCase);
 
         // Disabling directory browsing hides employee search hits completely for non-admins
@@ -333,7 +359,9 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         var voiceState = new VoiceStateService();
         var mockCrypto = new Mock<ICryptoService>();
         var escrow = new ServerEscrowService(_companyProfiles, _serverConfigs, mockCrypto.Object);
-        var albumService = new AlbumService(_albums, _channels, mockCrypto.Object, escrow, _employees, new ChatAuthorizationService(_channels, _projects, _teams, _employees, _privacyService));
+        var c2 = new CommunicationContext(_channels, null!, _messages, _readStates, _reportedMessages, _albums, null!, null!, null!, null!);
+        var h2 = new HrContext(_employees, _teams, null!);
+        var albumService = new AlbumService(c2, h2, mockCrypto.Object, escrow, new ChatAuthorizationService(c2, h2, _privacyService));
 
         var commContext = new Mock<CommunicationContext>();
         commContext.Setup(c => c.ChatChannels).Returns(_channels);
@@ -344,9 +372,6 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         var hrContext = new Mock<HrContext>();
         hrContext.Setup(h => h.Employees).Returns(_employees);
         hrContext.Setup(h => h.Teams).Returns(_teams);
-
-        var projContext = new Mock<ProjectsContext>();
-        projContext.Setup(p => p.Projects).Returns(_projects);
 
         var coreContext = new Mock<CoreContext>();
         coreContext.Setup(c => c.CompanyProfile).Returns(_companyProfiles);
@@ -367,7 +392,6 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         var chatService = new ChatService(
             commContext.Object,
             hrContext.Object,
-            projContext.Object,
             chatState,
             routing,
             new PresenceStateService(voiceState),
@@ -378,7 +402,10 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
             privacyService: _privacyService);
 
         bool localReadFired = false;
-        chatState.MessageRead += (_, _, _) => localReadFired = true;
+        chatState.MessagesRead += (_, updates) =>
+        {
+            if (updates.Count > 0) localReadFired = true;
+        };
 
         await chatService.MarkMessageAsReadAsync(reader.Id, channel.Id, msg.Id);
 
@@ -507,7 +534,7 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         var hrContext = new Mock<HrContext>();
         hrContext.Setup(h => h.Employees).Returns(_employees);
 
-        var chatAuth = new ChatAuthorizationService(_channels, _projects, _teams, _employees, _privacyService);
+        var chatAuth = new ChatAuthorizationService(commContext.Object, new HrContext(_employees, _teams, null!), _privacyService);
         var reportService = new ModerationReportService(
             commContext.Object,
             hrContext.Object,
@@ -539,7 +566,7 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
     }
 
     [Fact]
-    public void UserPrivacyService_RestrictsAlbumAudience_And_UserServiceEnforcesProjectVisibility()
+    public void UserPrivacyService_RestrictsAlbumAudienceForNonOwner()
     {
         var profile = _companyProfiles.Get() ?? new CompanyProfile();
         profile.Privacy = new PrivacyConfig { RestrictAlbumAudienceVisibility = true };
@@ -553,19 +580,43 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         var album = new Album { Id = "alb-sec", Title = "Photos", OwnerId = owner.Id };
         Assert.True(_privacyService.ShouldRestrictAlbumAudience(album, viewer));
         Assert.False(_privacyService.ShouldRestrictAlbumAudience(album, owner));
+    }
 
-        var project = new Project
+    [Fact]
+    public async Task AddContactByIdentifierAsync_ExcludesHiddenAdminsUnderAdminVisibilityPolicy()
+    {
+        var profile = _companyProfiles.Get() ?? new CompanyProfile();
+        profile.Privacy = new PrivacyConfig
         {
-            Id = "proj-priv",
-            Name = "Confidential",
-            ProjectNumber = "CONF-1",
-            IsActive = true,
-            AccessPolicy = ProjectAccessPolicy.Restricted
+            BaseScope = NetworkScope.SameTeam,
+            DiscoveryMethod = UserDiscoveryMethod.ExactEmailOrUsername,
+            AdminVisibility = AdminVisibilityMode.DesignatedAdminsOnly,
+            DesignatedAdminIds = []
         };
-        _projects.Save(project);
+        _companyProfiles.Save(profile);
 
-        var userService = CreateUserService(viewer);
-        Assert.False(userService.CanViewProject(viewer, project));
-        Assert.False(userService.CanViewProject(null, project));
+        var hiddenAdmin = new Employee
+        {
+            Id = "emp-stealth-admin",
+            FirstName = "Stealth",
+            LastName = "Admin",
+            Email = "stealth-admin@example.test",
+            IsActive = true,
+            IsAdmin = true
+        };
+        var member = new Employee
+        {
+            Id = "emp-contact-caller",
+            FirstName = "Bob",
+            LastName = "Member",
+            Email = "bob@example.test",
+            IsActive = true
+        };
+        _employees.Save(hiddenAdmin);
+        _employees.Save(member);
+
+        var res = await _privacyService.AddContactByIdentifierAsync(member, "stealth-admin@example.test");
+        Assert.Equal(AddContactStatus.NotFound, res.Status);
+        Assert.False(_privacyService.CanDiscoverUser(_employees.GetById(member.Id), _employees.GetById(hiddenAdmin.Id)!));
     }
 }

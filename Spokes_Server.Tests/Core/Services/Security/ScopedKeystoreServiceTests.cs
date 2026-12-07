@@ -802,7 +802,8 @@ public class ScopedKeystoreServiceTests : TestDataTestBase
         ], "TestAuth"));
         var legacyToken = _dataProtection.CreateProtector(VaultCookieProtector.LegacyProtectorPurpose).Protect(password);
 
-        // 1. First HTTP request unlocks via one-time v1 upgrade, persists a VaultNonce, and emits a v2 Set-Cookie
+        // 1. First HTTP request unlocks via legacy v1, stages PendingVaultNonce (leaving VaultNonce empty so a dropped
+        //    HTTP response never strands the client), and emits a v2 Set-Cookie bound to PendingVaultNonce.
         var service = CreateService(deviceSessions: sessionsRepo);
         var httpContext = new DefaultHttpContext { User = principal };
         httpContext.Request.Headers["Cookie"] = $"chat_vault_key={legacyToken}";
@@ -812,24 +813,45 @@ public class ScopedKeystoreServiceTests : TestDataTestBase
         Assert.Equal(plainKey, service.GetPrivateKey());
         Assert.False(service.HasPendingHttpCookieRenewal);
 
-        var upgradedSession = sessionsRepo.GetById(legacySession.Id)!;
-        Assert.False(string.IsNullOrEmpty(upgradedSession.VaultNonce));
+        var stagedSession = sessionsRepo.GetById(legacySession.Id)!;
+        var expectedPendingNonce = stagedSession.PendingVaultNonce;
+        Assert.True(string.IsNullOrEmpty(stagedSession.VaultNonce));
+        Assert.False(string.IsNullOrEmpty(expectedPendingNonce));
         var setCookie = httpContext.Response.Headers.SetCookie.ToString();
         Assert.Contains("chat_vault_key=", setCookie);
-        var upgradedCookieValue = setCookie
-            .Split("chat_vault_key=", 2)[1]
-            .Split(';', 2)[0];
+        var upgradedCookieValue = Uri.UnescapeDataString(
+            setCookie
+                .Split("chat_vault_key=", 2)[1]
+                .Split(';', 2)[0]);
         var validated = VaultCookieProtector.TryUnprotectAndValidate(
             _dataProtection,
-            Uri.UnescapeDataString(upgradedCookieValue),
+            upgradedCookieValue,
             employeeId,
             legacySession.Id,
-            upgradedSession.VaultNonce);
+            expectedPendingNonce);
         Assert.NotNull(validated);
         Assert.Equal(password, validated!.Payload.Password);
         Assert.False(validated.NeedsRenewal);
 
-        // 2. Now that VaultNonce is persisted, replaying the old v1 token is permanently rejected
+        // 2. If the browser dropped the first response, retrying with the legacy v1 cookie still succeeds
+        var retryV1Service = CreateService(deviceSessions: sessionsRepo);
+        var retryV1Http = new DefaultHttpContext { User = principal };
+        retryV1Http.Request.Headers["Cookie"] = $"chat_vault_key={legacyToken}";
+        Assert.True(retryV1Service.TryInitializeFromVaultCookie(retryV1Http, employeeId, encryptedKey));
+        Assert.True(retryV1Service.IsUnlocked);
+
+        // 3. Once the client presents the upgraded v2 cookie, PendingVaultNonce promotes atomically to VaultNonce
+        var promoteService = CreateService(deviceSessions: sessionsRepo);
+        var promoteHttp = new DefaultHttpContext { User = principal };
+        promoteHttp.Request.Headers["Cookie"] = $"chat_vault_key={upgradedCookieValue}";
+        Assert.True(promoteService.TryInitializeFromVaultCookie(promoteHttp, employeeId, encryptedKey));
+        Assert.True(promoteService.IsUnlocked);
+
+        var promotedSession = sessionsRepo.GetById(legacySession.Id)!;
+        Assert.Equal(expectedPendingNonce, promotedSession.VaultNonce);
+        Assert.True(string.IsNullOrEmpty(promotedSession.PendingVaultNonce));
+
+        // 4. Now that VaultNonce is promoted, replaying the old v1 token is permanently rejected
         var replayService = CreateService(deviceSessions: sessionsRepo);
         var replayHttp = new DefaultHttpContext { User = principal };
         replayHttp.Request.Headers["Cookie"] = $"chat_vault_key={legacyToken}";
@@ -933,9 +955,9 @@ public class ScopedKeystoreServiceTests : TestDataTestBase
             .Setup(js => js.InvokeAsync<JsonElement>("spokesVault.getStoredVaultKey", It.IsAny<object?[]>()))
             .Returns(new ValueTask<JsonElement>(legacyJson.RootElement.Clone()));
         mockJs1
-            .Setup(js => js.InvokeAsync<IJSVoidResult>("spokesVault.storeVaultKey", It.IsAny<object?[]>()))
+            .Setup(js => js.InvokeAsync<bool>("spokesVault.storeVaultKey", It.IsAny<object?[]>()))
             .Callback<string, object?[]>((_, args) => storedAfterUpgrade = args?[0]?.ToString())
-            .Returns(new ValueTask<IJSVoidResult>(default(IJSVoidResult)!));
+            .Returns(new ValueTask<bool>(true));
 
         var service1 = CreateService(deviceSessions: sessionsRepo, authStateProvider: mockAuth.Object);
         await service1.InitializeFromDeviceCookieAsync(mockJs1.Object, employeeId, encryptedKey);
@@ -944,6 +966,7 @@ public class ScopedKeystoreServiceTests : TestDataTestBase
         Assert.False(string.IsNullOrEmpty(storedAfterUpgrade));
         var persistedSession = sessionsRepo.GetById(session.Id)!;
         Assert.False(string.IsNullOrEmpty(persistedSession.VaultNonce));
+        Assert.True(string.IsNullOrEmpty(persistedSession.PendingVaultNonce));
         var validatedUpgrade = VaultCookieProtector.TryUnprotectAndValidate(
             _dataProtection,
             storedAfterUpgrade!,
@@ -970,9 +993,9 @@ public class ScopedKeystoreServiceTests : TestDataTestBase
             .Setup(js => js.InvokeAsync<JsonElement>("spokesVault.getStoredVaultKey", It.IsAny<object?[]>()))
             .Returns(new ValueTask<JsonElement>(agingJson.RootElement.Clone()));
         mockJs2
-            .Setup(js => js.InvokeAsync<IJSVoidResult>("spokesVault.storeVaultKey", It.IsAny<object?[]>()))
+            .Setup(js => js.InvokeAsync<bool>("spokesVault.storeVaultKey", It.IsAny<object?[]>()))
             .Callback<string, object?[]>((_, args) => storedAfterSlide = args?[0]?.ToString())
-            .Returns(new ValueTask<IJSVoidResult>(default(IJSVoidResult)!));
+            .Returns(new ValueTask<bool>(true));
 
         var service2 = CreateService(deviceSessions: sessionsRepo, authStateProvider: mockAuth.Object);
         await service2.InitializeFromDeviceCookieAsync(mockJs2.Object, employeeId, encryptedKey);
@@ -988,5 +1011,301 @@ public class ScopedKeystoreServiceTests : TestDataTestBase
             originalNonce);
         Assert.NotNull(validatedSlide);
         Assert.False(validatedSlide!.NeedsRenewal);
+    }
+
+    [Fact]
+    public async Task InitializeFromDeviceCookieAsync_TransientAuthStateFailure_DoesNotWipeStoredVaultKeyAndAllowsRetry()
+    {
+        const string password = "TransientAuthPassword#2026";
+        const string employeeId = "EMP-TRANSIENT-AUTH";
+        const string plainKey = "<RSAKeyValue><Modulus>transient-auth-modulus</Modulus></RSAKeyValue>";
+        var encryptedKey = _crypto.EncryptAes(plainKey, _crypto.DeriveKeyFromPassword(password, employeeId));
+
+        var sessionsRepo = new DeviceSessionRepository(_persistence, _config);
+        var session = new DeviceSession
+        {
+            Id = "sess-transient-" + Guid.NewGuid().ToString("N"),
+            EmployeeId = employeeId,
+            HasVaultCookie = true,
+            VaultNonce = "nonce-transient-1",
+            ExpiresAt = DateTime.UtcNow.AddDays(60)
+        };
+        sessionsRepo.Save(session);
+
+        var validToken = VaultCookieProtector.Protect(_dataProtection, employeeId, session.Id, session.VaultNonce, password);
+        using var tokenJson = JsonDocument.Parse($"{{\"key\":\"{validToken}\"}}");
+
+        var mockJs = new Mock<IJSRuntime>();
+        mockJs
+            .Setup(js => js.InvokeAsync<JsonElement>("spokesVault.getStoredVaultKey", It.IsAny<object?[]>()))
+            .Returns(() => new ValueTask<JsonElement>(tokenJson.RootElement.Clone()));
+
+        var validPrincipal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("SessionId", session.Id),
+            new Claim("EmployeeId", employeeId)
+        ], "TestAuth"));
+        var missingSessionIdPrincipal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("EmployeeId", employeeId)
+        ], "TestAuth"));
+
+        var attempt = 0;
+        var mockAuth = new Mock<AuthenticationStateProvider>();
+        mockAuth.Setup(a => a.GetAuthenticationStateAsync()).Returns(() =>
+        {
+            attempt++;
+            return attempt switch
+            {
+                1 => Task.FromException<AuthenticationState>(new InvalidOperationException("Transient auth provider hiccup")),
+                2 => Task.FromResult(new AuthenticationState(missingSessionIdPrincipal)),
+                _ => Task.FromResult(new AuthenticationState(validPrincipal))
+            };
+        });
+
+        var service = CreateService(deviceSessions: sessionsRepo, authStateProvider: mockAuth.Object);
+
+        // Attempt 1: AuthStateProvider throws -> stays locked, does NOT wipe stored key
+        await service.InitializeFromDeviceCookieAsync(mockJs.Object, employeeId, encryptedKey);
+        Assert.False(service.IsUnlocked);
+
+        // Attempt 2: SessionId claim temporarily missing -> stays locked, does NOT wipe stored key
+        await service.InitializeFromDeviceCookieAsync(mockJs.Object, employeeId, encryptedKey);
+        Assert.False(service.IsUnlocked);
+
+        mockJs.Verify(js => js.InvokeAsync<IJSVoidResult>("spokesVault.clearStoredVaultKey", It.IsAny<object?[]>()), Times.Never);
+
+        // Attempt 3: Auth state recovers -> same circuit retries and unlocks cleanly
+        await service.InitializeFromDeviceCookieAsync(mockJs.Object, employeeId, encryptedKey);
+        Assert.True(service.IsUnlocked);
+        Assert.Equal(plainKey, service.GetPrivateKey());
+        mockJs.Verify(js => js.InvokeAsync<IJSVoidResult>("spokesVault.clearStoredVaultKey", It.IsAny<object?[]>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task InitializeFromDeviceCookieAsync_LegacyV1UpgradeClientWriteFails_PreservesV1UntilPersistedThenPromotes()
+    {
+        const string password = "CrashSafeV1Upgrade#2026";
+        const string employeeId = "EMP-CRASH-SAFE";
+        const string plainKey = "<RSAKeyValue><Modulus>crash-safe-modulus</Modulus></RSAKeyValue>";
+        var encryptedKey = _crypto.EncryptAes(plainKey, _crypto.DeriveKeyFromPassword(password, employeeId));
+
+        var sessionsRepo = new DeviceSessionRepository(_persistence, _config);
+        var session = new DeviceSession
+        {
+            Id = "sess-crash-" + Guid.NewGuid().ToString("N"),
+            EmployeeId = employeeId,
+            HasVaultCookie = true,
+            VaultNonce = string.Empty,
+            ExpiresAt = DateTime.UtcNow.AddDays(60)
+        };
+        sessionsRepo.Save(session);
+
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("SessionId", session.Id),
+            new Claim("EmployeeId", employeeId)
+        ], "TestAuth"));
+        var mockAuth = new Mock<AuthenticationStateProvider>();
+        mockAuth.Setup(a => a.GetAuthenticationStateAsync()).ReturnsAsync(new AuthenticationState(principal));
+
+        var legacyToken = _dataProtection.CreateProtector(VaultCookieProtector.LegacyProtectorPurpose).Protect(password);
+        using var legacyJson = JsonDocument.Parse($"{{\"key\":\"{legacyToken}\"}}");
+
+        // 1. Mobile storeVaultKey fails (e.g., circuit dropped or Android commit failed) -> VaultNonce must stay empty
+        string? stagedToken = null;
+        var mockJsFail = new Mock<IJSRuntime>();
+        mockJsFail
+            .Setup(js => js.InvokeAsync<JsonElement>("spokesVault.getStoredVaultKey", It.IsAny<object?[]>()))
+            .Returns(new ValueTask<JsonElement>(legacyJson.RootElement.Clone()));
+        mockJsFail
+            .Setup(js => js.InvokeAsync<bool>("spokesVault.storeVaultKey", It.IsAny<object?[]>()))
+            .Callback<string, object?[]>((_, args) => stagedToken = args?[0]?.ToString())
+            .Returns(new ValueTask<bool>(false));
+
+        var service1 = CreateService(deviceSessions: sessionsRepo, authStateProvider: mockAuth.Object);
+        await service1.InitializeFromDeviceCookieAsync(mockJsFail.Object, employeeId, encryptedKey);
+
+        Assert.True(service1.IsUnlocked);
+        Assert.False(string.IsNullOrEmpty(stagedToken));
+        var afterFailedWrite = sessionsRepo.GetById(session.Id)!;
+        var expectedPendingNonce = afterFailedWrite.PendingVaultNonce;
+        Assert.True(string.IsNullOrEmpty(afterFailedWrite.VaultNonce));
+        Assert.False(string.IsNullOrEmpty(expectedPendingNonce));
+
+        // 2. Cold start after failed write: phone still has legacy v1 token -> still unlocks cleanly
+        var mockJsRetryFail = new Mock<IJSRuntime>();
+        mockJsRetryFail
+            .Setup(js => js.InvokeAsync<JsonElement>("spokesVault.getStoredVaultKey", It.IsAny<object?[]>()))
+            .Returns(new ValueTask<JsonElement>(legacyJson.RootElement.Clone()));
+        mockJsRetryFail
+            .Setup(js => js.InvokeAsync<bool>("spokesVault.storeVaultKey", It.IsAny<object?[]>()))
+            .Throws(new JSDisconnectedException("Circuit disconnected before commit ack"));
+
+        var service2 = CreateService(deviceSessions: sessionsRepo, authStateProvider: mockAuth.Object);
+        await service2.InitializeFromDeviceCookieAsync(mockJsRetryFail.Object, employeeId, encryptedKey);
+        Assert.True(service2.IsUnlocked);
+        Assert.True(string.IsNullOrEmpty(sessionsRepo.GetById(session.Id)!.VaultNonce));
+        mockJsRetryFail.Verify(js => js.InvokeAsync<IJSVoidResult>("spokesVault.clearStoredVaultKey", It.IsAny<object?[]>()), Times.Never);
+
+        // 3. Cold start simulating crash AFTER client flushed staged v2 token, BEFORE server promoted -> unlocks & promotes
+        using var stagedJson = JsonDocument.Parse($"{{\"key\":\"{stagedToken}\"}}");
+        var mockJsStaged = new Mock<IJSRuntime>();
+        mockJsStaged
+            .Setup(js => js.InvokeAsync<JsonElement>("spokesVault.getStoredVaultKey", It.IsAny<object?[]>()))
+            .Returns(new ValueTask<JsonElement>(stagedJson.RootElement.Clone()));
+
+        var service3 = CreateService(deviceSessions: sessionsRepo, authStateProvider: mockAuth.Object);
+        await service3.InitializeFromDeviceCookieAsync(mockJsStaged.Object, employeeId, encryptedKey);
+        Assert.True(service3.IsUnlocked);
+        var promoted = sessionsRepo.GetById(session.Id)!;
+        Assert.Equal(expectedPendingNonce, promoted.VaultNonce);
+        Assert.True(string.IsNullOrEmpty(promoted.PendingVaultNonce));
+
+        // 4. After promotion, replaying the old v1 token is permanently rejected and cleared
+        var mockJsReplay = new Mock<IJSRuntime>();
+        mockJsReplay
+            .Setup(js => js.InvokeAsync<JsonElement>("spokesVault.getStoredVaultKey", It.IsAny<object?[]>()))
+            .Returns(new ValueTask<JsonElement>(legacyJson.RootElement.Clone()));
+        mockJsReplay
+            .Setup(js => js.InvokeAsync<IJSVoidResult>("spokesVault.clearStoredVaultKey", It.IsAny<object?[]>()))
+            .Returns(new ValueTask<IJSVoidResult>(default(IJSVoidResult)!));
+
+        var service4 = CreateService(deviceSessions: sessionsRepo, authStateProvider: mockAuth.Object);
+        await service4.InitializeFromDeviceCookieAsync(mockJsReplay.Object, employeeId, encryptedKey);
+        Assert.False(service4.IsUnlocked);
+        mockJsReplay.Verify(js => js.InvokeAsync<IJSVoidResult>("spokesVault.clearStoredVaultKey", It.IsAny<object?[]>()), Times.Once);
+    }
+
+    [Fact]
+    public void RotateVaultNonce_ClearsPendingVaultNonceAndInvalidatesBothLegacyV1AndStagedV2()
+    {
+        const string password = "RotatePendingPassword#2026";
+        const string employeeId = "EMP-ROTATE-PENDING";
+        const string plainKey = "<RSAKeyValue><Modulus>rotate-pending-modulus</Modulus></RSAKeyValue>";
+        var encryptedKey = _crypto.EncryptAes(plainKey, _crypto.DeriveKeyFromPassword(password, employeeId));
+
+        var sessionsRepo = new DeviceSessionRepository(_persistence, _config);
+        var session = new DeviceSession
+        {
+            Id = "sess-rot-" + Guid.NewGuid().ToString("N"),
+            EmployeeId = employeeId,
+            HasVaultCookie = true,
+            VaultNonce = string.Empty,
+            PendingVaultNonce = "pending-nonce-to-clear",
+            ExpiresAt = DateTime.UtcNow.AddDays(60)
+        };
+        sessionsRepo.Save(session);
+
+        var legacyToken = _dataProtection.CreateProtector(VaultCookieProtector.LegacyProtectorPurpose).Protect(password);
+        var pendingV2Token = VaultCookieProtector.Protect(_dataProtection, employeeId, session.Id, session.PendingVaultNonce, password);
+
+        session.RotateVaultNonce(hasVaultCookie: true);
+        sessionsRepo.Save(session);
+
+        var reloaded = sessionsRepo.GetById(session.Id)!;
+        Assert.False(string.IsNullOrEmpty(reloaded.VaultNonce));
+        Assert.True(string.IsNullOrEmpty(reloaded.PendingVaultNonce));
+
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("SessionId", session.Id),
+            new Claim("EmployeeId", employeeId)
+        ], "TestAuth"));
+
+        var svc1 = CreateService(deviceSessions: sessionsRepo);
+        var ctx1 = new DefaultHttpContext { User = principal };
+        ctx1.Request.Headers["Cookie"] = $"chat_vault_key={legacyToken}";
+        Assert.False(svc1.TryInitializeFromVaultCookie(ctx1, employeeId, encryptedKey));
+
+        var svc2 = CreateService(deviceSessions: sessionsRepo);
+        var ctx2 = new DefaultHttpContext { User = principal };
+        ctx2.Request.Headers["Cookie"] = $"chat_vault_key={pendingV2Token}";
+        Assert.False(svc2.TryInitializeFromVaultCookie(ctx2, employeeId, encryptedKey));
+    }
+
+    [Fact]
+    public void SpokesVaultJs_StoreAndClearVaultKey_ReturnsStatusAndRemovesLegacyFallbackKeys()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var authJsPath = Path.Combine(repoRoot, "Spokes_Server", "Spokes_Server", "wwwroot", "js", "spokes-auth.js");
+        var vaultJsPath = Path.Combine(repoRoot, "Spokes_Server", "Spokes_Server", "wwwroot", "js", "spokes-vault.js");
+
+        var scriptPath = Path.Combine(_testDataPath, "test-spokes-vault.mjs");
+        File.WriteAllText(scriptPath, """
+            import fs from 'node:fs';
+            import vm from 'node:vm';
+            import assert from 'node:assert/strict';
+
+            const authSrc = fs.readFileSync(process.argv[2], 'utf8');
+            const vaultSrc = fs.readFileSync(process.argv[3], 'utf8');
+
+            const store = new Map();
+            let failNextSet = false;
+
+            const sandbox = {
+                console,
+                URL,
+                window: {
+                    location: {
+                        href: 'https://chat.example.test/chat',
+                        origin: 'https://chat.example.test',
+                        hostname: 'chat.example.test',
+                        protocol: 'https:'
+                    },
+                    Capacitor: {
+                        isNativePlatform: () => true,
+                        Plugins: {
+                            Preferences: {
+                                get: async ({ key }) => ({ value: store.has(key) ? store.get(key) : null }),
+                                set: async ({ key, value }) => {
+                                    if (failNextSet) {
+                                        failNextSet = false;
+                                        throw new Error('disk commit failed');
+                                    }
+                                    store.set(key, value);
+                                },
+                                remove: async ({ key }) => { store.delete(key); }
+                            }
+                        }
+                    }
+                }
+            };
+            sandbox.globalThis = sandbox;
+            vm.createContext(sandbox);
+            vm.runInContext(authSrc, sandbox);
+            vm.runInContext(vaultSrc, sandbox);
+
+            const vault = sandbox.window.spokesVault;
+
+            // 1. storeVaultKey returns true on success and persists under origin-scoped key
+            assert.equal(await vault.storeVaultKey('v2-token-ok'), true);
+            assert.equal(store.get('chat_vault_key::https://chat.example.test'), 'v2-token-ok');
+
+            // 2. storeVaultKey returns false when Preferences.set rejects
+            failNextSet = true;
+            assert.equal(await vault.storeVaultKey('v2-token-fail'), false);
+            assert.equal(store.get('chat_vault_key::https://chat.example.test'), 'v2-token-ok');
+
+            // 3. clearStoredVaultKey removes origin-scoped AND legacy host/global fallbacks so getStoredVaultKey returns null
+            store.set('chat_vault_key_chat.example.test', 'stale-host-token');
+            store.set('chat_vault_key', 'stale-global-token');
+            await vault.clearStoredVaultKey();
+            assert.equal(store.size, 0);
+            assert.equal(await vault.getStoredVaultKey(), null);
+            """);
+
+        var psi = new System.Diagnostics.ProcessStartInfo("node", $"\"{scriptPath}\" \"{authJsPath}\" \"{vaultJsPath}\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        using var proc = System.Diagnostics.Process.Start(psi)!;
+        var stdout = proc.StandardOutput.ReadToEnd();
+        var stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit();
+        Assert.True(proc.ExitCode == 0, $"Node test failed (exit {proc.ExitCode}): {stderr}\n{stdout}");
     }
 }

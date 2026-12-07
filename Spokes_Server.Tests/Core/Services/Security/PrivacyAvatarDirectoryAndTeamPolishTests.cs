@@ -17,18 +17,17 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Spokes_Server.Aggregate;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Controllers;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
 using Spokes_Server.Core.Services.Communication;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Content;
@@ -48,7 +47,6 @@ public class PrivacyAvatarDirectoryAndTeamPolishTests : TestDataTestBase
     private readonly ServerConfigRepository _serverConfigs;
     private readonly EmployeeRepository _employees;
     private readonly TeamRepository _teams;
-    private readonly ProjectRepository _projects;
     private readonly OpenIdAccountRepository _openIdAccounts;
     private readonly ChatChannelRepository _channels;
     private readonly AlbumRepository _albums;
@@ -71,7 +69,6 @@ public class PrivacyAvatarDirectoryAndTeamPolishTests : TestDataTestBase
         _serverConfigs = new ServerConfigRepository(_persistence, _config);
         _employees = new EmployeeRepository(_persistence, _config);
         _teams = new TeamRepository(_persistence, _config);
-        _projects = new ProjectRepository(_persistence, _config);
         _openIdAccounts = new OpenIdAccountRepository(_persistence, _config);
         _channels = new ChatChannelRepository(_persistence, _config);
         _albums = new AlbumRepository(_persistence, _config);
@@ -109,7 +106,7 @@ public class PrivacyAvatarDirectoryAndTeamPolishTests : TestDataTestBase
         var principal = new ClaimsPrincipal(identity);
         var mockAuth = new Mock<AuthenticationStateProvider>();
         mockAuth.Setup(a => a.GetAuthenticationStateAsync()).ReturnsAsync(new AuthenticationState(principal));
-        return new UserService(mockAuth.Object, _employees, _openIdAccounts, _companyProfiles, _teams, sessionService: null);
+        return new UserService(mockAuth.Object, new HrContext(_employees, _teams, null!), new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!));
     }
 
     private MediaController CreateMediaController(Employee? caller, ClaimsPrincipal? explicitPrincipal = null)
@@ -120,7 +117,7 @@ public class PrivacyAvatarDirectoryAndTeamPolishTests : TestDataTestBase
         var avatarGen = new AvatarGeneratorService(mockEnv.Object);
         var userService = CreateUserService(caller);
         var fileService = new FileService(_config, NullLogger<FileService>.Instance, new CryptoService());
-        var fileAuth = new FileAuthorizationService([new AvatarFileAccessProvider(_employees, _privacyService)]);
+        var fileAuth = new FileAuthorizationService([new AvatarFileAccessProvider(_employees, _privacyService)], [], _companyProfiles);
 
         var controller = new MediaController(
             _companyProfiles,
@@ -274,7 +271,9 @@ public class PrivacyAvatarDirectoryAndTeamPolishTests : TestDataTestBase
         var tvSession = sessionService.CreateSession("tv-conn-41");
 
         var escrow = new Mock<ServerEscrowService>(_companyProfiles, _serverConfigs, new CryptoService(), NullLogger<ServerEscrowService>.Instance, _config);
-        var albumService = new AlbumService(_albums, _channels, new CryptoService(), escrow.Object, _employees, new ChatAuthorizationService(_channels, _projects, _teams, _employees));
+        var albCommCtx = new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!);
+        var albHrCtx = new HrContext(_employees, _teams, null!);
+        var albumService = new AlbumService(albCommCtx, albHrCtx, new CryptoService(), escrow.Object, new ChatAuthorizationService(albCommCtx, albHrCtx));
         var fileTokenService = new FileTokenService(_dataProtection, new MemoryCache(new MemoryCacheOptions()));
         var keystore = new ScopedKeystoreService(_dataProtection);
         var userService = CreateUserService(uploader);
@@ -325,85 +324,44 @@ public class PrivacyAvatarDirectoryAndTeamPolishTests : TestDataTestBase
     }
 
     [Fact]
-    public void ProjectAndEmployeeTargetHelpers_EnforceProjectVisibilityAndAdminPreservation()
+    public void EmployeeTargetHelpers_EnforceAdminPreservation()
     {
-        var restrictedProject = new Project
+        var userManager = new Employee
         {
-            Id = "proj-secret",
-            ProjectNumber = "PRJ-SECRET",
-            Name = "Confidential Acquisition",
+            Id = "emp-mgr",
             IsActive = true,
-            AccessPolicy = ProjectAccessPolicy.Restricted,
-            AllowedUserIds = ["admin-1"]
-        };
-        var openProject = new Project
-        {
-            Id = "proj-open",
-            ProjectNumber = "PRJ-OPEN",
-            Name = "Public Renovation",
-            IsActive = true,
-            AccessPolicy = ProjectAccessPolicy.Public
-        };
-        _projects.Save(restrictedProject);
-        _projects.Save(openProject);
-
-        var projectViewer = new Employee
-        {
-            Id = "emp-reg",
-            IsActive = true,
-            Permissions = [AppPermissions.Calendar.View, AppPermissions.Projects.View]
-        };
-        var calendarOnlyUser = new Employee
-        {
-            Id = "emp-cal-only",
-            IsActive = true,
-            Permissions = [AppPermissions.Calendar.View]
-        };
-        var hrManager = new Employee
-        {
-            Id = "emp-hr",
-            IsActive = true,
-            Permissions = [AppPermissions.Hr.ManageEmployees]
+            Permissions = [AppPermissions.Admin.ManageUsers]
         };
         var targetWorker = new Employee { Id = "emp-worker", IsActive = true };
         var adminUser = new Employee { Id = "admin-1", IsActive = true, IsAdmin = true };
-        _employees.Save(projectViewer);
-        _employees.Save(calendarOnlyUser);
-        _employees.Save(hrManager);
+        _employees.Save(userManager);
         _employees.Save(targetWorker);
         _employees.Save(adminUser);
 
-        var userService = CreateUserService(projectViewer);
-
-        Assert.False(userService.CanViewProject(projectViewer, restrictedProject));
-        Assert.True(userService.CanViewProject(projectViewer, openProject));
-        Assert.False(userService.CanViewProject(calendarOnlyUser, openProject));
-        Assert.True(userService.CanViewProject(adminUser, restrictedProject));
-
-        Assert.False(UserService.CanManageEmployeeTarget(hrManager, adminUser));
-        Assert.True(UserService.CanManageEmployeeTarget(hrManager, targetWorker));
+        Assert.False(UserService.CanManageEmployeeTarget(userManager, adminUser));
+        Assert.True(UserService.CanManageEmployeeTarget(userManager, targetWorker));
         Assert.True(UserService.CanManageEmployeeTarget(adminUser, adminUser));
     }
 
     [Fact]
-    public void AddressBookPermission_ReadOnlyAllowedForSuspendedUser_DeniedForUserWithoutPermission()
+    public void ReadOnlyPermission_AllowedForSuspendedUser_DeniedForUserWithoutPermission()
     {
         var permitted = new Employee
         {
-            Id = "ab-view",
+            Id = "alb-view",
             IsActive = true,
             IsSuspended = true,
-            Permissions = [AppPermissions.AddressBook.View]
+            Permissions = [AppPermissions.Albums.View]
         };
         var unpermitted = new Employee
         {
-            Id = "ab-none",
+            Id = "alb-none",
             IsActive = true,
-            Permissions = [AppPermissions.Email.Use]
+            Permissions = [AppPermissions.Chat.Use]
         };
 
-        Assert.True(permitted.HasEffectivePermission(AppPermissions.AddressBook.View, allowSuspended: true));
-        Assert.False(permitted.HasEffectivePermission(AppPermissions.AddressBook.View, allowSuspended: false));
-        Assert.False(unpermitted.HasEffectivePermission(AppPermissions.AddressBook.View, allowSuspended: true));
+        Assert.True(permitted.HasEffectivePermission(AppPermissions.Albums.View, allowSuspended: true));
+        Assert.False(permitted.HasEffectivePermission(AppPermissions.Albums.View, allowSuspended: false));
+        Assert.False(unpermitted.HasEffectivePermission(AppPermissions.Albums.View, allowSuspended: true));
     }
 }

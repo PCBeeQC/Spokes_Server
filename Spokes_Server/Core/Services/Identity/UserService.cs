@@ -1,17 +1,19 @@
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
 using System.Security.Claims;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Middleware;
+using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Communication.Voice;
-using Spokes_Server.Core.Services.Projects;
 using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Security.ExternalShare;
 
 namespace Spokes_Server.Core.Services.Identity;
 
@@ -29,58 +31,66 @@ public class UserService
     private readonly TeamRepository? _teams;
     private readonly SessionService? _sessionService;
     private readonly VoiceChannelService? _voiceChannelService;
+    private readonly ExternalShareService? _externalShareService;
+    private readonly ILogger<UserService>? _logger;
 
     // Cache the employee for the duration of the circuit/scope
     private Employee? _cachedEmployee;
     private string? _cachedSessionId;
     private string? _cachedAuthType;
 
-    public UserService(
+    internal UserService(
         AuthenticationStateProvider authStateProvider,
-        EmployeeRepository employees,
-        OpenIdAccountRepository openIdAccounts)
-        : this(authStateProvider, employees, openIdAccounts, null, null, null, null)
-    {
-    }
-
-    public UserService(
-        AuthenticationStateProvider authStateProvider,
-        EmployeeRepository employees,
-        OpenIdAccountRepository openIdAccounts,
-        CompanyProfileRepository? companyProfiles,
-        TeamRepository? teams)
-        : this(authStateProvider, employees, openIdAccounts, companyProfiles, teams, null, null)
-    {
-    }
-
-    public UserService(
-        AuthenticationStateProvider authStateProvider,
-        EmployeeRepository employees,
-        OpenIdAccountRepository openIdAccounts,
-        CompanyProfileRepository? companyProfiles,
-        TeamRepository? teams,
-        SessionService? sessionService)
-        : this(authStateProvider, employees, openIdAccounts, companyProfiles, teams, sessionService, null)
+        HrContext hrContext,
+        CoreContext coreContext,
+        SessionService? sessionService = null,
+        VoiceChannelService? voiceChannelService = null)
+        : this(false, authStateProvider, hrContext, coreContext, sessionService, voiceChannelService, null, null)
     {
     }
 
     [ActivatorUtilitiesConstructor]
     public UserService(
         AuthenticationStateProvider authStateProvider,
-        EmployeeRepository employees,
-        OpenIdAccountRepository openIdAccounts,
-        CompanyProfileRepository? companyProfiles,
-        TeamRepository? teams,
+        HrContext hrContext,
+        CoreContext coreContext,
+        SessionService sessionService,
+        VoiceChannelService voiceChannelService,
+        ExternalShareService externalShareService,
+        ILogger<UserService>? logger = null)
+        : this(
+            false,
+            authStateProvider,
+            hrContext,
+            coreContext,
+            sessionService ?? throw new ArgumentNullException(nameof(sessionService)),
+            voiceChannelService ?? throw new ArgumentNullException(nameof(voiceChannelService)),
+            externalShareService ?? throw new ArgumentNullException(nameof(externalShareService)),
+            logger)
+    {
+    }
+
+    private UserService(
+        bool _,
+        AuthenticationStateProvider authStateProvider,
+        HrContext hrContext,
+        CoreContext coreContext,
         SessionService? sessionService,
-        VoiceChannelService? voiceChannelService = null)
+        VoiceChannelService? voiceChannelService,
+        ExternalShareService? externalShareService,
+        ILogger<UserService>? logger)
     {
         _authStateProvider = authStateProvider ?? throw new ArgumentNullException(nameof(authStateProvider));
-        _employees = employees;
-        _openIdAccounts = openIdAccounts;
-        _companyProfiles = companyProfiles;
-        _teams = teams;
+        ArgumentNullException.ThrowIfNull(hrContext);
+        ArgumentNullException.ThrowIfNull(coreContext);
+        _employees = hrContext.Employees ?? throw new ArgumentNullException(nameof(hrContext));
+        _openIdAccounts = coreContext.OpenIdAccounts ?? throw new ArgumentNullException(nameof(coreContext));
+        _companyProfiles = coreContext.CompanyProfile;
+        _teams = hrContext.Teams;
         _sessionService = sessionService;
         _voiceChannelService = voiceChannelService;
+        _externalShareService = externalShareService;
+        _logger = logger;
     }
 
 
@@ -149,7 +159,7 @@ public class UserService
         var employeeIdClaim = user.FindFirst("EmployeeId")?.Value;
         if (!string.IsNullOrEmpty(employeeIdClaim))
         {
-            if (string.Equals(employeeIdClaim, RenderTokenMiddleware.SystemRendererId, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(employeeIdClaim, SpokesInternalAuthConstants.SystemRendererId, StringComparison.OrdinalIgnoreCase))
             {
                 return null;
             }
@@ -289,6 +299,8 @@ public class UserService
                         {
                             newEmp.Permissions.Add(AppPermissions.Chat.Use);
                             newEmp.Permissions.Add(AppPermissions.Calendar.View);
+                            newEmp.Permissions.Add(AppPermissions.Meetings.View);
+                            newEmp.Permissions.Add(AppPermissions.Meetings.Create);
                         }
                     }
 
@@ -324,7 +336,14 @@ public class UserService
         if (isBanned)
         {
             _sessionService?.QuarantineUserSessionsForBan(employeeId);
-            _ = _voiceChannelService?.EvictUserFromAllVoiceChannelsAsync(employeeId);
+            ObserveBackgroundFailure(
+                _voiceChannelService?.EvictUserFromAllVoiceChannelsAsync(employeeId),
+                nameof(VoiceChannelService.EvictUserFromAllVoiceChannelsAsync),
+                employeeId);
+            ObserveBackgroundFailure(
+                _externalShareService?.RevokeAllActiveGrantsForCreatorAsync(employeeId, "CreatorBanned"),
+                nameof(ExternalShareService.RevokeAllActiveGrantsForCreatorAsync),
+                employeeId);
         }
     }
 
@@ -348,7 +367,14 @@ public class UserService
         if (!isActive)
         {
             _sessionService?.RevokeAllUserSessions(employeeId);
-            _ = _voiceChannelService?.EvictUserFromAllVoiceChannelsAsync(employeeId);
+            ObserveBackgroundFailure(
+                _voiceChannelService?.EvictUserFromAllVoiceChannelsAsync(employeeId),
+                nameof(VoiceChannelService.EvictUserFromAllVoiceChannelsAsync),
+                employeeId);
+            ObserveBackgroundFailure(
+                _externalShareService?.RevokeAllActiveGrantsForCreatorAsync(employeeId, "CreatorDeactivated"),
+                nameof(ExternalShareService.RevokeAllActiveGrantsForCreatorAsync),
+                employeeId);
         }
     }
 
@@ -376,15 +402,14 @@ public class UserService
 
     /// <summary>
     /// Verifies whether the caller is allowed to manage the target employee profile.
-    /// Non-admin users with ManageUsers or Hr.ManageEmployees cannot modify or deactivate Administrator accounts.
+    /// Non-admin users with ManageUsers (or module-granted employee manager authority) cannot modify or deactivate Administrator accounts.
     /// Suspended, banned, or inactive callers cannot manage any employee target.
     /// </summary>
-    public static bool CanManageEmployeeTarget(Employee? caller, Employee? target)
+    public static bool CanManageEmployeeTarget(Employee? caller, Employee? target, bool hasModuleManageEmployeesAccess = false)
     {
         if (caller is not { IsActiveUnsuspended: true } || target == null) return false;
         if (caller.IsEffectiveAdmin) return true;
-        if (!caller.HasPermission(AppPermissions.Admin.ManageUsers) &&
-            !caller.HasPermission(AppPermissions.Hr.ManageEmployees))
+        if (!caller.HasPermission(AppPermissions.Admin.ManageUsers) && !hasModuleManageEmployeesAccess)
             return false;
         return !target.IsAdmin;
     }
@@ -409,7 +434,14 @@ public class UserService
 
         if (isSuspended)
         {
-            _ = _voiceChannelService?.EvictUserFromAllVoiceChannelsAsync(employeeId);
+            ObserveBackgroundFailure(
+                _voiceChannelService?.EvictUserFromAllVoiceChannelsAsync(employeeId),
+                nameof(VoiceChannelService.EvictUserFromAllVoiceChannelsAsync),
+                employeeId);
+            ObserveBackgroundFailure(
+                _externalShareService?.RevokeAllActiveGrantsForCreatorAsync(employeeId, "CreatorSuspended"),
+                nameof(ExternalShareService.RevokeAllActiveGrantsForCreatorAsync),
+                employeeId);
         }
 
         if (changed)
@@ -418,9 +450,36 @@ public class UserService
         }
     }
 
+    private void ObserveBackgroundFailure(Task? task, string operationName, string employeeId)
+    {
+        if (task == null) return;
+        _ = task.ContinueWith(
+            t => _logger?.LogWarning(t.Exception, "[UserService] Background {Operation} failed for employee {EmployeeId}", operationName, employeeId),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Returns true when the target account cannot be moderated (suspended/banned) by a non-admin
+    /// <see cref="AppPermissions.Chat.Moderator"/>, including system accounts, global admins,
+    /// peer moderators (even if currently suspended or banned), and delegated administrators.
+    /// </summary>
+    public static bool IsProtectedModerationTarget(Employee? target)
+    {
+        if (target == null || target.IsSystem || target.IsAdmin)
+            return true;
+
+        return target.HasAssignedPermission(AppPermissions.Chat.Moderator) ||
+               target.HasAssignedPermission(AppPermissions.Admin.ManageUsers) ||
+               target.HasAssignedPermission(AppPermissions.Admin.ManageSettings);
+    }
+
     /// <summary>
     /// Verifies whether a moderator or administrator can apply chat moderation actions (suspend/ban)
-    /// against the target user. Moderators and administrators are exempt from chat moderation suspension/bans.
+    /// against the target user. Global admins can moderate non-admin accounts; non-admin moderators
+    /// are barred from moderating system accounts, admins, delegated admins, and peer moderators
+    /// regardless of current suspension or ban state.
     /// </summary>
     public static bool CanModerateUserTarget(Employee? caller, Employee? target)
     {
@@ -433,7 +492,7 @@ public class UserService
         if (caller.Id == target.Id)
             return false;
 
-        return !target.IsAdmin && !target.HasPermission(AppPermissions.Chat.Moderator);
+        return caller.IsAdmin ? !target.IsAdmin : !IsProtectedModerationTarget(target);
     }
 
     /// <summary>
@@ -491,7 +550,7 @@ public class UserService
             return false;
         }
 
-        if (target.IsSystem || target.IsAdmin || target.HasPermission(AppPermissions.Chat.Moderator) || actor.Id == target.Id)
+        if (!CanModerateUserTarget(actor, target))
         {
             failure = SpokesResult<bool>.Failure($"Cannot {actionVerb} another moderator or admin.", "FORBIDDEN_TARGET");
             return false;
@@ -578,39 +637,7 @@ public class UserService
         return employee != null && employee.IsActive && !employee.IsSuspended && !employee.IsBanned && employee.IsAdmin;
     }
 
-    /// <summary>
-    /// Evaluates whether the current user has access to view a specific project based on global permissions and project-level policies.
-    /// </summary>
-    public async Task<bool> CanViewProjectAsync(Project project, bool allowAccountingFinancialRead = false)
-    {
-        var employee = await GetEmployeeAsync();
-        return ProjectAccessHelper.CanAccess(employee, project, _teams, allowAccountingFinancialRead);
-    }
-
-    /// <summary>
-    /// Synchronously evaluates whether a given employee has access to view a specific project.
-    /// </summary>
-    public bool CanViewProject(Employee? employee, Project project, bool allowAccountingFinancialRead = false)
-    {
-        return ProjectAccessHelper.CanAccess(employee, project, _teams, allowAccountingFinancialRead);
-    }
-
-    /// <summary>
-    /// Evaluates whether the current user is active, unsuspended, and authorized to edit a specific project.
-    /// </summary>
-    public async Task<bool> CanEditProjectAsync(Project project)
-    {
-        var employee = await GetEmployeeAsync();
-        return ProjectAccessHelper.CanEditProject(employee, project, _teams);
-    }
-
-    /// <summary>
-    /// Synchronously evaluates whether a given employee is authorized to edit a specific project.
-    /// </summary>
-    public bool CanEditProject(Employee? employee, Project project)
-    {
-        return ProjectAccessHelper.CanEditProject(employee, project, _teams);
-    }
+    public TeamRepository? Teams => _teams;
 
     internal static string ResolveDisplayName(string? name, string? email)
     {

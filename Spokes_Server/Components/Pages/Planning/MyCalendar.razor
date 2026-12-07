@@ -5,7 +5,7 @@
 @using Spokes_Server.Components.Dialogs
 @using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Core.Services.Security
-@implements IDisposable
+@inherits SpokesComponentBase
 @inject Database Db
 @inject UserService UserService
 @inject CalendarService CalendarService
@@ -14,10 +14,12 @@
 @inject AppLabelService AppLabels
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
+@inject UserCircuitContext CircuitContext
 
 <PageTitle>@Loc["My Calendar"]</PageTitle>
 
-<MudHidden Breakpoint="Breakpoint.MdAndUp" Invert="true">
+@if (!CircuitContext.IsMobileLayout)
+{
     <MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-4">
 
         <MudPaper Elevation="0" Outlined="true" Class="pa-6">
@@ -278,9 +280,9 @@
         </MudPaper>
 
     </MudContainer>
-</MudHidden>
-
-<MudHidden Breakpoint="Breakpoint.SmAndDown" Invert="true">
+}
+else
+{
     <div class="mobile-calendar-container">
         <div class="mobile-calendar-card">
             <!-- Mobile Header Row 1: Action Controls -->
@@ -449,295 +451,9 @@
             </div>
         }
     </div>
-</MudHidden>
+}
 
-<style>
-    .calendar-grid {
-        display: grid;
-        grid-template-columns: repeat(7, 1fr);
-        gap: 1px;
-        background-color: var(--mud-palette-divider);
-        border: 1px solid var(--mud-palette-divider);
-    }
-
-    .calendar-grid-headers {
-        border-bottom: none;
-    }
-
-    .calendar-header {
-        background-color: var(--mud-palette-background-grey);
-        padding: 8px;
-        text-align: center;
-        font-weight: bold;
-    }
-
-    .calendar-cell {
-        background-color: var(--mud-palette-surface);
-        min-height: 120px;
-        padding: 4px;
-        display: flex;
-        flex-direction: column;
-        cursor: pointer;
-        transition: background-color 0.2s;
-    }
-
-    .calendar-cell:hover {
-        background-color: var(--mud-palette-action-hover);
-    }
-
-    .calendar-cell.other-month {
-        background-color: var(--mud-palette-background-grey);
-        opacity: 0.5;
-    }
-
-    .calendar-cell.today {
-        background-color: rgba(var(--mud-palette-primary-rgb), 0.05);
-        border-radius: 8px;
-        outline: 2px solid var(--mud-palette-primary);
-        outline-offset: -2px;
-        position: relative;
-        z-index: 1;
-    }
-
-    .calendar-cell.selected {
-        outline: 1.5px solid var(--mud-palette-secondary);
-        outline-offset: -2px;
-        border-radius: 8px;
-        background-color: rgba(var(--mud-palette-secondary-rgb), 0.04);
-        position: relative;
-        z-index: 2;
-    }
-
-    .calendar-cell.today.selected {
-        outline: 2px solid var(--mud-palette-primary);
-        box-shadow: inset 0 0 0 1.5px var(--mud-palette-secondary);
-        background-color: rgba(var(--mud-palette-primary-rgb), 0.08);
-    }
-
-    .calendar-cell.selected .day-number {
-        font-weight: bold;
-        color: var(--mud-palette-secondary);
-    }
-
-    .calendar-cell.today.selected .day-number {
-        color: var(--mud-palette-primary);
-    }
-
-    .agenda-row {
-        transition: transform 0.15s ease;
-    }
-
-    .agenda-row:hover {
-        transform: translateX(4px);
-    }
-
-    .agenda-block {
-        transition: background-color 0.2s ease, box-shadow 0.2s ease;
-    }
-
-    .agenda-row:hover .agenda-block {
-        box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-    }
-
-    .agenda-past {
-        opacity: 0.65;
-    }
-
-    .agenda-now {
-        position: relative;
-    }
-
-    .pulse-chip {
-        animation: pulse-glow 2s infinite ease-in-out;
-    }
-
-    @@keyframes pulse-glow {
-        0%, 100% { opacity: 1; }
-        50% { opacity: 0.6; }
-    }
-
-    .day-number {
-        text-align: right;
-        font-size: 0.8rem;
-        color: var(--mud-palette-text-secondary);
-        margin-bottom: 4px;
-    }
-
-    .day-content {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-
-    .calendar-event {
-        font-size: 0.75rem;
-        padding: 2px 4px;
-        border-radius: 4px;
-        color: white;
-        background-color: var(--mud-palette-info);
-        /* Default */
-        cursor: pointer;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        display: flex;
-        align-items: center;
-        gap: 4px;
-    }
-
-    .evt-time {
-        font-size: 0.7em;
-        opacity: 0.8;
-    }
-
-    /* Spanning Styles */
-    .evt-cont {
-        border-top-left-radius: 0;
-        border-bottom-left-radius: 0;
-        margin-left: -5px;
-        /* Overlap grid gap padding */
-        padding-left: 8px;
-        opacity: 0.9;
-    }
-
-    .evt-span-start {
-        border-top-right-radius: 0;
-        border-bottom-right-radius: 0;
-        margin-right: -5px;
-    }
-
-    .evt-owner {
-        font-weight: bold;
-        opacity: 0.9;
-        font-size: 0.9em;
-    }
-
-    .mobile-calendar-container {
-        padding-bottom: 80px; /* Space for FAB */
-        background-color: var(--mud-palette-background);
-    }
-
-    .mobile-calendar-card {
-        background-color: var(--mud-palette-surface);
-        border-bottom: 1px solid var(--mud-palette-lines-default);
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
-    }
-
-    .border-b {
-        border-bottom: 1px solid var(--mud-palette-lines-default);
-    }
-
-    .mobile-calendar-grid {
-        display: grid;
-        grid-template-columns: repeat(7, 1fr);
-    }
-
-    .m-cell {
-        min-height: 80px;
-        border-bottom: 1px solid var(--mud-palette-lines-default);
-        display: flex;
-        flex-direction: column;
-        padding: 4px 2px;
-        position: relative;
-        cursor: pointer;
-    }
-
-    .m-other-month .m-day-number {
-        color: var(--mud-palette-text-disabled);
-    }
-
-    .m-sunday .m-day-number {
-        color: var(--mud-palette-secondary);
-    }
-    
-    .m-other-month.m-sunday .m-day-number {
-        color: var(--mud-palette-secondary);
-        opacity: 0.5;
-    }
-
-    .m-today {
-        background-color: rgba(var(--mud-palette-primary-rgb), 0.05);
-        border-radius: 8px;
-        outline: 2px solid var(--mud-palette-primary);
-        outline-offset: -2px;
-    }
-
-    .m-today.m-selected {
-        outline: none;
-    }
-
-    .m-selected {
-        border: 1px solid var(--mud-palette-primary);
-        border-radius: 8px;
-        box-shadow: 0 4px 6px rgba(0,0,0,0.05);
-        background-color: var(--mud-palette-background-grey);
-        z-index: 10;
-        transform: scale(1.02);
-    }
-
-    .m-selected .m-day-number {
-        background-color: var(--mud-palette-primary);
-        color: var(--mud-palette-primary-text);
-        border-radius: 50%;
-        width: 24px;
-        height: 24px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        margin: 0 auto 4px auto;
-    }
-
-    .m-day-number {
-        text-align: center;
-        font-size: 0.85rem;
-        font-weight: bold;
-        color: var(--mud-palette-text-primary);
-        margin-bottom: 4px;
-    }
-
-    .m-day-events {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-
-    .m-evt {
-        font-size: 0.65rem;
-        border-left: 2px solid var(--mud-palette-info);
-        padding-left: 4px;
-        line-height: 1.1;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        -webkit-box-orient: vertical;
-        white-space: normal;
-        color: var(--mud-palette-text-secondary);
-        font-weight: 500;
-    }
-
-    .m-evt-cont {
-        border-left-style: dashed !important;
-    }
-
-    .m-evt-cont-indicator {
-        font-weight: bold;
-        margin-right: 2px;
-    }
-    
-    .mobile-fab-wrapper {
-        position: fixed;
-        bottom: 24px;
-        left: 24px;
-        right: 24px;
-        z-index: 100;
-    }
-
-    .m-fab {
-        border-radius: 50%;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.15) !important;
-    }
-</style>
+@* Calendar styles live in wwwroot/css/app.css so they are HTTP-cached rather than streamed over SignalR on every navigation. *@
 
 @code {
     private DateOnly CurrentMonth = CalendarMonthGridHelper.NormalizeMonth(DateOnly.FromDateTime(DateTime.Today));
@@ -876,6 +592,7 @@
 
         ChatState.CalendarEventUpdated += HandleCalendarEventChanged;
         ChatState.CalendarEventDeleted += HandleCalendarEventDeleted;
+        CircuitContext.OnDeviceTypeChanged += HandleDeviceTypeChanged;
 
         // Go to first of month
         CurrentMonth = new DateOnly(CurrentMonth.Year, CurrentMonth.Month, 1);
@@ -892,7 +609,8 @@
             if (!string.IsNullOrEmpty(QueryEventId))
             {
                 targetEvt = CalendarService.GetEventById(QueryEventId);
-                if (targetEvt != null && (_currentUser == null || !CalendarService.CanUserViewEvent(targetEvt, _currentUser, CurrentUserTeamIds)))
+                var liveQueryUser = Db.Employees.GetById(_currentUser?.Id ?? string.Empty) ?? _currentUser;
+                if (targetEvt != null && (liveQueryUser == null || !CalendarService.CanUserViewEvent(targetEvt, liveQueryUser)))
                 {
                     targetEvt = null;
                 }
@@ -915,28 +633,27 @@
         }
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         ChatState.CalendarEventUpdated -= HandleCalendarEventChanged;
         ChatState.CalendarEventDeleted -= HandleCalendarEventDeleted;
+        CircuitContext.OnDeviceTypeChanged -= HandleDeviceTypeChanged;
+        return base.DisposeAsync();
+    }
+
+    private void HandleDeviceTypeChanged()
+    {
+        _ = SafeInvokeAsync(() => { });
     }
 
     private void HandleCalendarEventChanged(CalendarEvent evt)
     {
-        InvokeAsync(() =>
-        {
-            LoadData();
-            StateHasChanged();
-        });
+        _ = SafeInvokeAsync(LoadData);
     }
 
     private void HandleCalendarEventDeleted(string eventId)
     {
-        InvokeAsync(() =>
-        {
-            LoadData();
-            StateHasChanged();
-        });
+        _ = SafeInvokeAsync(LoadData);
     }
 
     private void ToggleCategoryFilter(string filterKey)
@@ -1058,6 +775,7 @@
 
         // Fetch only discoverable employees and teams for viewer-safe mapping
         var liveViewer = Db.Employees.GetById(CurrentUserId) ?? _currentUser;
+        CurrentUserTeamIds = CalendarService.GetUserTeamIds(liveViewer);
         var discoverableEmployees = liveViewer != null
             ? PrivacyService.FilterDiscoverableEmployees(liveViewer, Db.Employees.GetActiveEmployees())
             : [];
@@ -1076,10 +794,15 @@
             CurrentUserTeamIds,
             employees,
             teamsDict,
-            userCategoriesDict);
+            userCategoriesDict,
+            CompanyLabel: AppLabels.Company,
+            TeamFallbackLabel: AppLabels.Team,
+            UserFallbackLabel: AppLabels.Employee,
+            GeneralCategoryLabel: Loc["General"].Value,
+            FormatSharedBy: (cat, owner) => string.Format(Loc["{0} - Shared by {1}"].Value, cat, owner));
 
         // Load Events from DB across the 3-month window in a single pass
-        var dbEvents = CalendarService.GetEventsForUser(CurrentUserId, CurrentUserTeamIds);
+        var dbEvents = CalendarService.GetEventsForUser(CurrentUserId);
         var activeMonthCategorySeeds = new List<CalendarEventViewModel>();
         var activeMonthStart = _currentMonthGrid.FirstDate;
         var activeMonthEnd = _currentMonthGrid.LastDate;

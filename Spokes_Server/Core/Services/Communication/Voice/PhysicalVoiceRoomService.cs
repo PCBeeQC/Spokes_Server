@@ -1213,7 +1213,7 @@ public class PhysicalVoiceRoomService
                 [],
                 [],
                 [],
-                ["Not authorized to inspect diagnostics for this physical room."]);
+                [new Dsp.AcousticRoomDiagnosticWarning(Dsp.AcousticDiagnosticWarningCode.NotAuthorized)]);
         }
 
         var pipelineStage = _serviceProvider?.GetService<PhysicalRoomPipelineStage>();
@@ -1247,15 +1247,12 @@ public class PhysicalVoiceRoomService
             0.0,
             -100.0)).ToList();
 
-        var warnings = new List<string>();
-        if (visibleActiveUsers.Count < 2)
+        var warnings = new List<Dsp.AcousticRoomDiagnosticWarning>
         {
-            warnings.Add("Need at least 2 enrolled devices connected to the same voice channel in this Physical Room for server-side isolation DSP to activate.");
-        }
-        else
-        {
-            warnings.Add("Waiting for live audio frames from connected room devices.");
-        }
+            new(visibleActiveUsers.Count < 2
+                ? Dsp.AcousticDiagnosticWarningCode.InsufficientEnrolledDevices
+                : Dsp.AcousticDiagnosticWarningCode.WaitingForAudioFrames)
+        };
 
         return new PhysicalRoomDiagnosticSnapshot(
             DateTime.UtcNow,
@@ -1524,7 +1521,7 @@ public class PhysicalVoiceRoomService
         return isEnrolledInRoom || CanUserEditPhysicalRoom(room, actorUserId);
     }
 
-    private PhysicalRoomDiagnosticSnapshot FilterDiagnosticSnapshotForActor(
+    internal PhysicalRoomDiagnosticSnapshot FilterDiagnosticSnapshotForActor(
         PhysicalRoomDiagnosticSnapshot snapshot,
         Employee? caller,
         string actorUserId)
@@ -1584,6 +1581,10 @@ public class PhysicalVoiceRoomService
                 strippedAny ? null : b.EventSummary));
         }
 
+        var filteredWarnings = Dsp.AcousticRoomDiagnosticsTracker.BuildDiagnosticWarnings(
+            filteredParticipants,
+            filteredCalibrations);
+
         return new PhysicalRoomDiagnosticSnapshot(
             snapshot.CapturedAtUtc,
             snapshot.CaptureDurationSeconds,
@@ -1592,6 +1593,6 @@ public class PhysicalVoiceRoomService
             filteredCalibrations,
             filteredDecompositions,
             filteredBuckets,
-            snapshot.Warnings);
+            filteredWarnings);
     }
 }

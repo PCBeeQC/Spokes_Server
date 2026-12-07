@@ -5,15 +5,15 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Xunit;
+using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Configuration;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Data.Repositories.Projects;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
-using Spokes_Server.Core.Models.Projects;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Security;
 
@@ -24,9 +24,9 @@ public class ChatAuthorizationServiceTests : IDisposable
     private readonly string _testDataDir;
     private readonly DiskPersistenceService _writer;
     private readonly ChatChannelRepository _channels;
-    private readonly ProjectRepository _projects;
     private readonly TeamRepository _teams;
     private readonly EmployeeRepository _employees;
+    private readonly Mock<IChatProjectAccessProvider> _mockProjectAccess;
     private readonly ChatAuthorizationService _authService;
 
     public ChatAuthorizationServiceTests()
@@ -34,18 +34,22 @@ public class ChatAuthorizationServiceTests : IDisposable
         _testDataDir = Path.Combine(Path.GetTempPath(), $"Spokes_Test_ChatAuth_{Guid.NewGuid()}");
         Directory.CreateDirectory(_testDataDir);
 
-        var configDict = new Dictionary<string, string> { { "DataPath", _testDataDir }, { "SPOKES_MASTER_PASSWORD", "UnitTest-Master-Password-2026!" } };
+        var configDict = new Dictionary<string, string?> { { "DataPath", _testDataDir }, { "SPOKES_MASTER_PASSWORD", "UnitTest-Master-Password-2026!" } };
         var config = new ConfigurationBuilder().AddInMemoryCollection(configDict).Build();
 
         var mockLogger = new Mock<ILogger<DiskPersistenceService>>();
         _writer = new DiskPersistenceService(mockLogger.Object);
 
         _channels = new ChatChannelRepository(_writer, config);
-        _projects = new ProjectRepository(_writer, config);
         _teams = new TeamRepository(_writer, config);
         _employees = new EmployeeRepository(_writer, config);
+        _mockProjectAccess = new Mock<IChatProjectAccessProvider>();
+        _mockProjectAccess.Setup(p => p.GetUserProjectIds(It.IsAny<Employee>())).Returns([]);
 
-        _authService = new ChatAuthorizationService(_channels, _projects, _teams, _employees);
+        _authService = new ChatAuthorizationService(
+            new CommunicationContext(_channels, null!, null!, null!, null!, null!),
+            new HrContext(_employees, _teams, null!),
+            projectAccess: _mockProjectAccess.Object);
     }
 
     public void Dispose()
@@ -273,52 +277,49 @@ public class ChatAuthorizationServiceTests : IDisposable
     }
 
     [Fact]
-    public void CanUserAccessChannel_ProjectChannel_PublicOrMember_ReturnsTrue()
+    public void CanUserAccessChannel_ProjectChannel_DelegatesToProjectAccessProvider_AndForwardsTeamIds()
     {
-        var member = CreateEmployee("proj_member", permissions: [AppPermissions.Projects.View, AppPermissions.Chat.Use]);
-        var teamMember = CreateEmployee("proj_team_member", teamId: "arch_team", permissions: [AppPermissions.Projects.View, AppPermissions.Chat.Use]);
-        var nonMember = CreateEmployee("proj_non_member", permissions: [AppPermissions.Projects.View, AppPermissions.Chat.Use]);
+        var member = CreateEmployee("proj_member", permissions: [AppPermissions.Chat.Use]);
+        var teamMember = CreateEmployee("proj_team_member", teamId: "arch_team", permissions: [AppPermissions.Chat.Use]);
+        var nonMember = CreateEmployee("proj_non_member", permissions: [AppPermissions.Chat.Use]);
 
-        var project = new Project
-        {
-            Id = "proj_1",
-            Name = "Top Secret Project",
-            AccessPolicy = "Private",
-            AllowedUserIds = new List<string> { member.Id },
-            AllowedTeamIds = new List<string> { "arch_team" }
-        };
-        _projects.Save(project);
+        _mockProjectAccess
+            .Setup(p => p.CanUserAccessProject(It.IsAny<Employee>(), "proj_1", It.IsAny<IEnumerable<string>?>()))
+            .Returns((Employee emp, string _, IEnumerable<string>? teamIds) =>
+                emp.Id == member.Id || (teamIds != null && teamIds.Contains("arch_team")));
 
         var projectChannel = new ChatChannel
         {
             Id = "proj_chan_1",
             ChannelType = ChatChannelType.Project,
-            LinkedEntityId = project.Id
+            LinkedEntityId = "proj_1"
         };
         _channels.Save(projectChannel);
 
         Assert.True(_authService.CanUserAccessChannel(projectChannel, member));
         Assert.True(_authService.CanUserAccessChannel(projectChannel, teamMember));
         Assert.False(_authService.CanUserAccessChannel(projectChannel, nonMember));
+
+        // Without a registered project access provider (standalone Family edition), project channels fail closed
+        var familyOnlyAuth = new ChatAuthorizationService(
+            new CommunicationContext(_channels, null!, null!, null!, null!, null!),
+            new HrContext(_employees, _teams, null!));
+        Assert.False(familyOnlyAuth.CanUserAccessChannel(projectChannel, member));
     }
 
     [Fact]
-    public void CanUserAccessChannel_ProjectChannel_LacksProjectsViewPermission_ReturnsFalse()
+    public void CanUserAccessChannel_ProjectChannel_LacksChatUsePermission_ReturnsFalseWithoutCallingProvider()
     {
         var memberNoPerm = CreateEmployee("proj_member_no_perm", permissions: []);
-        var project = new Project
-        {
-            Id = "proj_no_perm",
-            AccessPolicy = "Private",
-            AllowedUserIds = new List<string> { memberNoPerm.Id }
-        };
-        _projects.Save(project);
+        _mockProjectAccess
+            .Setup(p => p.CanUserAccessProject(memberNoPerm, "proj_no_perm", It.IsAny<IEnumerable<string>?>()))
+            .Returns(true);
 
         var projectChannel = new ChatChannel
         {
             Id = "proj_chan_no_perm",
             ChannelType = ChatChannelType.Project,
-            LinkedEntityId = project.Id
+            LinkedEntityId = "proj_no_perm"
         };
         _channels.Save(projectChannel);
 
@@ -326,53 +327,25 @@ public class ChatAuthorizationServiceTests : IDisposable
     }
 
     [Fact]
-    public void CanUserAccessChannel_ProjectChannel_ProjectManager_ReturnsTrue()
+    public void GetUserProjectIds_DelegatesToProjectAccessProvider_AndReturnsEmptyWithoutProvider()
     {
-        var pm = CreateEmployee("proj_pm_user", permissions: [AppPermissions.Projects.View, AppPermissions.Chat.Use]);
-        var project = new Project
-        {
-            Id = "proj_pm_id",
-            AccessPolicy = "Private",
-            ProjectManagerId = pm.Id
-        };
-        _projects.Save(project);
+        var pm = CreateEmployee("user_pm", permissions: [AppPermissions.Chat.Use]);
+        var userNoProjects = CreateEmployee("user_no_projects", permissions: [AppPermissions.Chat.Use]);
 
-        var projectChannel = new ChatChannel
-        {
-            Id = "proj_chan_pm",
-            ChannelType = ChatChannelType.Project,
-            LinkedEntityId = project.Id
-        };
-        _channels.Save(projectChannel);
-
-        Assert.True(_authService.CanUserAccessChannel(projectChannel, pm));
-    }
-
-    [Fact]
-    public void GetUserProjectIds_ConsistentWithPermissionsAndPMAndLedTeams()
-    {
-        var pm = CreateEmployee("user_pm", permissions: [AppPermissions.Projects.View, AppPermissions.Chat.Use]);
-        var teamLeader = CreateEmployee("user_leader", teamId: "unrelated_team", permissions: [AppPermissions.Projects.View, AppPermissions.Chat.Use]);
-        var ledTeam = new Team { Id = "team_managed", LeaderId = teamLeader.Id };
-        _teams.Save(ledTeam);
-
-        var userNoPerm = CreateEmployee("user_no_perm", permissions: []);
-
-        var p1 = new Project { Id = "p1", AccessPolicy = "Private", ProjectManagerId = pm.Id };
-        var p2 = new Project { Id = "p2", AccessPolicy = "Private", AllowedTeamIds = ["team_managed"] };
-        var p3 = new Project { Id = "p3", AccessPolicy = ProjectAccessPolicy.Public, AllowedUserIds = [userNoPerm.Id] };
-        _projects.Save(p1);
-        _projects.Save(p2);
-        _projects.Save(p3);
+        _mockProjectAccess.Setup(p => p.GetUserProjectIds(pm)).Returns(["p1", "p2"]);
+        _mockProjectAccess.Setup(p => p.GetUserProjectIds(userNoProjects)).Returns([]);
 
         var pmProjectIds = _authService.GetUserProjectIds(pm);
         Assert.Contains("p1", pmProjectIds);
+        Assert.Contains("p2", pmProjectIds);
 
-        var leaderProjectIds = _authService.GetUserProjectIds(teamLeader);
-        Assert.Contains("p2", leaderProjectIds);
+        var emptyProjectIds = _authService.GetUserProjectIds(userNoProjects);
+        Assert.Empty(emptyProjectIds);
 
-        var noPermProjectIds = _authService.GetUserProjectIds(userNoPerm);
-        Assert.Empty(noPermProjectIds);
+        var familyOnlyAuth = new ChatAuthorizationService(
+            new CommunicationContext(_channels, null!, null!, null!, null!, null!),
+            new HrContext(_employees, _teams, null!));
+        Assert.Empty(familyOnlyAuth.GetUserProjectIds(pm));
     }
 
 
@@ -706,15 +679,13 @@ public class ChatAuthorizationServiceTests : IDisposable
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
     public void Constructor_NullDependency_ThrowsArgumentNullException(int nullIndex)
     {
+        var commCtx = new CommunicationContext(_channels, null!, null!, null!, null!, null!);
+        var hrCtx = new HrContext(_employees, _teams, null!);
         Assert.Throws<ArgumentNullException>(() => new ChatAuthorizationService(
-            nullIndex == 0 ? null! : _channels,
-            nullIndex == 1 ? null! : _projects,
-            nullIndex == 2 ? null! : _teams,
-            nullIndex == 3 ? null! : _employees));
+            nullIndex == 0 ? null! : commCtx,
+            nullIndex == 1 ? null! : hrCtx));
     }
 
     #endregion
@@ -742,7 +713,7 @@ public class ChatAuthorizationServiceTests : IDisposable
         mockPrivacy.Setup(p => p.CanAccessPublicChannel(publicGeneral, admin)).Returns(false);
         mockPrivacy.Setup(p => p.CanAccessPublicChannel(publicGeneral, regular)).Returns(false);
 
-        var authServiceWithPrivacy = new ChatAuthorizationService(_channels, _projects, _teams, _employees, mockPrivacy.Object);
+        var authServiceWithPrivacy = new ChatAuthorizationService(new CommunicationContext(_channels, null!, null!, null!, null!, null!), new HrContext(_employees, _teams, null!), mockPrivacy.Object);
 
         Assert.False(authServiceWithPrivacy.CanUserAccessChannel(publicGeneral, admin));
         Assert.False(authServiceWithPrivacy.CanUserAccessChannel(publicGeneral, regular));
@@ -767,7 +738,7 @@ public class ChatAuthorizationServiceTests : IDisposable
 
         mockPrivacy.Setup(p => p.CanAccessPublicChannel(announcementChannel, It.IsAny<Employee>())).Returns(true);
 
-        var authServiceWithPrivacy = new ChatAuthorizationService(_channels, _projects, _teams, _employees, mockPrivacy.Object);
+        var authServiceWithPrivacy = new ChatAuthorizationService(new CommunicationContext(_channels, null!, null!, null!, null!, null!), new HrContext(_employees, _teams, null!), mockPrivacy.Object);
 
         Assert.True(authServiceWithPrivacy.CanUserAccessChannel(announcementChannel, admin));
         Assert.True(authServiceWithPrivacy.CanUserAccessChannel(announcementChannel, regular));
@@ -780,7 +751,7 @@ public class ChatAuthorizationServiceTests : IDisposable
         var config = new PrivacyConfig { PublicChannels = PublicChannelPolicy.AnnouncementOnly };
         mockPrivacy.Setup(p => p.GetPrivacyConfig()).Returns(config);
 
-        var authServiceWithPrivacy = new ChatAuthorizationService(_channels, _projects, _teams, _employees, mockPrivacy.Object);
+        var authServiceWithPrivacy = new ChatAuthorizationService(new CommunicationContext(_channels, null!, null!, null!, null!, null!), new HrContext(_employees, _teams, null!), mockPrivacy.Object);
 
         var admin = CreateEmployee("admin-user", isAdmin: true);
         var regular = CreateEmployee("regular-user", isAdmin: false);
@@ -829,7 +800,7 @@ public class ChatAuthorizationServiceTests : IDisposable
         mockPrivacy.Setup(p => p.CanAccessPublicChannel(standardPublic, regular)).Returns(false);
         mockPrivacy.Setup(p => p.CanAccessPublicChannel(announcementPublic, regular)).Returns(true);
 
-        var authServiceWithPrivacy = new ChatAuthorizationService(_channels, _projects, _teams, _employees, mockPrivacy.Object);
+        var authServiceWithPrivacy = new ChatAuthorizationService(new CommunicationContext(_channels, null!, null!, null!, null!, null!), new HrContext(_employees, _teams, null!), mockPrivacy.Object);
 
         var channels = authServiceWithPrivacy.GetChannelsForUser(regular.Id);
         Assert.DoesNotContain(channels, c => c.Id == "gen-standard");
@@ -855,7 +826,7 @@ public class ChatAuthorizationServiceTests : IDisposable
 
         mockPrivacy.Setup(p => p.CanAccessPublicChannel(publicGeneral, regular)).Returns(false);
 
-        var authServiceWithPrivacy = new ChatAuthorizationService(_channels, _projects, _teams, _employees, mockPrivacy.Object);
+        var authServiceWithPrivacy = new ChatAuthorizationService(new CommunicationContext(_channels, null!, null!, null!, null!, null!), new HrContext(_employees, _teams, null!), mockPrivacy.Object);
 
         var channels = authServiceWithPrivacy.GetChannelsForUser(regular.Id);
         Assert.DoesNotContain(channels, c => c.Id == "gen-public");
@@ -996,6 +967,127 @@ public class ChatAuthorizationServiceTests : IDisposable
         // Non-participant Admin cannot manage or delete a private Group channel
         Assert.False(_authService.CanUserManageChannel(groupChannel, nonParticipantAdmin));
         Assert.False(_authService.CanUserDeleteChannel(groupChannel, nonParticipantAdmin));
+    }
+
+    [Fact]
+    public void CanUserManageChannelEncryption_DirectChannel_AllowsAnyActiveParticipantAndRejectsOutsiders()
+    {
+        var creator = CreateEmployee("dm-enc-creator", isAdmin: false);
+        var peer = CreateEmployee("dm-enc-peer", isAdmin: false);
+        var outsiderAdmin = CreateEmployee("dm-enc-outsider-admin", isAdmin: true);
+        var suspendedPeer = CreateEmployee("dm-enc-susp", isAdmin: false);
+        suspendedPeer.IsSuspended = true;
+        _employees.Save(suspendedPeer);
+
+        var dmChannel = new ChatChannel
+        {
+            Id = "dm-enc-1",
+            ChannelType = ChatChannelType.Direct,
+            CreatedById = creator.Id,
+            ParticipantIds = [creator.Id, peer.Id]
+        };
+        var legacyDmChannel = new ChatChannel
+        {
+            Id = "dm-enc-legacy",
+            ChannelType = ChatChannelType.Direct,
+            CreatedById = string.Empty,
+            ParticipantIds = [creator.Id, peer.Id]
+        };
+        var suspendedDm = new ChatChannel
+        {
+            Id = "dm-enc-susp-ch",
+            ChannelType = ChatChannelType.Direct,
+            CreatedById = creator.Id,
+            ParticipantIds = [creator.Id, suspendedPeer.Id]
+        };
+
+        Assert.True(_authService.CanUserManageChannelEncryption(dmChannel, creator));
+        Assert.True(_authService.CanUserManageChannelEncryption(dmChannel, peer));
+        Assert.False(_authService.CanUserManageChannelEncryption(dmChannel, outsiderAdmin));
+
+        Assert.True(_authService.CanUserManageChannelEncryption(legacyDmChannel, creator));
+        Assert.True(_authService.CanUserManageChannelEncryption(legacyDmChannel, peer));
+        Assert.False(_authService.CanUserManageChannelEncryption(legacyDmChannel, outsiderAdmin));
+
+        Assert.False(_authService.CanUserManageChannelEncryption(suspendedDm, suspendedPeer));
+    }
+
+    [Fact]
+    public void CanUserManageChannelEncryption_NonDirectChannelsAndGuards_FollowsManagerAndStateRules()
+    {
+        var admin = CreateEmployee("enc-admin", isAdmin: true);
+        var creator = CreateEmployee("enc-creator", isAdmin: false);
+        var publicEditor = CreateEmployee("enc-pub-ed", isAdmin: false, permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.EditAllPublicChannels]);
+        var regularMember = CreateEmployee("enc-member", isAdmin: false);
+        var noChatPerm = CreateEmployee("enc-noperm", isAdmin: false, permissions: []);
+        var teamLeader = CreateEmployee("enc-team-leader", isAdmin: false);
+        var teamMember = CreateEmployee("enc-team-member", teamId: "team-enc-1", isAdmin: false);
+
+        _teams.Save(new Team { Id = "team-enc-1", Name = "Alpha", LeaderId = teamLeader.Id });
+
+        var publicGeneral = new ChatChannel
+        {
+            Id = "gen-enc-pub",
+            ChannelType = ChatChannelType.General,
+            CreatedById = creator.Id
+        };
+        var restrictedGeneral = new ChatChannel
+        {
+            Id = "gen-enc-rest",
+            ChannelType = ChatChannelType.General,
+            CreatedById = creator.Id,
+            ParticipantIds = [creator.Id, publicEditor.Id, regularMember.Id]
+        };
+        var teamChannel = new ChatChannel
+        {
+            Id = "team-enc-ch",
+            ChannelType = ChatChannelType.Team,
+            LinkedEntityId = "team-enc-1",
+            AllowedTeamIds = ["team-enc-1"]
+        };
+        var groupChannel = new ChatChannel
+        {
+            Id = "grp-enc-ch",
+            ChannelType = ChatChannelType.Group,
+            CreatedById = creator.Id,
+            ParticipantIds = [creator.Id, regularMember.Id, admin.Id]
+        };
+        var archivedChannel = new ChatChannel
+        {
+            Id = "arch-enc-ch",
+            ChannelType = ChatChannelType.General,
+            CreatedById = creator.Id,
+            IsArchived = true
+        };
+        var lockedEncryptedChannel = new ChatChannel
+        {
+            Id = "locked-enc-ch",
+            ChannelType = ChatChannelType.General,
+            CreatedById = creator.Id,
+            IsEncrypted = true
+        };
+
+        Assert.True(_authService.CanUserManageChannelEncryption(publicGeneral, admin));
+        Assert.True(_authService.CanUserManageChannelEncryption(publicGeneral, creator));
+        Assert.True(_authService.CanUserManageChannelEncryption(publicGeneral, publicEditor));
+        Assert.False(_authService.CanUserManageChannelEncryption(publicGeneral, regularMember));
+        Assert.False(_authService.CanUserManageChannelEncryption(publicGeneral, noChatPerm));
+
+        Assert.True(_authService.CanUserManageChannelEncryption(restrictedGeneral, creator));
+        Assert.False(_authService.CanUserManageChannelEncryption(restrictedGeneral, publicEditor));
+        Assert.False(_authService.CanUserManageChannelEncryption(restrictedGeneral, regularMember));
+
+        Assert.True(_authService.CanUserManageChannelEncryption(teamChannel, teamLeader));
+        Assert.True(_authService.CanUserManageChannelEncryption(teamChannel, admin));
+        Assert.False(_authService.CanUserManageChannelEncryption(teamChannel, teamMember));
+
+        Assert.True(_authService.CanUserManageChannelEncryption(groupChannel, creator));
+        Assert.True(_authService.CanUserManageChannelEncryption(groupChannel, admin));
+        Assert.False(_authService.CanUserManageChannelEncryption(groupChannel, regularMember));
+
+        Assert.False(_authService.CanUserManageChannelEncryption(archivedChannel, admin));
+        Assert.False(_authService.CanUserManageChannelEncryption(lockedEncryptedChannel, admin, isSessionUnlocked: false));
+        Assert.True(_authService.CanUserManageChannelEncryption(lockedEncryptedChannel, admin, isSessionUnlocked: true));
     }
 
     #endregion

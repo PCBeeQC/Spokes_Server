@@ -32,18 +32,18 @@ public class ChatScrollToBottomButtonTests : BunitContext
     }
 
     [Fact]
-    public void HiddenState_OmitsVisibleClass_DisablesFocus_AndHasNoInlinePointerEventsOverride()
+    public void HiddenState_OmitsVisibleClass_SetsInert_AndHasNoInlinePointerEventsOverride()
     {
         var cut = Render<ChatScrollToBottomButton>(parameters => parameters
             .Add(p => p.Visible, false));
 
         var wrapper = cut.Find(".scroll-to-bottom-wrapper");
         Assert.DoesNotContain("visible", wrapper.ClassList);
-        Assert.Equal("true", wrapper.GetAttribute("aria-hidden"));
+        Assert.True(wrapper.HasAttribute("inert"));
+        Assert.Null(wrapper.GetAttribute("aria-hidden"));
         Assert.Null(wrapper.GetAttribute("style"));
 
         var button = cut.Find(".scroll-to-bottom-wrapper button");
-        Assert.Equal("-1", button.GetAttribute("tabindex"));
         Assert.Equal("Scroll to bottom", button.GetAttribute("aria-label"));
 
         var buttonStyle = button.GetAttribute("style") ?? string.Empty;
@@ -51,7 +51,7 @@ public class ChatScrollToBottomButtonTests : BunitContext
     }
 
     [Fact]
-    public void VisibleState_AppliesVisibleClass_EnablesFocus_AndInvokesOnClick()
+    public void VisibleState_AppliesVisibleClass_ClearsInert_AndInvokesOnClick()
     {
         var clicked = false;
         var cut = Render<ChatScrollToBottomButton>(parameters => parameters
@@ -60,10 +60,10 @@ public class ChatScrollToBottomButtonTests : BunitContext
 
         var wrapper = cut.Find(".scroll-to-bottom-wrapper");
         Assert.Contains("visible", wrapper.ClassList);
-        Assert.Equal("false", wrapper.GetAttribute("aria-hidden"));
+        Assert.False(wrapper.HasAttribute("inert"));
+        Assert.Null(wrapper.GetAttribute("aria-hidden"));
 
         var button = cut.Find(".scroll-to-bottom-wrapper button");
-        Assert.Equal("0", button.GetAttribute("tabindex"));
         Assert.Equal("Scroll to bottom", button.GetAttribute("aria-label"));
 
         var buttonStyle = button.GetAttribute("style") ?? string.Empty;
@@ -81,16 +81,14 @@ public class ChatScrollToBottomButtonTests : BunitContext
             .Add(p => p.Visible, visible));
 
         Assert.DoesNotContain("visible", cut.Find(".scroll-to-bottom-wrapper").ClassList);
-        Assert.Equal("-1", cut.Find(".scroll-to-bottom-wrapper button").GetAttribute("tabindex"));
+        Assert.True(cut.Find(".scroll-to-bottom-wrapper").HasAttribute("inert"));
 
         cut.Render(parameters => parameters.Add(p => p.Visible, true));
         Assert.Contains("visible", cut.Find(".scroll-to-bottom-wrapper").ClassList);
-        Assert.Equal("false", cut.Find(".scroll-to-bottom-wrapper").GetAttribute("aria-hidden"));
-        Assert.Equal("0", cut.Find(".scroll-to-bottom-wrapper button").GetAttribute("tabindex"));
+        Assert.False(cut.Find(".scroll-to-bottom-wrapper").HasAttribute("inert"));
 
         cut.Render(parameters => parameters.Add(p => p.Visible, false));
         Assert.DoesNotContain("visible", cut.Find(".scroll-to-bottom-wrapper").ClassList);
-        Assert.Equal("true", cut.Find(".scroll-to-bottom-wrapper").GetAttribute("aria-hidden"));
-        Assert.Equal("-1", cut.Find(".scroll-to-bottom-wrapper button").GetAttribute("tabindex"));
+        Assert.True(cut.Find(".scroll-to-bottom-wrapper").HasAttribute("inert"));
     }
 }

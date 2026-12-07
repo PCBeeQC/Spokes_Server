@@ -14,6 +14,7 @@
         const setPendingMediaTapAnchorMs = bridge.setPendingMediaTapAnchorMs;
 
         const CHAT_QUIET_MS = 1500, UI_QUIET_MS = 900, SERVER_QUIET_MS = 500, HARD_CAP_MS = 15000, PROBE_MS = 250, MAX_REPORTS = 20;
+        const MAX_PROBES_PER_REPORT = 20;
         const LARGE_BATCH_BYTES = 16384;
         const XRAY_BATCH_BYTES = 4096;
         const CLOCK_CACHE_TTL_MS = 60000;
@@ -33,6 +34,8 @@
         let cachedClock = null;       // { rtt, offset, measuredAt }
         let missingServerWarned = false;
         let mutationObserver = null, longTaskObserver = null, probeTimer = null, tickTimer = null;
+        let probeInFlight = false;
+        let clockMeasuring = false;
         let listenersAttached = false;
         const pendingJsCalls = new Map(); // asyncHandle -> { identifier, t }
 
@@ -389,22 +392,47 @@
                     }
                 }
             }
-            if (!probeTimer && server) {
-                probeTimer = setInterval(() => {
-                    const r = current;
-                    if (!r || !server || !active) return;
-                    const t0 = now();
-                    server.invokeMethodAsync('DiagClockPing').then(() => r.probes.push(now() - t0)).catch(() => { });
-                }, PROBE_MS);
-            }
+            scheduleNextProbe();
             if (!tickTimer) tickTimer = setInterval(tick, 500);
+        }
+
+        function scheduleNextProbe() {
+            const r = current;
+            if (!active || !server || !r || probeInFlight || probeTimer) return;
+            if (r.probes.length >= MAX_PROBES_PER_REPORT) return;
+            probeTimer = setTimeout(() => {
+                probeTimer = null;
+                runSingleProbe();
+            }, PROBE_MS);
+        }
+
+        function runSingleProbe() {
+            const r = current;
+            if (!active || !server || !r || probeInFlight) return;
+            if (r.probes.length >= MAX_PROBES_PER_REPORT) return;
+            if (clockMeasuring) {
+                scheduleNextProbe();
+                return;
+            }
+            probeInFlight = true;
+            const t0 = now();
+            Promise.resolve(server.invokeMethodAsync('DiagClockPing'))
+                .then(() => {
+                    r.probes.push(now() - t0);
+                })
+                .catch(() => { })
+                .finally(() => {
+                    probeInFlight = false;
+                    scheduleNextProbe();
+                });
         }
 
         function stopObserversIfIdle(force) {
             if (!force && open.length > 0) return;
             mutationObserver?.disconnect(); mutationObserver = null;
             longTaskObserver?.disconnect(); longTaskObserver = null;
-            if (probeTimer) { clearInterval(probeTimer); probeTimer = null; }
+            if (probeTimer) { clearTimeout(probeTimer); probeTimer = null; }
+            if (force) probeInFlight = false;
             if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
             pendingJsCalls.clear();
         }
@@ -538,16 +566,25 @@
             if (!forceFresh && cachedClock && (now() - cachedClock.measuredAt) < CLOCK_CACHE_TTL_MS) {
                 return cachedClock;
             }
+            if (!forceFresh && open.length > 0 && cachedClock) {
+                return cachedClock;
+            }
             if (!server || typeof server.invokeMethodAsync !== 'function') return cachedClock;
+            if (clockMeasuring) return cachedClock;
+            clockMeasuring = true;
             let best = null;
-            for (let i = 0; i < CLOCK_PING_COUNT; i++) {
-                try {
-                    const t0 = now();
-                    const st = await server.invokeMethodAsync('DiagClockPing');
-                    const t3 = now();
-                    const rtt = t3 - t0;
-                    if (!best || rtt < best.rtt) best = { rtt, offset: st - (t0 + t3) / 2, measuredAt: t3 };
-                } catch (e) { break; }
+            try {
+                for (let i = 0; i < CLOCK_PING_COUNT; i++) {
+                    try {
+                        const t0 = now();
+                        const st = await server.invokeMethodAsync('DiagClockPing');
+                        const t3 = now();
+                        const rtt = t3 - t0;
+                        if (!best || rtt < best.rtt) best = { rtt, offset: st - (t0 + t3) / 2, measuredAt: t3 };
+                    } catch (e) { break; }
+                }
+            } finally {
+                clockMeasuring = false;
             }
             if (best) cachedClock = best;
             return best || cachedClock;

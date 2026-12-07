@@ -189,6 +189,7 @@ public sealed class VoiceCallClusterSimulator : IAsyncDisposable
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["DataPath"] = tempDir,
+                ["SPOKES_MASTER_PASSWORD"] = "UnitTest-Master-Password-2026!",
                 ["Spokes_Voice_ApiKey"] = "test-livekit-key",
                 ["Spokes_Voice_ApiSecret"] = "test-livekit-secret-0123456789abcdef"
             })
@@ -1602,9 +1603,9 @@ public sealed class VoiceCallClusterSimulator : IAsyncDisposable
                             el => el.id?.startsWith('participant-rect-')
                         );
                     }
-                    if (sel === '.participant-rect.native-video-active') {
+                    if (sel === '.participant-rect[data-native-video-active="true"]') {
                         return Array.from(domById.values()).filter(
-                            el => el.id?.startsWith('participant-rect-') && el.classList.contains('native-video-active')
+                            el => el.id?.startsWith('participant-rect-') && el.getAttribute('data-native-video-active') === 'true'
                         );
                     }
                     if (sel === '.participant-rect.is-speaking') {
@@ -3568,6 +3569,8 @@ public sealed class SimulatedClusterVoiceChannelService : VoiceChannelService
 {
     private readonly VoiceCallClusterSimulator _cluster;
     private readonly VoiceStateService _voiceState;
+    private readonly Spokes_Server.Core.Data.Repositories.HR.EmployeeRepository _simEmployees;
+    private readonly ChatChannelRepository _simChannels;
     public SimulatedClusterVoiceBotService SimulatedBot { get; }
 
     public SimulatedClusterVoiceChannelService(
@@ -3614,23 +3617,202 @@ public sealed class SimulatedClusterVoiceChannelService : VoiceChannelService
         SystemConfigRepository systemConfigRepo,
         SimulatedClusterVoiceBotService botService,
         Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository companyProfiles)
-        : base(
+        : this(
+            cluster,
             voiceState,
             chatState,
-            new ChatMessageRepository(persistence, config, companyProfiles),
-            Mock.Of<Spokes_Server.Core.Services.Communication.Notifications.Routing.INotificationRoutingService>(),
-            systemConfigRepo,
+            persistence,
+            config,
             liveKitService,
-            NullLogger<VoiceChannelService>.Instance,
+            systemConfigRepo,
+            botService,
+            companyProfiles,
             new Spokes_Server.Core.Data.Repositories.HR.EmployeeRepository(persistence, config),
             new ChatChannelRepository(persistence, config),
+            new Spokes_Server.Core.Data.Repositories.HR.TeamRepository(persistence, config),
+            new MeetingRoomRepository(persistence, config),
+            new Spokes_Server.Core.Data.Repositories.Core.ExternalShareLinkRepository(persistence, config),
+            new Spokes_Server.Core.Data.Repositories.Core.ExternalGuestSessionRepository(persistence, config))
+    {
+    }
+
+    private SimulatedClusterVoiceChannelService(
+        VoiceCallClusterSimulator cluster,
+        VoiceStateService voiceState,
+        ChatStateService chatState,
+        DiskPersistenceService persistence,
+        IConfiguration config,
+        LiveKitService liveKitService,
+        SystemConfigRepository systemConfigRepo,
+        SimulatedClusterVoiceBotService botService,
+        Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository companyProfiles,
+        Spokes_Server.Core.Data.Repositories.HR.EmployeeRepository employees,
+        ChatChannelRepository channels,
+        Spokes_Server.Core.Data.Repositories.HR.TeamRepository teams,
+        MeetingRoomRepository meetings,
+        Spokes_Server.Core.Data.Repositories.Core.ExternalShareLinkRepository shareLinks,
+        Spokes_Server.Core.Data.Repositories.Core.ExternalGuestSessionRepository guestSessions)
+        : this(
+            cluster,
+            voiceState,
+            chatState,
+            persistence,
+            config,
+            liveKitService,
+            systemConfigRepo,
+            botService,
+            companyProfiles,
+            employees,
+            channels,
+            meetings,
+            shareLinks,
+            guestSessions,
+            new ChatAuthorizationService(new Spokes_Server.Aggregate.Contexts.CommunicationContext(channels, null!, null!, null!, null!, null!), new Spokes_Server.Aggregate.Contexts.HrContext(employees, teams, null!)),
+            new Spokes_Server.Core.Services.Security.UserPrivacyService(companyProfiles, employees, teams))
+    {
+    }
+
+    private static Spokes_Server.Aggregate.Database BuildClusterDatabase(
+        DiskPersistenceService persistence,
+        IConfiguration config,
+        SystemConfigRepository systemConfigRepo,
+        Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository companyProfiles,
+        Spokes_Server.Core.Data.Repositories.HR.EmployeeRepository employees,
+        ChatChannelRepository channels,
+        MeetingRoomRepository meetings,
+        Spokes_Server.Core.Data.Repositories.Core.ExternalShareLinkRepository shareLinks,
+        Spokes_Server.Core.Data.Repositories.Core.ExternalGuestSessionRepository guestSessions)
+    {
+        var commCtx = new Spokes_Server.Aggregate.Contexts.CommunicationContext(
+            channels,
+            null!,
+            new ChatMessageRepository(persistence, config, companyProfiles),
             new ChatReadStateRepository(persistence, config, companyProfiles),
-            chatAuth: null,
+            null!,
+            null!,
+            companyProfile: companyProfiles,
+            meetingRooms: meetings);
+        var hrCtx = new Spokes_Server.Aggregate.Contexts.HrContext(employees, null!, null!);
+        var coreCtx = new Spokes_Server.Aggregate.Contexts.CoreContext(
+            companyProfiles, null!, null!, systemConfigRepo, null!, null!,
+            externalShareLinks: shareLinks, externalGuestSessions: guestSessions);
+        return new Spokes_Server.Aggregate.Database(hrCtx, commCtx, coreCtx);
+    }
+
+    private SimulatedClusterVoiceChannelService(
+        VoiceCallClusterSimulator cluster,
+        VoiceStateService voiceState,
+        ChatStateService chatState,
+        DiskPersistenceService persistence,
+        IConfiguration config,
+        LiveKitService liveKitService,
+        SystemConfigRepository systemConfigRepo,
+        SimulatedClusterVoiceBotService botService,
+        Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository companyProfiles,
+        Spokes_Server.Core.Data.Repositories.HR.EmployeeRepository employees,
+        ChatChannelRepository channels,
+        MeetingRoomRepository meetings,
+        Spokes_Server.Core.Data.Repositories.Core.ExternalShareLinkRepository shareLinks,
+        Spokes_Server.Core.Data.Repositories.Core.ExternalGuestSessionRepository guestSessions,
+        IChatAuthorizationService chatAuth,
+        Spokes_Server.Core.Services.Security.IUserPrivacyService privacyService)
+        : this(
+            cluster,
+            voiceState,
+            chatState,
+            liveKitService,
+            botService,
+            BuildClusterDatabase(persistence, config, systemConfigRepo, companyProfiles, employees, channels, meetings, shareLinks, guestSessions),
+            companyProfiles,
+            employees,
+            channels,
+            shareLinks,
+            guestSessions,
+            chatAuth,
+            privacyService)
+    {
+    }
+
+    private SimulatedClusterVoiceChannelService(
+        VoiceCallClusterSimulator cluster,
+        VoiceStateService voiceState,
+        ChatStateService chatState,
+        LiveKitService liveKitService,
+        SimulatedClusterVoiceBotService botService,
+        Spokes_Server.Aggregate.Database db,
+        Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository companyProfiles,
+        Spokes_Server.Core.Data.Repositories.HR.EmployeeRepository employees,
+        ChatChannelRepository channels,
+        Spokes_Server.Core.Data.Repositories.Core.ExternalShareLinkRepository shareLinks,
+        Spokes_Server.Core.Data.Repositories.Core.ExternalGuestSessionRepository guestSessions,
+        IChatAuthorizationService chatAuth,
+        Spokes_Server.Core.Services.Security.IUserPrivacyService privacyService)
+        : base(
+            db,
+            voiceState,
+            chatState,
+            Mock.Of<Spokes_Server.Core.Services.Communication.Notifications.Routing.INotificationRoutingService>(),
+            liveKitService,
+            NullLogger<VoiceChannelService>.Instance,
+            new MeetingAuthorizationService(
+                db,
+                new Spokes_Server.Core.Services.Security.ExternalShare.ExternalShareService(
+                    db.CoreContext,
+                    db.HrContext,
+                    [new Spokes_Server.Core.Services.Security.ExternalShare.MeetingShareProvider(db, liveKitService, chatAuth)]),
+                voiceState,
+                chatAuth,
+                privacyService),
+            chatAuth,
             voiceBotService: botService)
     {
         _cluster = cluster;
         _voiceState = voiceState;
+        _simEmployees = employees;
+        _simChannels = channels;
         SimulatedBot = botService;
+    }
+
+    private void EnsureSimulatedParticipantRegistered(string? channelId, string? userId)
+    {
+        if (!string.IsNullOrWhiteSpace(channelId) && _simChannels.GetById(channelId) == null)
+        {
+            _simChannels.Save(new ChatChannel { Id = channelId, Name = channelId, IsVoiceChannel = true });
+        }
+
+        if (!string.IsNullOrWhiteSpace(userId) &&
+            !LiveKitService.IsGuestParticipantIdentity(userId) &&
+            _simEmployees.GetById(userId) == null)
+        {
+            _simEmployees.Save(new Spokes_Server.Core.Models.HR.Employee
+            {
+                Id = userId,
+                FirstName = userId,
+                IsActive = true,
+                Permissions = [Spokes_Server.Core.Constants.AppPermissions.Chat.Use]
+            });
+        }
+    }
+
+    public override Task IngestWebhookEventAsync(Livekit.Server.Sdk.Dotnet.WebhookEvent webhookEvent, CancellationToken cancellationToken = default)
+    {
+        var roomName = webhookEvent?.Room?.Name;
+        var channelId = !string.IsNullOrEmpty(roomName) && roomName.StartsWith("channel-", StringComparison.OrdinalIgnoreCase)
+            ? roomName["channel-".Length..]
+            : roomName;
+        EnsureSimulatedParticipantRegistered(channelId, webhookEvent?.Participant?.Identity);
+        return base.IngestWebhookEventAsync(webhookEvent!, cancellationToken);
+    }
+
+    public override Task ReconcileMemberStateAsync(
+        string channelId,
+        string userId,
+        VoiceParticipantMetadata? metadata = null,
+        bool? isMicMuted = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureSimulatedParticipantRegistered(channelId, userId);
+        return base.ReconcileMemberStateAsync(channelId, userId, metadata, isMicMuted, cancellationToken);
     }
 
     public override string GenerateJoinToken(string channelId, string userId, string userName, string userAvatarUrl = "") =>
@@ -3646,6 +3828,7 @@ public sealed class SimulatedClusterVoiceChannelService : VoiceChannelService
         string? deviceName = null,
         string? platform = null)
     {
+        EnsureSimulatedParticipantRegistered(channelId, userId);
         var metadataJson = new VoiceParticipantMetadata
         {
             AvatarUrl = userAvatarUrl ?? string.Empty,

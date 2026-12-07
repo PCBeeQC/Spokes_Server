@@ -144,6 +144,37 @@ public class DiskPersistenceService : BackgroundService
         }
     }
 
+    public static void WriteBytesAtomic(string filePath, ReadOnlySpan<byte> data)
+    {
+        var dir = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+        var tempPath = CreateUniqueTempPath(filePath);
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(data);
+            }
+
+            File.Move(tempPath, filePath, overwrite: true);
+            tempPath = null;
+        }
+        finally
+        {
+            if (tempPath != null)
+            {
+                try
+                {
+                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                }
+                catch
+                {
+                }
+            }
+        }
+    }
+
     private static string CreateUniqueTempPath(string filePath) => $"{filePath}.{Guid.NewGuid():N}.tmp";
 
     private static void DeleteTarget(WriteJob job)

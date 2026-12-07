@@ -26,6 +26,7 @@ public class PushPayloadBuilder
     public const int ClearNotificationTtlSeconds = 24 * 3600;
     public const int DefaultTtlSeconds = 7 * 24 * 3600;
     public const int MinRsaPublicKeyBits = 2048;
+    public const int MaxUnifiedPushPayloadBytes = 3500;
 
     public static bool TryValidateRsaPublicKey(string? base64PublicKey, out RSA? rsa, out string? error)
     {
@@ -216,6 +217,43 @@ public class PushPayloadBuilder
         return JsonSerializer.Serialize(payload);
     }
 
+    public virtual string BuildUnifiedPushPayloadJson(
+        PushNotificationRequest request,
+        PushRelayContext context)
+    {
+        var effectiveThreadId = GetEffectiveThreadId(request);
+        if (IsClearNotificationCategory(request.Category))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                Category = request.Category,
+                ThreadId = effectiveThreadId,
+                OriginUrl = context.OriginUrl
+            });
+        }
+
+        var nativePayload = BuildNativeNotificationPayload(request, context);
+        var json = JsonSerializer.Serialize(nativePayload);
+
+        if (Encoding.UTF8.GetByteCount(json) <= MaxUnifiedPushPayloadBytes)
+        {
+            return json;
+        }
+
+        // Enforce RFC 8291 WebPush payload size ceiling by truncating Body safely
+        var overflowBytes = Encoding.UTF8.GetByteCount(json) - MaxUnifiedPushPayloadBytes;
+        var currentBody = nativePayload.Body ?? string.Empty;
+        if (!string.IsNullOrEmpty(currentBody))
+        {
+            var bodyBytes = Encoding.UTF8.GetByteCount(currentBody);
+            var targetBodyBytes = Math.Max(0, bodyBytes - overflowBytes - 16);
+            nativePayload = nativePayload with { Body = TruncateUtf8WithEllipsis(currentBody, targetBodyBytes) };
+            json = JsonSerializer.Serialize(nativePayload);
+        }
+
+        return json;
+    }
+
     public virtual RelayPushPayload BuildRelayPayload(
         PushNotificationRequest request,
         DeviceSession sub,
@@ -224,18 +262,11 @@ public class PushPayloadBuilder
         var effectiveServerName = GetEffectiveServerName(request, context.Profile);
         var effectiveThreadId = GetEffectiveThreadId(request);
         var effectiveSound = GetEffectiveSound(request);
-        var sentAtUtc = NormalizeUtc(request.SentAtUtc);
-
-        string? absoluteImageUrl = null;
-        if (!string.IsNullOrEmpty(request.Icon) && !string.IsNullOrEmpty(context.OriginUrl))
-        {
-            absoluteImageUrl = $"{context.OriginUrl}{request.Icon}";
-        }
 
         var payload = CreateBaseRelayPayload(request, sub, context, effectiveServerName, effectiveThreadId, effectiveSound);
         payload.TtlSeconds = GetEffectiveTtlSeconds(request);
 
-        bool isClearNotification = string.Equals(request.Category, "clear_notification", StringComparison.OrdinalIgnoreCase);
+        bool isClearNotification = IsClearNotificationCategory(request.Category);
 
         if (isClearNotification)
         {
@@ -251,23 +282,7 @@ public class PushPayloadBuilder
         {
             using (rsaKey)
             {
-                var innerPayload = new
-                {
-                    Title = request.Title,
-                    Body = request.Body,
-                    Url = request.Url ?? (request.Category == "calendar" ? "/planning/calendar" : "/chat"),
-                    Category = request.Category,
-                    ImageUrl = absoluteImageUrl,
-                    OriginUrl = context.OriginUrl,
-                    ThreadId = effectiveThreadId,
-                    ServerName = effectiveServerName,
-                    ChannelName = request.ChannelName,
-                    IsGroupChat = request.IsGroupChat,
-                    ServerIconUrl = payload.ServerIconUrl,
-                    IsSilent = request.IsSilent,
-                    Sound = effectiveSound,
-                    SentAtUtc = sentAtUtc
-                };
+                var innerPayload = BuildNativeNotificationPayload(request, context);
                 var innerPayloadBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(innerPayload));
                 var (encryptedKey, nonce, ciphertext, tag) = EncryptInnerPayload(innerPayloadBytes, rsaKey!);
 
@@ -307,6 +322,97 @@ public class PushPayloadBuilder
         return payload;
     }
 
+    private static bool IsClearNotificationCategory(string? category) =>
+        string.Equals(category, "clear_notification", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(category, "clear_call_notification", StringComparison.OrdinalIgnoreCase);
+
+    private NativeNotificationPayload BuildNativeNotificationPayload(
+        PushNotificationRequest request,
+        PushRelayContext context)
+    {
+        var effectiveServerName = GetEffectiveServerName(request, context.Profile);
+        var effectiveThreadId = GetEffectiveThreadId(request);
+        var effectiveSound = GetEffectiveSound(request);
+        var sentAtUtc = NormalizeUtc(request.SentAtUtc);
+
+        string? absoluteImageUrl = null;
+        if (!string.IsNullOrEmpty(request.Icon))
+        {
+            // Explicitly require http/https: on Linux/POSIX, Uri.TryCreate("/path", UriKind.Absolute, ...)
+            // returns true with scheme "file", which would skip prepending context.OriginUrl.
+            bool isHttpAbsolute = Uri.TryCreate(request.Icon, UriKind.Absolute, out var iconUri)
+                && (iconUri.Scheme == Uri.UriSchemeHttp || iconUri.Scheme == Uri.UriSchemeHttps);
+            absoluteImageUrl = isHttpAbsolute
+                ? request.Icon
+                : (!string.IsNullOrEmpty(context.OriginUrl) ? $"{context.OriginUrl}{request.Icon}" : null);
+        }
+
+        string? serverIconUrl = !string.IsNullOrEmpty(context.OriginUrl)
+            ? $"{context.OriginUrl}{context.DefaultIcon}"
+            : context.DefaultIcon;
+
+        return new NativeNotificationPayload(
+            Title: request.Title,
+            Body: request.Body,
+            Url: request.Url ?? (request.Category == "calendar" ? "/planning/calendar" : "/chat"),
+            Category: request.Category,
+            ImageUrl: absoluteImageUrl,
+            OriginUrl: context.OriginUrl,
+            ThreadId: effectiveThreadId,
+            ServerName: effectiveServerName,
+            ChannelName: request.ChannelName,
+            IsGroupChat: request.IsGroupChat,
+            ServerIconUrl: serverIconUrl,
+            Badge: request.Badge,
+            IsSilent: request.IsSilent,
+            Sound: effectiveSound,
+            SentAtUtc: sentAtUtc);
+    }
+
+    private static string TruncateUtf8WithEllipsis(string value, int maxBytes)
+    {
+        const string ellipsis = "...";
+        if (maxBytes <= ellipsis.Length)
+        {
+            return string.Empty;
+        }
+
+        int budget = maxBytes - ellipsis.Length;
+        var sb = new StringBuilder();
+        int usedBytes = 0;
+        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(value);
+        while (enumerator.MoveNext())
+        {
+            var element = enumerator.GetTextElement();
+            int elementBytes = Encoding.UTF8.GetByteCount(element);
+            if (usedBytes + elementBytes > budget)
+            {
+                break;
+            }
+            sb.Append(element);
+            usedBytes += elementBytes;
+        }
+
+        return sb.Append(ellipsis).ToString();
+    }
+
+    private sealed record NativeNotificationPayload(
+        string Title,
+        string Body,
+        string Url,
+        string? Category,
+        string? ImageUrl,
+        string? OriginUrl,
+        string? ThreadId,
+        string ServerName,
+        string? ChannelName,
+        bool IsGroupChat,
+        string? ServerIconUrl,
+        int? Badge,
+        bool IsSilent,
+        string? Sound,
+        DateTime SentAtUtc);
+
     private static RelayPushPayload CreateBaseRelayPayload(
         PushNotificationRequest request,
         DeviceSession sub,
@@ -321,7 +427,6 @@ public class PushPayloadBuilder
             Category = request.Category,
             Sound = effectiveSound,
             ServerId = context.ServerConfig.DatabaseCreationId,
-            DatabaseCreationVersion = context.ServerConfig.DatabaseCreationVersion,
             ServerFingerprint = RelayTrialTicketService.ComputeFingerprint(context.ServerConfig.ServerMasterRsaPublicKey),
             TrialTicket = RelayTrialTicketService.GetTicketForCurrentKey(context.ServerConfig),
             LicensePayload = context.Profile.LicensePayload,

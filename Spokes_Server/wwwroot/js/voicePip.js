@@ -1185,6 +1185,25 @@ export function syncInAppPipElements() {
     }
 }
 
+export function resolveDefaultPipCorner(viewportWidth = (typeof window !== 'undefined' ? window.innerWidth : 1024)) {
+    return viewportWidth > 0 && viewportWidth < 600 ? 'top-right' : 'bottom-right';
+}
+
+export function resolvePipBottomClearance(viewportWidth = (typeof window !== 'undefined' ? window.innerWidth : 1024)) {
+    if (viewportWidth >= 600 || typeof document === 'undefined') {
+        return 8;
+    }
+    const composer = document.querySelector('.chat-composer-bar');
+    if (!composer) {
+        return 8;
+    }
+    const rect = composer.getBoundingClientRect();
+    if (rect.height <= 0 || rect.width <= 0) {
+        return 8;
+    }
+    return Math.max(8, Math.round(rect.height + 12));
+}
+
 function applySavedCorner(overlayEl, corner) {
     if (!overlayEl) return;
     overlayEl.dataset.corner = corner;
@@ -1206,12 +1225,13 @@ export function bindInAppPipDrag(overlayId = 'spokes-voice-pip-overlay') {
     }
 
     _boundOverlayEl = overlayEl;
-    let savedCorner = 'bottom-right';
+    const defaultCorner = resolveDefaultPipCorner(window.innerWidth);
+    let savedCorner = defaultCorner;
     try {
-        savedCorner = localStorage.getItem(PIP_CORNER_STORAGE_KEY) || 'bottom-right';
+        savedCorner = localStorage.getItem(PIP_CORNER_STORAGE_KEY) || defaultCorner;
     } catch (e) {}
     if (!['bottom-right', 'bottom-left', 'top-right', 'top-left'].includes(savedCorner)) {
-        savedCorner = 'bottom-right';
+        savedCorner = defaultCorner;
     }
     applySavedCorner(overlayEl, savedCorner);
 
@@ -1254,8 +1274,9 @@ export function bindInAppPipDrag(overlayId = 'spokes-voice-pip-overlay') {
         const vw = window.innerWidth;
         const vh = window.innerHeight;
         const rect = overlayEl.getBoundingClientRect();
+        const bottomClearance = resolvePipBottomClearance(vw);
         const clampedLeft = Math.max(8, Math.min(vw - rect.width - 8, baseLeft + dx));
-        const clampedTop = Math.max(8, Math.min(vh - rect.height - 8, baseTop + dy));
+        const clampedTop = Math.max(8, Math.min(vh - rect.height - bottomClearance, baseTop + dy));
         overlayEl.style.left = `${clampedLeft}px`;
         overlayEl.style.top = `${clampedTop}px`;
     };

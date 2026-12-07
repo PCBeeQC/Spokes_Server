@@ -1,7 +1,7 @@
 namespace Spokes_Server.Core.Models.Core;
 
+using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Net;
 using System.Text.Json.Serialization;
 using Spokes_Server.Core.Configuration;
@@ -12,15 +12,19 @@ public class CompanyProfile : IDataEntity
 {
     public string Id { get; set; } = "GlobalProfile";
 
-    // Application Edition
+    // Application Edition (always "Family" in standalone Spokes_Server; toggleable when optional edition modules are installed)
     [JsonConverter(typeof(LegacyEditionConverter))]
     public string Edition { get; set; } = "Family";
 
-    // Domain Configurations
+    // Server-wide preferred date display format
+    public string DateFormat { get; set; } = "yyyy-MM-dd";
+
+    [JsonIgnore]
+    public bool IsFamilyEdition => string.Equals(Edition, "Family", StringComparison.OrdinalIgnoreCase);
+
+    // Core & Family Domain Configurations
     public BrandingConfig Branding { get; set; } = new();
     public ContactConfig Contact { get; set; } = new();
-    public DocumentNumberingConfig DocumentNumbering { get; set; } = new();
-    public AccountingConfig Accounting { get; set; } = new();
     public ChatConfig Chat { get; set; } = new();
     public PushConfig Push { get; set; } = new();
     private BackupConfig _backup = new();
@@ -29,13 +33,39 @@ public class CompanyProfile : IDataEntity
     public StorageConfig Storage { get; set; } = new();
     public AuthConfig Auth { get; set; } = new();
     public PrivacyConfig Privacy { get; set; } = new();
-    public AlbumConfig Albums { get; set; } = new();
-
-    // Domain settings
-    public EmailServerSettings EmailSettings { get; set; } = new();
+    private CalendarConfig _calendar = new();
+    public CalendarConfig Calendar { get => _calendar ??= new(); set => _calendar = value ?? new(); }
+    private AlbumConfig _albums = new();
+    public AlbumConfig Albums { get => _albums ??= new(); set => _albums = value ?? new(); }
+    private MeetingConfig _meetings = new();
+    public MeetingConfig Meetings { get => _meetings ??= new(); set => _meetings = value ?? new(); }
+    private ExternalShareConfig _externalShare = new();
+    public ExternalShareConfig ExternalShare { get => _externalShare ??= new(); set => _externalShare = value ?? new(); }
     public ModerationSettings Moderation { get; set; } = new();
-    public TimesheetSettings TimesheetConfig { get; set; } = new();
-    public HRSettings HRConfig { get; set; } = new();
+
+    [JsonIgnore]
+    public bool IsCalendarEnabled => Calendar.Enabled;
+
+    [JsonIgnore]
+    public bool IsAlbumsEnabled => Albums.Enabled;
+
+    [JsonIgnore]
+    public bool IsMeetingsEnabled => Meetings.Enabled;
+
+    [JsonIgnore]
+    public bool IsExternalSharingEnabled => ExternalShare.Enabled;
+
+    [JsonIgnore]
+    public bool IsVoiceChannelGuestInvitesEnabled => ExternalShare.Enabled && ExternalShare.AllowGuestVoiceChannelInvites;
+
+    public bool IsFeatureEnabled(Spokes_Server.Core.Constants.ServerFeature feature) => feature switch
+    {
+        Spokes_Server.Core.Constants.ServerFeature.Calendar => IsCalendarEnabled,
+        Spokes_Server.Core.Constants.ServerFeature.Albums => IsAlbumsEnabled,
+        Spokes_Server.Core.Constants.ServerFeature.Meetings => IsMeetingsEnabled,
+        Spokes_Server.Core.Constants.ServerFeature.ChatInviteLinks => IsVoiceChannelGuestInvitesEnabled,
+        _ => true
+    };
 
     // Branding accessors (delegated to BrandingConfig)
     public string CompanyName { get => Branding.CompanyName; set => Branding.CompanyName = value; }
@@ -52,11 +82,6 @@ public class CompanyProfile : IDataEntity
     [JsonIgnore]
     public bool HasCustomIcon => Branding.HasCustomIcon;
 
-    // Document Numbering accessors (delegated to DocumentNumberingConfig)
-    public string QuotePrefix { get => DocumentNumbering.QuotePrefix; set => DocumentNumbering.QuotePrefix = value; }
-    public string InvoicePrefix { get => DocumentNumbering.InvoicePrefix; set => DocumentNumbering.InvoicePrefix = value; }
-    public string ReportPrefix { get => DocumentNumbering.ReportPrefix; set => DocumentNumbering.ReportPrefix = value; }
-
     // Contact accessors (delegated to ContactConfig)
     public string AddressStreet { get => Contact.AddressStreet; set => Contact.AddressStreet = value; }
     public string AddressCity { get => Contact.AddressCity; set => Contact.AddressCity = value; }
@@ -66,15 +91,6 @@ public class CompanyProfile : IDataEntity
     public string PhoneNumber { get => Contact.PhoneNumber; set => Contact.PhoneNumber = value; }
     public string Website { get => Contact.Website; set => Contact.Website = value; }
     public string PrivacyPolicyUrl { get => Contact.PrivacyPolicyUrl; set => Contact.PrivacyPolicyUrl = value; }
-
-    // Accounting accessors (delegated to AccountingConfig)
-    public decimal DefaultInternalCommission { get => Accounting.DefaultInternalCommission; set => Accounting.DefaultInternalCommission = value; }
-    public decimal DefaultExternalCommission { get => Accounting.DefaultExternalCommission; set => Accounting.DefaultExternalCommission = value; }
-    public decimal KilometrageRate { get => Accounting.KilometrageRate; set => Accounting.KilometrageRate = value; }
-    public decimal DefaultTaxRate { get => Accounting.DefaultTaxRate; set => Accounting.DefaultTaxRate = value; }
-    public string CurrencySymbol { get => Accounting.CurrencySymbol; set => Accounting.CurrencySymbol = value; }
-    public string DateFormat { get => Accounting.DateFormat; set => Accounting.DateFormat = value; }
-    public List<string> SupportedCurrencies { get => Accounting.SupportedCurrencies; set => Accounting.SupportedCurrencies = value; }
 
     // Chat accessors (delegated to ChatConfig)
     public string DefaultPublicChannelSubscription { get => Chat.DefaultPublicChannelSubscription; set => Chat.DefaultPublicChannelSubscription = value; }
@@ -92,7 +108,6 @@ public class CompanyProfile : IDataEntity
     public bool BackupsEnabled { get => Backup.BackupsEnabled; set => Backup.BackupsEnabled = value; }
     public int BackupRetentionCount { get => Backup.BackupRetentionCount; set => Backup.BackupRetentionCount = value; }
     public string BackupTimeLocal { get => Backup.BackupTimeLocal; set => Backup.BackupTimeLocal = value; }
-    public bool BackupEmployeeEmails { get => Backup.BackupEmployeeEmails; set => Backup.BackupEmployeeEmails = value; }
     public bool EncryptBackupsWithMasterPassword { get => Backup.EncryptBackupsWithMasterPassword; set => Backup.EncryptBackupsWithMasterPassword = value; }
 
     // Licensing accessors (delegated to LicensingConfig)
@@ -107,12 +122,6 @@ public class CompanyProfile : IDataEntity
 
     // Privacy accessors (delegated to PrivacyConfig)
     public PrivacyPreset PrivacyPreset { get => Privacy.Preset; set => Privacy.Preset = value; }
-
-    // Task Translations
-    public List<string> TaskTranslationLanguages { get; set; } = [];
-
-    // Project Status Configuration
-    public List<ProjectStatusConfig> ProjectStatuses { get; set; } = [];
 
     // Default Calendar Category Configuration
     public List<CalendarCategory> CalendarCategories { get; set; } = [];
@@ -129,25 +138,9 @@ public class CompanyProfile : IDataEntity
 
     public CompanyProfile()
     {
-        ProjectStatuses =
-        [
-            new ProjectStatusConfig { Id = "draft", Name = ProjectStatus.Draft, Color = "Default", IsSystemDefault = false },
-            new ProjectStatusConfig { Id = "quoted", Name = ProjectStatus.Quoted, Color = "Info", IsSystemDefault = false },
-            new ProjectStatusConfig { Id = "production", Name = ProjectStatus.InProduction, Color = "Primary", IsSystemDefault = false },
-            new ProjectStatusConfig { Id = "waiting_payment", Name = ProjectStatus.WaitingForPayment, Color = "Warning", IsSystemDefault = false },
-            new ProjectStatusConfig { Id = "discovery", Name = ProjectStatus.Discovery, Color = "Secondary", IsSystemDefault = false },
-            new ProjectStatusConfig { Id = "on_hold", Name = ProjectStatus.OnHold, Color = "Error", IsSystemDefault = false },
-            new ProjectStatusConfig { Id = "completed", Name = ProjectStatus.Completed, Color = "Success", IsSystemDefault = false },
-            new ProjectStatusConfig { Id = "archived", Name = ProjectStatus.Archived, Color = "Dark", IsSystemDefault = false }
-        ];
-
         CalendarCategories = CalendarCategoryDefaults.GetSystemDefaults();
     }
 
-    /// <summary>
-    /// Extracts a normalized domain name (e.g. "acme.com") from a website URL or bare hostname.
-    /// Returns null for localhost, IP addresses, or invalid inputs.
-    /// </summary>
     public static string? ExtractDomainFromUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return null;
@@ -178,9 +171,6 @@ public class CompanyProfile : IDataEntity
         return host;
     }
 
-    /// <summary>
-    /// Extracts a normalized domain name (e.g. "acme.com") from an email address or "@domain" string.
-    /// </summary>
     public static string? ExtractDomainFromEmail(string? emailOrDomain)
     {
         if (string.IsNullOrWhiteSpace(emailOrDomain)) return null;
@@ -193,77 +183,5 @@ public class CompanyProfile : IDataEntity
         }
 
         return domain;
-    }
-
-    /// <summary>
-    /// Returns all distinct custom (non-public) domains configured for this organization across Website,
-    /// Email server presets, and Bill Inbox settings.
-    /// </summary>
-    public IReadOnlyList<string> GetInternalDomains(string? additionalEmailOrDomain = null)
-    {
-        var domains = new List<string>();
-
-        void TryAddDomain(string? candidate)
-        {
-            if (string.IsNullOrWhiteSpace(candidate)) return;
-            if (EmailProviderPresets.IsPublicMailboxDomain(candidate)) return;
-            if (!domains.Contains(candidate, StringComparer.OrdinalIgnoreCase))
-            {
-                domains.Add(candidate);
-            }
-        }
-
-        TryAddDomain(ExtractDomainFromUrl(Website));
-
-        if (EmailSettings?.IncomingServers != null)
-        {
-            foreach (var server in EmailSettings.IncomingServers)
-            {
-                TryAddDomain(ExtractDomainFromEmail(server.Domain));
-            }
-        }
-
-        if (EmailSettings?.SendingServers != null)
-        {
-            foreach (var server in EmailSettings.SendingServers)
-            {
-                TryAddDomain(ExtractDomainFromEmail(server.Domain));
-            }
-        }
-
-        TryAddDomain(ExtractDomainFromEmail(Accounting?.BillInbox?.EmailAddress));
-        TryAddDomain(ExtractDomainFromEmail(additionalEmailOrDomain));
-
-        return domains;
-    }
-
-    /// <summary>
-    /// Returns true if the candidate domain matches one of the organization's configured custom domains.
-    /// </summary>
-    public bool IsInternalDomain(string? candidateDomain, string? additionalEmailOrDomain = null)
-    {
-        var normalized = ExtractDomainFromEmail(candidateDomain);
-        if (string.IsNullOrWhiteSpace(normalized)) return false;
-
-        foreach (var internalDomain in GetInternalDomains(additionalEmailOrDomain))
-        {
-            if (string.Equals(normalized, internalDomain, StringComparison.OrdinalIgnoreCase) ||
-                normalized.EndsWith("." + internalDomain, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Returns the primary custom domain configured on this profile (e.g. from Website or Email settings),
-    /// or the specified fallback (defaults to "example.com") when unconfigured.
-    /// </summary>
-    public string GetPrimaryDomainOrDefault(string fallback = "example.com")
-    {
-        var internalDomains = GetInternalDomains();
-        return internalDomains.Count > 0 ? internalDomains[0] : fallback;
     }
 }

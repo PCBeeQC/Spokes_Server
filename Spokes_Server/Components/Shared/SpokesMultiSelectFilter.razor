@@ -1,0 +1,284 @@
+@typeparam TKey where TKey : notnull
+@typeparam TItem
+@using Spokes_Server.Core.Helpers
+
+<div class="position-relative @Class" style="@Style">
+    <MudTextField T="string"
+                  Value="@DisplaySummary"
+                  Label="@Label"
+                  Variant="@Variant"
+                  Margin="@Margin"
+                  ReadOnly="true"
+                  Disabled="@Disabled"
+                  ShrinkLabel="true"
+                  Adornment="Adornment.End"
+                  AdornmentIcon="@(_isOpen ? Icons.Material.Filled.ArrowDropUp : Icons.Material.Filled.ArrowDropDown)"
+                  OnAdornmentClick="TogglePopover"
+                  @onclick="TogglePopover"
+                  Class="cursor-pointer" />
+
+    <MudOverlay Visible="@_isOpen" OnClick="ClosePopover" AutoClose="false" LockScroll="false" DarkBackground="false" ZIndex="1300" />
+
+    <MudPopover Open="@_isOpen"
+                AnchorOrigin="Origin.BottomLeft"
+                TransformOrigin="Origin.TopLeft"
+                RelativeWidth="DropdownWidth.Adaptive"
+                Fixed="true"
+                Paper="true"
+                Elevation="8"
+                Class="pa-2"
+                Style="min-width: 280px; max-width: 420px; z-index: 1301;">
+        <MudStack Spacing="1">
+            <MudTextField T="string"
+                          Value="@_searchText"
+                          ValueChanged="OnSearchTextChanged"
+                          Placeholder="@(SearchPlaceholder ?? Loc["Search..."].Value)"
+                          Variant="Variant.Outlined"
+                          Margin="Margin.Dense"
+                          Immediate="true"
+                          DebounceInterval="100"
+                          Clearable="true"
+                          Adornment="Adornment.Start"
+                          AdornmentIcon="@Icons.Material.Filled.Search" />
+
+            <div class="d-flex align-center justify-space-between px-1">
+                <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" OnClick="SelectMatchingAsync">
+                    @(string.IsNullOrWhiteSpace(_searchText) ? Loc["Select All"].Value : Loc["Select matching"].Value)
+                </MudButton>
+                <div class="d-flex align-center gap-1">
+                    @if (Clearable && _selectedSet.Count > 0)
+                    {
+                        <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Secondary" OnClick="ClearSelectionAsync">
+                            @Loc["Clear"]
+                        </MudButton>
+                    }
+                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="ClosePopover" title="@Loc["Close"]" />
+                </div>
+            </div>
+
+            <MudDivider />
+
+            <div style="max-height: 260px; overflow-y: auto;">
+                @if (_filteredPage.Items.Count == 0)
+                {
+                    <div class="px-2 py-3 text-center">
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">@Loc["No matching results"]</MudText>
+                    </div>
+                }
+                else
+                {
+                    @foreach (var item in _filteredPage.Items)
+                    {
+                        var key = KeySelector(item);
+                        var isChecked = _selectedSet.Contains(key);
+                        <div class="d-flex align-center px-1 rounded hover-surface cursor-pointer"
+                             @onclick="@(() => ToggleKeyAsync(key))">
+                            <MudCheckBox T="bool"
+                                         Value="@isChecked"
+                                         ValueChanged="@(_ => ToggleKeyAsync(key))"
+                                         Dense="true"
+                                         Color="Color.Primary"
+                                         Size="Size.Small"
+                                         Class="my-0 mr-1" />
+                            <div class="flex-grow-1 text-truncate">
+                                @if (ItemTemplate != null)
+                                {
+                                    @ItemTemplate(item)
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.body2" Class="text-truncate">@TextSelector(item)</MudText>
+                                }
+                            </div>
+                        </div>
+                    }
+                }
+            </div>
+
+            @if (_filteredPage.TotalCount > _filteredPage.Items.Count)
+            {
+                <MudDivider />
+                <div class="px-2 pt-1">
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        @string.Format(Loc["Showing first {0} of {1} matches — type to narrow"].Value, _filteredPage.Items.Count, _filteredPage.TotalCount)
+                    </MudText>
+                </div>
+            }
+        </MudStack>
+    </MudPopover>
+</div>
+
+@code {
+    [Parameter] public IReadOnlyList<TItem> Items { get; set; } = [];
+    [Parameter, EditorRequired] public Func<TItem, TKey> KeySelector { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<TItem, string> TextSelector { get; set; } = default!;
+    [Parameter] public Func<TItem, IEnumerable<string?>>? SecondarySearchTextSelectors { get; set; }
+    [Parameter] public IEqualityComparer<TKey>? KeyComparer { get; set; }
+
+    [Parameter] public IReadOnlyCollection<TKey> SelectedValues { get; set; } = [];
+    [Parameter] public EventCallback<IReadOnlyCollection<TKey>> SelectedValuesChanged { get; set; }
+
+    [Parameter] public string? Label { get; set; }
+    [Parameter] public string? SearchPlaceholder { get; set; }
+    [Parameter] public string? AllSelectedText { get; set; }
+    [Parameter] public string? NoneSelectedText { get; set; }
+    [Parameter] public Func<IReadOnlyList<TKey>, string>? MultiSelectionTextFunc { get; set; }
+    [Parameter] public RenderFragment<TItem>? ItemTemplate { get; set; }
+
+    [Parameter] public Variant Variant { get; set; } = Variant.Outlined;
+    [Parameter] public Margin Margin { get; set; } = Margin.Dense;
+    [Parameter] public bool Clearable { get; set; } = true;
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public int MaxVisibleItems { get; set; } = AutocompleteSearchHelper.DefaultMaxItems;
+    [Parameter] public string Class { get; set; } = "";
+    [Parameter] public string Style { get; set; } = "";
+
+    private bool _isOpen;
+    private string _searchText = string.Empty;
+    private HashSet<TKey> _selectedSet = [];
+    private AutocompleteSearchPage<TItem> _filteredPage = AutocompleteSearchPage<TItem>.Empty;
+
+    private IEqualityComparer<TKey> EffectiveComparer =>
+        KeyComparer ?? (typeof(TKey) == typeof(string)
+            ? (IEqualityComparer<TKey>)(object)StringComparer.OrdinalIgnoreCase
+            : EqualityComparer<TKey>.Default);
+
+    protected override void OnParametersSet()
+    {
+        _selectedSet = new HashSet<TKey>(SelectedValues ?? [], EffectiveComparer);
+        RefreshFilteredItems();
+    }
+
+    private string DisplaySummary
+    {
+        get
+        {
+            var selectedList = _selectedSet.ToList();
+            if (MultiSelectionTextFunc != null)
+            {
+                return MultiSelectionTextFunc(selectedList);
+            }
+
+            if (selectedList.Count == 0)
+            {
+                return NoneSelectedText ?? Loc["None selected"].Value;
+            }
+
+            if (Items.Count > 0 && selectedList.Count >= Items.Count)
+            {
+                return AllSelectedText ?? Loc["All"].Value;
+            }
+
+            if (selectedList.Count <= 2)
+            {
+                return string.Join(", ", Items
+                    .Where(i => _selectedSet.Contains(KeySelector(i)))
+                    .Select(TextSelector));
+            }
+
+            return string.Format(Loc["{0} selected"].Value, selectedList.Count);
+        }
+    }
+
+    private void TogglePopover()
+    {
+        if (Disabled) return;
+        _isOpen = !_isOpen;
+        if (_isOpen)
+        {
+            RefreshFilteredItems();
+        }
+        else
+        {
+            _searchText = string.Empty;
+        }
+    }
+
+    private void ClosePopover()
+    {
+        _isOpen = false;
+        _searchText = string.Empty;
+    }
+
+    private void OnSearchTextChanged(string? value)
+    {
+        _searchText = value ?? string.Empty;
+        RefreshFilteredItems();
+    }
+
+    private void RefreshFilteredItems()
+    {
+        _filteredPage = AutocompleteSearchHelper.Search(
+            Items,
+            _searchText,
+            item => TextSelector(item),
+            SecondarySearchTextSelectors,
+            maxItems: MaxVisibleItems);
+    }
+
+    private async Task ToggleKeyAsync(TKey key)
+    {
+        if (Disabled) return;
+        if (!_selectedSet.Remove(key))
+        {
+            _selectedSet.Add(key);
+        }
+        await EmitSelectionAsync();
+    }
+
+    private async Task SelectMatchingAsync()
+    {
+        if (Disabled) return;
+        if (string.IsNullOrWhiteSpace(_searchText))
+        {
+            _selectedSet = new HashSet<TKey>(Items.Select(KeySelector), EffectiveComparer);
+        }
+        else
+        {
+            var allMatches = AutocompleteSearchHelper.Search(
+                Items,
+                _searchText,
+                item => TextSelector(item),
+                SecondarySearchTextSelectors,
+                maxItems: 0);
+            foreach (var item in allMatches.Items)
+            {
+                _selectedSet.Add(KeySelector(item));
+            }
+        }
+        await EmitSelectionAsync();
+    }
+
+    private async Task ClearSelectionAsync()
+    {
+        if (Disabled) return;
+        if (string.IsNullOrWhiteSpace(_searchText))
+        {
+            _selectedSet.Clear();
+        }
+        else
+        {
+            var allMatches = AutocompleteSearchHelper.Search(
+                Items,
+                _searchText,
+                item => TextSelector(item),
+                SecondarySearchTextSelectors,
+                maxItems: 0);
+            foreach (var item in allMatches.Items)
+            {
+                _selectedSet.Remove(KeySelector(item));
+            }
+        }
+        await EmitSelectionAsync();
+    }
+
+    private Task EmitSelectionAsync()
+    {
+        var ordered = Items
+            .Select(KeySelector)
+            .Where(k => _selectedSet.Contains(k))
+            .Distinct(EffectiveComparer)
+            .ToList();
+        return SelectedValuesChanged.InvokeAsync(ordered);
+    }
+}

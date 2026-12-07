@@ -75,6 +75,27 @@ public class LinkPreviewServiceTests : IDisposable
         }
 
         [Theory]
+        [InlineData("![GIF](https://media.example.test/cat.gif#ar=1.33)", null)]
+        [InlineData("![Photo](https://media.example.test/photo.png)", null)]
+        [InlineData("https://media.example.test/funny.gif?size=large#ar=1.5", null)]
+        [InlineData("https://media.example.test/clip.webp", null)]
+        [InlineData("https://media.example.test/video.mp4", null)]
+        [InlineData("Check https://docs.example.test/guide ![GIF](https://media.example.test/yay.gif#ar=1.5)", "https://docs.example.test/guide")]
+        public void ExtractUrls_IgnoresMarkdownImagesAndDirectMediaUrls(string content, string? expectedUrl)
+        {
+            var result = _service.ExtractUrls(content);
+            if (expectedUrl == null)
+            {
+                Assert.Empty(result);
+            }
+            else
+            {
+                var single = Assert.Single(result);
+                Assert.Equal(expectedUrl, single);
+            }
+        }
+
+        [Theory]
         [InlineData(null)]
         [InlineData("")]
         [InlineData("   ")]

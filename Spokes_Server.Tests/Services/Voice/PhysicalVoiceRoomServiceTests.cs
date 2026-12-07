@@ -15,6 +15,7 @@ using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Communication.Voice;
+using Spokes_Server.Core.Services.Communication.Voice.Dsp;
 using Spokes_Server.Core.Services.Communication.Voice.Pipeline;
 using Spokes_Server.Core.Services.Security;
 using Xunit;
@@ -97,6 +98,7 @@ public class PhysicalVoiceRoomServiceTests : IDisposable
 
     public void Dispose()
     {
+        _persistence.Dispose();
         try
         {
             if (Directory.Exists(_tempDir))
@@ -725,5 +727,33 @@ public class PhysicalVoiceRoomServiceTests : IDisposable
         var reloadedEnrollment = freshRepo.GetEnrollment(user.Id, "dev-electron-1");
         Assert.NotNull(reloadedEnrollment);
         Assert.Equal("Windows PC (Spokes Desktop)", reloadedEnrollment!.DeviceName);
+    }
+
+    [Fact]
+    public void FilterDiagnosticSnapshotForActor_RegeneratesWarningsWithoutLeakingHiddenRoommates()
+    {
+        var caller = SeedChatEmployee("emp-vis-alice");
+        var hiddenBob = SeedChatEmployee("emp-hidden-bob");
+        _privacyMock
+            .Setup(p => p.CanDiscoverUser(It.Is<Employee?>(c => c != null && c.Id == caller.Id), It.Is<Employee>(t => t.Id == hiddenBob.Id)))
+            .Returns(false);
+
+        var visiblePart = new ParticipantRoomDspTelemetry(caller.Id, AcousticGateState.Open, 1.0f, -18, 50, 0, 100, 80, 10, 0, 0, -4, -32);
+        var hiddenPart = new ParticipantRoomDspTelemetry(hiddenBob.Id, AcousticGateState.Open, 1.0f, -18, 50, 0, 100, 80, 10, 0, 0, -0.1, -32);
+        var rawSnapshot = new PhysicalRoomDiagnosticSnapshot(
+            DateTime.UtcNow,
+            5.0,
+            48000,
+            [visiblePart, hiddenPart],
+            [],
+            [],
+            [],
+            [new AcousticRoomDiagnosticWarning(AcousticDiagnosticWarningCode.DirectionUncalibrated, PrimaryUserId: hiddenBob.Id)]);
+
+        var filtered = _service.FilterDiagnosticSnapshotForActor(rawSnapshot, caller, caller.Id);
+
+        Assert.Single(filtered.Participants);
+        Assert.DoesNotContain(filtered.Warnings, w => w.PrimaryUserId == hiddenBob.Id || w.SecondaryUserId == hiddenBob.Id);
+        Assert.NotEmpty(filtered.Warnings);
     }
 }

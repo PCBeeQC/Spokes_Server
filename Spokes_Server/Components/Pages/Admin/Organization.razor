@@ -9,6 +9,9 @@
 @inject IUserPrivacyService PrivacyService
 @inject AppLabelService AppLabels
 @inject Database Db
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IEnumerable<IOrganizationTabProvider> OrganizationTabProviders
+@inject IServiceProvider Services
 
 <PageTitle>@string.Format(Loc["{0} Directory"].Value, AppLabels.Company)</PageTitle>
 
@@ -24,15 +27,18 @@
         }
     </div>
 
-    @* Desktop and Mobile Friendly Segmented Control *@
+    @{
+        var moduleTabs = GetActiveModuleTabs();
+    }
+
     <MudToggleGroup T="string" Value="@currentTab" ValueChanged="UpdateActiveTab" Outlined="true" Delimiters="true" CheckMark="false" Class="mb-6 flex-wrap">
         @if (_canViewDirectory)
         {
             <MudToggleItem Value="@("employees")" Text="@AppLabels.Employees" UnselectedIcon="@Icons.Material.Filled.People" SelectedIcon="@Icons.Material.Filled.People" />
             <MudToggleItem Value="@("teams")" Text="@AppLabels.Teams" UnselectedIcon="@Icons.Material.Filled.Diversity3" SelectedIcon="@Icons.Material.Filled.Diversity3" />
-            @if (!IsFriendEdition)
+            @foreach (var mt in moduleTabs)
             {
-                <MudToggleItem Value="@("chart")" Text="@BizLoc["Org Chart"]" UnselectedIcon="@Icons.Material.Filled.AccountTree" SelectedIcon="@Icons.Material.Filled.AccountTree" />
+                <MudToggleItem Value="@mt.TabKey" Text="@mt.Label" UnselectedIcon="@mt.Icon" SelectedIcon="@mt.Icon" />
             }
         }
         <MudToggleItem Value="@("contacts")" Text="@Loc["My Contacts"]" UnselectedIcon="@Icons.Material.Filled.ContactPhone" SelectedIcon="@Icons.Material.Filled.ContactPhone" />
@@ -45,7 +51,6 @@
         </MudAlert>
     }
 
-    @* Content Area *@
     @if (currentTab == "employees" && _canViewDirectory)
     {
         <EmployeesList ReadOnly="@(!IsFriendEdition)" />
@@ -54,25 +59,38 @@
     {
         <TeamsList ReadOnly="@(!IsFriendEdition)" />
     }
-    else if (currentTab == "chart" && !IsFriendEdition && _canViewDirectory)
-    {
-        <OrgTree ReadOnly="true" />
-    }
     else if (currentTab == "contacts")
     {
         <UserContactsList />
     }
+    else if (_canViewDirectory)
+    {
+        var activeModuleTab = moduleTabs.FirstOrDefault(t => string.Equals(t.TabKey, currentTab, StringComparison.OrdinalIgnoreCase));
+        if (activeModuleTab != null)
+        {
+            <DynamicComponent Type="@activeModuleTab.ComponentType" Parameters="@(new Dictionary<string, object> { ["ReadOnly"] = true })" />
+        }
+    }
 
 </MudContainer>
 
-
 @code {
     [SupplyParameterFromQuery] public string? Tab { get; set; }
-    private bool IsFriendEdition => Db.CompanyProfile.Get()?.Edition == "Family";
+    private bool IsFriendEdition => !ModuleRegistry.IsAnyModuleActive(Services);
     private string currentTab = "employees";
     private bool _hasAccess;
     private Employee? _currentUser;
     private bool _canViewDirectory = false;
+
+    private List<OrganizationTabContribution> GetActiveModuleTabs()
+    {
+        return OrganizationTabProviders
+            .Where(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services))
+            .SelectMany(p => p.GetTabs(Services))
+            .Where(t => string.IsNullOrEmpty(t.RequiredPermission) || _currentUser?.HasPermission(t.RequiredPermission) == true)
+            .OrderBy(t => t.Order)
+            .ToList();
+    }
 
     protected override void OnParametersSet()
     {
@@ -90,14 +108,18 @@
                 return;
             }
 
-            currentTab = Tab.ToLower() switch
-            {
-                "employees" or "members" when _canViewDirectory => "employees",
-                "teams" when _canViewDirectory => "teams",
-                "chart" when !IsFriendEdition && _canViewDirectory => "chart",
-                "contacts" => "contacts",
-                _ => _canViewDirectory ? "employees" : "contacts"
-            };
+            var lower = Tab.ToLower();
+            var moduleTabs = GetActiveModuleTabs();
+            if (lower is "employees" or "members" && _canViewDirectory)
+                currentTab = "employees";
+            else if (lower == "teams" && _canViewDirectory)
+                currentTab = "teams";
+            else if (lower == "contacts")
+                currentTab = "contacts";
+            else if (_canViewDirectory && moduleTabs.Any(t => string.Equals(t.TabKey, lower, StringComparison.OrdinalIgnoreCase)))
+                currentTab = lower;
+            else
+                currentTab = _canViewDirectory ? "employees" : "contacts";
         }
         else if (!_canViewDirectory && currentTab != "contacts")
         {

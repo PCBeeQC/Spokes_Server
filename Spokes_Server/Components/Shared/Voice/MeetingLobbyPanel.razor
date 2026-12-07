@@ -1,0 +1,128 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Voice
+@inject MeetingService MeetingService
+@inject ISnackbar Snackbar
+@inherits SpokesComponentBase
+
+@if (CanModerate && _pendingEntries.Count > 0)
+{
+    <div class="meeting-lobby-overlay">
+        <MudPaper Elevation="8" Class="meeting-lobby-card px-3 py-2 d-flex flex-wrap align-center gap-3">
+            <div class="d-flex align-center gap-2">
+                <MudIcon Icon="@Icons.Material.Filled.MeetingRoom" Color="Color.Info" Size="Size.Small" />
+                <MudText Typo="Typo.subtitle2" Style="font-weight: 600; white-space: nowrap;">
+                    @string.Format(Loc["Waiting Room ({0})"].Value, _pendingEntries.Count)
+                </MudText>
+                @if (_pendingEntries.Count >= 2)
+                {
+                    <MudButton Size="Size.Small"
+                               Variant="Variant.Filled"
+                               Color="Color.Success"
+                               StartIcon="@Icons.Material.Filled.DoneAll"
+                               OnClick="AdmitAll">
+                        @Loc["Admit All"]
+                    </MudButton>
+                }
+            </div>
+
+            <div class="d-flex flex-wrap align-center gap-2">
+                @foreach (var entry in _pendingEntries)
+                {
+                    <div class="meeting-lobby-entry" @key="entry.GuestSessionId">
+                        <MudAvatar Size="Size.Small" Color="Color.Info" Style="width: 24px; height: 24px; font-size: 0.72rem; font-weight: 700;">
+                            @VoiceUiHelper.GetInitials(entry.DisplayName)
+                        </MudAvatar>
+                        <MudText Typo="Typo.body2" Style="font-weight: 500; max-width: 180px;" Class="text-truncate">
+                            @entry.DisplayName
+                        </MudText>
+                        <MudButton Size="Size.Small"
+                                   Variant="Variant.Filled"
+                                   Color="Color.Success"
+                                   StartIcon="@Icons.Material.Filled.Check"
+                                   OnClick="@(() => Admit(entry.GuestSessionId))">
+                            @Loc["Admit"]
+                        </MudButton>
+                        <MudButton Size="Size.Small"
+                                   Variant="Variant.Outlined"
+                                   Color="Color.Error"
+                                   StartIcon="@Icons.Material.Filled.Close"
+                                   OnClick="@(() => DenyAsync(entry.GuestSessionId))">
+                            @Loc["Deny"]
+                        </MudButton>
+                    </div>
+                }
+            </div>
+        </MudPaper>
+    </div>
+}
+
+@code {
+    [Parameter] public string RoomKey { get; set; } = string.Empty;
+    [Parameter] public Employee? CurrentUser { get; set; }
+
+    private List<MeetingLobbyEntry> _pendingEntries = [];
+    private bool CanModerate => CurrentUser != null && !string.IsNullOrWhiteSpace(RoomKey) && MeetingService.CanModerateRoom(CurrentUser, RoomKey);
+
+    protected override void OnInitialized()
+    {
+        MeetingService.OnLobbyUpdated += HandleLobbyUpdated;
+    }
+
+    protected override void OnParametersSet()
+    {
+        RefreshEntries();
+    }
+
+    private void HandleLobbyUpdated(string updatedRoomKey)
+    {
+        if (!string.Equals(updatedRoomKey, RoomKey, StringComparison.Ordinal)) return;
+        _ = SafeInvokeAsync(RefreshEntries);
+    }
+
+    private void RefreshEntries()
+    {
+        _pendingEntries = string.IsNullOrWhiteSpace(RoomKey)
+            ? []
+            : MeetingService.GetPendingLobbyEntries(RoomKey);
+    }
+
+    private void Admit(string guestSessionId)
+    {
+        var res = MeetingService.AdmitGuest(guestSessionId, CurrentUser);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to admit guest."].Value, Severity.Error);
+        }
+        RefreshEntries();
+    }
+
+    private void AdmitAll()
+    {
+        foreach (var entry in _pendingEntries.ToList())
+        {
+            var res = MeetingService.AdmitGuest(entry.GuestSessionId, CurrentUser);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Unable to admit guest."].Value, Severity.Error);
+            }
+        }
+        RefreshEntries();
+    }
+
+    private async Task DenyAsync(string guestSessionId)
+    {
+        var res = await MeetingService.DenyGuestAsync(guestSessionId, CurrentUser);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to deny guest."].Value, Severity.Error);
+        }
+        RefreshEntries();
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        MeetingService.OnLobbyUpdated -= HandleLobbyUpdated;
+        return base.DisposeAsync();
+    }
+}

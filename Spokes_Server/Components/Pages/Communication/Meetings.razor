@@ -1,0 +1,746 @@
+@page "/meetings"
+@page "/meetings/{MeetingId}"
+@attribute [Authorize(Policy = AppPermissions.Meetings.View)]
+@using Microsoft.AspNetCore.Authorization
+@using Spokes_Server.Components.Dialogs.Common
+@using Spokes_Server.Components.Dialogs.Communication.Voice
+@using Spokes_Server.Components.Shared.ExternalShare
+@using Spokes_Server.Components.Shared.Voice
+@using Spokes_Server.Components.UI
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Voice
+@using Spokes_Server.Core.Services.Identity
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@inject Database Db
+@inject AppLabelService AppLabels
+@inject UserService UserService
+@inject MeetingService MeetingService
+@inject ExternalShareService ShareService
+@inject IUserPrivacyService PrivacyService
+@inject GlobalVoiceService VoiceService
+@inject IVoiceDeviceService VoiceDeviceService
+@inject IVoiceUiStateService VoiceUiState
+@inject VoiceStateService VoiceState
+@inject IDialogService DialogService
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inherits SpokesComponentBase
+
+<PageTitle>@(_activeMeeting?.Title ?? Loc["Meetings"].Value)</PageTitle>
+
+@if (!IsMeetingsFeatureEnabled)
+{
+    <MudContainer MaxWidth="MaxWidth.Small" Class="py-8">
+        <MudPaper Class="pa-6 text-center" Outlined="true">
+            <MudIcon Icon="@Icons.Material.Filled.VideocamOff" Size="Size.Large" Color="Color.Secondary" Class="mb-2" />
+            <MudText Typo="Typo.h6" Class="mb-2">@Loc["Meetings are currently disabled"]</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                @Loc["Meetings are currently disabled by your server administrator."]
+            </MudText>
+        </MudPaper>
+    </MudContainer>
+}
+else if (!string.IsNullOrWhiteSpace(MeetingId))
+{
+    @if (_activeMeeting == null || !_activeMeeting.IsActive)
+    {
+        <MudContainer MaxWidth="MaxWidth.Small" Class="py-8">
+            <MudPaper Class="pa-6 text-center" Outlined="true">
+                <MudIcon Icon="@Icons.Material.Filled.VideocamOff" Size="Size.Large" Color="Color.Warning" Class="mb-2" />
+                <MudText Typo="Typo.h6" Class="mb-2">@Loc["Meeting not found or has ended"]</MudText>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/meetings">@Loc["Back to Meetings"]</MudButton>
+            </MudPaper>
+        </MudContainer>
+    }
+    else
+    {
+        var roomKey = LiveKitService.GetMeetingRoomName(_activeMeeting.Id);
+        bool isConnectedToThisMeeting = VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, roomKey, StringComparison.Ordinal);
+        bool isConnectingToThisMeeting = VoiceService.IsConnecting && string.Equals(VoiceService.ConnectingChannelId, roomKey, StringComparison.Ordinal);
+        int participantCount = Math.Max(VoiceState.GetVoiceParticipants(roomKey).Count, isConnectedToThisMeeting ? VoiceService.CallParticipants.Count : 0);
+
+        <div class="meeting-stage-page d-flex flex-column flex-grow-1" style="height: 100%; width: 100%; min-height: 0; position: relative; overflow: hidden;">
+            @* Responsive Single-Row Meeting Header Bar (crisp on mobile and desktop; voice controls live in GlobalVoiceBar) *@
+            <MudPaper Elevation="1" Square="true" Class="d-flex align-center justify-space-between px-2 px-sm-4 py-2 gap-2 flex-shrink-0" Style="border-bottom: 1px solid var(--mud-palette-lines-default); z-index: 2; min-height: 52px;">
+                <div class="d-flex align-center gap-1 gap-sm-2" style="min-width: 0; overflow: hidden;">
+                    <MudIconButton Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" Href="/meetings" title="@Loc["All Meetings"].Value" Class="flex-shrink-0" />
+                    <MudIcon Icon="@Icons.Material.Filled.VideoCall" Color="Color.Primary" Class="d-none d-sm-inline-flex flex-shrink-0" />
+                    <div style="min-width: 0; overflow: hidden;">
+                        <MudText Typo="Typo.subtitle1" Style="font-weight: 700; line-height: 1.2;" Class="text-truncate">@_activeMeeting.Title</MudText>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-none d-md-block text-truncate">
+                            @string.Format(Loc["Hosted by {0}"].Value, GetHostName(_activeMeeting.HostEmployeeId))
+                        </MudText>
+                    </div>
+                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Class="ma-0 d-none d-md-inline-flex flex-shrink-0">
+                        @string.Format(Loc["{0} in call"].Value, participantCount)
+                    </MudChip>
+                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Class="ma-0 d-inline-flex d-md-none flex-shrink-0" Style="height: 22px; font-size: 0.72rem; padding: 0 6px;">
+                        @participantCount
+                    </MudChip>
+                    @if (_activeMeeting.IsLocked)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Icon="@Icons.Material.Filled.Lock" Class="ma-0 d-none d-md-inline-flex flex-shrink-0">@Loc["Locked"]</MudChip>
+                    }
+                </div>
+
+                <div class="d-flex align-center gap-1 gap-sm-2 flex-shrink-0">
+                    @if (CanControlActiveMeeting)
+                    {
+                        <MudIconButton Icon="@(_activeMeeting.IsLocked ? Icons.Material.Filled.Lock : Icons.Material.Filled.LockOpen)"
+                                       Size="Size.Small"
+                                       Color="@(_activeMeeting.IsLocked ? Color.Error : Color.Success)"
+                                       OnClick="HandleToggleLock"
+                                       title="@(_activeMeeting.IsLocked ? Loc["Meeting is locked — click to unlock"].Value : Loc["Meeting is unlocked — click to lock"].Value)"
+                                       aria-label="@(_activeMeeting.IsLocked ? Loc["Meeting is locked — click to unlock"].Value : Loc["Meeting is unlocked — click to lock"].Value)" />
+                    }
+                    @if (CanRevealActiveInviteLink)
+                    {
+                        <MudIconButton Icon="@Icons.Material.Filled.Link"
+                                       Size="Size.Small"
+                                       Color="Color.Primary"
+                                       Class="d-inline-flex d-sm-none"
+                                       OnClick="OpenActiveMeetingInviteDialogAsync"
+                                       title="@Loc["Copy Invite"].Value"
+                                       aria-label="@Loc["Copy Invite"].Value" />
+                        <MudButton Size="Size.Small"
+                                   Variant="Variant.Outlined"
+                                   Color="Color.Primary"
+                                   Class="d-none d-sm-inline-flex"
+                                   StartIcon="@Icons.Material.Filled.Link"
+                                   OnClick="OpenActiveMeetingInviteDialogAsync">
+                            @Loc["Copy Invite"]
+                        </MudButton>
+                    }
+                    @if (isConnectedToThisMeeting)
+                    {
+                        <MudBadge Content="@_unreadChatCount" Visible="@(_unreadChatCount > 0 && !_chatOpen)" Color="Color.Error" Overlap="true">
+                            <MudIconButton Icon="@Icons.Material.Filled.Chat"
+                                           Size="Size.Small"
+                                           Color="@(_chatOpen ? Color.Primary : Color.Default)"
+                                           Class="d-inline-flex d-sm-none"
+                                           OnClick="ToggleMeetingChat"
+                                           title="@Loc["Meeting Chat"].Value"
+                                           aria-label="@Loc["Meeting Chat"].Value" />
+                            <MudButton Size="Size.Small"
+                                       Variant="@(_chatOpen ? Variant.Filled : Variant.Outlined)"
+                                       Color="Color.Primary"
+                                       Class="d-none d-sm-inline-flex"
+                                       StartIcon="@Icons.Material.Filled.Chat"
+                                       OnClick="ToggleMeetingChat">
+                                @Loc["Chat"]
+                            </MudButton>
+                        </MudBadge>
+                    }
+                    @if (CanControlActiveMeeting)
+                    {
+                        <MudIconButton Icon="@Icons.Material.Filled.NoMeetingRoom"
+                                       Size="Size.Small"
+                                       Color="Color.Error"
+                                       Class="d-inline-flex d-sm-none"
+                                       Disabled="@_isEndingMeeting"
+                                       OnClick="HandleEndMeetingAsync"
+                                       title="@Loc["End Meeting"].Value"
+                                       aria-label="@Loc["End Meeting"].Value" />
+                        <MudButton Size="Size.Small"
+                                   Variant="Variant.Outlined"
+                                   Color="Color.Error"
+                                   Class="d-none d-sm-inline-flex"
+                                   StartIcon="@Icons.Material.Filled.NoMeetingRoom"
+                                   Disabled="@_isEndingMeeting"
+                                   OnClick="HandleEndMeetingAsync">
+                            @Loc["End Meeting"]
+                        </MudButton>
+                    }
+                </div>
+            </MudPaper>
+
+            @* Single Shared Spokes Voice Stage + Ephemeral Meeting Chat Drawer *@
+            <div class="d-flex flex-grow-1" style="min-height: 0; overflow: hidden;">
+                <VoiceStageView RoomKey="@roomKey"
+                                CurrentUser="@_currentUser"
+                                IsConnecting="@isConnectingToThisMeeting"
+                                IsDisconnected="@(!isConnectedToThisMeeting && !isConnectingToThisMeeting)"
+                                CanConnect="@(_currentUser?.IsActiveUnsuspended == true)"
+                                ConnectButtonText="@Loc["Connect to Meeting"].Value"
+                                OnConnectClicked="JoinActiveMeetingAsync"
+                                ShowPhysicalRoomBadges="false"
+                                CanKickGuests="@CanControlActiveMeeting"
+                                OnKickGuest="HandleKickGuestAsync">
+                    <LobbyContent>
+                        @if (CanModerateActiveMeeting && _currentUser != null)
+                        {
+                            <MeetingLobbyPanel RoomKey="@roomKey" CurrentUser="@_currentUser" />
+                        }
+                    </LobbyContent>
+                </VoiceStageView>
+
+                @if (_chatOpen && isConnectedToThisMeeting)
+                {
+                    <MeetingChatDrawer Messages="@VoiceService.MeetingChatMessages"
+                                       OnSendMessage="HandleSendMeetingChatAsync"
+                                       OnClose="@(() => _chatOpen = false)" />
+                }
+            </div>
+        </div>
+    }
+}
+else
+{
+    <MudContainer MaxWidth="MaxWidth.Large" Class="py-6">
+        <div class="d-flex align-center justify-space-between flex-wrap gap-3 mb-4">
+            <div>
+                <MudText Typo="Typo.h4" Style="font-weight: 700;">@Loc["Meetings"]</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    @(CanCreateGuestMeetingLink
+                        ? Loc["Start a standalone meeting for members or generate temporary guest links anyone can join from their browser."].Value
+                        : Loc["Start and join standalone video and voice meetings with other members."].Value)
+                </MudText>
+            </div>
+
+            @if (CanCreateMeeting)
+            {
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.VideoCall"
+                           OnClick="OpenCreateMeetingDialogAsync">
+                    @Loc["New Meeting"]
+                </MudButton>
+            }
+        </div>
+
+        <SpokesTabs MobileDropdown="true">
+            <MudTabPanel Text="@Loc["Active Meetings"]" Icon="@Icons.Material.Filled.VideoCall">
+                <div class="pa-4">
+                    @if (_activeMeetings.Count == 0)
+                    {
+                        <MudStack AlignItems="AlignItems.Center" Class="py-8" Spacing="2">
+                            <MudIcon Icon="@Icons.Material.Filled.VideoCall" Size="Size.Large" Color="Color.Secondary" />
+                            <MudText Typo="Typo.subtitle1">@Loc["No active meetings"]</MudText>
+                            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                                @(CanCreateGuestMeetingLink
+                                    ? Loc["Create a meeting to connect with members, guests, family, or clients."].Value
+                                    : Loc["Start a meeting to connect with other members."].Value)
+                            </MudText>
+                        </MudStack>
+                    }
+                    else
+                    {
+                        <MudGrid Spacing="3">
+                            @foreach (var meeting in _activeMeetings)
+                            {
+                                var roomKey = LiveKitService.GetMeetingRoomName(meeting.Id);
+                                var participantCount = VoiceState.GetVoiceParticipants(roomKey).Count;
+                                var pendingCount = MeetingService.GetPendingLobbyEntries(roomKey).Count;
+                                <MudItem xs="12" md="6">
+                                    <MudPaper Outlined="true" Class="pa-4" Style="border-radius: 12px;">
+                                        <div class="d-flex align-start justify-space-between gap-2 mb-2">
+                                            <div>
+                                                <MudText Typo="Typo.h6" Style="font-weight: 600;">@meeting.Title</MudText>
+                                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                                    @string.Format(Loc["Hosted by {0}"].Value, GetHostName(meeting.HostEmployeeId))
+                                                </MudText>
+                                            </div>
+                                            <div class="d-flex align-center gap-1">
+                                                @if (meeting.IsLocked)
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Warning">@Loc["Locked"]</MudChip>
+                                                }
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
+                                                    @string.Format(Loc["{0} in call"].Value, participantCount)
+                                                </MudChip>
+                                                @if (pendingCount > 0)
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Warning">
+                                                        @string.Format(Loc["{0} waiting"].Value, pendingCount)
+                                                    </MudChip>
+                                                }
+                                            </div>
+                                        </div>
+
+                                        <div class="d-flex align-center justify-end gap-2 mt-3">
+                                            @if (CanRevealLinkForMeeting(meeting))
+                                            {
+                                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Link" OnClick="@(() => OpenMeetingInviteDialogAsync(meeting))">
+                                                    @Loc["Copy Invite"]
+                                                </MudButton>
+                                            }
+                                            @if (MeetingService.CanControlMeetingLifecycle(_currentUser, meeting))
+                                            {
+                                                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.NoMeetingRoom" OnClick="@(() => EndMeetingFromListAsync(meeting.Id))">
+                                                    @Loc["End"]
+                                                </MudButton>
+                                            }
+                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Login" Href="@($"/meetings/{meeting.Id}")">
+                                                @Loc["Join"]
+                                            </MudButton>
+                                        </div>
+                                    </MudPaper>
+                                </MudItem>
+                            }
+                        </MudGrid>
+                    }
+                </div>
+            </MudTabPanel>
+
+            @if (IsGuestMeetingSharingEnabled)
+            {
+                <MudTabPanel Text="@Loc["My Shared Links"]" Icon="@Icons.Material.Filled.Link">
+                    <div class="pa-4">
+                        <ActiveSharedLinksPanel @ref="_linksPanel"
+                                                CurrentUser="@_currentUser"
+                                                ShowAllUsers="false"
+                                                FilterMeetingTargetKind="MeetingTargetKind.StandaloneMeeting" />
+                    </div>
+                </MudTabPanel>
+            }
+        </SpokesTabs>
+    </MudContainer>
+}
+
+@code {
+    [Parameter] public string? MeetingId { get; set; }
+
+    private Employee? _currentUser;
+    private List<MeetingRoom> _activeMeetings = [];
+    private MeetingRoom? _activeMeeting;
+    private ActiveSharedLinksPanel? _linksPanel;
+    private bool _pendingTrackReattach;
+    private bool _wasViewingActiveMeetingCall;
+    private string? _autoJoinedMeetingId;
+    private string? _pendingAutoJoinMeetingId;
+    private bool _chatOpen;
+    private int _unreadChatCount;
+    private int _lastSeenChatCount;
+    private bool _isEndingMeeting;
+
+    private bool IsMeetingsFeatureEnabled =>
+        Db.CompanyProfile.Get().IsMeetingsEnabled;
+
+    private bool IsGuestMeetingSharingEnabled =>
+        IsMeetingsFeatureEnabled &&
+        ShareService.GetConfig().IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting);
+
+    private bool CanCreateMeeting =>
+        _currentUser != null &&
+        _currentUser.IsActiveUnsuspended &&
+        IsMeetingsFeatureEnabled &&
+        _currentUser.HasEffectivePermission(AppPermissions.Meetings.Create, allowSuspended: false);
+
+    private bool CanCreateGuestMeetingLink =>
+        CanCreateMeeting &&
+        IsGuestMeetingSharingEnabled;
+
+    private bool CanControlActiveMeeting =>
+        _activeMeeting != null &&
+        MeetingService.CanControlMeetingLifecycle(_currentUser, _activeMeeting);
+
+    private bool CanModerateActiveMeeting =>
+        _activeMeeting != null &&
+        MeetingService.CanModerateRoom(_currentUser, LiveKitService.GetMeetingRoomName(_activeMeeting.Id));
+
+    private bool CanRevealActiveInviteLink => _activeMeeting != null && CanRevealLinkForMeeting(_activeMeeting);
+
+    private bool CanRevealLinkForMeeting(MeetingRoom meeting)
+    {
+        if (_currentUser == null || !IsGuestMeetingSharingEnabled || string.IsNullOrWhiteSpace(meeting.PrimaryShareLinkId)) return false;
+        var link = Db.ExternalShareLinks.GetById(meeting.PrimaryShareLinkId);
+        return link != null && link.IsActive && ShareService.CanViewGrant(link, _currentUser);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _currentUser = await UserService.GetEmployeeAsync();
+        Db.CompanyProfile.OnSaved += HandleCompanyProfileSaved;
+        MeetingService.OnMeetingStateChanged += HandleMeetingStateChanged;
+        MeetingService.OnLobbyUpdated += HandleLobbyUpdated;
+        VoiceService.OnChange += HandleVoiceChanged;
+        VoiceService.OnMeetingChatUpdated += HandleMeetingChatUpdated;
+        VoiceUiState.OnPipStateChanged += HandleVoiceChanged;
+        RefreshState();
+        SyncStageVisibility();
+    }
+
+    protected override void OnParametersSet()
+    {
+        RefreshState();
+        SyncStageVisibility();
+
+        if (!IsMeetingsFeatureEnabled || string.IsNullOrWhiteSpace(MeetingId))
+        {
+            _autoJoinedMeetingId = null;
+            _pendingAutoJoinMeetingId = null;
+            return;
+        }
+
+        if (_activeMeeting != null &&
+            _activeMeeting.IsActive &&
+            _currentUser != null &&
+            _currentUser.IsActiveUnsuspended &&
+            MeetingService.CanDiscoverMeeting(_currentUser, _activeMeeting) &&
+            (!_activeMeeting.IsLocked || MeetingService.CanControlMeetingLifecycle(_currentUser, _activeMeeting)) &&
+            !string.Equals(_autoJoinedMeetingId, _activeMeeting.Id, StringComparison.Ordinal))
+        {
+            _pendingAutoJoinMeetingId = _activeMeeting.Id;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!string.IsNullOrEmpty(_pendingAutoJoinMeetingId) &&
+            _activeMeeting != null &&
+            string.Equals(_pendingAutoJoinMeetingId, _activeMeeting.Id, StringComparison.Ordinal))
+        {
+            _pendingAutoJoinMeetingId = null;
+            _autoJoinedMeetingId = _activeMeeting.Id;
+
+            var roomKey = LiveKitService.GetMeetingRoomName(_activeMeeting.Id);
+            bool alreadyInOrConnectingThisRoom =
+                (VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, roomKey, StringComparison.Ordinal)) ||
+                (VoiceService.IsConnecting && string.Equals(VoiceService.ConnectingChannelId, roomKey, StringComparison.Ordinal));
+
+            if (!alreadyInOrConnectingThisRoom)
+            {
+                _ = JoinActiveMeetingAsync();
+            }
+        }
+
+        if (_pendingTrackReattach && VoiceService.IsInVoiceCall && !VoiceService.IsConnecting)
+        {
+            _pendingTrackReattach = false;
+            try
+            {
+                await VoiceDeviceService.ReattachTracksAsync();
+            }
+            catch { }
+        }
+    }
+
+    private void RefreshState()
+    {
+        var allActive = Db.MeetingRooms.GetActiveAll();
+        _activeMeetings = allActive
+            .Where(m => MeetingService.CanDiscoverMeeting(_currentUser, m))
+            .ToList();
+
+        var candidate = !string.IsNullOrWhiteSpace(MeetingId) ? Db.MeetingRooms.GetById(MeetingId) : null;
+        _activeMeeting = candidate != null && MeetingService.CanDiscoverMeeting(_currentUser, candidate) ? candidate : null;
+        _linksPanel?.Refresh();
+    }
+
+    private void SyncStageVisibility()
+    {
+        bool viewingActiveMeetingCall =
+            _activeMeeting != null &&
+            _activeMeeting.IsActive &&
+            (VoiceService.IsInVoiceCall || VoiceService.IsConnecting) &&
+            string.Equals(
+                VoiceService.IsInVoiceCall ? VoiceService.CurrentChannelId : VoiceService.ConnectingChannelId,
+                LiveKitService.GetMeetingRoomName(_activeMeeting.Id),
+                StringComparison.Ordinal);
+
+        VoiceUiState.SetCallStageVisible(viewingActiveMeetingCall);
+        bool enteredCallStage = viewingActiveMeetingCall && VoiceService.IsInVoiceCall && !VoiceService.IsConnecting;
+        if (enteredCallStage && !_wasViewingActiveMeetingCall)
+        {
+            _pendingTrackReattach = true;
+        }
+        _wasViewingActiveMeetingCall = enteredCallStage;
+    }
+
+    private string GetHostName(string employeeId)
+    {
+        var host = Db.Employees.GetById(employeeId);
+        if (host == null) return string.Empty;
+        if (_currentUser != null &&
+            (_currentUser.IsEffectiveAdmin ||
+             _currentUser.HasEffectivePermission(AppPermissions.Meetings.Manage, allowSuspended: false) ||
+             _currentUser.HasEffectivePermission(AppPermissions.Admin.ManageSettings, allowSuspended: false) ||
+             string.Equals(_currentUser.Id, host.Id, StringComparison.Ordinal) ||
+             PrivacyService.CanDiscoverUser(_currentUser, host)))
+        {
+            return host.FullName;
+        }
+        return AppLabels.Employee;
+    }
+
+    private async Task OpenCreateMeetingDialogAsync()
+    {
+        var parameters = new DialogParameters<CreateExternalMeetingDialog>
+        {
+            { x => x.CurrentUser, _currentUser },
+            { x => x.TargetKind, MeetingTargetKind.StandaloneMeeting }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true };
+        var dialogTitle = CanCreateGuestMeetingLink ? Loc["Create Meeting"].Value : Loc["New Meeting"].Value;
+        var dialog = await DialogService.ShowAsync<CreateExternalMeetingDialog>(dialogTitle, parameters, options);
+        await dialog.Result;
+        RefreshState();
+    }
+
+    private Task OpenActiveMeetingInviteDialogAsync() =>
+        _activeMeeting != null ? OpenMeetingInviteDialogAsync(_activeMeeting) : Task.CompletedTask;
+
+    private async Task OpenMeetingInviteDialogAsync(MeetingRoom meeting)
+    {
+        if (string.IsNullOrWhiteSpace(meeting.PrimaryShareLinkId)) return;
+        var link = Db.ExternalShareLinks.GetById(meeting.PrimaryShareLinkId);
+        if (link == null || !link.IsActive)
+        {
+            Snackbar.Add(Loc["This meeting link is no longer active."].Value, Severity.Warning);
+            return;
+        }
+
+        var reveal = ShareService.RevealShareRelativeUrl(link.Id, _currentUser);
+        if (!reveal.IsSuccess || string.IsNullOrWhiteSpace(reveal.Value))
+        {
+            Snackbar.Add(reveal.ErrorMessage ?? Loc["Unable to retrieve share link."].Value, Severity.Warning);
+            return;
+        }
+
+        var fullUrl = Nav.BaseUri.TrimEnd('/') + reveal.Value;
+        var parameters = new DialogParameters<CreateExternalMeetingDialog>
+        {
+            { x => x.ExistingShareLink, link },
+            { x => x.ExistingFullUrl, fullUrl },
+            { x => x.ExistingLinkTitle, meeting.Title },
+            { x => x.ExistingMeetingId, meeting.Id },
+            { x => x.ShowJoinMeetingButton, !string.Equals(MeetingId, meeting.Id, StringComparison.Ordinal) }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true };
+        await DialogService.ShowAsync<CreateExternalMeetingDialog>(Loc["Share Link"].Value, parameters, options);
+    }
+
+    private async Task JoinActiveMeetingAsync()
+    {
+        _currentUser = await UserService.GetEmployeeAsync();
+        if (_activeMeeting == null || _currentUser == null) return;
+
+        var roomKey = LiveKitService.GetMeetingRoomName(_activeMeeting.Id);
+        if (!VoiceService.TryBeginConnecting(roomKey))
+        {
+            return;
+        }
+
+        var voiceSessionId = Guid.NewGuid().ToString("N");
+        var tokenRes = MeetingService.GenerateMemberMeetingToken(_activeMeeting.Id, _currentUser, voiceSessionId, Nav.BaseUri);
+        if (!tokenRes.IsSuccess || tokenRes.Value == null)
+        {
+            VoiceService.CancelPreparingConnect(roomKey);
+            Snackbar.Add(tokenRes.ErrorMessage ?? Loc["Unable to join meeting."].Value, Severity.Error);
+            return;
+        }
+
+        if (!VoiceUiState.HasLoadedVoiceSettings)
+        {
+            await VoiceUiState.LoadDeviceVoiceSettingsAsync();
+        }
+
+        await VoiceService.ConnectAsync(new VoiceConnectionOptions(
+            token: tokenRes.Value.Token,
+            url: tokenRes.Value.LiveKitUrl,
+            channelId: roomKey,
+            userId: _currentUser.Id,
+            voiceSettings: VoiceUiState.VoiceSettings,
+            voiceSessionId: voiceSessionId,
+            preferredMicDeviceId: VoiceUiState.ActiveMicrophoneDeviceId ?? string.Empty));
+
+        SyncStageVisibility();
+    }
+
+    private async Task HandleKickGuestAsync(string guestIdentity)
+    {
+        if (_activeMeeting == null) return;
+        var roomKey = LiveKitService.GetMeetingRoomName(_activeMeeting.Id);
+        var res = await MeetingService.KickGuestAsync(roomKey, guestIdentity, _currentUser);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to remove guest."].Value, Severity.Error);
+        }
+    }
+
+    private void HandleToggleLock()
+    {
+        if (_activeMeeting == null) return;
+        var res = MeetingService.SetMeetingLocked(_activeMeeting.Id, !_activeMeeting.IsLocked, _currentUser);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to update meeting lock."].Value, Severity.Error);
+        }
+        RefreshState();
+    }
+
+    private void ToggleMeetingChat()
+    {
+        _chatOpen = !_chatOpen;
+        if (_chatOpen)
+        {
+            _unreadChatCount = 0;
+            _lastSeenChatCount = VoiceService.MeetingChatMessages.Count;
+        }
+    }
+
+    private async Task HandleSendMeetingChatAsync(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var senderName = _currentUser?.FullName ?? AppLabels.Employee;
+        await VoiceService.SendMeetingChatAsync(text, senderName);
+        _lastSeenChatCount = VoiceService.MeetingChatMessages.Count;
+    }
+
+    private void HandleMeetingChatUpdated()
+    {
+        _ = SafeInvokeAsync(() =>
+        {
+            var count = VoiceService.MeetingChatMessages.Count;
+            if (_chatOpen)
+            {
+                _unreadChatCount = 0;
+                _lastSeenChatCount = count;
+            }
+            else if (count > _lastSeenChatCount)
+            {
+                _unreadChatCount += count - _lastSeenChatCount;
+                _lastSeenChatCount = count;
+            }
+            else if (count < _lastSeenChatCount)
+            {
+                _unreadChatCount = 0;
+                _lastSeenChatCount = count;
+            }
+            StateHasChanged();
+        });
+    }
+
+    private async Task<bool> ConfirmEndMeetingAsync(string? meetingTitle)
+    {
+        var content = !string.IsNullOrWhiteSpace(meetingTitle)
+            ? string.Format(Loc["End '{0}' for all participants? Everyone in the call will be disconnected and the invite link will be revoked."].Value, meetingTitle)
+            : Loc["End this meeting for all participants? Everyone in the call will be disconnected and the invite link will be revoked."].Value;
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { x => x.ContentText, content },
+            { x => x.ButtonText, Loc["End Meeting"].Value },
+            { x => x.Color, Color.Error }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(Loc["End Meeting"].Value, parameters);
+        var result = await dialog.Result;
+        return result is { Canceled: false };
+    }
+
+    private async Task HandleEndMeetingAsync()
+    {
+        if (_activeMeeting == null || _isEndingMeeting) return;
+        if (!await ConfirmEndMeetingAsync(_activeMeeting.Title)) return;
+
+        _isEndingMeeting = true;
+        StateHasChanged();
+        try
+        {
+            var meetingId = _activeMeeting.Id;
+            var roomKey = LiveKitService.GetMeetingRoomName(meetingId);
+            if (MeetingService.CanControlMeetingLifecycle(_currentUser, _activeMeeting) &&
+                VoiceService.IsInVoiceCall &&
+                string.Equals(VoiceService.CurrentChannelId, roomKey, StringComparison.Ordinal))
+            {
+                await VoiceService.DisconnectAsync();
+            }
+
+            var res = await MeetingService.EndMeetingAsync(meetingId, _currentUser);
+            if (res.IsSuccess)
+            {
+                _chatOpen = false;
+                _unreadChatCount = 0;
+                Snackbar.Add(Loc["Meeting ended."].Value, Severity.Info);
+                Nav.NavigateTo("/meetings");
+            }
+            else
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Unable to end meeting."].Value, Severity.Error);
+            }
+        }
+        finally
+        {
+            _isEndingMeeting = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task EndMeetingFromListAsync(string meetingId)
+    {
+        if (_isEndingMeeting) return;
+        var targetMeeting = Db.MeetingRooms.GetById(meetingId);
+        if (!await ConfirmEndMeetingAsync(targetMeeting?.Title)) return;
+
+        _isEndingMeeting = true;
+        StateHasChanged();
+        try
+        {
+            var roomKey = LiveKitService.GetMeetingRoomName(meetingId);
+            if (MeetingService.CanControlMeetingLifecycle(_currentUser, targetMeeting) &&
+                VoiceService.IsInVoiceCall &&
+                string.Equals(VoiceService.CurrentChannelId, roomKey, StringComparison.Ordinal))
+            {
+                await VoiceService.DisconnectAsync();
+            }
+
+            var res = await MeetingService.EndMeetingAsync(meetingId, _currentUser);
+            if (res.IsSuccess)
+            {
+                Snackbar.Add(Loc["Meeting ended."].Value, Severity.Info);
+                RefreshState();
+            }
+            else
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Unable to end meeting."].Value, Severity.Error);
+            }
+        }
+        finally
+        {
+            _isEndingMeeting = false;
+            StateHasChanged();
+        }
+    }
+
+    private void HandleCompanyProfileSaved(CompanyProfile profile)
+    {
+        _ = SafeInvokeAsync(() =>
+        {
+            RefreshState();
+            SyncStageVisibility();
+        });
+    }
+
+    private void HandleMeetingStateChanged(string changedMeetingId)
+    {
+        _ = SafeInvokeAsync(() =>
+        {
+            RefreshState();
+            SyncStageVisibility();
+        });
+    }
+
+    private void HandleLobbyUpdated(string updatedRoomKey)
+    {
+        _ = SafeInvokeAsync(RefreshState);
+    }
+
+    private void HandleVoiceChanged()
+    {
+        _ = SafeInvokeAsync(SyncStageVisibility);
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        Db.CompanyProfile.OnSaved -= HandleCompanyProfileSaved;
+        MeetingService.OnMeetingStateChanged -= HandleMeetingStateChanged;
+        MeetingService.OnLobbyUpdated -= HandleLobbyUpdated;
+        VoiceService.OnChange -= HandleVoiceChanged;
+        VoiceService.OnMeetingChatUpdated -= HandleMeetingChatUpdated;
+        VoiceUiState.OnPipStateChanged -= HandleVoiceChanged;
+        VoiceUiState.SetCallStageVisible(false);
+        return base.DisposeAsync();
+    }
+}

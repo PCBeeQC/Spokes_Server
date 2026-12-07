@@ -11,7 +11,7 @@
 @inject ImageRecoveryService ImageRecovery
 @inject GlobalVoiceService VoiceService
 @inject UserCircuitContext CircuitContext
-@implements IDisposable
+@inherits SpokesComponentBase
 
 <div class="w-100 @(!IsGrouped ? "mt-2" : "")">
 @* Reply preview above message content (when this is a reply to another message) *@
@@ -30,7 +30,7 @@
 }
 
 @* When grouped (same sender within 5 min), collapse avatar/name and show compact layout *@
-<div class="@GetMessageRowCssClass()" data-message-id="@Message.Id">
+<div class="@GetMessageRowCssClass()" data-message-id="@Message.Id" data-is-own="@(IsOwnMessage ? "true" : null)">
     @if (IsGrouped)
     {
         @* Invisible spacer matching avatar width for alignment *@
@@ -43,7 +43,7 @@
     else
     {
         @* Avatar *@
-        <div class="message-avatar-trigger" @onclick="@(() => OnAvatarClicked.InvokeAsync(Sender))">
+        <div class="message-avatar-trigger" @onclick="@(() => { if (!Message.IsGuestMessage) OnAvatarClicked.InvokeAsync(Sender); })" style="@(Message.IsGuestMessage ? "cursor: default;" : null)">
             <EmployeeAvatar Employee="@Sender" Size="Size.Medium" Class="chat-msg-avatar" />
         </div>
     }
@@ -61,9 +61,13 @@
             {
                 @* Header: Name + Time *@
                 <div class="d-flex align-center gap-2">
-                    <span class="mud-typography mud-typography-subtitle2 message-sender-name" @onclick="@(() => OnAvatarClicked.InvokeAsync(Sender))">
-                        @(Sender?.FullName ?? Loc["Unknown User"].Value)
+                    <span class="mud-typography mud-typography-subtitle2 message-sender-name" @onclick="@(() => { if (!Message.IsGuestMessage) OnAvatarClicked.InvokeAsync(Sender); })" style="@(Message.IsGuestMessage ? "cursor: default;" : null)">
+                        @(Message.IsGuestMessage ? (!string.IsNullOrWhiteSpace(Message.GuestSenderName) ? Message.GuestSenderName : (Sender?.FullName ?? Loc["Guest"].Value)) : (Sender?.FullName ?? Loc["Unknown User"].Value))
                     </span>
+                    @if (Message.IsGuestMessage)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Class="ma-0" Style="height: 18px; font-size: 0.65rem; padding: 0 6px;">@Loc["Guest"]</MudChip>
+                    }
                     <span class="mud-typography mud-typography-caption message-timestamp">
                         @{
                             var localTime = Message.SentAt.ToLocalTime();
@@ -76,7 +80,7 @@
 
             @if (IsEditing)
             {
-                <div class="mt-2 mb-2 w-100">
+                <div class="mt-2 mb-2 mud-width-full" style="min-width: 0;">
                     <ChatComposer @key="@($"edit-{Message.Id}")"
                         ChannelId="@Message.ChannelId" 
                         CurrentUserId="@CurrentUserId" 
@@ -197,8 +201,9 @@
                                 {
                                     <button type="button"
                                             class="mud-chip mud-chip-outlined mud-chip-size-small @(reactionGroup.HasReacted ? "mud-chip-color-primary" : "mud-chip-color-default") message-reaction-pill"
+                                            data-reaction-emoji="@reactionGroup.Emoji"
                                             @onclick="@(() => { if (CanReact) OnReact.InvokeAsync((Message.Id, reactionGroup.Emoji)); })"
-                                            title="@(!IsMobile ? GetReactionTooltip(reactionGroup.Emoji) : null)">
+                                            title="@(!IsMobile ? GetReactionTooltip(reactionGroup) : null)">
                                         @reactionGroup.Emoji <span class="ml-1">@reactionGroup.Count</span>
                                     </button>
                                 }
@@ -220,7 +225,7 @@
         @if (!IsMobile && !Message.IsDeleted && !IsEditing)
         {
             <div class="message-actions-stack ml-2">
-                @if (ShowEmojiPicker || ShowMoreMenu)
+                @if (ShowMoreMenu)
                 {
                     <div class="message-actions d-flex align-center force-visible">
                         @RenderMessageActions()
@@ -286,16 +291,19 @@
     [Parameter] public EventCallback<ChatMessage> OnDownloadMedia { get; set; }
     [Parameter] public EventCallback<ChatMessage> OnShareMedia { get; set; }
     [Parameter] public bool CanCreateAlbum { get; set; }
+    [Parameter] public Album? SuggestedSameDayAlbum { get; set; }
     [Parameter] public EventCallback<ChatMessage> OnCreateAlbumFromMessage { get; set; }
+    [Parameter] public EventCallback<ChatMessage> OnCreateNewAlbumFromMessage { get; set; }
+    [Parameter] public EventCallback<(ChatMessage Message, string AlbumId)> OnQuickAddMessageToAlbum { get; set; }
     [Parameter]
     public string? ChannelKey { get; set; }
     [Parameter] public bool CanReact { get; set; } = true;
+    [Parameter] public bool IsArchivedChannel { get; set; } = false;
     [Parameter] public bool AnonymizeReactions { get; set; } = false;
     [Parameter] public List<Employee>? ChannelEmployees { get; set; }
     [Parameter] public bool HideReadReceipts { get; set; } = false;
     [Parameter] public bool IsMobile { get; set; }
     [Parameter] public int MessageIndex { get; set; }
-    [Parameter] public bool ShowEmojiPicker { get; set; }
     [Parameter] public bool ShowMoreMenu { get; set; }
     [Parameter] public bool IsActionSheetTarget { get; set; }
     [Parameter] public EventCallback OnCloseActionPopups { get; set; }
@@ -308,8 +316,6 @@
         (false, true) => "mb-0 py-1 pr-2 message-row message-row-action-target",
         (false, false) => "mb-0 py-1 pr-2 message-row",
     };
-
-    private static readonly string[] DefaultQuickReactEmojis = ["👍", "❤️", "😂"];
 
     private bool _isExpanded;
     private const int MaxMessageLength = 1000;
@@ -352,11 +358,12 @@
     private string? _lastVoiceChannelId;
     private bool _lastVoiceConnecting;
 
-    private bool HasMediaAttachments => Message.Attachments?.Any(a => IsImageFile(a.FileName) || IsVideoFile(a.FileName)) ?? false;
+    private bool HasMediaAttachments => Message.Attachments?.Any(a => FileHelper.IsMediaFile(a.FileName, a.ContentType)) ?? false;
     private bool _dismissedAlbumPrompt;
+    private bool _isAddingToAlbum;
 
-    private int ImageAttachmentCount => Message.Attachments?.Count(a =>
-        IsImageFile(a.FileName) || a.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) ?? 0;
+    private int MediaAttachmentCount => Message.Attachments?.Count(a =>
+        FileHelper.IsMediaFile(a.FileName, a.ContentType)) ?? 0;
 
     private bool EligibleForAlbumConversion =>
         CanCreateAlbum &&
@@ -364,7 +371,7 @@
         !Message.IsDeleted &&
         !IsEditing &&
         (!Message.IsEncrypted || !string.IsNullOrEmpty(ChannelKey)) &&
-        ImageAttachmentCount >= Spokes_Server.Core.Services.Communication.Chat.AlbumService.AlbumSuggestionPhotoThreshold &&
+        MediaAttachmentCount >= Spokes_Server.Core.Services.Communication.Chat.AlbumService.GetAlbumSuggestionThreshold(SuggestedSameDayAlbum != null) &&
         (Message.MentionedAlbumIds == null || Message.MentionedAlbumIds.Count == 0);
 
     private void DismissAlbumPrompt()
@@ -374,6 +381,37 @@
         StateHasChanged();
     }
 
+    private async Task HandleQuickAddToSuggestedAlbumAsync()
+    {
+        if (_isAddingToAlbum || SuggestedSameDayAlbum == null)
+        {
+            return;
+        }
+
+        _isAddingToAlbum = true;
+        _forceRender = true;
+        StateHasChanged();
+        try
+        {
+            await OnQuickAddMessageToAlbum.InvokeAsync((Message, SuggestedSameDayAlbum.Id));
+        }
+        finally
+        {
+            _isAddingToAlbum = false;
+            _forceRender = true;
+            StateHasChanged();
+        }
+    }
+
+    private Task HandleCreateNewAlbumAsync()
+    {
+        if (SuggestedSameDayAlbum != null && OnCreateNewAlbumFromMessage.HasDelegate)
+        {
+            return OnCreateNewAlbumFromMessage.InvokeAsync(Message);
+        }
+        return OnCreateAlbumFromMessage.InvokeAsync(Message);
+    }
+
     private RenderFragment RenderAlbumConversionPrompt() => __builder =>
     {
         if (!EligibleForAlbumConversion || _dismissedAlbumPrompt)
@@ -381,22 +419,13 @@
             return;
         }
 
-        <div class="chat-album-prompt d-flex align-center gap-2 mt-2 pa-2 rounded">
-            <MudIcon Icon="@Icons.Material.Filled.PhotoLibrary" Size="Size.Small" Color="Color.Primary" />
-            <MudText Typo="Typo.caption" Style="flex: 1;">
-                @string.Format(Loc["You posted {0} photos — organize them into an album?"].Value, ImageAttachmentCount)
-            </MudText>
-            <MudButton Variant="Variant.Filled"
-                       Color="Color.Primary"
-                       Size="Size.Small"
-                       StartIcon="@Icons.Material.Filled.PhotoLibrary"
-                       OnClick="@(() => OnCreateAlbumFromMessage.InvokeAsync(Message))">
-                @Loc["Create Album"]
-            </MudButton>
-            <MudIconButton Icon="@Icons.Material.Filled.Close"
-                           Size="Size.Small"
-                           OnClick="DismissAlbumPrompt" />
-        </div>
+        <ChatAlbumSuggestionCard MediaCount="@MediaAttachmentCount"
+                                 IsPreSend="false"
+                                 SuggestedAlbum="@SuggestedSameDayAlbum"
+                                 IsBusy="@_isAddingToAlbum"
+                                 OnAddToSuggestedAlbum="HandleQuickAddToSuggestedAlbumAsync"
+                                 OnCreateNewAlbum="HandleCreateNewAlbumAsync"
+                                 OnDismiss="DismissAlbumPrompt" />
     };
 
     private async Task CopyMessageText()
@@ -404,7 +433,7 @@
         var textToCopy = EffectiveDecryptedContent ?? Message.Content ?? "";
         if (!string.IsNullOrWhiteSpace(textToCopy))
         {
-            await JS.InvokeVoidAsync("navigator.clipboard.writeText", textToCopy);
+            await JS.InvokeVoidSafeAsync("navigator.clipboard.writeText", textToCopy);
             Snackbar.Add(Loc["Message text copied to clipboard"].Value, Severity.Success);
         }
     }
@@ -426,7 +455,6 @@
         IReadOnlyList<string>? readReceiptUserIds,
         int linkPreviewsCount,
         int skeletonCount,
-        bool showEmojiPicker,
         bool isExpanded,
         bool? isInVoiceCall,
         string? currentVoiceChannelId,
@@ -444,7 +472,7 @@
             : $"{decryptedReplyContent.Length}:{string.GetHashCode(decryptedReplyContent, StringComparison.Ordinal):x8}";
         var key = channelKey ?? "\0null";
 
-        return $"{dataVersionHash:x8}|{isEditing}|{isGrouped}|{isOwnMessage}|{decContentKey}|{decReplyKey}|{key}|{readersKey}|{linkPreviewsCount}|{skeletonCount}|{showEmojiPicker}|{showMoreMenu}|{isActionSheetTarget}|{isExpanded}|{isInVoiceCall}_{currentVoiceChannelId}_{isVoiceConnecting}|{isMobile}";
+        return $"{dataVersionHash:x8}|{isEditing}|{isGrouped}|{isOwnMessage}|{decContentKey}|{decReplyKey}|{key}|{readersKey}|{linkPreviewsCount}|{skeletonCount}|{showMoreMenu}|{isActionSheetTarget}|{isExpanded}|{isInVoiceCall}_{currentVoiceChannelId}_{isVoiceConnecting}|{isMobile}";
     }
 
     internal string ComputeRenderFingerprint()
@@ -463,14 +491,13 @@
             ReadReceiptUserIds,
             _linkPreviews.Count,
             _skeletonCount,
-            ShowEmojiPicker,
             _isExpanded,
             isActiveCallInvite ? VoiceService?.IsInVoiceCall : null,
             isActiveCallInvite ? VoiceService?.CurrentChannelId : null,
             IsMobile,
             ShowMoreMenu,
             isActiveCallInvite ? VoiceService?.IsConnecting : null,
-            IsActionSheetTarget) + $"|{CanCreateAlbum}|{_dismissedAlbumPrompt}|{ImageAttachmentCount}|{Message.MentionedAlbumIds?.Count ?? 0}|{HideReadReceipts}|{AnonymizeReactions}";
+            IsActionSheetTarget) + $"|{CanCreateAlbum}|{SuggestedSameDayAlbum?.Id}|{SuggestedSameDayAlbum?.Title}|{_isAddingToAlbum}|{_dismissedAlbumPrompt}|{MediaAttachmentCount}|{Message.MentionedAlbumIds?.Count ?? 0}|{HideReadReceipts}|{AnonymizeReactions}|{CanReact}|{IsArchivedChannel}";
     }
 
     protected override bool ShouldRender()
@@ -599,7 +626,7 @@
                 return;
 
             _forceRender = true;
-            await InvokeAsync(StateHasChanged);
+            await SafeInvokeAsync(() => { });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -650,6 +677,10 @@
             <div class="attachment-image" @onclick="@(() => OnOpenLightbox.InvokeAsync((Message, imageAttachments, imageIndex)))"
                 style="@dimensionStyle">
                 <div class="attachment-skeleton"></div>
+                <div class="attachment-error-fallback" aria-hidden="true">
+                    <svg class="mud-icon-root mud-svg-icon mud-icon-size-medium" viewBox="0 0 24 24" aria-hidden="true"><use href="#spokes-icon-broken-image" /></svg>
+                    <span>@Loc["Image unavailable"]</span>
+                </div>
                 <img data-media-src="@displayUrl"
                     data-media-priority="chat"
                     data-media-order="@(MessageIndex * 100 + imageIndex)"
@@ -696,12 +727,7 @@
             return QuickReactEmojis;
         }
         var currentEmployee = Employees.FirstOrDefault(e => e.Id == CurrentUserId);
-        var recentEmojis = currentEmployee?.RecentEmojis;
-        if (recentEmojis == null || recentEmojis.Count == 0)
-        {
-            return DefaultQuickReactEmojis;
-        }
-        return recentEmojis.Concat(DefaultQuickReactEmojis).Distinct().Take(3).ToArray();
+        return ChatUiHelper.GetQuickReactEmojis(currentEmployee?.RecentEmojis, 3);
     }
 
     private RenderFragment RenderMessageActions() => __builder =>
@@ -717,21 +743,12 @@
                 </button>
             }
 
+            @* The reaction picker opens client-side from Chat.razor.js (data-msg-action="emoji-picker"). *@
             <div class="p-rel">
                 <button type="button" class="message-action-btn" data-msg-action="emoji-picker"
                         title="@Loc["Add Reaction"]" aria-label="@Loc["Add Reaction"]">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#spokes-icon-add-reaction" /></svg>
                 </button>
-                @if (ShowEmojiPicker)
-                {
-                    <MudPopover Open="true" AnchorOrigin="Origin.TopRight" TransformOrigin="Origin.BottomRight" OverflowBehavior="OverflowBehavior.FlipAlways">
-                        <EmojiPicker IsOpen="@true"
-                            OnEmojiSelected="@(async (emoji) => { await CloseActionPopupsAsync(); await OnReact.InvokeAsync((Message.Id, emoji)); })"
-                            OnClose="CloseActionPopupsAsync"
-                            DisableGifs="true"
-                            ContainerStyle="position: relative; margin: 0; box-shadow: none;" />
-                    </MudPopover>
-                }
             </div>
         }
 
@@ -793,27 +810,30 @@
                         }
                         @if (IsOwnMessage)
                         {
-                            @if (EligibleForAlbumConversion)
+                            @if (EligibleForAlbumConversion && !IsArchivedChannel)
                             {
                                 <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await OnCreateAlbumFromMessage.InvokeAsync(Message); })">
                                     <div class="d-flex align-center">
                                         <MudIcon Icon="@Icons.Material.Filled.PhotoLibrary" Size="Size.Small" Class="mr-2" Color="Color.Primary" />
-                                        @Loc["Create Album from Photos"]
+                                        @Loc["Create Album from Media"]
                                     </div>
                                 </MudListItem>
                             }
-                            <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await OnEdit.InvokeAsync(Message); })">
-                                <div class="d-flex align-center">
-                                    <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" Class="mr-2" />
-                                    @Loc["Edit"]
-                                </div>
-                            </MudListItem>
-                            <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await OnDelete.InvokeAsync(Message); })">
-                                <div class="d-flex align-center">
-                                    <MudIcon Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Class="mr-2" Color="Color.Error" />
-                                    @Loc["Delete"]
-                                </div>
-                            </MudListItem>
+                            @if (!IsArchivedChannel)
+                            {
+                                <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await OnEdit.InvokeAsync(Message); })">
+                                    <div class="d-flex align-center">
+                                        <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" Class="mr-2" />
+                                        @Loc["Edit"]
+                                    </div>
+                                </MudListItem>
+                                <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await OnDelete.InvokeAsync(Message); })">
+                                    <div class="d-flex align-center">
+                                        <MudIcon Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Class="mr-2" Color="Color.Error" />
+                                        @Loc["Delete"]
+                                    </div>
+                                </MudListItem>
+                            }
                         }
                         else
                         {
@@ -889,43 +909,34 @@
 
     private async Task ShareDocument(ChatAttachment attachment)
     {
-        await JS.InvokeVoidAsync("shareFileFromUrl", attachment.FileName, GetTokenizedUrl(attachment));
+        await JS.InvokeVoidSafeAsync("shareFileFromUrl", attachment.FileName, GetTokenizedUrl(attachment));
     }
 
     private async Task DownloadOrOpenDocument(ChatAttachment attachment)
     {
-        await JS.InvokeVoidAsync("downloadOrOpenDocument", attachment.FileName, GetTokenizedUrl(attachment));
+        await JS.InvokeVoidSafeAsync("downloadOrOpenDocument", attachment.FileName, GetTokenizedUrl(attachment));
     }
 
-    private IEnumerable<(string Emoji, int Count, bool HasReacted)> GetReactionGroups()
+    private IReadOnlyList<ChatReactionGroup> GetReactionGroups()
     {
-        return Message.Reactions
-            .Select(r => r.Split(':'))
-            .Where(parts => parts.Length >= 2)
-            .GroupBy(parts => parts[0])
-            .Select(g => (
-                Emoji: g.Key,
-                Count: g.Count(),
-                HasReacted: g.Any(parts => parts[1] == CurrentUserId)
-            ));
+        return ChatReactionHelper.BuildGroups(Message.Reactions, CurrentUserId);
     }
 
-    private string GetReactionTooltip(string emoji)
+    private string GetReactionTooltip(ChatReactionGroup reactionGroup)
     {
-        var userIds = Message.Reactions
-            .Where(r => r.StartsWith(emoji + ":"))
-            .Select(r => r.Split(':')[1])
-            .ToList();
-
-        var names = userIds.Select(id => Employees.FirstOrDefault(e => e.Id == id)?.FullName ?? Loc["Unknown User"].Value).ToList();
-        
-        if (names.Count == 0) return "";
+        if (reactionGroup.Count == 0) return "";
         if (AnonymizeReactions)
         {
-            return userIds.Count == 1 
-                ? Loc["1 person reacted"].Value 
-                : string.Format(Loc["{0} people reacted"].Value, userIds.Count);
+            return reactionGroup.Count == 1
+                ? Loc["1 person reacted"].Value
+                : string.Format(Loc["{0} people reacted"].Value, reactionGroup.Count);
         }
+
+        var unknownLabel = Loc["Unknown User"].Value;
+        var names = reactionGroup.UserIds
+            .Select(id => Employees.FirstOrDefault(e => e.Id == id)?.FullName ?? unknownLabel)
+            .ToList();
+
         if (names.Count <= 3) return string.Format(Loc["Reacted by {0}"].Value, string.Join(", ", names));
         return string.Format(Loc["Reacted by {0} and {1} others"].Value, string.Join(", ", names.Take(3)), names.Count - 3);
     }
@@ -947,7 +958,7 @@
     private void HandleTokensWiped()
     {
         _forceRender = true;
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private void HandleVoiceChanged()
@@ -967,10 +978,10 @@
         _lastVoiceChannelId = voiceChannelId;
         _lastVoiceConnecting = connecting;
         _forceRender = true;
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         CancelPreviewFetch();
         ImageRecovery.OnTokensWiped -= HandleTokensWiped;
@@ -979,5 +990,6 @@
             VoiceService.OnChange -= HandleVoiceChanged;
             _subscribedToVoice = false;
         }
+        return base.DisposeAsync();
     }
 }

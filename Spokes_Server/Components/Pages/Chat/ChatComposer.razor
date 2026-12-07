@@ -12,6 +12,7 @@
 @inject NavigationManager NavigationManager
 @inject StartupTimingService StartupTimings
 @inject IDialogService DialogService
+@inject EmployeeDisplayService EmployeeDisplay
 @using Microsoft.Extensions.DependencyInjection
 @inject IServiceProvider ServiceProvider
 @inject PollService PollService
@@ -19,7 +20,8 @@
 @inject Spokes_Server.Core.Services.Security.ScopedKeystoreService ScopedKeystore
 @inject Spokes_Server.Core.Services.Security.FileTokenService FileTokens
 @inject Spokes_Server.Core.Services.Communication.Presence.UserCircuitContext CircuitContext
-@implements IAsyncDisposable
+@inject Spokes_Server.Core.Services.HR.CalendarService CalendarSvc
+@inherits SpokesComponentBase
 
 @* Archived Channel Notice *@
 @if (IsArchived)
@@ -44,7 +46,7 @@ else if (IsAnnouncementOnly && !CanPost)
 }
 else
 {
-    <MudPaper Elevation="2" Class="px-1 pt-1 pb-1 flex-shrink-0" Style="border-top: 1px solid var(--mud-palette-divider); position: relative; z-index: 100;">
+    <MudPaper Elevation="2" Class="chat-composer-bar px-1 pt-1 pb-1 flex-shrink-0" Style="border-top: 1px solid var(--mud-palette-divider); position: relative; z-index: 100;" data-edit-mode="@(IsEditMode ? "true" : null)">
         @if (Disabled)
         {
             <MudOverlay Visible="true" Absolute="true" DarkBackground="true" ZIndex="10" />
@@ -66,30 +68,20 @@ else
             </div>
         }
 
-        @* Album Suggestion Strip (when 4+ photos are staged) *@
+        @* Album Suggestion Card (when 2+ media items with a same-day album, or 4+ media items staged) *@
         @if (ShouldShowAlbumSuggestion)
         {
-            <div class="d-flex align-center gap-2 mb-2 pa-2 rounded"
-                 style="background: var(--mud-palette-background-grey); border-left: 3px solid var(--mud-palette-primary);">
-                <MudIcon Icon="@Icons.Material.Filled.PhotoLibrary" Size="Size.Small" Color="Color.Primary" />
-                <MudText Typo="Typo.caption" Style="flex: 1;">
-                    @string.Format(Loc["Posting {0} photos — want to create an album instead?"].Value, CompletedPendingImages.Count)
-                </MudText>
-                <MudButton Variant="Variant.Filled"
-                           Color="Color.Primary"
-                           Size="Size.Small"
-                           StartIcon="@Icons.Material.Filled.PhotoLibrary"
-                           OnClick="OpenCreateAlbumFromPendingAsync">
-                    @Loc["Create Album"]
-                </MudButton>
-                <MudIconButton Icon="@Icons.Material.Filled.Close"
-                               Size="Size.Small"
-                               OnClick="DismissAlbumSuggestion" />
-            </div>
+            <ChatAlbumSuggestionCard MediaCount="@CompletedPendingMedia.Count"
+                                     IsPreSend="true"
+                                     SuggestedAlbum="@SuggestedSameDayAlbum"
+                                     IsBusy="@_isImportingToAlbum"
+                                     OnAddToSuggestedAlbum="QuickAddPendingToSuggestedAlbumAsync"
+                                     OnCreateNewAlbum="OpenCreateAlbumFromPendingAsync"
+                                     OnDismiss="DismissAlbumSuggestion" />
         }
 
         @* Pending Attachments Preview *@
-        @if (_pendingFiles.Any() || _pendingGifs.Any())
+        @if (HasPendingAttachments)
         {
             <div class="d-flex flex-wrap align-center gap-2 mb-2">
                 @foreach (var file in _pendingFiles)
@@ -137,6 +129,31 @@ else
                         </button>
                     </div>
                 }
+                @for (int i = 0; i < _pendingEntities.Count; i++)
+                {
+                    var entityIndex = i;
+                    var entity = _pendingEntities[i];
+                    <div @key="@($"pending-entity-{entity.Type}-{entity.Id}")"
+                         class="composer-entity-chip d-inline-flex align-center gap-2 px-2 py-1 rounded-pill"
+                         data-entity-type="@entity.Type"
+                         data-entity-id="@entity.Id"
+                         style="background: var(--mud-palette-background-grey); border: 1px solid var(--mud-palette-lines-default); max-width: 260px;">
+                        <MudAvatar Size="Size.Small" Style="@($"{GetHashTagAvatarStyle(entity)} width: 22px; height: 22px;")">
+                            <MudIcon Icon="@GetHashTagIcon(entity)" Style="font-size: 13px;" />
+                        </MudAvatar>
+                        <MudText Typo="Typo.caption" Style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                            @entity.Title
+                        </MudText>
+                        <button type="button"
+                                class="composer-entity-chip-remove"
+                                @onclick="@(() => RemovePendingEntity(entityIndex))"
+                                aria-label="@Loc["Remove"]"
+                                title="@Loc["Remove"]"
+                                style="width: 18px; height: 18px; border-radius: 50%; background: var(--mud-palette-action-default-hover); color: var(--mud-palette-text-secondary); display: flex; align-items: center; justify-content: center; cursor: pointer; border: none; padding: 0; flex-shrink: 0;">
+                            <MudIcon Icon="@Icons.Material.Filled.Close" Style="font-size: 12px;" />
+                        </button>
+                    </div>
+                }
             </div>
         }
 
@@ -151,8 +168,7 @@ else
                     var mention = _filteredMentions[i];
                     <div class="mention-popover-item d-flex align-center gap-2 pa-2 rounded cursor-pointer"
                          data-index="@idx"
-                         style="@(idx == _mentionSelectedIndex ? "background: var(--mud-palette-action-default-hover);" : "")"
-                         @onclick="@(() => InsertMention(mention))">
+                         style="@(idx == _mentionSelectedIndex ? "background: var(--mud-palette-action-default-hover);" : "")">
                         @if (mention.IsSpecial)
                         {
                             <MudAvatar Size="Size.Small" Style="@($"background: {mention.ProfileColor ?? "var(--mud-palette-warning)"}; color: white;")">
@@ -206,8 +222,7 @@ else
                     var tag = _filteredHashTags[i];
                     <div class="event-popover-item d-flex align-center gap-2 pa-2 rounded cursor-pointer"
                          data-index="@idx"
-                         style="@(idx == _eventSelectedIndex ? "background: var(--mud-palette-action-default-hover);" : "")"
-                         @onclick="@(() => InsertHashTag(tag))">
+                         style="@(idx == _eventSelectedIndex ? "background: var(--mud-palette-action-default-hover);" : "")">
                         <MudAvatar Size="Size.Small" Style="@GetHashTagAvatarStyle(tag)">
                             <MudIcon Icon="@GetHashTagIcon(tag)" Size="Size.Small" />
                         </MudAvatar>
@@ -233,8 +248,7 @@ else
                     var snippet = _filteredSnippets[i];
                     <div class="snippet-popover-item d-flex align-center gap-2 pa-2 rounded cursor-pointer"
                          data-index="@idx"
-                         style="@(idx == _snippetSelectedIndex ? "background: var(--mud-palette-action-default-hover);" : "")"
-                         @onclick="@(() => InsertSnippet(snippet))">
+                         style="@(idx == _snippetSelectedIndex ? "background: var(--mud-palette-action-default-hover);" : "")">
                         <MudAvatar Size="Size.Small" Style="background: var(--mud-palette-dark); color: white;">
                             <MudIcon Icon="@Icons.Material.Filled.Code" Size="Size.Small" />
                         </MudAvatar>
@@ -247,63 +261,30 @@ else
             </MudPaper>
         }
 
-        @* Emoji Autocomplete Popover (mounted only when active) *@
-        @if (_showEmojiAutocompletePopover && _filteredEmojis.Any())
-        {
-            <MudPaper id="@($"emoji-autocomplete-popover-container-{IdSuffix}")" Elevation="4" Class="pa-1"
-                      Style="position: absolute; bottom: 100%; left: 0; right: 0; max-height: 200px; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; z-index: 100; margin-bottom: 4px; display: block;">
-                @for (int i = 0; i < _filteredEmojis.Count; i++)
-                {
-                    var idx = i;
-                    var emoji = _filteredEmojis[i];
-                    <div class="emoji-autocomplete-popover-item d-flex align-center gap-2 pa-2 rounded cursor-pointer"
-                         data-index="@idx"
-                         style="@(idx == _emojiSelectedIndex ? "background: var(--mud-palette-action-default-hover);" : "")"
-                         @onclick="@(() => InsertEmojiAutocomplete(emoji))">
-                        <MudText Typo="Typo.h5" Style="line-height: 1; margin-right: 8px;">@emoji</MudText>
-                        <MudText Typo="Typo.body2" Style="font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                            @GetEmojiDescription(emoji)
-                        </MudText>
-                    </div>
-                }
-            </MudPaper>
-        }
-
-            @* Emoji Picker (anchored above the composer via global popover portal) *@
-            @if (_showEmojiPicker)
-            {
-                <MudPopover Open="@_showEmojiPicker" AnchorOrigin="Origin.TopRight" TransformOrigin="Origin.BottomRight" OverflowBehavior="OverflowBehavior.FlipAlways">
-                    <EmojiPicker IsOpen="@true"
-                                 AutoFocusSearch="_autoFocusEmojiSearch"
-                                 OnEmojiSelected="InsertEmoji"
-                                 OnGifSelected="InsertGif"
-                                 OnClose="@(() => _showEmojiPicker = false)"
-                                 ContainerStyle="position: relative;"
-                                 Class="my-0 mx-0" />
-                </MudPopover>
-            }
-
             @if (IsMobile)
             {
                 @* ═══════════════════════════════════════════════════════════════
                    MOBILE COMPOSER — compact single-row layout (Discord/Element style)
                    Visible on mobile layout (<960px, below md breakpoint)
                    ═══════════════════════════════════════════════════════════════ *@
-                <div class="mobile-composer d-flex flex-row flex-grow-1 d-md-none align-center gap-1">
-                    <div class="@(_isRecordingVoice && !_isDesktopRecording ? "d-flex" : "d-none") align-center flex-grow-1 px-2 rounded-pill" style="background: var(--mud-palette-error-hover); animation: pulse-bg 2s infinite;">
-                        <MudIcon Icon="@Icons.Material.Filled.Mic" Color="Color.Error" Class="mr-2" Style="animation: pulse 1s infinite;" />
-                        <MudText Typo="Typo.body2" Color="Color.Error" Style="font-weight: 600;">@_recordingDurationText</MudText>
-                        <canvas id="@($"voice-soundwave-mobile-{IdSuffix}")" width="160" height="32" class="mx-2 flex-grow-1" style="width: 160px; max-width: 200px; opacity: 0.8;"></canvas>
-                        <MudSpacer />
-                        <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Secondary" Size="Size.Small" OnClick="CancelVoiceRecording" title="@Loc["Cancel"]" />
-                        <MudIconButton Icon="@Icons.Material.Filled.Check" Color="Color.Success" Size="Size.Medium" OnClick="CompleteVoiceRecording" title="@Loc["Attach Voice Memo"]" />
-                    </div>
+                <div class="mobile-composer d-md-none">
+                    @if (_isRecordingVoice && !_isDesktopRecording)
+                    {
+                        <div class="mobile-composer-row d-flex align-center px-2 rounded-pill" style="background: var(--mud-palette-error-hover); animation: pulse-bg 2s infinite;">
+                            <MudIcon Icon="@Icons.Material.Filled.Mic" Color="Color.Error" Class="mr-2" Style="animation: pulse 1s infinite;" />
+                            <MudText Typo="Typo.body2" Color="Color.Error" Style="font-weight: 600;">@_recordingDurationText</MudText>
+                            <canvas id="@($"voice-soundwave-mobile-{IdSuffix}")" width="160" height="32" class="mx-2 flex-grow-1" style="width: 160px; max-width: 200px; opacity: 0.8;"></canvas>
+                            <MudSpacer />
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Secondary" Size="Size.Small" OnClick="CancelVoiceRecording" title="@Loc["Cancel"]" />
+                            <MudIconButton Icon="@Icons.Material.Filled.Check" Color="Color.Success" Size="Size.Medium" OnClick="CompleteVoiceRecording" title="@Loc["Attach Voice Memo"]" />
+                        </div>
+                    }
                     
-                    <div class="@(_isRecordingVoice && !_isDesktopRecording ? "d-none" : "d-flex") flex-row flex-grow-1 align-center gap-1 w-100">
+                    <div class="@(_isRecordingVoice && !_isDesktopRecording ? "d-none" : "d-flex") mobile-composer-row flex-row align-center gap-1">
                         @* + Attach button *@
                         @if (!IsEditMode)
                         {
-                            <div style="margin-left: -4px;">
+                            <div class="flex-shrink-0" style="margin-left: -4px;">
                                 <MudFabMenu StartIcon="@Icons.Material.Filled.Add" OpenOnMouseHover="false" DropShadow="false"  AlignItems="AlignItems.Start" Color="Color.Default" Size="Size.Small" DampenItemsBackgroundColor="false" UseCloseIcon="false">
                                     <MudFabMenuItem StartIcon="@Icons.Material.Filled.PhotoLibrary"  Color="Color.Primary" Size="Size.Small" Label="@Loc["Photo"]" OnClick="@(() => TriggerMobileUpload("chat-mobile-pic-upload"))" />
                                     <MudFabMenuItem StartIcon="@Icons.Material.Filled.AttachFile" Color="Color.Primary" Size="Size.Small" Label="@Loc["File"]" OnClick="@(() => TriggerMobileUpload("chat-mobile-file-upload"))" />
@@ -316,26 +297,37 @@ else
                         {
                             <MudIconButton Icon="@Icons.Material.Filled.Close" 
                                            Size="Size.Medium"
-                                           Class="pa-n2"
+                                           Class="pa-n2 flex-shrink-0"
                                            Color="Color.Secondary" 
                                            OnClick="CancelEdit" />
                         }
 
-                        @* Input box with inline emoji adornment *@
-                        <MudTextField @ref="_messageField" id="@($"chat-message-input-{IdSuffix}")" @bind-Value="_messageText"
-                            Placeholder="@Loc["Message..."]" Variant="Variant.Outlined" FullWidth="true"
-                            Lines="1" MaxLines="10" Sizing="InputSizing.Auto"
-                            Class="flex-grow-1 rounded-pill"
-                            Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.EmojiEmotions"
-                            OnAdornmentClick="ToggleEmojiPickerMobile"
-                            Immediate="true"
-                            Margin="Margin.Dense"
-                            TextChanged="HandleTextChanged" />
+                        @* Input box with an inline client-side emoji trigger (Lines="2" ensures MudBlazor renders a <textarea> for multi-line auto-grow; CSS/JS sizes it to 1 row when empty) *@
+                        <div class="composer-mobile-field">
+                            <MudTextField @ref="_messageField" T="string" id="@($"chat-message-input-{IdSuffix}")" Value="@_renderedTextValue"
+                                Placeholder="@Loc["Message..."]" Variant="Variant.Outlined" FullWidth="true"
+                                Lines="2" MaxLines="10"
+                                Class="flex-grow-1 rounded-pill composer-autosize"
+                                Immediate="false"
+                                Margin="Margin.Dense" />
+                            <EmojiPickerButton Icon="@Icons.Material.Filled.EmojiEmotions" IconSize="Size.Small"
+                                               Class="composer-mobile-emoji-btn"
+                                               Title="@Loc["Emoji"]"
+                                               Mode="EmojiPickerMode.Insert"
+                                               TargetId="@($"chat-message-input-{IdSuffix}")"
+                                               AnchorSelector=".chat-composer-bar"
+                                               EnableGifs="true"
+                                               Presentation="EmojiPickerPresentation.Anchored"
+                                               OnGifSelected="AddPendingGif" />
+                        </div>
 
                         @* Send button (wrapped to prevent keyboard collapse on mobile) *@
                         <div id="@($"mobile-send-btn-{IdSuffix}")"
-                             class="d-flex align-center cursor-pointer"
-                             style="opacity: @(string.IsNullOrWhiteSpace(_messageText) && !_pendingFiles.Any() && !_pendingGifs.Any() || ChannelId == null || _pendingFiles.Any(f => f.IsUploading) ? "0.5" : "1"); pointer-events: @(string.IsNullOrWhiteSpace(_messageText) && !_pendingFiles.Any() && !_pendingGifs.Any() || ChannelId == null || _pendingFiles.Any(f => f.IsUploading) ? "none" : "auto");">
+                             class="d-flex align-center cursor-pointer flex-shrink-0"
+                             data-has-attachments="@(HasPendingAttachments ? "true" : "false")"
+                             data-is-uploading="@(_pendingFiles.Any(f => f.IsUploading) ? "true" : "false")"
+                             data-has-channel="@(ChannelId != null ? "true" : "false")"
+                             style="opacity: @(string.IsNullOrWhiteSpace(_messageText) && !HasPendingAttachments || ChannelId == null || _pendingFiles.Any(f => f.IsUploading) ? "0.5" : "1"); pointer-events: @(string.IsNullOrWhiteSpace(_messageText) && !HasPendingAttachments || ChannelId == null || _pendingFiles.Any(f => f.IsUploading) ? "none" : "auto");">
                             <MudIconButton Icon="@Icons.Material.Filled.Send" 
                                            Size="Size.Medium" 
                                            Class="pa-n2"
@@ -378,39 +370,38 @@ else
                         <div class="@(_isRecordingVoice && _isDesktopRecording ? "d-none" : "d-block")">
                             @* Text input area *@
                             <div class="composer-textarea">
-                                <MudTextField @ref="_messageFieldDesktop" id="@($"chat-message-input-desktop-{IdSuffix}")" @bind-Value="_messageText"
+                                <MudTextField @ref="_messageFieldDesktop" T="string" id="@($"chat-message-input-desktop-{IdSuffix}")" Value="@_renderedTextValue"
                                     Placeholder="@(IsEditMode ? Loc["Edit message..."].Value : Loc["Type a message..."].Value)" Variant="Variant.Text" FullWidth="true"
-                                    Lines="2" MaxLines="10" Sizing="InputSizing.Auto"
-                                    OnKeyDown="HandleKeyPress"
-                                    Immediate="true"
-                                    Underline="false" Class="px-2 py-1"
-                                    TextChanged="HandleTextChanged" />
+                                    Lines="2" MaxLines="10"
+                                    Immediate="false"
+                                    Underline="false" Class="px-2 py-1 composer-autosize" />
                             </div>
 
-                            @* Formatting toolbar inside the box *@
+                            @* Formatting toolbar inside the box. Formatting and emoji buttons are client-only (ClientIconButton):
+                               ChatComposer.razor.js applies data-composer-format / data-composer-line-prefix directly to the
+                               textarea and spokes-boot.js opens the emoji picker, so none of them costs a server round trip. *@
                             <div class="composer-toolbar d-flex align-center">
-                                <MudIconButton Icon="@Icons.Material.Filled.FormatBold" Size="Size.Small"
-                                               title="@Loc["Bold"]" aria-label="@Loc["Bold"]"
-                                               Color="Color.Default" OnClick="@(() => ApplyFormatting("**", "**"))" />
-                                <MudIconButton Icon="@Icons.Material.Filled.FormatItalic" Size="Size.Small"
-                                               title="@Loc["Italic"]" aria-label="@Loc["Italic"]"
-                                               Color="Color.Default" OnClick="@(() => ApplyFormatting("_", "_"))" />
-                                <MudIconButton Icon="@Icons.Material.Filled.FormatStrikethrough" Size="Size.Small"
-                                               title="@Loc["Strikethrough"]" aria-label="@Loc["Strikethrough"]"
-                                               Color="Color.Default" OnClick="@(() => ApplyFormatting("~~", "~~"))" />
-                                <MudIconButton Icon="@Icons.Material.Filled.Code" Size="Size.Small"
-                                               title="@Loc["Code (Type [ for more languages)"]" aria-label="@Loc["Code (Type [ for more languages)"]"
-                                               Color="Color.Default" OnClick="@(() => ApplyFormatting("[code]\n", "\n[/code]"))" />
-                                <MudIconButton Icon="@Icons.Material.Filled.FormatQuote" Size="Size.Small"
-                                               title="@Loc["Quote"]" aria-label="@Loc["Quote"]"
-                                               Color="Color.Default" OnClick="@(() => ApplyLinePrefix("> "))" />
-                                <MudIconButton Icon="@Icons.Material.Filled.FormatListBulleted" Size="Size.Small"
-                                               title="@Loc["Bulleted list"]" aria-label="@Loc["Bulleted list"]"
-                                               Color="Color.Default" OnClick="@(() => ApplyLinePrefix("- "))" />
+                                <ClientIconButton Icon="@Icons.Material.Filled.FormatBold" Size="Size.Small" Title="@Loc["Bold"]"
+                                                  data-composer-format-prefix="**" data-composer-format-suffix="**" />
+                                <ClientIconButton Icon="@Icons.Material.Filled.FormatItalic" Size="Size.Small" Title="@Loc["Italic"]"
+                                                  data-composer-format-prefix="_" data-composer-format-suffix="_" />
+                                <ClientIconButton Icon="@Icons.Material.Filled.FormatStrikethrough" Size="Size.Small" Title="@Loc["Strikethrough"]"
+                                                  data-composer-format-prefix="~~" data-composer-format-suffix="~~" />
+                                <ClientIconButton Icon="@Icons.Material.Filled.Code" Size="Size.Small" Title="@Loc["Code (Type [ for more languages)"]"
+                                                  data-composer-format-prefix="@("[code]\n")" data-composer-format-suffix="@("\n[/code]")" />
+                                <ClientIconButton Icon="@Icons.Material.Filled.FormatQuote" Size="Size.Small" Title="@Loc["Quote"]"
+                                                  data-composer-line-prefix="@("> ")" />
+                                <ClientIconButton Icon="@Icons.Material.Filled.FormatListBulleted" Size="Size.Small" Title="@Loc["Bulleted list"]"
+                                                  data-composer-line-prefix="- " />
                                 <div style="width: 1px; height: 18px; background: var(--mud-palette-divider); margin: 0 2px;"></div>
-                                <MudIconButton Icon="@Icons.Material.Filled.EmojiEmotions" Size="Size.Small"
-                                               title="@Loc["Emoji"]" aria-label="@Loc["Emoji"]"
-                                               Color="Color.Default" OnClick="@(() => { _autoFocusEmojiSearch = true; _showEmojiPicker = !_showEmojiPicker; })" />
+                                <EmojiPickerButton Icon="@Icons.Material.Filled.EmojiEmotions" IconSize="Size.Small"
+                                                   Title="@Loc["Emoji"]"
+                                                   Mode="EmojiPickerMode.Insert"
+                                                   TargetId="@($"chat-message-input-desktop-{IdSuffix}")"
+                                                   AnchorSelector=".chat-composer-bar"
+                                                   EnableGifs="true"
+                                                   Presentation="EmojiPickerPresentation.Anchored"
+                                                   OnGifSelected="AddPendingGif" />
 
                                 <div style="flex: 1;"></div>
 
@@ -436,9 +427,15 @@ else
                                     </ApiFileUpload>
                                 }
 
-                                <MudIconButton Icon="@Icons.Material.Filled.Send" Size="Size.Small" Color="Color.Primary" OnClick="SendMessage"
-                                               title="@Loc["Send (Enter)"]" aria-label="@Loc["Send (Enter)"]"
-                                               Disabled="@(string.IsNullOrWhiteSpace(_messageText) && !_pendingFiles.Any() && !_pendingGifs.Any() || ChannelId == null || _pendingFiles.Any(f => f.IsUploading))" />
+                                <div id="@($"desktop-send-btn-{IdSuffix}")"
+                                     class="d-inline-flex align-center"
+                                     data-has-attachments="@(HasPendingAttachments ? "true" : "false")"
+                                     data-is-uploading="@(_pendingFiles.Any(f => f.IsUploading) ? "true" : "false")"
+                                     data-has-channel="@(ChannelId != null ? "true" : "false")">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Send" Size="Size.Small" Color="Color.Primary"
+                                                   title="@Loc["Send (Enter)"]" aria-label="@Loc["Send (Enter)"]"
+                                                   Disabled="@(string.IsNullOrWhiteSpace(_messageText) && !HasPendingAttachments || ChannelId == null || _pendingFiles.Any(f => f.IsUploading))" />
+                                </div>
                                 @if (IsEditMode)
                                 {
                                     <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Secondary" OnClick="CancelEdit">@Loc["Cancel"]</MudButton>
@@ -446,16 +443,19 @@ else
                             </div>
                         </div>
                         
-                        <div class="@(_isRecordingVoice && _isDesktopRecording ? "d-flex" : "d-none") align-center flex-grow-1 px-4 py-2" style="background: var(--mud-palette-error-hover); animation: pulse-bg 2s infinite;">
-                            <MudIcon Icon="@Icons.Material.Filled.Mic" Color="Color.Error" Class="mr-2" Style="animation: pulse 1s infinite;" />
-                            <MudText Typo="Typo.body2" Color="Color.Error" Style="font-weight: 600;">@_recordingDurationText</MudText>
-                            <canvas id="@($"voice-soundwave-desktop-{IdSuffix}")" width="200" height="32" class="mx-4 flex-grow-1" style="width: 200px; opacity: 0.8;"></canvas>
-                            <MudSpacer />
-                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Secondary" Size="Size.Small"
-                                           title="@Loc["Cancel"]" aria-label="@Loc["Cancel"]" OnClick="CancelVoiceRecording" />
-                            <MudIconButton Icon="@Icons.Material.Filled.Check" Color="Color.Success" Size="Size.Medium"
-                                           title="@Loc["Attach Voice Memo"]" aria-label="@Loc["Attach Voice Memo"]" OnClick="CompleteVoiceRecording" />
-                        </div>
+                        @if (_isRecordingVoice && _isDesktopRecording)
+                        {
+                            <div class="d-flex align-center flex-grow-1 px-4 py-2" style="background: var(--mud-palette-error-hover); animation: pulse-bg 2s infinite;">
+                                <MudIcon Icon="@Icons.Material.Filled.Mic" Color="Color.Error" Class="mr-2" Style="animation: pulse 1s infinite;" />
+                                <MudText Typo="Typo.body2" Color="Color.Error" Style="font-weight: 600;">@_recordingDurationText</MudText>
+                                <canvas id="@($"voice-soundwave-desktop-{IdSuffix}")" width="200" height="32" class="mx-4 flex-grow-1" style="width: 200px; opacity: 0.8;"></canvas>
+                                <MudSpacer />
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Secondary" Size="Size.Small"
+                                               title="@Loc["Cancel"]" aria-label="@Loc["Cancel"]" OnClick="CancelVoiceRecording" />
+                                <MudIconButton Icon="@Icons.Material.Filled.Check" Color="Color.Success" Size="Size.Medium"
+                                               title="@Loc["Attach Voice Memo"]" aria-label="@Loc["Attach Voice Memo"]" OnClick="CompleteVoiceRecording" />
+                            </div>
+                        }
                     </div>
                 </div>
                 @* Hide helper text on mobile *@
@@ -498,22 +498,26 @@ else
 
     private bool _dismissedAlbumSuggestion;
 
-    private List<PendingFile> CompletedPendingImages => _pendingFiles
+    private List<PendingFile> CompletedPendingMedia => _pendingFiles
         .Where(f => !f.IsUploading && f.Attachment != null &&
-                    (IsImageFile(f.FileName) || f.Attachment.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)))
+                    IsMediaFile(f.FileName, f.Attachment.ContentType))
         .ToList();
 
     private bool CanUserUseAlbums =>
+        Db.CompanyProfile.Get().IsAlbumsEnabled &&
         !string.IsNullOrEmpty(CurrentUserId) &&
         Db.Employees.GetById(CurrentUserId) is { IsActive: true, IsSuspended: false, IsBanned: false } u &&
         u.HasPermission(AppPermissions.Albums.View);
+
+    [Parameter] public Album? SuggestedSameDayAlbum { get; set; }
+    private bool _isImportingToAlbum;
 
     private bool ShouldShowAlbumSuggestion =>
         !IsEditMode &&
         !Disabled &&
         !_dismissedAlbumSuggestion &&
         !_pendingFiles.Any(f => f.IsUploading) &&
-        CompletedPendingImages.Count >= AlbumService.AlbumSuggestionPhotoThreshold &&
+        CompletedPendingMedia.Count >= AlbumService.GetAlbumSuggestionThreshold(SuggestedSameDayAlbum != null) &&
         CanUserUseAlbums;
     [Parameter] public bool IsMobile { get; set; }
 
@@ -525,9 +529,15 @@ else
         bool isTextEmpty = string.IsNullOrWhiteSpace(_messageText);
         int pendingCount = _pendingFiles.Count;
         int pendingGifCount = _pendingGifs.Count;
+        int pendingEntityCount = _pendingEntities.Count;
+        int pendingEntitiesHash = 0;
+        foreach (var entity in _pendingEntities)
+        {
+            pendingEntitiesHash = HashCode.Combine(pendingEntitiesHash, entity.Type, entity.Id);
+        }
         bool isUploading = _pendingFiles.Any(f => f.IsUploading);
-        int pendingImageCount = CompletedPendingImages.Count;
-        return $"{CanPost}|{IsAnnouncementOnly}|{CanUserUseAlbums}|{ScopedKeystore.IsUnlocked}|{ChannelId}|{UploadUrl}|{ChannelKey}|{IsArchived}|{Disabled}|{ReplyingTo?.Id}|{IsEditMode}|{IsMobile}|{InitialText}|{isTextEmpty}|{pendingCount}|{pendingGifCount}|{pendingImageCount}|{_dismissedAlbumSuggestion}|{isUploading}|{_showMentionPopover}|{_mentionSearchText}|{_mentionSelectedIndex}|{_showEventPopover}|{_eventSearchText}|{_eventSelectedIndex}|{_showEmojiAutocompletePopover}|{_emojiSearchText}|{_emojiSelectedIndex}|{_showSnippetPopover}|{_snippetSearchText}|{_snippetSelectedIndex}|{_showEmojiPicker}|{_isRecordingVoice}|{_isDesktopRecording}|{_recordingDurationText}";
+        int pendingMediaCount = CompletedPendingMedia.Count;
+        return $"{CanPost}|{IsAnnouncementOnly}|{CanUserUseAlbums}|{ScopedKeystore.IsUnlocked}|{ChannelId}|{UploadUrl}|{ChannelKey}|{IsArchived}|{Disabled}|{ReplyingTo?.Id}|{IsEditMode}|{IsMobile}|{InitialText}|{isTextEmpty}|{pendingCount}|{pendingGifCount}|{pendingEntityCount}|{pendingEntitiesHash}|{pendingMediaCount}|{_dismissedAlbumSuggestion}|{SuggestedSameDayAlbum?.Id}|{SuggestedSameDayAlbum?.Title}|{_isImportingToAlbum}|{isUploading}|{_showMentionPopover}|{_mentionSearchText}|{_mentionSelectedIndex}|{_showEventPopover}|{_eventSearchText}|{_eventSelectedIndex}|{_showSnippetPopover}|{_snippetSearchText}|{_snippetSelectedIndex}|{_isRecordingVoice}|{_isDesktopRecording}|{_recordingDurationText}";
     }
 
     protected override bool ShouldRender()
@@ -557,22 +567,35 @@ else
                 _ = ChatService.StopTypingAsync(CurrentUserId, _previousChannelId);
             }
 
-            // Restore draft for new channel if not in edit mode
-            if (!IsEditMode && CurrentUserId != null && ChannelId != null)
+            // Restore draft for new channel or clear stale state when leaving/switching channels
+            if (!IsEditMode)
             {
-                var savedDraft = UserClientStateService.GetDraft(CurrentUserId, ChannelId);
-                if (!string.IsNullOrEmpty(savedDraft))
+                if (CurrentUserId != null && ChannelId != null)
                 {
-                    _messageText = savedDraft;
+                    var savedDraft = UserClientStateService.GetDraft(CurrentUserId, ChannelId);
+                    _messageText = !string.IsNullOrEmpty(savedDraft) ? savedDraft : string.Empty;
                 }
-                else if (_previousChannelId != null)
+                else
                 {
                     _messageText = string.Empty;
+                }
+                _renderedTextValue = _messageText;
+
+                if (_previousChannelId != null)
+                {
+                    _pendingFiles.Clear();
+                    _pendingGifs.Clear();
+                    _pendingEntities.Clear();
+                    _showMentionPopover = false;
+                    _showEventPopover = false;
+                    _showSnippetPopover = false;
                 }
             }
 
             _previousChannelId = ChannelId;
             _dismissedAlbumSuggestion = false;
+            _needsDomTextSync = true;
+            _forceComposerRender = true;
         }
     }
 
@@ -593,12 +616,13 @@ else
                 _messageText = savedDraft;
             }
         }
+        _renderedTextValue = _messageText;
         ShareTargetStateService.OnPayloadReceived += HandlePayloadReceived;
     }
 
     private void HandlePayloadReceived()
     {
-        _ = InvokeAsync(CheckPendingPayloadAsync);
+        _ = SafeInvokeAsync(CheckPendingPayloadAsync);
     }
 
     private async Task CheckPendingPayloadAsync()
@@ -623,7 +647,7 @@ else
                     : fallbackUploadUrl;
                 
                 // Fire and forget the upload script!
-                _ = _jsModule.InvokeVoidAsync("uploadSharedFilesToComposer", payload.Files, uploadUrl, _objRef);
+                _ = _jsModule.InvokeVoidSafeAsync("uploadSharedFilesToComposer", payload.Files, uploadUrl, _objRef);
             }
 
             ShareTargetStateService.Clear();
@@ -639,14 +663,22 @@ else
             
             if (!string.IsNullOrEmpty(finalMessage))
             {
-                _messageText = string.IsNullOrEmpty(_messageText) ? finalMessage : _messageText + "\n" + finalMessage;
-                _forceComposerRender = true;
+                SetProgrammaticText(string.IsNullOrEmpty(_messageText) ? finalMessage : _messageText + "\n" + finalMessage);
                 StateHasChanged();
             }
         }
     }
 
     private string _messageText = "";
+    private string _renderedTextValue = "";
+
+    private void SetProgrammaticText(string value)
+    {
+        _messageText = value ?? string.Empty;
+        _renderedTextValue = _messageText;
+        _needsDomTextSync = true;
+        _forceComposerRender = true;
+    }
     private MudTextField<string>? _messageField;          // mobile
     private MudTextField<string>? _messageFieldDesktop;   // desktop
     private ApiFileUpload? _mobilePictureUpload;
@@ -654,7 +686,11 @@ else
     private ApiFileUpload? _desktopUpload;
     private List<PendingFile> _pendingFiles = [];
     private List<string> _pendingGifs = [];
+    private List<HashTagCandidate> _pendingEntities = [];
+    private bool HasPendingAttachments => _pendingFiles.Any() || _pendingGifs.Any() || _pendingEntities.Any();
     private System.Timers.Timer? _typingTimer;
+    private string? _activeTypingChannelId;
+    private bool _needsDomTextSync;
     private IJSObjectReference? _jsModule;
     private DotNetObjectReference<ChatComposer>? _objRef;
 
@@ -670,42 +706,15 @@ else
     private int _eventSelectedIndex;
     private List<HashTagCandidate> _filteredHashTags = [];
 
-    // Emoji autocomplete state
-    private bool _showEmojiAutocompletePopover;
-    private string _emojiSearchText = "";
-    private int _emojiSelectedIndex;
-    private List<string> _filteredEmojis = [];
-
     // Snippet autocomplete state
     private bool _showSnippetPopover;
     private string _snippetSearchText = "";
     private int _snippetSelectedIndex;
     private List<string> _filteredSnippets = [];
 
-    private bool _showEmojiPicker;
-    private bool _autoFocusEmojiSearch = true;
-
-    private async Task ToggleEmojiPickerMobile()
-    {
-        _autoFocusEmojiSearch = false;
-        _showEmojiPicker = !_showEmojiPicker;
-        if (_showEmojiPicker && _jsModule != null)
-        {
-            try
-            {
-                await _jsModule.InvokeVoidAsync("blurComposerInput", $"chat-message-input-{IdSuffix}");
-            }
-            catch { }
-        }
-    }
-
     private async Task TriggerMobileUpload(string inputId)
     {
-        try
-        {
-            await JS.InvokeVoidAsync("spokesUpload.openFilePicker", inputId);
-        }
-        catch { }
+        await JS.InvokeVoidSafeAsync("window.spokesOpenUploadFilePicker", inputId);
     }
 
     private bool _isRecordingVoice;
@@ -716,7 +725,7 @@ else
 
     private void StartVoiceRecording(bool isDesktop = false)
     {
-        _ = InvokeAsync(async () => {
+        _ = SafeInvokeAsync(async () => {
             _isDesktopRecording = isDesktop;
             var targetUpload = isDesktop ? _desktopUpload : _mobileFileUpload;
             if (targetUpload == null || targetUpload.ObjRef == null)
@@ -735,18 +744,17 @@ else
             _recordingTimer.Elapsed += (s, e) => {
                 var diff = DateTime.Now - _recordingStartTime;
                 _recordingDurationText = $"{(int)diff.TotalMinutes}:{diff.Seconds:D2}";
-                InvokeAsync(StateHasChanged);
+                _ = SafeInvokeAsync(() => { });
             };
             _recordingTimer.Start();
             
             var canvasId = isDesktop ? $"voice-soundwave-desktop-{IdSuffix}" : $"voice-soundwave-mobile-{IdSuffix}";
-            var started = await JS.InvokeAsync<bool>("spokesVoiceRecorder.startRecording", canvasId);
+            var started = await JS.InvokeSafeAsync<bool>("spokesVoiceRecorder.startRecording", false, canvasId);
             if (!started)
             {
                 await CancelVoiceRecording();
                 Snackbar.Add(Loc["Could not access microphone."].Value, Severity.Error);
             }
-            StateHasChanged();
         });
     }
 
@@ -755,7 +763,7 @@ else
         _isRecordingVoice = false;
         StateHasChanged();
         if (_recordingTimer != null) { _recordingTimer.Stop(); _recordingTimer.Dispose(); }
-        try { await JS.InvokeVoidAsync("spokesVoiceRecorder.cancelRecording"); } catch { }
+        await JS.InvokeVoidSafeAsync("spokesVoiceRecorder.cancelRecording");
     }
 
     private async Task CompleteVoiceRecording()
@@ -772,17 +780,20 @@ else
             : fallbackUploadUrl;
 
         var targetUpload = _isDesktopRecording ? _desktopUpload : _mobileFileUpload;
-        try { await JS.InvokeVoidAsync("spokesVoiceRecorder.stopAndUploadRecording", uploadUrl, targetUpload?.ObjRef); } catch { }
+        await JS.InvokeVoidSafeAsync("spokesVoiceRecorder.stopAndUploadRecording", uploadUrl, targetUpload?.ObjRef);
     }
 
     private bool? _lastInitializedIsMobile;
+    private bool _wasComposerInputRendered;
     private bool _ownsJsModule;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender || _lastInitializedIsMobile != IsMobile)
+        bool isComposerInputRendered = !IsArchived && !(IsAnnouncementOnly && !CanPost);
+        if (isComposerInputRendered && (firstRender || !_wasComposerInputRendered || _lastInitializedIsMobile != IsMobile))
         {
             _lastInitializedIsMobile = IsMobile;
+            _wasComposerInputRendered = true;
             using var diagSpan = StartupTimings.Span($"Server: ChatComposer[{_diagTag}] Init chain (import + initComposerAll)"); // DIAG-TEMP
             try
             {
@@ -798,36 +809,121 @@ else
                         "import", $"./{Assets.Bypassed("Components/Pages/Chat/ChatComposer.razor.js")}");
                     _ownsJsModule = true;
                 }
-                await _jsModule.InvokeVoidAsync("initComposerAll", IdSuffix, !Disabled, _objRef);
+                await _jsModule.InvokeVoidSafeAsync("initComposerAll", IdSuffix, !Disabled, _objRef);
             }
             catch { /* ignore during prerender */ }
+        }
+        else if (!isComposerInputRendered)
+        {
+            _wasComposerInputRendered = false;
+        }
+
+        if (_jsModule != null && _objRef != null && isComposerInputRendered)
+        {
+            if (_needsDomTextSync)
+            {
+                _needsDomTextSync = false;
+                await _jsModule.InvokeVoidSafeAsync("setComposerText", IdSuffix, _messageText);
+            }
+            if (_showMentionPopover)
+            {
+                await _jsModule.InvokeVoidSafeAsync("initMentionPopover", $"mention-popover-container-{IdSuffix}", _objRef);
+            }
+            if (_showEventPopover)
+            {
+                await _jsModule.InvokeVoidSafeAsync("initEventPopover", $"event-popover-container-{IdSuffix}", _objRef);
+            }
+            if (_showSnippetPopover)
+            {
+                await _jsModule.InvokeVoidSafeAsync("initSnippetPopover", $"snippet-popover-container-{IdSuffix}", _objRef);
+            }
         }
         
         await CheckPendingPayloadAsync();
     }
 
     internal static string BuildMessageContentWithGifs(string? text, IReadOnlyList<string> gifs)
+        => BuildMessageContentWithPendingAttachments(text, gifs, []);
+
+    internal static string BuildMessageContentWithPendingAttachments(
+        string? text,
+        IReadOnlyList<string> gifs,
+        IReadOnlyList<(string Type, string Id, string Title)> entities)
     {
-        var baseText = text ?? string.Empty;
-        if (gifs == null || gifs.Count == 0)
+        var result = text ?? string.Empty;
+
+        if (entities is { Count: > 0 })
         {
-            return baseText;
+            var entityTokens = string.Join(
+                " ",
+                entities
+                    .Where(e => !string.IsNullOrWhiteSpace(e.Type) && !string.IsNullOrWhiteSpace(e.Id))
+                    .Select(e => ChatEntityTagHelper.FormatTag(e.Type, e.Id, e.Title)));
+            if (!string.IsNullOrWhiteSpace(entityTokens))
+            {
+                result = string.IsNullOrWhiteSpace(result)
+                    ? entityTokens
+                    : $"{result.TrimEnd()} {entityTokens}";
+            }
         }
 
-        var gifTokens = string.Join("\n", gifs.Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => $"![GIF]({g})"));
-        if (string.IsNullOrWhiteSpace(gifTokens))
+        if (gifs is { Count: > 0 })
         {
-            return baseText;
+            var gifTokens = string.Join("\n", gifs.Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => $"![GIF]({g})"));
+            if (!string.IsNullOrWhiteSpace(gifTokens))
+            {
+                result = string.IsNullOrWhiteSpace(result)
+                    ? gifTokens
+                    : $"{result.TrimEnd()}\n{gifTokens}";
+            }
         }
 
-        return string.IsNullOrWhiteSpace(baseText)
-            ? gifTokens
-            : $"{baseText.TrimEnd()}\n{gifTokens}";
+        return result;
     }
 
-    private async Task SendMessage()
+    private void EnsureTypingTimer()
     {
-        if ((string.IsNullOrWhiteSpace(_messageText) && !_pendingFiles.Any() && !_pendingGifs.Any()) ||
+        if (_typingTimer != null) return;
+        _typingTimer = new System.Timers.Timer(3000) { AutoReset = false };
+        _typingTimer.Elapsed += async (_, _) =>
+        {
+            var typingChannelId = _activeTypingChannelId;
+            if (typingChannelId != null && CurrentUserId != null)
+            {
+                if (!IsEditMode)
+                {
+                    UserClientStateService.SetTyping(CurrentUserId, typingChannelId, false);
+                }
+                await ChatService.StopTypingAsync(CurrentUserId, typingChannelId);
+            }
+        };
+    }
+
+    private void StartOrResetTypingIndicator()
+    {
+        if (ChannelId == null || CurrentUserId == null) return;
+
+        if (!IsEditMode)
+        {
+            UserClientStateService.SetTyping(CurrentUserId, ChannelId, true);
+        }
+
+        EnsureTypingTimer();
+        bool wasEnabledForSameChannel = _typingTimer!.Enabled && string.Equals(_activeTypingChannelId, ChannelId, StringComparison.Ordinal);
+        _activeTypingChannelId = ChannelId;
+
+        if (!wasEnabledForSameChannel)
+        {
+            _ = ChatService.StartTypingAsync(CurrentUserId, ChannelId);
+        }
+
+        _typingTimer.Stop();
+        _typingTimer.Start();
+    }
+
+    private async Task SendMessage(bool clearedByClient = false)
+    {
+        if ((string.IsNullOrWhiteSpace(_messageText) && !HasPendingAttachments) ||
             CurrentUserId == null ||
             ChannelId == null ||
             _pendingFiles.Any(f => f.IsUploading))
@@ -836,25 +932,43 @@ else
         var originalText = _messageText;
         var pendingBackup = _pendingFiles.ToList();
         var pendingGifsBackup = _pendingGifs.ToList();
+        var pendingEntitiesBackup = _pendingEntities.ToList();
+        bool hadPendingVisuals = _pendingFiles.Count > 0
+            || _pendingGifs.Count > 0
+            || _pendingEntities.Count > 0
+            || _showMentionPopover
+            || _showEventPopover
+            || _showSnippetPopover;
 
-        var contentToSend = BuildMessageContentWithGifs(originalText, pendingGifsBackup);
+        var contentToSend = BuildMessageContentWithPendingAttachments(
+            originalText,
+            pendingGifsBackup,
+            pendingEntitiesBackup.Select(e => (e.Type, e.Id, e.Title)).ToList());
         var attachmentsToSend = _pendingFiles.Where(f => !f.IsUploading && f.Attachment != null)
             .Select(f => f.Attachment!)
             .ToList();
 
         _messageText = string.Empty;
-        if (_messageField != null)
-        {
-            _ = _messageField.ClearAsync();
-        }
+        _renderedTextValue = string.Empty;
         _pendingFiles.Clear();
         _pendingGifs.Clear();
+        _pendingEntities.Clear();
         _dismissedAlbumSuggestion = false;
         _showMentionPopover = false;
         _showEventPopover = false;
-        _showEmojiPicker = false;
-        _forceComposerRender = true;
-        StateHasChanged();
+        _showSnippetPopover = false;
+
+        if (!clearedByClient)
+        {
+            _needsDomTextSync = true;
+            _forceComposerRender = true;
+            StateHasChanged();
+        }
+        else if (hadPendingVisuals)
+        {
+            _forceComposerRender = true;
+            StateHasChanged();
+        }
 
         if (!IsEditMode)
         {
@@ -867,20 +981,20 @@ else
         }
         catch (Exception ex)
         {
-            _messageText = originalText;
             _pendingFiles = pendingBackup;
             _pendingGifs = pendingGifsBackup;
+            _pendingEntities = pendingEntitiesBackup;
             if (!IsEditMode)
             {
                 UserClientStateService.UpdateDraftInMemory(CurrentUserId, ChannelId, originalText);
             }
-            _forceComposerRender = true;
+            SetProgrammaticText(originalText);
             StateHasChanged();
             Snackbar.Add($"{Loc["Error sending message"].Value}: {ex.Message}", Severity.Error);
         }
 
         // Stop typing indicator
-        if (_typingTimer != null)
+        if (_typingTimer != null && _typingTimer.Enabled)
         {
             _typingTimer.Stop();
             await ChatService.StopTypingAsync(CurrentUserId, ChannelId);
@@ -892,21 +1006,21 @@ else
     }
 
     [JSInvokable]
-    public async Task TriggerSendMobile(string? clientText = null)
+    public async Task TriggerSend(string? clientText = null)
     {
-        if (!string.IsNullOrWhiteSpace(clientText) && string.IsNullOrWhiteSpace(_messageText))
+        if (clientText != null)
         {
             _messageText = clientText;
         }
-        bool disableSendMobile = string.IsNullOrWhiteSpace(_messageText) && !_pendingFiles.Any() && !_pendingGifs.Any() || ChannelId == null || _pendingFiles.Any(f => f.IsUploading);
-        if (!disableSendMobile)
+        bool disableSend = string.IsNullOrWhiteSpace(_messageText) && !HasPendingAttachments || ChannelId == null || _pendingFiles.Any(f => f.IsUploading);
+        if (!disableSend)
         {
-            await SendMessage();
+            await SendMessage(clearedByClient: true);
         }
     }
 
     private bool HandleAutocompleteKeyNavigation<T>(
-        KeyboardEventArgs e,
+        string key,
         bool isShown,
         IReadOnlyList<T> items,
         ref int selectedIndex,
@@ -916,7 +1030,7 @@ else
     {
         if (!isShown || items.Count == 0) return false;
 
-        switch (e.Key)
+        switch (key)
         {
             case "ArrowDown":
                 selectedIndex = Math.Min(selectedIndex + 1, items.Count - 1);
@@ -940,58 +1054,67 @@ else
         }
     }
 
-    private async Task HandleKeyPress(KeyboardEventArgs e)
+    [JSInvokable]
+    public async Task HandleComposerSpecialKey(string key)
     {
-        if (HandleAutocompleteKeyNavigation(e, _showMentionPopover, _filteredMentions, ref _mentionSelectedIndex,
+        if (HandleAutocompleteKeyNavigation(key, _showMentionPopover, _filteredMentions, ref _mentionSelectedIndex,
             m => InsertMention(m), () => _showMentionPopover = false))
-            return;
-
-        if (HandleAutocompleteKeyNavigation(e, _showEventPopover, _filteredHashTags, ref _eventSelectedIndex,
-            ev => InsertHashTag(ev), () => _showEventPopover = false))
-            return;
-
-        if (HandleAutocompleteKeyNavigation(e, _showEmojiAutocompletePopover, _filteredEmojis, ref _emojiSelectedIndex,
-            em => InsertEmojiAutocomplete(em), () => _showEmojiAutocompletePopover = false))
-            return;
-
-        if (HandleAutocompleteKeyNavigation(e, _showSnippetPopover, _filteredSnippets, ref _snippetSelectedIndex,
-            sn => _ = InsertSnippet(sn), () => _showSnippetPopover = false,
-            () => { if (_jsModule != null) _ = _jsModule.InvokeVoidAsync("scrollSnippetPopoverToSelected", $"snippet-popover-container-{IdSuffix}"); }))
-            return;
-
-        if (e.Key == "Enter" && !e.ShiftKey)
         {
-            // Enter without Shift = send message
-            // The JS interop prevents the default newline insertion
-            await SendMessage();
+            StateHasChanged();
+            return;
         }
-        else if (e.Key == "ArrowUp" && string.IsNullOrEmpty(_messageText) && !IsEditMode)
+
+        if (HandleAutocompleteKeyNavigation(key, _showEventPopover, _filteredHashTags, ref _eventSelectedIndex,
+            ev => InsertHashTag(ev), () => _showEventPopover = false))
+        {
+            StateHasChanged();
+            return;
+        }
+
+        if (HandleAutocompleteKeyNavigation(key, _showSnippetPopover, _filteredSnippets, ref _snippetSelectedIndex,
+            sn => _ = InsertSnippet(sn), () => _showSnippetPopover = false,
+            () => { if (_jsModule != null) _ = _jsModule.InvokeVoidSafeAsync("scrollSnippetPopoverToSelected", $"snippet-popover-container-{IdSuffix}"); }))
+        {
+            StateHasChanged();
+            return;
+        }
+
+        if (key == "ArrowUp" && string.IsNullOrEmpty(_messageText) && !IsEditMode)
         {
             if (OnEditLastMessage.HasDelegate)
             {
                 await OnEditLastMessage.InvokeAsync();
             }
         }
-        else if (e.Key == "Escape" && IsEditMode)
+        else if (key == "Escape" && IsEditMode)
         {
             await CancelEdit();
         }
     }
 
-    private void HandleTextChanged(string newText)
+    [JSInvokable]
+    public void NotifyComposerTyping()
     {
-        _messageText = newText;
-        UpdateMentionPopover(newText);
-        UpdateEventPopover(newText);
-        UpdateEmojiAutocompletePopover(newText);
-        UpdateSnippetPopover(newText);
+        StartOrResetTypingIndicator();
+    }
 
-        if (!IsEditMode && ChannelId != null && CurrentUserId != null)
+    [JSInvokable]
+    public void SyncComposerText(string newText, bool triggerTyping)
+    {
+        _messageText = newText ?? string.Empty;
+        UpdateMentionPopover(_messageText);
+        UpdateEventPopover(_messageText);
+        UpdateSnippetPopover(_messageText);
+
+        if (ChannelId != null && CurrentUserId != null)
         {
-            if (string.IsNullOrWhiteSpace(newText))
+            if (string.IsNullOrWhiteSpace(_messageText))
             {
-                UserClientStateService.ClearDraft(CurrentUserId, ChannelId);
-                UserClientStateService.SetTyping(CurrentUserId, ChannelId, false);
+                if (!IsEditMode)
+                {
+                    UserClientStateService.ClearDraft(CurrentUserId, ChannelId);
+                    UserClientStateService.SetTyping(CurrentUserId, ChannelId, false);
+                }
                 if (_typingTimer != null && _typingTimer.Enabled)
                 {
                     _typingTimer.Stop();
@@ -1000,49 +1123,18 @@ else
             }
             else
             {
-                UserClientStateService.UpdateDraftInMemory(CurrentUserId, ChannelId, newText);
-                UserClientStateService.SetTyping(CurrentUserId, ChannelId, true);
-
-                if (_typingTimer == null || !_typingTimer.Enabled)
+                if (!IsEditMode)
                 {
-                    _ = ChatService.StartTypingAsync(CurrentUserId, ChannelId);
+                    UserClientStateService.UpdateDraftInMemory(CurrentUserId, ChannelId, _messageText);
                 }
-
-                var capturedChannelId = ChannelId;
-                _typingTimer?.Stop();
-                _typingTimer = new System.Timers.Timer(3000);
-                _typingTimer.Elapsed += async (s, ev) =>
+                if (triggerTyping)
                 {
-                    if (capturedChannelId != null && CurrentUserId != null)
-                    {
-                        UserClientStateService.SetTyping(CurrentUserId, capturedChannelId, false);
-                        await ChatService.StopTypingAsync(CurrentUserId, capturedChannelId);
-                    }
-                };
-                _typingTimer.AutoReset = false;
-                _typingTimer.Start();
+                    StartOrResetTypingIndicator();
+                }
             }
         }
-        else if (ChannelId != null && CurrentUserId != null && !string.IsNullOrEmpty(newText))
-        {
-            if (_typingTimer == null || !_typingTimer.Enabled)
-            {
-                _ = ChatService.StartTypingAsync(CurrentUserId, ChannelId);
-            }
 
-            var capturedChannelId = ChannelId;
-            _typingTimer?.Stop();
-            _typingTimer = new System.Timers.Timer(3000);
-            _typingTimer.Elapsed += async (s, ev) =>
-            {
-                if (capturedChannelId != null && CurrentUserId != null)
-                {
-                    await ChatService.StopTypingAsync(CurrentUserId, capturedChannelId);
-                }
-            };
-            _typingTimer.AutoReset = false;
-            _typingTimer.Start();
-        }
+        StateHasChanged();
     }
 
     private void UpdateMentionPopover(string text)
@@ -1110,7 +1202,7 @@ else
                 HasCustomAvatar = emp.HasCustomAvatar,
                 AvatarVersion = emp.AvatarVersion,
                 ProfileColor = emp.ProfileColor,
-                Position = emp.Position
+                Position = EmployeeDisplay.GetSubtitle(emp)
             });
         }
 
@@ -1119,6 +1211,7 @@ else
 
     private void InsertMention(MentionCandidate mention)
     {
+        if (!_showMentionPopover) return;
         var lastAtIndex = _messageText.LastIndexOf('@');
         if (lastAtIndex >= 0)
         {
@@ -1139,6 +1232,7 @@ else
         }
 
         _showMentionPopover = false;
+        SetProgrammaticText(_messageText);
         StateHasChanged();
     }
 
@@ -1204,29 +1298,15 @@ else
             now = DateTime.Today;
         }
         var currentUser = !string.IsNullOrEmpty(CurrentUserId) ? Db.Employees.GetById(CurrentUserId) : null;
+        var companyProfile = Db.CompanyProfile.Get();
         var events = new List<CalendarEvent>();
-        if (Spokes_Server.Core.Services.HR.CalendarService.HasCalendarViewAccess(currentUser)
+        if (companyProfile.IsCalendarEnabled &&
+            (Spokes_Server.Core.Services.HR.CalendarService.HasCalendarViewAccess(currentUser)
             || Spokes_Server.Core.Services.HR.CalendarService.HasCalendarAdminOverride(currentUser))
+            && !string.IsNullOrEmpty(CurrentUserId))
         {
-            var userTeamIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(currentUser?.TeamId))
-            {
-                userTeamIds.Add(currentUser.TeamId);
-            }
-            if (!string.IsNullOrEmpty(CurrentUserId))
-            {
-                foreach (var team in Db.Teams.GetAll().Where(t => string.Equals(t.LeaderId, CurrentUserId, StringComparison.OrdinalIgnoreCase)))
-                {
-                    if (!string.IsNullOrEmpty(team.Id))
-                    {
-                        userTeamIds.Add(team.Id);
-                    }
-                }
-            }
-
-            events = Db.CalendarEvents.GetAll()
-                .Where(e => (e.Start.Date >= now || e.End.Date >= now)
-                    && Spokes_Server.Core.Services.HR.CalendarService.CanUserViewEventCore(e, currentUser, userTeamIds))
+            events = CalendarSvc.GetEventsForUser(CurrentUserId)
+                .Where(e => e.Start.Date >= now || e.End.Date >= now)
                 .OrderBy(e => e.Start)
                 .ToList();
         }
@@ -1243,7 +1323,7 @@ else
         }
 
         // 2. Albums
-        if (currentUser != null && currentUser.HasPermission(AppPermissions.Albums.View))
+        if (companyProfile.IsAlbumsEnabled && currentUser != null && currentUser.HasPermission(AppPermissions.Albums.View))
         {
             var albums = Db.Albums.GetAll()
                 .Where(a => a.OwnerId == CurrentUserId || (!string.IsNullOrEmpty(ChannelId) && a.SharedWithChannelIds != null && a.SharedWithChannelIds.Contains(ChannelId)))
@@ -1262,18 +1342,22 @@ else
             }
         }
 
-        // 3. Polls in current channel
+        // 3. Active polls in accessible channels (current channel + cross-postable active polls from other accessible channels)
         if (!string.IsNullOrEmpty(ChannelId) && !string.IsNullOrEmpty(CurrentUserId))
         {
-            var polls = PollService.GetPollsForChannel(ChannelId, CurrentUserId);
-            foreach (var p in polls)
+            var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+            var pollSuggestions = PollService.GetActiveMentionablePollsForUser(ChannelId, CurrentUserId, ChannelKey, privateKey);
+            foreach (var suggestion in pollSuggestions)
             {
-                var displayPoll = PollService.DecryptPollForDisplay(p, ChannelKey);
+                var votesLabel = $"{suggestion.TotalVotes} {(suggestion.TotalVotes == 1 ? Loc["vote"].Value : Loc["votes"].Value)}";
+                var subtitle = suggestion.IsFromCurrentChannel
+                    ? $"{Loc["Poll"].Value} ({votesLabel})"
+                    : $"{Loc["Poll"].Value} • #{suggestion.OriginChannelName} ({votesLabel})";
                 candidates.Add(new HashTagCandidate
                 {
-                    Id = p.Id,
-                    Title = displayPoll.Question,
-                    Subtitle = $"{Loc["Poll"].Value} ({p.TotalVotes} {(p.TotalVotes == 1 ? Loc["vote"].Value : Loc["votes"].Value)})",
+                    Id = suggestion.Poll.Id,
+                    Title = suggestion.Question,
+                    Subtitle = subtitle,
                     Type = "poll"
                 });
             }
@@ -1284,21 +1368,45 @@ else
 
     private void InsertHashTag(HashTagCandidate tag)
     {
+        if (!_showEventPopover) return;
+
         var lastHashIndex = _messageText.LastIndexOf('#');
         if (lastHashIndex >= 0)
         {
-            var before = _messageText[..lastHashIndex];
-            var type = tag.Type;
-            _messageText = before + $"#[{tag.Title}]({type}:{tag.Id}) ";
+            _messageText = _messageText[..lastHashIndex].TrimEnd();
+        }
+
+        if (!_pendingEntities.Any(e => string.Equals(e.Type, tag.Type, StringComparison.OrdinalIgnoreCase) &&
+                                       string.Equals(e.Id, tag.Id, StringComparison.Ordinal)))
+        {
+            _pendingEntities.Add(tag);
         }
 
         if (!IsEditMode && CurrentUserId != null && ChannelId != null)
         {
-            UserClientStateService.UpdateDraftInMemory(CurrentUserId, ChannelId, _messageText);
+            if (string.IsNullOrWhiteSpace(_messageText))
+            {
+                UserClientStateService.ClearDraft(CurrentUserId, ChannelId);
+            }
+            else
+            {
+                UserClientStateService.UpdateDraftInMemory(CurrentUserId, ChannelId, _messageText);
+            }
         }
 
         _showEventPopover = false;
+        SetProgrammaticText(_messageText);
         StateHasChanged();
+    }
+
+    private void RemovePendingEntity(int index)
+    {
+        if (index >= 0 && index < _pendingEntities.Count)
+        {
+            _pendingEntities.RemoveAt(index);
+            _forceComposerRender = true;
+            StateHasChanged();
+        }
     }
 
     [JSInvokable]
@@ -1309,85 +1417,6 @@ else
             InsertHashTag(_filteredHashTags[index]);
             StateHasChanged();
         }
-    }
-
-    private void UpdateEmojiAutocompletePopover(string text)
-    {
-        if (string.IsNullOrEmpty(text))
-        {
-            _showEmojiAutocompletePopover = false;
-            return;
-        }
-
-        var lastColonIndex = text.LastIndexOf(':');
-        if (lastColonIndex < 0)
-        {
-            _showEmojiAutocompletePopover = false;
-            return;
-        }
-
-        var afterColon = text[(lastColonIndex + 1)..];
-        if (afterColon.Contains(' ') || afterColon.Contains('\n'))
-        {
-            _showEmojiAutocompletePopover = false;
-            return;
-        }
-
-        if (lastColonIndex > 0 && text[lastColonIndex - 1] != ' ' && text[lastColonIndex - 1] != '\n')
-        {
-            _showEmojiAutocompletePopover = false;
-            return;
-        }
-
-        _emojiSearchText = afterColon.ToLowerInvariant();
-
-        if (_emojiSearchText.Length < 2)
-        {
-            _showEmojiAutocompletePopover = false;
-            return;
-        }
-
-        _filteredEmojis = [];
-        foreach (var cat in EmojiData.Categories)
-        {
-            var matched = cat.Value.Where(e =>
-                EmojiData.Keywords.TryGetValue(e, out var kw) &&
-                kw.Contains(_emojiSearchText, StringComparison.OrdinalIgnoreCase)).ToList();
-
-            if (matched.Any())
-                _filteredEmojis.AddRange(matched);
-        }
-
-        _filteredEmojis = _filteredEmojis.Distinct().Take(10).ToList();
-
-        _showEmojiAutocompletePopover = _filteredEmojis.Any();
-        _emojiSelectedIndex = 0;
-    }
-
-    private string GetEmojiDescription(string emoji)
-    {
-        if (EmojiData.Keywords.TryGetValue(emoji, out var kw))
-        {
-            var firstWord = kw.Split(' ').FirstOrDefault(w => w != emoji);
-            if (!string.IsNullOrEmpty(firstWord))
-            {
-                return $":{firstWord}:";
-            }
-        }
-        return "";
-    }
-
-    private void InsertEmojiAutocomplete(string emoji)
-    {
-        var lastColonIndex = _messageText.LastIndexOf(':');
-        if (lastColonIndex >= 0)
-        {
-            var before = _messageText[..lastColonIndex];
-            _messageText = before + emoji + " ";
-        }
-
-        _showEmojiAutocompletePopover = false;
-        StateHasChanged();
     }
 
     private void UpdateSnippetPopover(string text)
@@ -1433,28 +1462,30 @@ else
 
         if (_showSnippetPopover && _jsModule != null)
         {
-            _ = _jsModule.InvokeVoidAsync("scrollSnippetPopoverToSelected", $"snippet-popover-container-{IdSuffix}");
+            _ = _jsModule.InvokeVoidSafeAsync("scrollSnippetPopoverToSelected", $"snippet-popover-container-{IdSuffix}");
         }
     }
 
     private async Task InsertSnippet(string snippet)
     {
+        if (!_showSnippetPopover) return;
         var lastBracketIndex = _messageText.LastIndexOf('[');
         if (lastBracketIndex >= 0)
         {
             var before = _messageText[..lastBracketIndex];
-            _messageText = before;
+            SetProgrammaticText(before);
             StateHasChanged();
 
             await Task.Delay(10); // Wait for Blazor to update the DOM
 
-            if (snippet.StartsWith("code"))
+            if (snippet.StartsWith("code") && _jsModule != null)
             {
-                await ApplyFormatting($"[{snippet}]\n", "\n[/code]");
+                await _jsModule.InvokeVoidSafeAsync("insertFormattingById", $"chat-message-input-desktop-{IdSuffix}", $"[{snippet}]\n", "\n[/code]");
             }
         }
 
         _showSnippetPopover = false;
+        _forceComposerRender = true;
         StateHasChanged();
     }
 
@@ -1467,46 +1498,20 @@ else
         }
     }
 
-    [JSInvokable]
-    public void TriggerEmojiAutocompleteMobile(int index)
+    /// <summary>
+    /// A GIF was picked in the client-side emoji picker (Blazor custom event @ongifpicked). Pending GIF
+    /// chips are server-owned composer state, so this is the single round trip of the GIF flow.
+    /// </summary>
+    private void AddPendingGif(string gifUrl)
     {
-        if (index >= 0 && index < _filteredEmojis.Count)
+        if (!ChatPickerPreferencesService.IsValidGifUrl(gifUrl))
         {
-            InsertEmojiAutocomplete(_filteredEmojis[index]);
-            StateHasChanged();
-        }
-    }
-
-    private async Task InsertEmoji(string emoji)
-    {
-        bool inserted = false;
-        if (_jsModule != null)
-        {
-            try
-            {
-                inserted = await _jsModule.InvokeAsync<bool>("insertEmojiAtCursor", IdSuffix, emoji, false);
-            }
-            catch { }
+            return;
         }
 
-        if (!inserted)
-        {
-            _messageText += emoji;
-            _forceComposerRender = true;
-            StateHasChanged();
-        }
-    }
-
-    private Task InsertGif(string gifUrl)
-    {
-        _showEmojiPicker = false;
-        if (!string.IsNullOrWhiteSpace(gifUrl))
-        {
-            _pendingGifs.Add(gifUrl);
-        }
+        _pendingGifs.Add(gifUrl);
         _forceComposerRender = true;
         StateHasChanged();
-        return Task.CompletedTask;
     }
 
     private void RemovePendingGif(int index)
@@ -1553,22 +1558,6 @@ else
             displayFileName: attachment.FileName);
     }
 
-    private async Task ApplyFormatting(string prefix, string suffix)
-    {
-        if (_jsModule != null)
-        {
-            await _jsModule.InvokeVoidAsync("insertFormatting", $"chat-message-input-desktop-{IdSuffix}", prefix, suffix);
-        }
-    }
-
-    private async Task ApplyLinePrefix(string prefix)
-    {
-        if (_jsModule != null)
-        {
-            await _jsModule.InvokeVoidAsync("insertLinePrefix", $"chat-message-input-desktop-{IdSuffix}", prefix);
-        }
-    }
-
     private async Task CancelEdit()
     {
         if (OnCancelEdit.HasDelegate)
@@ -1608,7 +1597,8 @@ else
                 FileSizeBytes = r.FileSizeBytes,
                 HasServerThumbnail = r.HasThumbnail,
                 ImageWidth = r.ImageWidth,
-                ImageHeight = r.ImageHeight
+                ImageHeight = r.ImageHeight,
+                DurationSeconds = r.DurationSeconds
             };
             _pendingFiles.Add(new PendingFile { FileName = safeFileName, IsUploading = false, Attachment = attachment });
         }
@@ -1711,7 +1701,7 @@ else
     private async Task RemovePendingFile(PendingFile file)
     {
         _pendingFiles.Remove(file);
-        if (CompletedPendingImages.Count < AlbumService.AlbumSuggestionPhotoThreshold)
+        if (CompletedPendingMedia.Count < AlbumService.GetAlbumSuggestionThreshold(SuggestedSameDayAlbum != null))
         {
             _dismissedAlbumSuggestion = false;
         }
@@ -1742,12 +1732,8 @@ else
     {
         if (_jsModule != null)
         {
-            try
-            {
-                await _jsModule.InvokeVoidAsync("focusComposer", IdSuffix);
-                return;
-            }
-            catch { }
+            await _jsModule.InvokeVoidSafeAsync("focusComposer", IdSuffix);
+            return;
         }
 
         if (_messageFieldDesktop != null)
@@ -1760,7 +1746,7 @@ else
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         StartupTimings.AddChatTransition($"Server: ChatComposer[{_diagTag}] DisposeAsync"); // DIAG-TEMP
         ShareTargetStateService.OnPayloadReceived -= HandlePayloadReceived;
@@ -1777,9 +1763,10 @@ else
         _objRef?.Dispose();
         if (_ownsJsModule && _jsModule != null)
         {
-            try { await _jsModule.DisposeAsync(); } catch (Exception) { /* Silent ignore */ }
+            await _jsModule.DisposeSafeAsync();
         }
         _jsModule = null;
+        await base.DisposeAsync();
     }
 
     private class MentionCandidate
@@ -1809,13 +1796,23 @@ else
         StateHasChanged();
     }
 
+    private async Task QuickAddPendingToSuggestedAlbumAsync()
+    {
+        if (SuggestedSameDayAlbum == null)
+        {
+            return;
+        }
+
+        await ImportPendingMediaToAlbumAsync(SuggestedSameDayAlbum.Id, null, SuggestedSameDayAlbum.Title);
+    }
+
     private async Task OpenCreateAlbumFromPendingAsync()
     {
-        if (string.IsNullOrEmpty(ChannelId) || string.IsNullOrEmpty(CurrentUserId) || !CanUserUseAlbums || !CanPost || Disabled || IsArchived)
+        if (_isImportingToAlbum || string.IsNullOrEmpty(ChannelId) || string.IsNullOrEmpty(CurrentUserId) || !CanUserUseAlbums || !CanPost || Disabled || IsArchived)
             return;
 
-        var pendingImages = CompletedPendingImages;
-        if (pendingImages.Count == 0)
+        var pendingMedia = CompletedPendingMedia;
+        if (pendingMedia.Count == 0)
             return;
 
         var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
@@ -1826,24 +1823,44 @@ else
 
         var parameters = new DialogParameters<Spokes_Server.Components.Dialogs.Communication.Chat.CreateAlbumFromChatDialog>
         {
-            { x => x.PhotoCount, pendingImages.Count },
+            { x => x.MediaCount, pendingMedia.Count },
             { x => x.DefaultTitle, defaultTitle },
             { x => x.ExistingAlbums, existingAlbums },
             { x => x.IsPostSendConversion, false }
         };
         var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true };
         var dialog = await DialogService.ShowAsync<Spokes_Server.Components.Dialogs.Communication.Chat.CreateAlbumFromChatDialog>(
-            Loc["Organize Photos into Album"].Value,
+            Loc["Organize Media into Album"].Value,
             parameters,
             options);
         var result = await dialog.Result;
 
         if (result is { Canceled: false, Data: Spokes_Server.Components.Dialogs.Communication.Chat.CreateAlbumFromChatDialog.Result dialogResult })
         {
-            if (!CanUserUseAlbums || !CanPost || Disabled || IsArchived)
-                return;
+            var chosenExistingTitle = !string.IsNullOrWhiteSpace(dialogResult.ExistingAlbumId)
+                ? existingAlbums.FirstOrDefault(a => string.Equals(a.Id, dialogResult.ExistingAlbumId, StringComparison.OrdinalIgnoreCase))?.Title
+                : null;
+            await ImportPendingMediaToAlbumAsync(dialogResult.ExistingAlbumId, dialogResult.NewAlbumTitle, chosenExistingTitle);
+        }
+    }
 
-            var attachmentsToImport = pendingImages
+    private async Task ImportPendingMediaToAlbumAsync(string? existingAlbumId, string? newAlbumTitle, string? existingAlbumTitle)
+    {
+        if (_isImportingToAlbum || string.IsNullOrEmpty(ChannelId) || string.IsNullOrEmpty(CurrentUserId) || !CanUserUseAlbums || !CanPost || Disabled || IsArchived)
+            return;
+
+        var pendingMedia = CompletedPendingMedia;
+        if (pendingMedia.Count == 0)
+            return;
+
+        _isImportingToAlbum = true;
+        _forceComposerRender = true;
+        StateHasChanged();
+
+        try
+        {
+            var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+            var attachmentsToImport = pendingMedia
                 .Where(f => f.Attachment != null)
                 .Select(f => f.Attachment!)
                 .ToList();
@@ -1852,8 +1869,8 @@ else
                 CurrentUserId,
                 ChannelId,
                 attachmentsToImport,
-                dialogResult.ExistingAlbumId,
-                dialogResult.NewAlbumTitle,
+                existingAlbumId,
+                newAlbumTitle,
                 privateKey,
                 ChannelKey,
                 deleteSourceFiles: true);
@@ -1864,21 +1881,31 @@ else
                 return;
             }
 
-            foreach (var imgFile in pendingImages)
+            foreach (var mediaFile in pendingMedia)
             {
-                _pendingFiles.Remove(imgFile);
+                _pendingFiles.Remove(mediaFile);
             }
             _dismissedAlbumSuggestion = false;
 
             var album = importResult.Value;
-            var cleanTitle = album.Title.Replace("[", "(").Replace("]", ")");
-            var albumToken = $"#[{cleanTitle}](album:{album.Id})";
+            if (!string.IsNullOrWhiteSpace(existingAlbumId))
+            {
+                Snackbar.Add(string.Format(Loc["Added {0} items to '{1}'."].Value, attachmentsToImport.Count, existingAlbumTitle ?? album.Title), Severity.Success);
+            }
+
+            var albumToken = ChatEntityTagHelper.FormatTag("album", album.Id, album.Title);
             _messageText = string.IsNullOrWhiteSpace(_messageText)
                 ? albumToken
                 : $"{_messageText.TrimEnd()} {albumToken}";
 
             _forceComposerRender = true;
             await SendMessage();
+        }
+        finally
+        {
+            _isImportingToAlbum = false;
+            _forceComposerRender = true;
+            StateHasChanged();
         }
     }
 
@@ -1900,9 +1927,9 @@ else
 
         if (result is { Canceled: false, Data: ChatPoll createdPoll })
         {
-            var displayPoll = PollService.DecryptPollForDisplay(createdPoll, ChannelKey);
-            var cleanTitle = (displayPoll.Question ?? "Poll").Replace("[", "(").Replace("]", ")");
-            var pollContent = $"#[{cleanTitle}](poll:{createdPoll.Id})";
+            var privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+            var displayPoll = PollService.DecryptPollForDisplay(createdPoll, ChannelId, ChannelKey, CurrentUserId, privateKey);
+            var pollContent = ChatEntityTagHelper.FormatTag("poll", createdPoll.Id, displayPoll.Question);
             await OnSendMessage.InvokeAsync((pollContent, new List<ChatAttachment>()));
         }
     }

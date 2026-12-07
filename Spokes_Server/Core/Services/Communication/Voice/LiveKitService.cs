@@ -10,6 +10,7 @@ using Livekit.Server.Sdk.Dotnet;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Core.Models.Core;
+using Spokes_Server.Core.Models.HR;
 
 namespace Spokes_Server.Core.Services.Communication.Voice;
 
@@ -350,7 +351,83 @@ keys:
         }
     }
 
-    public static string GetRoomName(string channelId) => $"channel-{channelId}";
+    public static string GetRoomName(string channelId) =>
+        TryExtractMeetingIdFromRoomName(channelId, out _)
+            ? channelId
+            : $"channel-{channelId}";
+
+    public static string GetMeetingRoomName(string meetingId) => $"meeting-{meetingId}";
+
+    public static string GetGuestParticipantIdentity(string guestSessionId) => $"guest-{guestSessionId}";
+
+    public static bool IsGuestParticipantIdentity(string? identity) =>
+        !string.IsNullOrWhiteSpace(identity) &&
+        identity.StartsWith("guest-", StringComparison.Ordinal) &&
+        identity.Length > "guest-".Length;
+
+    public static bool TryExtractGuestSessionId(string? identity, out string guestSessionId)
+    {
+        const string prefix = "guest-";
+        if (!string.IsNullOrWhiteSpace(identity) &&
+            identity.StartsWith(prefix, StringComparison.Ordinal) &&
+            identity.Length > prefix.Length)
+        {
+            guestSessionId = identity[prefix.Length..];
+            return true;
+        }
+
+        guestSessionId = string.Empty;
+        return false;
+    }
+
+    /// <summary>
+    /// Builds a clean synthetic <see cref="Employee"/> projection for a connected external guest
+    /// participant so avatars, initials, sidebars, stages, PiP overlays, and voice settings share
+    /// one canonical representation without appending parenthetical "(Guest)" suffixes.
+    /// </summary>
+    public static Employee CreateGuestEmployeePlaceholder(string participantId, string? displayName, string fallbackName = "Guest")
+    {
+        var rawName = string.IsNullOrWhiteSpace(displayName)
+            ? (string.IsNullOrWhiteSpace(fallbackName) ? "Guest" : fallbackName.Trim())
+            : displayName.Trim();
+
+        var firstSpace = rawName.IndexOf(' ');
+        string firstName;
+        string lastName;
+        if (firstSpace > 0)
+        {
+            firstName = rawName[..firstSpace].Trim();
+            lastName = rawName[(firstSpace + 1)..].Trim();
+        }
+        else
+        {
+            firstName = rawName;
+            lastName = string.Empty;
+        }
+
+        return new Employee
+        {
+            Id = participantId ?? string.Empty,
+            FirstName = firstName,
+            LastName = lastName,
+            IsActive = true
+        };
+    }
+
+    public static bool TryExtractMeetingIdFromRoomName(string? roomName, out string meetingId)
+    {
+        const string prefix = "meeting-";
+        if (!string.IsNullOrWhiteSpace(roomName) &&
+            roomName.StartsWith(prefix, StringComparison.Ordinal) &&
+            roomName.Length > prefix.Length)
+        {
+            meetingId = roomName[prefix.Length..];
+            return true;
+        }
+
+        meetingId = string.Empty;
+        return false;
+    }
 
     public static bool TryExtractChannelIdFromRoomName(string? roomName, out string channelId)
     {
@@ -475,11 +552,16 @@ keys:
             {
                 foreach (var room in listResponse.Rooms)
                 {
-                    if (room != null &&
-                        room.NumParticipants > 0 &&
-                        TryExtractChannelIdFromRoomName(room.Name, out var channelId))
+                    if (room != null && room.NumParticipants > 0)
                     {
-                        channelIds.Add(channelId);
+                        if (TryExtractChannelIdFromRoomName(room.Name, out var channelId))
+                        {
+                            channelIds.Add(channelId);
+                        }
+                        else if (TryExtractMeetingIdFromRoomName(room.Name, out _))
+                        {
+                            channelIds.Add(room.Name);
+                        }
                     }
                 }
             }
@@ -532,9 +614,23 @@ keys:
     /// Evicts a participant from a LiveKit room to prevent WebRTC lingering after leaving a voice channel.
     /// Treats "participant/room does not exist" as an idempotent success since the client has already disconnected.
     /// </summary>
-    public virtual async Task RemoveParticipantAsync(string channelId, string userId, string apiKey, string apiSecret, CancellationToken cancellationToken = default)
+    public virtual Task RemoveParticipantAsync(string channelId, string userId, string apiKey, string apiSecret, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
+        {
+            return Task.CompletedTask;
+        }
+
+        return RemoveParticipantByRoomNameAsync(GetRoomName(channelId), userId, apiKey, apiSecret, cancellationToken);
+    }
+
+    /// <summary>
+    /// Evicts a participant from any LiveKit room by its exact room name (e.g. <c>channel-{id}</c> or <c>meeting-{id}</c>).
+    /// Treats "participant/room does not exist" as an idempotent success.
+    /// </summary>
+    public virtual async Task RemoveParticipantByRoomNameAsync(string roomName, string identity, string apiKey, string apiSecret, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(roomName) || string.IsNullOrWhiteSpace(identity) || string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(apiSecret))
         {
             return;
         }
@@ -542,22 +638,21 @@ keys:
         try
         {
             var roomServiceClient = CreateRoomServiceClient(apiKey, apiSecret);
-            var roomName = GetRoomName(channelId);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
             await roomServiceClient.RemoveParticipant(new RoomParticipantIdentity
             {
                 Room = roomName,
-                Identity = userId
+                Identity = identity
             }).WaitAsync(timeoutCts.Token);
         }
         catch (Exception ex) when (IsParticipantOrRoomAbsentError(ex))
         {
-            _logger.LogDebug("[LiveKit] Participant {UserId} is already absent from room channel-{ChannelId}; eviction is a no-op.", userId, channelId);
+            _logger.LogDebug("[LiveKit] Participant {Identity} is already absent from room {RoomName}; eviction is a no-op.", identity, roomName);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[LiveKit] Failed to evict user {UserId} from LiveKit room channel-{ChannelId}: {Message}", userId, channelId, ex.Message);
+            _logger.LogWarning(ex, "[LiveKit] Failed to evict participant {Identity} from LiveKit room {RoomName}: {Message}", identity, roomName, ex.Message);
         }
     }
 

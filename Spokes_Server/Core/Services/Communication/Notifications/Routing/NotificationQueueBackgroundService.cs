@@ -14,8 +14,8 @@ using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Communication.Notifications;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication.Chat;
-using Spokes_Server.Core.Services.Communication.Email;
 using Spokes_Server.Core.Services.Communication.Notifications.WebPush;
 using Spokes_Server.Core.Services.Communication.Presence;
 using Spokes_Server.Core.Services.HR;
@@ -179,11 +179,10 @@ public class NotificationQueueBackgroundService : BackgroundService
         IChatAuthorizationService? ChatAuth,
         ChatMessageRepository? Messages,
         ChatReadStateRepository? ReadStates,
-        EmailMessageRepository? EmailMessages,
-        IEmailInboxService? EmailInboxService,
         ReportedMessageRepository? ReportedMessages,
         CalendarEventRepository? CalendarEvents,
-        TeamRepository? Teams)
+        TeamRepository? Teams,
+        IReadOnlyList<IQueuedNotificationFilter> ModuleFilters)
     {
         public static LiveNotificationValidationContext Resolve(IServiceProvider sp) => new(
             sp.GetService<EmployeeRepository>(),
@@ -191,11 +190,10 @@ public class NotificationQueueBackgroundService : BackgroundService
             sp.GetService<IChatAuthorizationService>(),
             sp.GetService<ChatMessageRepository>(),
             sp.GetService<ChatReadStateRepository>(),
-            sp.GetService<EmailMessageRepository>(),
-            sp.GetService<IEmailInboxService>(),
             sp.GetService<ReportedMessageRepository>(),
             sp.GetService<CalendarEventRepository>(),
-            sp.GetService<TeamRepository>());
+            sp.GetService<TeamRepository>(),
+            sp.GetServices<IQueuedNotificationFilter>().ToList());
     }
 
     private static bool IsQueuedItemAlreadyReadExpiredOrRevoked(
@@ -302,56 +300,13 @@ public class NotificationQueueBackgroundService : BackgroundService
             return false;
         }
 
-        bool isEmail = hasDelayedType
-            ? string.Equals(delayedType, "Email", StringComparison.OrdinalIgnoreCase)
-            : (string.Equals(req.Category, NotificationCategories.Email, StringComparison.OrdinalIgnoreCase)
-                || (req.Url != null && req.Url.StartsWith("/email", StringComparison.OrdinalIgnoreCase))
-                || !string.IsNullOrEmpty(req.SourceEmailMessageId));
-        if (isEmail)
+        // Module-contributed queued notification filters (e.g. Email read/ACL validation)
+        foreach (var moduleFilter in ctx.ModuleFilters)
         {
-            if (employee != null && (!employee.IsActive || employee.IsBanned || employee.IsSuspended || !FileAccessPermissionHelper.HasAssignedPermission(employee, AppPermissions.Email.Use)))
+            if (moduleFilter.CanHandle(req, delayedType))
             {
-                return true;
+                return moduleFilter.ShouldDrop(req, employee, delayedType, delayedChannelId, delayedMessageId, sentOrQueuedAtUtc);
             }
-
-            if (employee?.LastEmailVisitedAt.HasValue == true && sentOrQueuedAtUtc <= employee.LastEmailVisitedAt.Value.UtcDateTime)
-            {
-                return true;
-            }
-
-            var messageId = !string.IsNullOrEmpty(req.SourceEmailMessageId)
-                ? req.SourceEmailMessageId
-                : (!string.IsNullOrEmpty(delayedMessageId) ? delayedMessageId : ExtractUrlSegment(req.Url, 2));
-            var accountId = !string.IsNullOrEmpty(req.SourceEmailAccountId)
-                ? req.SourceEmailAccountId
-                : (!string.IsNullOrEmpty(delayedAccountId)
-                    ? delayedAccountId
-                    : (!string.IsNullOrEmpty(delayedChannelId) && delayedChannelId != "email" ? delayedChannelId : req.UserId));
-
-            if (ctx.EmailMessages != null && !string.IsNullOrEmpty(messageId))
-            {
-                var email = (!string.IsNullOrEmpty(accountId) ? ctx.EmailMessages.GetById(accountId, messageId) : null)
-                    ?? (employee != null ? ctx.EmailMessages.GetById(employee.Id, messageId) : null)
-                    ?? ctx.EmailMessages.GetById(messageId);
-
-                if (email == null || email.IsRead)
-                {
-                    return true;
-                }
-
-                var effectiveAccountId = !string.IsNullOrEmpty(email.AccountId) ? email.AccountId : accountId;
-                if (ctx.EmailInboxService != null && employee != null && !string.IsNullOrEmpty(effectiveAccountId)
-                    && !ctx.EmailInboxService.CanUserAccessEmailMessage(employee, effectiveAccountId, email.Id))
-                {
-                    return true;
-                }
-            }
-            else if (!string.IsNullOrEmpty(delayedType))
-            {
-                return true;
-            }
-
-            return false;
         }
 
         bool isChat = hasDelayedType

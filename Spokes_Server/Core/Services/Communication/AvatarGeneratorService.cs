@@ -1,6 +1,10 @@
+using System;
+using System.IO;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
 using SkiaSharp;
+using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Services.Storage;
 
 namespace Spokes_Server.Core.Services.Communication;
 
@@ -38,6 +42,51 @@ public class AvatarGeneratorService
             // Fallback will use default typeface if Roboto fails to load
             _logger?.LogWarning(ex, "[AvatarGeneratorService] Failed to load Roboto font: {Message}", ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Safely validates and resolves an employee's uploaded avatar file path on disk without allowing
+    /// path traversal. Shared by <c>MediaController</c> and <c>PublicMeetingController</c>.
+    /// </summary>
+    public static bool TryResolveSafeAvatarFilePath(
+        Employee? employee,
+        IFileService? fileService,
+        out string? fullPath,
+        out bool invalidFileName)
+    {
+        fullPath = null;
+        invalidFileName = false;
+
+        if (employee == null || fileService == null || string.IsNullOrEmpty(employee.AvatarFile))
+        {
+            return false;
+        }
+
+        var safeFileName = Path.GetFileName(employee.AvatarFile);
+        if (!string.Equals(safeFileName, employee.AvatarFile, StringComparison.Ordinal) ||
+            safeFileName.Contains("..", StringComparison.Ordinal) ||
+            safeFileName.Contains('/') ||
+            safeFileName.Contains('\\'))
+        {
+            invalidFileName = true;
+            return false;
+        }
+
+        try
+        {
+            var path = fileService.GetAvatarPhysicalPath(employee.Id, safeFileName);
+            if (File.Exists(path))
+            {
+                fullPath = Path.GetFullPath(path);
+                return true;
+            }
+        }
+        catch (ArgumentException)
+        {
+            invalidFileName = true;
+        }
+
+        return false;
     }
 
     public byte[] GenerateAvatar(string? firstName, string? lastName, string? profileColor)

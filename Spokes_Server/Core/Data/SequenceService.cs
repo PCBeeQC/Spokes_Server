@@ -106,9 +106,8 @@ public class SequenceService
     {
         try
         {
-            // Simple atomic write
-            var json = JsonSerializer.Serialize(_sequences, JsonOptions);
-            File.WriteAllText(_filePath, json);
+            var utf8Json = JsonSerializer.SerializeToUtf8Bytes(_sequences, JsonOptions);
+            DiskPersistenceService.WriteBytesAtomic(_filePath, utf8Json);
         }
         catch (Exception ex)
         {

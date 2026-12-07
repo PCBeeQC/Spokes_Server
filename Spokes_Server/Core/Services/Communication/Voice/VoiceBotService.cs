@@ -674,7 +674,12 @@ public class VoiceBotService : IVoiceBotService
             {
                 _logger.LogInformation("[VoiceBot] Leaving channel {ChannelId} and disposing WebRTC session", channelId);
                 await session.DetachPipelineStagesAsync(cancellationToken);
-                session.Dispose();
+                var disposeTask = Task.Run(() =>
+                {
+                    try { session.Dispose(); }
+                    catch (Exception ex) { _logger.LogDebug(ex, "[VoiceBot] Background dispose error for channel {ChannelId}", channelId); }
+                });
+                await Task.WhenAny(disposeTask, Task.Delay(TimeSpan.FromMilliseconds(1500), cancellationToken));
             }
             catch (Exception ex)
             {
@@ -1677,6 +1682,7 @@ public class VoiceBotService : IVoiceBotService
 
         public void Dispose()
         {
+            List<PublishedServerAudioTrack> auxTracksToDispose;
             lock (_lock)
             {
                 if (_disposed) return;
@@ -1692,37 +1698,26 @@ public class VoiceBotService : IVoiceBotService
 
                 CancelScheduledDeparture();
 
-                foreach (var kvp in _auxiliaryTracks)
-                {
-                    try { kvp.Value.Dispose(); } catch { }
-                }
+                auxTracksToDispose = _auxiliaryTracks.Values.ToList();
                 _auxiliaryTracks.Clear();
-
-                try
-                {
-                    PlaybackLock.Dispose();
-                }
-                catch { }
-
-                try
-                {
-                    _auxiliaryTrackLock.Dispose();
-                }
-                catch { }
-
-                try
-                {
-                    AudioSource.Dispose();
-                }
-                catch { }
-
-                try
-                {
-                    Room.Disconnect();
-                    Room.Dispose();
-                }
-                catch { }
             }
+
+            // Dispose native WebRTC/LiveKit FFI resources OUTSIDE _lock so concurrent native callbacks
+            // (e.g. OnRoomDisconnected) can never AB/BA deadlock against _lock.
+            foreach (var aux in auxTracksToDispose)
+            {
+                try { aux.Dispose(); } catch { }
+            }
+
+            try { PlaybackLock.Dispose(); } catch { }
+            try { _auxiliaryTrackLock.Dispose(); } catch { }
+            try { AudioSource.Dispose(); } catch { }
+            try
+            {
+                Room.Disconnect();
+                Room.Dispose();
+            }
+            catch { }
         }
     }
 }

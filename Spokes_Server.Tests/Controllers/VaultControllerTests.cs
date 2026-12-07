@@ -543,28 +543,85 @@ public class VaultControllerTests : TestDataTestBase
         var legacyToken = _dataProtection.CreateProtector(VaultCookieProtector.LegacyProtectorPurpose).Protect(password);
         _controller.Request.Headers["Cookie"] = $"chat_vault_key={legacyToken}";
 
-        // First call succeeds, persists a fresh VaultNonce, and emits a v2 cookie
+        // 1. First call succeeds, stages PendingVaultNonce (leaving VaultNonce empty so an aborted HTTP response
+        //    never strands the browser), and emits a v2 cookie bound to PendingVaultNonce
         var firstResult = _controller.Renew();
         var firstJson = GetJsonResponse(firstResult);
         Assert.True(firstJson.GetProperty("success").GetBoolean());
         var upgradedKey = firstJson.GetProperty("vaultKey").GetString();
         Assert.False(string.IsNullOrEmpty(upgradedKey));
 
-        var persisted = _db.DeviceSessions.GetById(session.Id)!;
-        Assert.False(string.IsNullOrEmpty(persisted.VaultNonce));
+        var staged = _db.DeviceSessions.GetById(session.Id)!;
+        var expectedPendingNonce = staged.PendingVaultNonce;
+        Assert.True(string.IsNullOrEmpty(staged.VaultNonce));
+        Assert.False(string.IsNullOrEmpty(expectedPendingNonce));
         Assert.NotNull(VaultCookieProtector.TryUnprotectAndValidate(
             _dataProtection,
             upgradedKey!,
             TestEmployeeId,
             session.Id,
-            persisted.VaultNonce));
+            expectedPendingNonce));
 
-        // Second call replaying the old v1 cookie fails closed (401) and does NOT delete the cookie
+        // 2. If the response was lost, retrying Renew with the legacy v1 cookie reuses PendingVaultNonce cleanly
         _controller.Response.Headers.Remove("Set-Cookie");
+        var retryResult = _controller.Renew();
+        var retryJson = GetJsonResponse(retryResult);
+        Assert.True(retryJson.GetProperty("success").GetBoolean());
+        Assert.Equal(expectedPendingNonce, _db.DeviceSessions.GetById(session.Id)!.PendingVaultNonce);
+
+        // 3. Once the client presents the minted v2 token, PendingVaultNonce promotes atomically to VaultNonce
+        _controller.Response.Headers.Remove("Set-Cookie");
+        _controller.Request.Headers["Cookie"] = $"chat_vault_key={upgradedKey}";
+        var promoteResult = _controller.Renew();
+        var promoteJson = GetJsonResponse(promoteResult);
+        Assert.True(promoteJson.GetProperty("success").GetBoolean());
+
+        var promoted = _db.DeviceSessions.GetById(session.Id)!;
+        Assert.Equal(expectedPendingNonce, promoted.VaultNonce);
+        Assert.True(string.IsNullOrEmpty(promoted.PendingVaultNonce));
+
+        // 4. After promotion, replaying the old v1 cookie fails closed (401) and does NOT delete the cookie
+        _controller.Response.Headers.Remove("Set-Cookie");
+        _controller.Request.Headers["Cookie"] = $"chat_vault_key={legacyToken}";
         var secondResult = _controller.Renew();
         var unauthorized = Assert.IsType<UnauthorizedObjectResult>(secondResult);
         Assert.Equal(StatusCodes.Status401Unauthorized, unauthorized.StatusCode);
         Assert.DoesNotContain("chat_vault_key=", _controller.Response.Headers.SetCookie.ToString());
+    }
+
+    [Fact]
+    public void Login_And_Logout_ClearPendingVaultNonceAndRotateVaultNonce()
+    {
+        const string password = "LoginClearPending#2026";
+        SeedEmployeeWithVaultKey(password);
+        var session = CreateAndSaveSession(hasVaultCookie: true);
+        session.VaultNonce = string.Empty;
+        session.PendingVaultNonce = "stale-pending-nonce";
+        _db.DeviceSessions.Save(session);
+        SetActiveSession(session);
+
+        var loginResult = _controller.Login(new VaultLoginRequest { Password = password });
+        var loginJson = GetJsonResponse(loginResult);
+        Assert.True(loginJson.GetProperty("success").GetBoolean());
+
+        var afterLogin = _db.DeviceSessions.GetById(session.Id)!;
+        Assert.True(afterLogin.HasVaultCookie);
+        Assert.False(string.IsNullOrEmpty(afterLogin.VaultNonce));
+        Assert.True(string.IsNullOrEmpty(afterLogin.PendingVaultNonce));
+
+        // Seed another pending nonce and verify Logout clears it and rotates VaultNonce
+        var loginNonce = afterLogin.VaultNonce;
+        afterLogin.PendingVaultNonce = "another-pending-nonce";
+        _db.DeviceSessions.Save(afterLogin);
+
+        var logoutResult = _controller.Logout();
+        var logoutJson = GetJsonResponse(logoutResult);
+        Assert.True(logoutJson.GetProperty("success").GetBoolean());
+
+        var afterLogout = _db.DeviceSessions.GetById(session.Id)!;
+        Assert.False(afterLogout.HasVaultCookie);
+        Assert.NotEqual(loginNonce, afterLogout.VaultNonce);
+        Assert.True(string.IsNullOrEmpty(afterLogout.PendingVaultNonce));
     }
 
     [Theory]

@@ -132,6 +132,26 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("GET", "/spokesapi/chat/picker/gifs?q=cats")]
+    [InlineData("GET", "/spokesapi/chat/picker/recents")]
+    [InlineData("POST", "/spokesapi/chat/picker/recents/emoji")]
+    [InlineData("POST", "/spokesapi/chat/picker/recents/gif")]
+    public async Task ChatPickerApi_WithoutLogin_ReturnsUnauthorized(string method, string url)
+    {
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var request = new HttpRequestMessage(new HttpMethod(method), url);
+        if (method == "POST")
+        {
+            request.Content = new StringContent("{\"emoji\":\"😀\",\"url\":\"https://media.example.test/a.gif\"}", System.Text.Encoding.UTF8, "application/json");
+        }
+
+        var response = await client.SendAsync(request);
+
+        // The emoji/GIF picker API (GIF search included) is for logged-in members only.
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
     [Fact]
     public async Task MobileBootstrap_WithInvalidToken_RedirectsToMobileLogin()
     {
@@ -428,7 +448,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var html = await response.Content.ReadAsStringAsync();
-        Assert.Contains("Preferences.remove", html);
+        Assert.Contains("/js/spokes-mobile-sso.js", html);
     }
 
     [Fact]
@@ -693,7 +713,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var html = await response.Content.ReadAsStringAsync();
-        Assert.Contains("Preferences.remove", html);
+        Assert.Contains("/js/spokes-mobile-sso.js", html);
     }
 
     [Fact]
@@ -1012,7 +1032,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
             EmployeeId = delegatedEmp.Id,
             TokenHash = delegatedHash,
             DeviceId = "dev_delrend_1",
-            DeviceName = Spokes_Server.Core.Middleware.RenderTokenMiddleware.HeadlessRendererName,
+            DeviceName = Spokes_Server.Core.Security.SpokesInternalAuthConstants.HeadlessRendererName,
             ExpiresAt = DateTime.UtcNow.AddMinutes(5)
         };
         db.DeviceSessions.Save(delegatedSession);
@@ -1032,7 +1052,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
             new System.Security.Claims.Claim("EmployeeId", delegatedEmp.Id),
             new System.Security.Claims.Claim("SessionId", delegatedSession.Id),
             new System.Security.Claims.Claim("Spokes_InternalRenderer", "true"),
-            new System.Security.Claims.Claim("RenderScope", Spokes_Server.Core.Middleware.RenderTokenMiddleware.DocumentExportScope)
+            new System.Security.Claims.Claim("RenderScope", Spokes_Server.Core.Security.SpokesInternalAuthConstants.DocumentExportScope)
         }, Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
 
         var delegatedTicket = new Microsoft.AspNetCore.Authentication.AuthenticationTicket(
@@ -1146,7 +1166,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
     public async Task DeviceTokenAuth_ChallengeOnDesktopPage_PreservesReturnUrl()
     {
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        var request = new HttpRequestMessage(HttpMethod.Get, "/projects/proj-101");
+        var request = new HttpRequestMessage(HttpMethod.Get, "/albums/alb-101");
         request.Headers.Add("Cookie", "Spokes_Refresh=invalid_expired_token");
 
         var response = await client.SendAsync(request);
@@ -1154,7 +1174,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         var location = response.Headers.Location?.ToString();
         Assert.NotNull(location);
         Assert.Contains("/sso/login/auto?returnUrl=", location);
-        Assert.Contains("%2Fprojects%2Fproj-101", location);
+        Assert.Contains("%2Falbums%2Falb-101", location);
     }
 
     [Fact]
@@ -1245,7 +1265,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var html = await response.Content.ReadAsStringAsync();
         Assert.Contains("/sso/login/mobile-bootstrap", html);
-        Assert.Contains("spokes_refresh", html);
+        Assert.Contains("/js/spokes-mobile-bootstrap.js", html);
     }
 
     [Fact]
@@ -1380,7 +1400,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var html = await response.Content.ReadAsStringAsync();
         Assert.Contains("/sso/login/mobile-bootstrap", html);
-        Assert.Contains("spokes_refresh_", html);
+        Assert.Contains("/js/spokes-mobile-bootstrap.js", html);
 
         var cookies = response.Headers.TryGetValues("Set-Cookie", out var cList)
             ? cList.ToList()

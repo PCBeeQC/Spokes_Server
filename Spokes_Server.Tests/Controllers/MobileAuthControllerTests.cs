@@ -41,7 +41,7 @@ public class MobileAuthControllerTests : TestDataTestBase
     private readonly RSA _rsa;
     private readonly RsaSecurityKey _securityKey;
     private readonly JsonWebKey _jwk;
-    private const string TestAuthority = "http://auth.example.com";
+    private const string TestAuthority = "https://auth.example.com";
     private const string TestClientId = "spokes-mobile-app";
     private const string TestClientSecret = "secret123";
     private const string DefaultTestNonce = "test-mobile-oidc-nonce-value-0123456789";
@@ -64,8 +64,8 @@ public class MobileAuthControllerTests : TestDataTestBase
         services.AddSingleton<IOpenIdConfigurationProvider, OpenIdConfigurationProvider>();
         services.AddSingleton<MobileOAuthChallengeService>();
         services.AddSpokesDatabase();
-        services.AddScoped<SessionService>();
-        services.AddScoped<UserService>();
+        Spokes_Server.Tests.TestHelpers.TestIdentityServiceExtensions.AddTestSessionService(services);
+        Spokes_Server.Tests.TestHelpers.TestIdentityServiceExtensions.AddTestUserService(services);
 
         _serviceProvider = services.BuildServiceProvider();
         _db = _serviceProvider.GetRequiredService<Database>();
@@ -360,7 +360,7 @@ public class MobileAuthControllerTests : TestDataTestBase
     public async Task GetConfig_AuthorityHasTrailingSlash_TrimsSlashCorrectly()
     {
         var sysConfig = _db.SystemConfigs.Get();
-        sysConfig.Authority = "http://auth.example.com/";
+        sysConfig.Authority = "https://auth.example.com/";
         _db.SystemConfigs.Save(sysConfig);
 
         var controller = CreateController(req =>
@@ -376,7 +376,7 @@ public class MobileAuthControllerTests : TestDataTestBase
         var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
-        Assert.Equal("http://auth.example.com/login/oauth/authorize", root.GetProperty("authorizationEndpoint").GetString());
+        Assert.Equal("https://auth.example.com/login/oauth/authorize", root.GetProperty("authorizationEndpoint").GetString());
     }
 
     #endregion
@@ -760,7 +760,7 @@ public class MobileAuthControllerTests : TestDataTestBase
                 {
                     Id = "dev-group-id",
                     Name = "Developers",
-                    Permissions = new List<string> { AppPermissions.Chat.Use, AppPermissions.Projects.View }
+                    Permissions = new List<string> { AppPermissions.Chat.Use, AppPermissions.Albums.View }
                 }
             }
         };
@@ -1376,7 +1376,8 @@ public class MobileAuthControllerTests : TestDataTestBase
     [Fact]
     public async Task Exchange_WhenRawTokenNullOrEmpty_Returns500InternalServerError()
     {
-        var mockSessionService = new Mock<SessionService>(_db.CoreContext, _db.HrContext);
+        var mockSessionService = new Mock<SessionService>(
+            _db.CoreContext, _db.HrContext, null, null, null, null, null, null, null, null);
         mockSessionService.Setup(s => s.CreateSession(
             It.IsAny<HttpContext>(),
             It.IsAny<string>(),

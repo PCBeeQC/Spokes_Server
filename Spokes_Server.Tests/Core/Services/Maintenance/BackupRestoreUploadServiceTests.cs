@@ -13,7 +13,6 @@ using Moq;
 using Spokes_Server.Aggregate;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Core;
-using Spokes_Server.Core.Models.Accounting;
 using Spokes_Server.Core.Services.Maintenance;
 using Spokes_Server.Core.Services.Security;
 using Xunit;
@@ -474,19 +473,19 @@ public class BackupRestoreUploadServiceTests : TestDataTestBase
         var sequences = sp.GetRequiredService<SequenceService>();
         var backupService = sp.GetRequiredService<BackupService>();
 
-        // Seed pre-restore state: 1 BankStatement, 1 stale JE, company name "Old Corp", sequence=10
-        db.BankStatements.Save(new BankStatement { Id = "stale-stmt-1", GlAccountCode = "1020", SourceFileName = "old.csv" });
-        db.JournalEntries.Save(new JournalEntry { Id = "stale-je-1", EntryNumber = "JE-OLD-0001", Description = "Pre-restore entry" });
+        // Seed pre-restore state: 1 Album, 1 stale Team, company name "Old Corp", sequence=1
+        db.Albums.Save(new Spokes_Server.Core.Models.Communication.Album { Id = "stale-alb-1", Title = "Pre-restore album" });
+        db.Teams.Save(new Spokes_Server.Core.Models.HR.Team { Id = "stale-team-1", Name = "Pre-restore team" });
         var oldProfile = db.CompanyProfile.GetOrCreate();
         oldProfile.CompanyName = "Old Pre-Restore Corp.";
         db.CompanyProfile.Save(oldProfile);
         _ = sequences.GetNextSequence("Invoice"); // 1
         await persistence.FlushAllAsync();
 
-        Assert.Single(db.BankStatements.GetAll());
-        Assert.Single(db.JournalEntries.GetAll());
+        Assert.Single(db.Albums.GetAll());
+        Assert.Single(db.Teams.GetAll());
 
-        // Build a restored archive that has a new CompanyProfile, new JE, sequences.json=42, and NO BankStatements folder
+        // Build a restored archive that has a new CompanyProfile, new Team, sequences.json=42, and NO Albums folder
         var archivePath = Path.Combine(_testDataPath, "Backups", "synthetic_restore.zip");
         Directory.CreateDirectory(Path.GetDirectoryName(archivePath)!);
         using (var fs = File.Create(archivePath))
@@ -500,19 +499,19 @@ public class BackupRestoreUploadServiceTests : TestDataTestBase
             }
 
             AddJson("Settings/company.json", "{\"Id\":\"default\",\"CompanyName\":\"Acme Demo Restored Inc.\"}");
-            AddJson("JournalEntries/restored-je-1.json", "{\"Id\":\"restored-je-1\",\"EntryNumber\":\"JE-NEW-0001\",\"Description\":\"Restored entry\"}");
+            AddJson("Teams/restored-team-1.json", "{\"Id\":\"restored-team-1\",\"Name\":\"Restored Team\"}");
             AddJson("sequences.json", "{\"Invoice\":42}");
         }
 
-        // Act: restore using DI-resolved BackupService (must invoke 8-arg constructor with Database + DiskPersistenceService)
+        // Act: restore using DI-resolved BackupService (must invoke ActivatorUtilitiesConstructor with Database + DiskPersistenceService)
         var result = await backupService.RestoreBackupAsync(archivePath, null, CancellationToken.None);
 
         // Assert: restored data is live in memory, absent directories cleared from RAM, sequences reloaded
         Assert.True(result.Success, result.ErrorMessage);
-        Assert.Empty(db.BankStatements.GetAll());
-        var restoredJes = db.JournalEntries.GetAll();
-        Assert.Single(restoredJes);
-        Assert.Equal("restored-je-1", restoredJes[0].Id);
+        Assert.Empty(db.Albums.GetAll());
+        var restoredTeams = db.Teams.GetAll();
+        Assert.Single(restoredTeams);
+        Assert.Equal("restored-team-1", restoredTeams[0].Id);
         Assert.Equal("Acme Demo Restored Inc.", db.CompanyProfile.Get().CompanyName);
         Assert.Equal(43, sequences.GetNextSequence("Invoice"));
     }

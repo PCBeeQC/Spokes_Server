@@ -35,7 +35,7 @@ public class AvatarMigrationStepTests : TestDataTestBase
         _employeeRepo = new EmployeeRepository(_persistence, _config);
 
         _mockLogger = new Mock<ILogger<AvatarMigrationStep>>();
-        _step = new AvatarMigrationStep(_employeeRepo, _config, _mockLogger.Object);
+        _step = new AvatarMigrationStep(_employeeRepo, _config, _mockLogger.Object, _persistence);
     }
 
     public override void Dispose()

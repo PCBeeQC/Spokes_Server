@@ -243,9 +243,11 @@ public class WebPushService : IWebPushService
         {
             try
             {
-                if (request.Category == "clear_notification" && sub.PushSubscriptionType != PushSubscriptionType.NativeRelay)
+                if ((string.Equals(request.Category, "clear_notification", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(request.Category, "clear_call_notification", StringComparison.OrdinalIgnoreCase))
+                    && sub.PushSubscriptionType == PushSubscriptionType.WebPush)
                 {
-                    _logger.LogDebug("Skipping clear_notification for WebPush subscription {SubscriptionId} ({DeviceType}) as browser clients do not support silent data pushes", sub.Id, sub.DeviceType);
+                    _logger.LogDebug("Skipping {Category} for WebPush subscription {SubscriptionId} ({DeviceType}) as browser clients do not support silent data pushes", request.Category, sub.Id, sub.DeviceType);
                     return;
                 }
 
@@ -294,6 +296,20 @@ public class WebPushService : IWebPushService
                     var relayContext = new PushRelayContext(profile, serverConfig, defaultIcon, originUrl);
                     var relayPayload = _payloadBuilder.BuildRelayPayload(deviceRequest, sub, relayContext);
                     await _relayDispatcher.DispatchRelayPushAsync(relayPayload, sub, cancellationToken);
+                }
+                else if (sub.PushSubscriptionType == PushSubscriptionType.UnifiedPush)
+                {
+                    if (!SafeExternalHttpHandler.IsSafeExternalUrl(sub.PushEndpoint, requireHttps: true))
+                    {
+                        _logger.LogWarning("Skipping UnifiedPush delivery to unsafe endpoint on subscription {SubscriptionId}", sub.Id);
+                        return;
+                    }
+
+                    var relayContext = new PushRelayContext(profile, serverConfig, defaultIcon, originUrl);
+                    var upPayloadJson = _payloadBuilder.BuildUnifiedPushPayloadJson(deviceRequest, relayContext);
+                    await SendWebPushDeliveryAsync(pushClient, vapidAuth, sub, upPayloadJson, deviceRequest, cancellationToken);
+                    _logger.LogDebug("UnifiedPush notification sent to subscription {SubscriptionId} ({DeviceType})",
+                        sub.Id, sub.DeviceType);
                 }
                 else
                 {
@@ -355,6 +371,9 @@ public class WebPushService : IWebPushService
             Url = "/"
         };
 
+        var rawPublicUrl = _systemConfigs.Get().ServerPublicUrl;
+        string? originUrl = string.IsNullOrWhiteSpace(rawPublicUrl) ? null : rawPublicUrl.TrimEnd('/');
+
         if (sub.PushSubscriptionType == PushSubscriptionType.NativeRelay)
         {
             var nativePushStatus = GetNativePushStatus();
@@ -369,11 +388,30 @@ public class WebPushService : IWebPushService
             }
 
             var serverConfig = _serverConfigs.GetOrCreateGlobalConfig();
-            var relayContext = new PushRelayContext(profile, serverConfig, defaultIcon, null);
+            var relayContext = new PushRelayContext(profile, serverConfig, defaultIcon, originUrl);
             var relayPayload = _payloadBuilder.BuildRelayPayload(testRequest, sub, relayContext);
             await _relayDispatcher.DispatchRelayPushOrThrowAsync(relayPayload, sub, cancellationToken);
             bool isPayloadEncrypted = relayPayload.IsEncrypted;
             return TestNotificationResult.Success(isPayloadEncrypted);
+        }
+        else if (sub.PushSubscriptionType == PushSubscriptionType.UnifiedPush)
+        {
+            if (!SafeExternalHttpHandler.IsSafeExternalUrl(sub.PushEndpoint, requireHttps: true))
+            {
+                throw new DomainException("Invalid push endpoint URL. Only public HTTPS push endpoints are allowed.", "INVALID_ENDPOINT");
+            }
+
+            var serverConfig = _serverConfigs.GetOrCreateGlobalConfig();
+            var relayContext = new PushRelayContext(profile, serverConfig, defaultIcon, originUrl);
+            var payloadJson = _payloadBuilder.BuildUnifiedPushPayloadJson(testRequest, relayContext);
+            var pushClient = new PushServiceClient(_httpClientFactory.CreateClient("WebPush"));
+            var vapidAuth = new VapidAuthentication(profile.VapidPublicKey, profile.VapidPrivateKey)
+            {
+                Subject = profile.VapidSubject
+            };
+
+            await SendWebPushDeliveryAsync(pushClient, vapidAuth, sub, payloadJson, testRequest, cancellationToken);
+            return TestNotificationResult.Success(isPayloadEncrypted: true);
         }
         else
         {

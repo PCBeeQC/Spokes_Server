@@ -73,6 +73,27 @@ public class DeviceSession : IDataEntity
     public string VaultNonce { get; set; } = string.Empty;
 
     /// <summary>
+    /// Crash-safe staging nonce for one-time legacy v1 -> v2 vault upgrades.
+    /// Assigned before sending the newly minted v2 token to the client and promoted
+    /// to <see cref="VaultNonce"/> only after client persistence succeeds (or the client
+    /// presents a token bound to this nonce), preventing stranded v1 clients on dropped
+    /// circuits or interrupted writes.
+    /// </summary>
+    public string PendingVaultNonce { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Canonical mutation helper that updates <see cref="HasVaultCookie"/>, rotates
+    /// <see cref="VaultNonce"/> to a fresh generation, and clears any staged
+    /// <see cref="PendingVaultNonce"/> so superseded v1/v2 tokens can never replay.
+    /// </summary>
+    public void RotateVaultNonce(bool hasVaultCookie)
+    {
+        HasVaultCookie = hasVaultCookie;
+        VaultNonce = Guid.NewGuid().ToString("N");
+        PendingVaultNonce = string.Empty;
+    }
+
+    /// <summary>
     /// The IdToken used for OIDC logout (stored here to prevent massive chunked cookies on mobile).
     /// </summary>
     public string? IdToken { get; set; }
@@ -94,7 +115,7 @@ public class DeviceSession : IDataEntity
     /// <summary>Auth secret for Web Push encryption.</summary>
     public string PushAuth { get; set; } = string.Empty;
 
-    /// <summary>Type of subscription: "WebPush" or "NativeRelay".</summary>
+    /// <summary>Type of subscription: "WebPush", "NativeRelay", or "UnifiedPush".</summary>
     public string PushSubscriptionType { get; set; } = global::Spokes_Server.Core.Models.Core.PushSubscriptionType.WebPush;
 
     /// <summary>RSA Public Key for NativeRelay E2EE payloads.</summary>
@@ -130,16 +151,21 @@ public class DeviceSession : IDataEntity
     [JsonIgnore]
     public bool HasPush => !string.IsNullOrEmpty(PushEndpoint);
 
+    /// <summary>Whether this device's push subscription routes through the paid Spokes Push Relay.</summary>
+    [JsonIgnore]
+    public bool UsesPushRelay => PushSubscriptionType == global::Spokes_Server.Core.Models.Core.PushSubscriptionType.NativeRelay;
+
     /// <summary>
     /// Whether this session is identified as running in the Capacitor app, either via explicit
-    /// flag or legacy heuristics (NativeRelay subscription, (App) device info, Capacitor User-Agent).
+    /// flag or legacy heuristics (NativeRelay/UnifiedPush subscription, (App) device info, Capacitor User-Agent).
     /// Desktop sessions and OS platforms (Windows, macOS, Linux) are not Capacitor apps.
     /// </summary>
     [JsonIgnore]
     public bool IsCapacitorApp => IsCapacitor
         || (!string.IsNullOrEmpty(DeviceInfo) && DeviceInfo.Contains("(App)", StringComparison.OrdinalIgnoreCase))
         || (!string.IsNullOrEmpty(PushUserAgent) && PushUserAgent.Contains("Capacitor", StringComparison.OrdinalIgnoreCase))
-        || (PushSubscriptionType == global::Spokes_Server.Core.Models.Core.PushSubscriptionType.NativeRelay
+        || ((PushSubscriptionType == global::Spokes_Server.Core.Models.Core.PushSubscriptionType.NativeRelay
+             || PushSubscriptionType == global::Spokes_Server.Core.Models.Core.PushSubscriptionType.UnifiedPush)
             && !DeviceInfo.Contains("Desktop", StringComparison.OrdinalIgnoreCase)
             && !DeviceName.Contains("Desktop", StringComparison.OrdinalIgnoreCase)
             && !DeviceInfo.Contains("Windows", StringComparison.OrdinalIgnoreCase)
@@ -151,7 +177,8 @@ public static class PushSubscriptionType
 {
     public const string WebPush = "WebPush";
     public const string NativeRelay = "NativeRelay";
-    public static readonly string[] All = [WebPush, NativeRelay];
+    public const string UnifiedPush = "UnifiedPush";
+    public static readonly string[] All = [WebPush, NativeRelay, UnifiedPush];
 }
 
 public static class DeviceType

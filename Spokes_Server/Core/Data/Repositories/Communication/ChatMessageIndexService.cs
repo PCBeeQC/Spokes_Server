@@ -206,6 +206,7 @@ public class ChatMessageIndexService
             existing.ReplyToId = item.ReplyToId;
             existing.PreviewText = item.IsEncrypted ? null : ChatPreviewFormatter.FormatAndTruncatePreview(item.Content, item.Attachments, 30);
             existing.MentionedAlbumIds = item.MentionedAlbumIds != null && item.MentionedAlbumIds.Count > 0 ? item.MentionedAlbumIds.ToList() : new List<string>();
+            existing.MentionedPollIds = item.MentionedPollIds != null && item.MentionedPollIds.Count > 0 ? item.MentionedPollIds.ToList() : new List<string>();
             existing.HasImages = HasImageContent(item);
             existing.HasFiles = HasFileContent(item);
             existing.HasLinks = HasLinkContent(item);
@@ -430,6 +431,7 @@ public class ChatMessageIndexService
             ReplyToId = item.ReplyToId,
             PreviewText = item.IsEncrypted ? null : ChatPreviewFormatter.FormatAndTruncatePreview(item.Content, item.Attachments, 30),
             MentionedAlbumIds = item.MentionedAlbumIds != null && item.MentionedAlbumIds.Count > 0 ? item.MentionedAlbumIds.ToList() : [],
+            MentionedPollIds = item.MentionedPollIds != null && item.MentionedPollIds.Count > 0 ? item.MentionedPollIds.ToList() : [],
             HasImages = HasImageContent(item),
             HasFiles = HasFileContent(item),
             HasLinks = HasLinkContent(item)

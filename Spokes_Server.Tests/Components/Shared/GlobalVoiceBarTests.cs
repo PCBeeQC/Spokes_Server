@@ -108,6 +108,7 @@ public class GlobalVoiceBarTests : BunitContext
         Services.AddSingleton<EncryptionService>();
         Services.AddSpokesDatabase();
         Services.AddSingleton(voiceService);
+        Services.AddSingleton(chatState);
         Services.AddSingleton<IVoiceDeviceService>(deviceService);
         Services.AddSingleton<IDemoVoiceAdapter>(Mock.Of<IDemoVoiceAdapter>());
         Services.AddSingleton<IVoiceUiStateService>(uiStateMock.Object);
@@ -117,7 +118,7 @@ public class GlobalVoiceBarTests : BunitContext
         Services.AddScoped<UserService>(sp =>
         {
             var db = sp.GetRequiredService<Database>();
-            return new UserService(sp.GetRequiredService<AuthenticationStateProvider>(), db.Employees, db.OpenIdAccounts);
+            return new UserService(sp.GetRequiredService<AuthenticationStateProvider>(), db.HrContext, db.CoreContext);
         });
 
         return (voiceService, deviceService, mics, speakers, drawerModule);
@@ -426,8 +427,31 @@ public class GlobalVoiceBarTests : BunitContext
             assert.equal(oldT.listenerCount('pointerdown'), 0, 'Old pull-tab listeners must be cleaned up');
             assert.equal(t.listenerCount('pointerdown'), 1, 'New pull-tab must be bound');
 
-            mod.disposeVoiceBarPullDrawer();
-            assert.equal(t.listenerCount('pointerdown'), 0);
+            // 7. Docking transition ownership guard: stale teardown for old pullTabId must NOT destroy active docked controller
+            const sw = createElement('stage-voice-bar-drawer-wrapper');
+            const sc = createElement('stage-voice-bar-drawer-content');
+            const st = createElement('stage-voice-bar-pull-tab');
+            const si = createElement('stage-voice-bar-pull-icon');
+            domMap = new Map([
+                ['stage-voice-bar-drawer-wrapper', sw],
+                ['stage-voice-bar-drawer-content', sc],
+                ['stage-voice-bar-pull-tab', st],
+                ['stage-voice-bar-pull-icon', si]
+            ]);
+
+            assert.equal(mod.syncVoiceBarPullDrawer('stage-voice-bar-drawer-wrapper', 'stage-voice-bar-drawer-content', 'stage-voice-bar-pull-tab', 'stage-voice-bar-pull-icon', dotNetRef, false), true);
+            assert.equal(t.listenerCount('pointerdown'), 0, 'Previous global pull-tab must be unbound on handoff');
+            assert.equal(st.listenerCount('pointerdown'), 1, 'Docked stage pull-tab must be bound');
+
+            // Late teardown from unmounted global bar (DOM ids gone) must leave active docked controller untouched
+            assert.equal(mod.syncVoiceBarPullDrawer('voice-bar-drawer-wrapper', 'voice-bar-drawer-content', 'voice-bar-pull-tab', 'voice-bar-pull-icon', dotNetRef, false), false);
+            assert.equal(st.listenerCount('pointerdown'), 1, 'Stale sync for global bar must not destroy docked controller');
+            mod.disposeVoiceBarPullDrawer('voice-bar-pull-tab');
+            assert.equal(st.listenerCount('pointerdown'), 1, 'Dispose for global pullTabId must not destroy docked controller');
+
+            // Matching pullTabId dispose tears down cleanly
+            mod.disposeVoiceBarPullDrawer('stage-voice-bar-pull-tab');
+            assert.equal(st.listenerCount('pointerdown'), 0);
             console.log('VOICE_BAR_PULL_DRAWER_JS_OK');
             """;
 
@@ -519,6 +543,7 @@ public class GlobalVoiceBarTests : BunitContext
         Services.AddSingleton<EncryptionService>();
         Services.AddSpokesDatabase();
         Services.AddSingleton(voiceService);
+        Services.AddSingleton(chatState);
         Services.AddSingleton<IVoiceDeviceService>(deviceService);
         Services.AddSingleton<IDemoVoiceAdapter>(Mock.Of<IDemoVoiceAdapter>());
         Services.AddSingleton<IVoiceUiStateService>(uiStateMock.Object);
@@ -528,7 +553,7 @@ public class GlobalVoiceBarTests : BunitContext
         Services.AddScoped<UserService>(sp =>
         {
             var db = sp.GetRequiredService<Database>();
-            return new UserService(sp.GetRequiredService<AuthenticationStateProvider>(), db.Employees, db.OpenIdAccounts);
+            return new UserService(sp.GetRequiredService<AuthenticationStateProvider>(), db.HrContext, db.CoreContext);
         });
 
         var cut = Render<GlobalVoiceBar>();
@@ -561,5 +586,140 @@ public class GlobalVoiceBarTests : BunitContext
         // Turn video off on mobile -> button disappears
         await cut.InvokeAsync(() => voiceService.ToggleVideoAsync("Auto", 30, ""));
         Assert.Empty(cut.FindAll("button[aria-label='Switch Camera']"));
+    }
+
+    [Fact]
+    public async Task GlobalVoiceBar_GlobalMode_HidesWhenCallStageVisible_AndRestoresWhenHidden()
+    {
+        var (voiceService, _, mics, speakers, drawerModule) = SetupVoiceBarServices(demoMode: false);
+        drawerModule.Setup<bool>("syncVoiceBarPullDrawer", _ => true).SetResult(true);
+        mics.Add(new AudioDevice { DeviceId = "default", Label = "System Default" });
+        speakers.Add(new AudioDevice { DeviceId = "default", Label = "System Default" });
+
+        var uiStateMock = Mock.Get(Services.GetRequiredService<IVoiceUiStateService>());
+        bool stageVisible = false;
+        uiStateMock.SetupGet(x => x.IsCallStageVisible).Returns(() => stageVisible);
+
+        var cut = Render<GlobalVoiceBar>();
+        await cut.InvokeAsync(async () =>
+        {
+            await voiceService.ConnectAsync(new VoiceConnectionOptions
+            {
+                Token = "tok",
+                Url = "wss://livekit.test",
+                ChannelId = "voice-ch-1",
+                UserId = "u1",
+                DeviceId = "dev1",
+                DeviceName = "PC"
+            });
+        });
+
+        // Channel list / non-stage page -> global bar renders with clickable room title and global pull-tab
+        Assert.NotEmpty(cut.FindAll(".voice-call-panel"));
+        Assert.NotEmpty(cut.FindAll(".voice-bar-title-trigger"));
+        Assert.NotNull(cut.Find("#voice-bar-pull-tab"));
+
+        // Enter active call stage -> global bar hides itself (stage bar takes ownership)
+        await cut.InvokeAsync(() =>
+        {
+            stageVisible = true;
+            uiStateMock.Raise(x => x.OnPipStateChanged += null);
+        });
+        Assert.Empty(cut.FindAll(".voice-call-panel"));
+        Assert.Empty(cut.FindAll("#voice-bar-pull-tab"));
+
+        // Leave stage (back to channel list) -> global bar reappears cleanly
+        await cut.InvokeAsync(() =>
+        {
+            stageVisible = false;
+            uiStateMock.Raise(x => x.OnPipStateChanged += null);
+        });
+        Assert.NotEmpty(cut.FindAll(".voice-call-panel"));
+        Assert.NotNull(cut.Find("#voice-bar-pull-tab"));
+    }
+
+    [Fact]
+    public async Task GlobalVoiceBar_StageDockedMode_RendersCompactLeftSide_AndStageScopedIds()
+    {
+        var (voiceService, _, mics, speakers, drawerModule) = SetupVoiceBarServices(demoMode: false);
+        drawerModule.Setup<bool>("syncVoiceBarPullDrawer", _ => true).SetResult(true);
+        mics.Add(new AudioDevice { DeviceId = "default", Label = "System Default" });
+        speakers.Add(new AudioDevice { DeviceId = "default", Label = "System Default" });
+
+        var uiStateMock = Mock.Get(Services.GetRequiredService<IVoiceUiStateService>());
+        uiStateMock.SetupGet(x => x.IsCallStageVisible).Returns(true);
+
+        var cut = Render<GlobalVoiceBar>(p => p.Add(x => x.IsStageDocked, true));
+
+        // 1. Connecting state -> compact docked status without redundant underlined title trigger
+        await cut.InvokeAsync(() => voiceService.TryBeginConnecting("voice-ch-1"));
+        Assert.NotEmpty(cut.FindAll(".global-voice-bar-root.is-stage-docked"));
+        Assert.NotEmpty(cut.FindAll(".voice-bar-status-compact"));
+        Assert.Empty(cut.FindAll(".voice-bar-title-trigger"));
+        Assert.Contains("voice-bar-connecting-spinner", cut.Markup);
+
+        // 2. Connected state -> compact left side + stage-scoped pull-drawer DOM IDs
+        await cut.InvokeAsync(async () =>
+        {
+            await voiceService.ConnectAsync(new VoiceConnectionOptions
+            {
+                Token = "tok",
+                Url = "wss://livekit.test",
+                ChannelId = "voice-ch-1",
+                UserId = "u1",
+                DeviceId = "dev1",
+                DeviceName = "PC"
+            });
+        });
+
+        Assert.NotEmpty(cut.FindAll(".voice-bar-status-compact"));
+        Assert.Empty(cut.FindAll(".voice-bar-title-trigger"));
+        Assert.NotNull(cut.Find("[data-voice-speaker-count='voice-ch-1']"));
+        Assert.NotNull(cut.Find("#stage-voice-bar-pull-tab"));
+        Assert.Empty(cut.FindAll("#voice-bar-pull-tab"));
+        Assert.Contains(drawerModule.Invocations, inv =>
+            inv.Identifier == "syncVoiceBarPullDrawer" &&
+            inv.Arguments.Count >= 4 &&
+            string.Equals(inv.Arguments[2]?.ToString(), "stage-voice-bar-pull-tab", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task VoiceSessionHost_MountsAudioContainerPermanently_AndHandlesReconnectAndDeclinedCall()
+    {
+        var (voiceService, _, _, _, _) = SetupVoiceBarServices(demoMode: false);
+
+        var cut = Render<VoiceSessionHost>();
+
+        // #voice-audio-container mounts once immediately even while idle
+        Assert.NotNull(cut.Find("#voice-audio-container"));
+
+        await cut.InvokeAsync(async () =>
+        {
+            await voiceService.ConnectAsync(new VoiceConnectionOptions
+            {
+                Token = "tok",
+                Url = "wss://livekit.test",
+                ChannelId = "dm-ch-1",
+                UserId = "u1",
+                DeviceId = "dev1",
+                DeviceName = "PC"
+            });
+        });
+        Assert.True(voiceService.IsInVoiceCall);
+
+        // Reconnect integrity flag is consumed by VoiceSessionHost during OnAfterRenderAsync
+        await cut.InvokeAsync(() => voiceService.MarkForIntegrityCheck());
+        Assert.False(voiceService.RequiresIntegrityCheck);
+
+        // Declined outgoing call disconnects the active call via VoiceSessionHost
+        var chatState = Services.GetRequiredService<ChatStateService>();
+        await cut.InvokeAsync(() => chatState.NotifyMessageEdited(new Spokes_Server.Core.Models.Communication.ChatMessage
+        {
+            ChannelId = "dm-ch-1",
+            MessageType = Spokes_Server.Core.Models.Communication.ChatMessageType.CallInvite,
+            CallStatus = Spokes_Server.Core.Models.Communication.CallStatus.Declined
+        }));
+        cut.WaitForAssertion(() => Assert.False(voiceService.IsInVoiceCall));
+        Assert.NotNull(cut.Find("#voice-audio-container"));
     }
 }

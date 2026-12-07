@@ -139,4 +139,45 @@ public class OpenIdConfigurationProviderTests
 
         Assert.Equal("https://idp.example.com/protocol/openid-connect/logout", result);
     }
+
+    [Fact]
+    public async Task GetConfigurationManager_AllowsHttpDiscovery_WhenAuthorityIsHttp_AndBlocksHttpJwksDowngrade_WhenAuthorityIsHttps()
+    {
+        var httpFactory = new Mock<IHttpClientFactory>();
+        httpFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(new StubOidcHandler()));
+        var provider = new OpenIdConfigurationProvider(httpClientFactory: httpFactory.Object);
+
+        // Non-loopback HTTP External IdP (e.g., Docker bridge or LAN IP) must succeed transparently
+        var httpManager = provider.GetConfigurationManager("http://authentik.internal:9000");
+        var httpConfig = await httpManager.GetConfigurationAsync(CancellationToken.None);
+        Assert.Equal("http://authentik.internal:9000", httpConfig.Issuer);
+
+        // HTTPS IdP returning an HTTP jwks_uri downgrade must be rejected by RequireHttps = true
+        var httpsManager = provider.GetConfigurationManager("https://idp.example.test");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            httpsManager.GetConfigurationAsync(CancellationToken.None));
+    }
+
+    private sealed class StubOidcHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri?.ToString() ?? string.Empty;
+            if (url.EndsWith("/.well-known/openid-configuration", StringComparison.OrdinalIgnoreCase))
+            {
+                var origin = $"{request.RequestUri!.Scheme}://{request.RequestUri.Authority}";
+                // Intentionally return an HTTP jwks_uri so HTTPS authorities must reject downgrade while HTTP authorities succeed
+                var json = $"{{\"issuer\":\"{origin}\",\"jwks_uri\":\"http://downgraded.internal/jwks\",\"authorization_endpoint\":\"{origin}/auth\"}}";
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"keys\":[]}", System.Text.Encoding.UTF8, "application/json")
+            });
+        }
+    }
 }

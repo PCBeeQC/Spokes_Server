@@ -5,12 +5,13 @@
 @inject ScopedKeystoreService ScopedKeystore
 @inject IUserPrivacyService PrivacyService
 @inject Database Db
+@inject AppLabelService AppLabels
 
 <div style="position: relative; @(IsMobile ? "width: 100%; min-width: 0;" : "")" @onclick="OnSearchContainerClicked" @onfocusin="OnSearchContainerClicked">
     <MudTextField T="string"
                   Value="@_searchQuery"
                   ValueChanged="OnSearchInputChanged"
-                  Placeholder="@Loc["Search messages (try from: or isPicture:)..."]"
+                  Placeholder="@(IsMobile ? Loc["Search messages..."] : Loc["Search messages (try from: or isPicture:)..."])"
                   Variant="Variant.Outlined"
                   Adornment="Adornment.Start"
                   AdornmentIcon="@Icons.Material.Filled.Search"
@@ -155,7 +156,9 @@
             _searchQuery.Length,
             CurrentUserId,
             SuggestionEmployees ?? Employees,
-            m => PrivacyService.CanViewUserEmail(viewer, m));
+            m => PrivacyService.CanViewUserEmail(viewer, m),
+            localize: k => Loc[k].Value,
+            memberFallbackLabel: AppLabels.Employee);
     }
 
     private string _searchQuery = "";

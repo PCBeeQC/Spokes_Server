@@ -52,6 +52,21 @@ public static class AssetExtensions
     private static readonly Lazy<IReadOnlyDictionary<string, (string FingerprintedRoute, string Fingerprint)>> StaticAssetEndpointsLazy =
         new(LoadStaticWebAssetEndpoints);
 
+    private static readonly Lazy<IReadOnlyDictionary<string, string>> LogicalLabelByFingerprintedRouteLazy =
+        new(() =>
+        {
+            var reverse = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kvp in StaticAssetEndpointsLazy.Value)
+            {
+                if (!string.IsNullOrEmpty(kvp.Value.FingerprintedRoute) &&
+                    !string.Equals(kvp.Value.FingerprintedRoute, kvp.Key, StringComparison.OrdinalIgnoreCase))
+                {
+                    reverse[kvp.Value.FingerprintedRoute] = kvp.Key;
+                }
+            }
+            return reverse;
+        });
+
     /// <summary>
     /// Strongly-typed overload for Blazor .NET 9 ResourceAssetCollection.
     /// </summary>
@@ -129,6 +144,40 @@ public static class AssetExtensions
     }
 
     /// <summary>
+    /// Returns true when <paramref name="requestPath"/> carries an immutable content-hash token
+    /// matching the server's current version of the asset (either via <c>?v=&lt;hash&gt;</c> or a
+    /// current <c>MapStaticAssets</c> fingerprinted route). Any unversioned or stale request returns
+    /// false so responses fall back to <c>no-store</c> and server updates bust caches immediately.
+    /// </summary>
+    public static bool IsCurrentContentVersion(string? requestPath, string? versionToken)
+    {
+        var normalized = NormalizeRelativeAssetPath(StripQueryString(requestPath ?? string.Empty));
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return false;
+        }
+
+        // If the request hit a current MapStaticAssets fingerprinted filename directly, resolve its logical label.
+        bool isCurrentFingerprintedRoute = LogicalLabelByFingerprintedRouteLazy.Value.TryGetValue(normalized, out var logicalLabel);
+        var lookupPath = isCurrentFingerprintedRoute && !string.IsNullOrEmpty(logicalLabel)
+            ? logicalLabel
+            : normalized;
+
+        if (!string.IsNullOrWhiteSpace(versionToken))
+        {
+            var expectedVersion = TryGetKnownAssetVersion(lookupPath);
+            if (!string.IsNullOrEmpty(expectedVersion) &&
+                string.Equals(versionToken.Trim(), expectedVersion, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        // A fingerprinted route without ?v= is still content-addressed by filename if no mismatched ?v= was passed.
+        return isCurrentFingerprintedRoute && string.IsNullOrWhiteSpace(versionToken);
+    }
+
+    /// <summary>
     /// Returns true when <paramref name="normalizedPath"/> is an ES module or AudioWorklet script that is
     /// resolved via <c>&lt;script type="importmap"&gt;</c>, dynamic <c>import(...)</c>, or
     /// <c>window.spokesResolveAssetUrl(...)</c>. Excludes classic/UMD vendor scripts (<c>quill.js</c>,
@@ -143,9 +192,24 @@ public static class AssetExtensions
         }
 
         if (normalizedPath.StartsWith("_framework/", StringComparison.OrdinalIgnoreCase) ||
-            normalizedPath.StartsWith("_content/", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(normalizedPath, "service-worker.js", StringComparison.OrdinalIgnoreCase))
         {
+            return false;
+        }
+
+        if (normalizedPath.StartsWith("_content/", StringComparison.OrdinalIgnoreCase))
+        {
+            // Allow Razor Class Library colocated ES modules (_content/<Library>/Components/**/*.razor.js)
+            // while excluding third-party / classic UMD scripts under _content/.
+            var remainder = normalizedPath.AsSpan("_content/".Length);
+            var slashIndex = remainder.IndexOf('/');
+            if (slashIndex > 0)
+            {
+                var packageRelative = remainder[(slashIndex + 1)..];
+                return packageRelative.StartsWith("Components/", StringComparison.OrdinalIgnoreCase) &&
+                       packageRelative.EndsWith(".razor.js", StringComparison.OrdinalIgnoreCase);
+            }
+
             return false;
         }
 

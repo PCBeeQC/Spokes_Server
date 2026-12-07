@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Localization;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Communication.Notifications;
@@ -9,6 +10,7 @@ using Spokes_Server.Core.Services.Communication.Notifications.Presentation;
 using Spokes_Server.Core.Services.Communication.Notifications.WebPush;
 using Spokes_Server.Core.Services.UI;
 using Spokes_Server.Core.Services.Communication.Presence;
+using Spokes_Server.Resources;
 
 namespace Spokes_Server.Core.Services.HR.Calendar;
 
@@ -26,6 +28,7 @@ public class CalendarNotificationService : IAsyncDisposable
     private readonly PresenceStateService? _presenceState;
     private readonly IWebPushService? _webPush;
     private readonly EmployeeRepository? _employeeRepo;
+    private readonly IStringLocalizer<AppResources>? _loc;
     private string? _currentUserId;
 
     public CalendarNotificationService(
@@ -36,7 +39,8 @@ public class CalendarNotificationService : IAsyncDisposable
         UserCircuitContext? circuitContext = null,
         PresenceStateService? presenceState = null,
         IWebPushService? webPush = null,
-        EmployeeRepository? employeeRepo = null)
+        EmployeeRepository? employeeRepo = null,
+        IStringLocalizer<AppResources>? loc = null)
     {
         _presenter = presenter ?? NullUiNotificationPresenter.Instance;
         _soundService = soundService;
@@ -46,6 +50,7 @@ public class CalendarNotificationService : IAsyncDisposable
         _presenceState = presenceState;
         _webPush = webPush;
         _employeeRepo = employeeRepo;
+        _loc = loc;
     }
 
     private bool ShouldDisplayInAppNotification()
@@ -117,7 +122,7 @@ public class CalendarNotificationService : IAsyncDisposable
             _ = _soundService.PlayNotificationSoundAsync(NotificationCategories.Calendar, soundChoice);
 
             // 2. Format timing description and branding
-            var timeDesc = FormatTimeDescription(evt, reminder);
+            var timeDesc = FormatTimeDescription(evt, reminder, _loc);
             var profile = _companyProfile.Get();
             var serverName = profile?.CompanyName ?? "Spokes";
             var serverIconUrl = !string.IsNullOrEmpty(profile?.IconBase64) || !string.IsNullOrEmpty(profile?.LogoBase64)
@@ -126,7 +131,7 @@ public class CalendarNotificationService : IAsyncDisposable
 
             // 3. Show alert snackbar
             _presenter.ShowCalendarNotification(new CalendarNotificationModel(
-                string.IsNullOrWhiteSpace(evt.Title) ? "Untitled Event" : evt.Title,
+                string.IsNullOrWhiteSpace(evt.Title) ? (_loc?["Untitled Event"].Value ?? "Untitled Event") : evt.Title,
                 timeDesc,
                 evt.Location ?? "",
                 evt.Id,
@@ -139,21 +144,23 @@ public class CalendarNotificationService : IAsyncDisposable
         }
     }
 
-    public static string FormatTimeDescription(CalendarEvent evt, CalendarReminder reminder)
+    public static string FormatTimeDescription(CalendarEvent evt, CalendarReminder reminder, IStringLocalizer<AppResources>? _loc = null)
     {
-        var timeSpanStr = evt.IsAllDay ? "All Day" : $"{evt.Start:t} – {evt.End:t}";
+        var timeSpanStr = evt.IsAllDay ? (_loc?["All Day"].Value ?? "All Day") : $"{evt.Start:t} – {evt.End:t}";
         if (reminder.Value == 0)
         {
-            return evt.IsAllDay ? "Today (All Day)" : $"Starts now ({timeSpanStr})";
+            return evt.IsAllDay
+                ? (_loc?["Today (All Day)"].Value ?? "Today (All Day)")
+                : string.Format(_loc?["Starts now ({0})"].Value ?? "Starts now ({0})", timeSpanStr);
         }
 
-        var reminderDisplay = reminder.ToDurationString();
+        var reminderDisplay = reminder.ToDurationString(_loc);
         if (evt.IsAllDay)
         {
-            return $"Starts in {reminderDisplay} ({evt.Start:MMM d})";
+            return string.Format(_loc?["Starts in {0} ({1})"].Value ?? "Starts in {0} ({1})", reminderDisplay, evt.Start.ToString("MMM d"));
         }
 
-        return $"Starts in {reminderDisplay} ({timeSpanStr})";
+        return string.Format(_loc?["Starts in {0} ({1})"].Value ?? "Starts in {0} ({1})", reminderDisplay, timeSpanStr);
     }
 
     public ValueTask DisposeAsync()

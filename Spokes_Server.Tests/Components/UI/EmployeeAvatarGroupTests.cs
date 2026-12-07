@@ -1,13 +1,16 @@
 using Bunit;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
 using MudBlazor;
 using MudBlazor.Services;
 using Spokes_Server.Components.Dialogs.Common;
 using Spokes_Server.Components.Shared;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication.Presence;
 using Spokes_Server.Core.Services.Communication.Voice;
+using Spokes_Server.Core.Services.UI;
 using Xunit;
 
 namespace Spokes_Server.Tests.Components.UI;
@@ -19,6 +22,15 @@ public class EmployeeAvatarGroupTests : BunitContext
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddMudServices();
         Services.AddLocalization();
+        var mockRegistry = new Mock<ISpokesModuleRegistry>();
+        mockRegistry.Setup(r => r.IsModuleActive("test-mod", It.IsAny<IServiceProvider>())).Returns(true);
+        var mockUiProvider = new Mock<IEmployeeUiContributionProvider>();
+        mockUiProvider.Setup(p => p.ModuleId).Returns("test-mod");
+        mockUiProvider.Setup(p => p.GetEmployeeSubtitle("e1")).Returns("Engineer");
+        mockUiProvider.Setup(p => p.GetEmployeeSubtitle("e2")).Returns("Designer");
+        Services.AddSingleton(mockRegistry.Object);
+        Services.AddSingleton(mockUiProvider.Object);
+        Services.AddScoped<EmployeeDisplayService>();
         Services.AddSingleton(new PresenceStateService(new VoiceStateService()));
     }
 
@@ -37,8 +49,7 @@ public class EmployeeAvatarGroupTests : BunitContext
             {
                 Id = $"emp-{i}",
                 FirstName = $"User{i}",
-                LastName = $"Test{i}",
-                Position = $"Role {i}"
+                LastName = $"Test{i}"
             })
             .ToList();
 
@@ -177,9 +188,9 @@ public class EmployeeAvatarGroupTests : BunitContext
 
         var employees = new List<Employee>
         {
-            new() { Id = "e2", FirstName = "Zoe", LastName = "Zimmer", Position = "Designer" },
-            new() { Id = "e1", FirstName = "Alice", LastName = "Adams", Position = "Engineer" },
-            new() { Id = "e1", FirstName = "Alice", LastName = "Adams", Position = "Engineer" }
+            new() { Id = "e2", FirstName = "Zoe", LastName = "Zimmer" },
+            new() { Id = "e1", FirstName = "Alice", LastName = "Adams" },
+            new() { Id = "e1", FirstName = "Alice", LastName = "Adams" }
         };
 
         var parameters = new DialogParameters<EmployeeListDialog>

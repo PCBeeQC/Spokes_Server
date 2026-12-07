@@ -3,7 +3,7 @@
 @using Spokes_Server.Core.Services.Identity
 @using Spokes_Server.Aggregate
 @using Spokes_Server.Components.Shared
-@implements IAsyncDisposable
+@inherits SpokesComponentBase
 @inject GlobalVoiceService VoiceService
 @inject IVoiceDeviceService VoiceDeviceService
 @inject IVoiceUiStateService VoiceUiState
@@ -25,167 +25,162 @@
     <DialogContent>
         <div class="d-flex flex-column gap-4 pb-2" style="max-height: 75vh; overflow-y: auto;">
 
-                @* ── Card 1: Volume Controls ── *@
-                <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
-                    <div class="d-flex align-center px-4 py-3">
-                        <MudIcon Icon="@Icons.Material.Filled.VolumeUp" Size="Size.Small" Class="mr-2 flex-shrink-0 text-secondary" />
-                        <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Volume Controls"]</MudText>
-                    </div>
-                    <MudDivider />
-                    <div class="px-4 py-4 d-flex flex-column gap-4">
-                        @if (VoiceService.IsNativePlatform)
-                        {
-                            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
-                                @Loc["On mobile devices, incoming call volume is controlled directly using your device's physical volume buttons for optimal audio quality. Individual participant muting remains available."]
-                            </MudAlert>
-                        }
-
-                        @* Master Volume *@
-                        <div>
-                            <div class="d-flex justify-space-between align-center mb-1">
-                                <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Master Volume"]</MudText>
-                                <div class="d-flex align-center gap-2">
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; min-width: 40px; text-align: right;">
-                                        @($"{Math.Round(_voiceSettings.MasterVolume)}%")
-                                    </MudText>
-                                    @if (Math.Abs(_voiceSettings.MasterVolume - 100) > 0.1)
-                                    {
-                                        <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" Class="pa-0 text-caption" OnClick="ResetMasterVolume" Disabled="@VoiceService.IsNativePlatform">
-                                            @Loc["Reset"]
-                                        </MudButton>
-                                    }
-                                </div>
-                            </div>
-                            <MudSlider T="double" Value="@_voiceSettings.MasterVolume" ValueChanged="OnMasterVolumeChanged"
-                                       Min="0" Max="200" Step="1" Color="Color.Primary" Class="ma-0" Disabled="@VoiceService.IsNativePlatform" />
-                            <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                @Loc["Adjusts the incoming volume for all voice participants (0% to 200%)."]
-                            </MudText>
+                @if (!VoiceService.IsNativePlatform)
+                {
+                    @* ── Card 1: Volume Controls (Desktop / Web only; mobile uses hardware volume buttons) ── *@
+                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                        <div class="d-flex align-center px-4 py-3">
+                            <MudIcon Icon="@Icons.Material.Filled.VolumeUp" Size="Size.Small" Class="mr-2 flex-shrink-0 text-secondary" />
+                            <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Volume Controls"]</MudText>
                         </div>
-
                         <MudDivider />
-
-                        @* Participant Volumes *@
-                        <div>
-                            <MudText Typo="Typo.body2" Style="font-weight: 500;" Class="mb-2">@Loc["Participant Volumes"]</MudText>
-
-                            @if (VoiceService.IsInVoiceCall)
-                            {
-                                var myId = _currentUser?.Id ?? VoiceService.CurrentUserId;
-                                var verifiedIds = !string.IsNullOrEmpty(VoiceService.CurrentChannelId)
-                                    ? VoiceState.GetVoiceParticipants(VoiceService.CurrentChannelId).ToHashSet(StringComparer.Ordinal)
-                                    : new HashSet<string>(StringComparer.Ordinal);
-                                var otherParticipants = VoiceService.CallParticipants
-                                    .Where(id => id != myId && !string.IsNullOrEmpty(id) && verifiedIds.Contains(id))
-                                    .ToList();
-
-                                @if (otherParticipants.Count > 0)
-                                {
-                                    <div class="d-flex flex-column gap-3">
-                                        @foreach (var pId in otherParticipants)
+                        <div class="px-4 py-4 d-flex flex-column gap-4">
+                            @* Master Volume *@
+                            <div>
+                                <div class="d-flex justify-space-between align-center mb-1">
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Master Volume"]</MudText>
+                                    <div class="d-flex align-center gap-2">
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; min-width: 40px; text-align: right;">
+                                            @($"{Math.Round(_voiceSettings.MasterVolume)}%")
+                                        </MudText>
+                                        @if (Math.Abs(_voiceSettings.MasterVolume - 100) > 0.1)
                                         {
-                                            var employee = ResolveVisibleVoiceEmployee(pId);
-                                            var name = employee?.FullName ?? Loc["Unknown Participant"].Value;
-                                            var vol = GetParticipantVolume(pId);
-
-                                            <div class="d-flex flex-column pa-3 rounded-lg voice-settings-participant"
-                                                 data-voice-speaker-channel="@VoiceService.CurrentChannelId"
-                                                 data-voice-speaker-user="@pId"
-                                                 style="background: var(--mud-palette-background-grey); border: 1px solid var(--mud-palette-lines-default);">
-                                                <div class="d-flex align-center justify-space-between mb-2">
-                                                    <div class="d-flex align-center gap-2">
-                                                        <div class="voice-settings-avatar-ring" style="--presence-ring-color: var(--mud-palette-background-grey); display: inline-flex; border-radius: 50%;">
-                                                            <EmployeeAvatar Employee="@employee" Size="Size.Small" />
-                                                        </div>
-                                                        <MudText Typo="Typo.body2" Style="font-weight: 500;">@name</MudText>
-                                                        <span class="voice-settings-speaking-icon" aria-hidden="true">
-                                                            <MudIcon Icon="@Icons.Material.Filled.VolumeUp" Color="Color.Success" Size="Size.Small" />
-                                                        </span>
-                                                    </div>
-                                                    <div class="d-flex align-center gap-2">
-                                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; min-width: 40px; text-align: right;">
-                                                            @(vol == 0 ? Loc["Muted"].Value : $"{Math.Round(vol)}%")
-                                                        </MudText>
-                                                        @if (vol > 0)
-                                                        {
-                                                            <MudIconButton Icon="@Icons.Material.Filled.VolumeOff" Size="Size.Small" Color="Color.Default"
-                                                                           title="@Loc["Mute for me"]" aria-label="@Loc["Mute for me"]"
-                                                                           OnClick="@(() => OnParticipantVolumeChanged(pId, 0))" />
-                                                        }
-                                                        else
-                                                        {
-                                                            <MudIconButton Icon="@Icons.Material.Filled.VolumeMute" Size="Size.Small" Color="Color.Error"
-                                                                           title="@Loc["Unmute"]" aria-label="@Loc["Unmute"]"
-                                                                           OnClick="@(() => OnParticipantVolumeChanged(pId, 100))" />
-                                                        }
-                                                        @if (Math.Abs(vol - 100) > 0.1)
-                                                        {
-                                                            <MudIconButton Icon="@Icons.Material.Filled.Replay" Size="Size.Small" Color="Color.Primary"
-                                                                           title="@Loc["Reset to 100%"]" aria-label="@Loc["Reset to 100%"]"
-                                                                           OnClick="@(() => OnParticipantVolumeChanged(pId, 100))" Disabled="@VoiceService.IsNativePlatform" />
-                                                        }
-                                                    </div>
-                                                </div>
-                                                <MudSlider T="double" Value="@vol" ValueChanged="@(v => OnParticipantVolumeChanged(pId, v))"
-                                                           Min="0" Max="200" Step="1" Color="Color.Secondary" Class="ma-0" Disabled="@VoiceService.IsNativePlatform" />
-                                            </div>
+                                            <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" Class="pa-0 text-caption" OnClick="ResetMasterVolume">
+                                                @Loc["Reset"]
+                                            </MudButton>
                                         }
                                     </div>
+                                </div>
+                                <MudSlider T="double" Value="@_voiceSettings.MasterVolume" ValueChanged="OnMasterVolumeChanged"
+                                           Min="0" Max="200" Step="1" Color="Color.Primary" Class="ma-0" />
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                    @Loc["Adjusts the incoming volume for all voice participants (0% to 200%)."]
+                                </MudText>
+                            </div>
+
+                            <MudDivider />
+
+                            @* Participant Volumes *@
+                            <div>
+                                <MudText Typo="Typo.body2" Style="font-weight: 500;" Class="mb-2">@Loc["Participant Volumes"]</MudText>
+
+                                @if (VoiceService.IsInVoiceCall)
+                                {
+                                    var myId = _currentUser?.Id ?? VoiceService.CurrentUserId;
+                                    var verifiedIds = !string.IsNullOrEmpty(VoiceService.CurrentChannelId)
+                                        ? VoiceState.GetVoiceParticipants(VoiceService.CurrentChannelId).ToHashSet(StringComparer.Ordinal)
+                                        : new HashSet<string>(StringComparer.Ordinal);
+                                    var otherParticipants = VoiceService.CallParticipants
+                                        .Where(id => id != myId && !string.IsNullOrEmpty(id) && verifiedIds.Contains(id))
+                                        .ToList();
+
+                                    @if (otherParticipants.Count > 0)
+                                    {
+                                        <div class="d-flex flex-column gap-3">
+                                            @foreach (var pId in otherParticipants)
+                                            {
+                                                var employee = ResolveVisibleVoiceEmployee(pId);
+                                                var name = employee?.FullName ?? Loc["Unknown Participant"].Value;
+                                                var vol = GetParticipantVolume(pId);
+
+                                                <div class="d-flex flex-column pa-3 rounded-lg voice-settings-participant"
+                                                     data-voice-speaker-channel="@VoiceService.CurrentChannelId"
+                                                     data-voice-speaker-user="@pId"
+                                                     style="background: var(--mud-palette-background-grey); border: 1px solid var(--mud-palette-lines-default);">
+                                                    <div class="d-flex align-center justify-space-between mb-2">
+                                                        <div class="d-flex align-center gap-2">
+                                                            <div class="voice-settings-avatar-ring" style="--presence-ring-color: var(--mud-palette-background-grey); display: inline-flex; border-radius: 50%;">
+                                                                <EmployeeAvatar Employee="@employee" Size="Size.Small" />
+                                                            </div>
+                                                            <MudText Typo="Typo.body2" Style="font-weight: 500;">@name</MudText>
+                                                            <span class="voice-settings-speaking-icon" aria-hidden="true">
+                                                                <MudIcon Icon="@Icons.Material.Filled.VolumeUp" Color="Color.Success" Size="Size.Small" />
+                                                            </span>
+                                                        </div>
+                                                        <div class="d-flex align-center gap-2">
+                                                            <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; min-width: 40px; text-align: right;">
+                                                                @(vol == 0 ? Loc["Muted"].Value : $"{Math.Round(vol)}%")
+                                                            </MudText>
+                                                            @if (vol > 0)
+                                                            {
+                                                                <MudIconButton Icon="@Icons.Material.Filled.VolumeOff" Size="Size.Small" Color="Color.Default"
+                                                                               title="@Loc["Mute for me"]" aria-label="@Loc["Mute for me"]"
+                                                                               OnClick="@(() => OnParticipantVolumeChanged(pId, 0))" />
+                                                            }
+                                                            else
+                                                            {
+                                                                <MudIconButton Icon="@Icons.Material.Filled.VolumeMute" Size="Size.Small" Color="Color.Error"
+                                                                               title="@Loc["Unmute"]" aria-label="@Loc["Unmute"]"
+                                                                               OnClick="@(() => OnParticipantVolumeChanged(pId, 100))" />
+                                                            }
+                                                            @if (Math.Abs(vol - 100) > 0.1)
+                                                            {
+                                                                <MudIconButton Icon="@Icons.Material.Filled.Replay" Size="Size.Small" Color="Color.Primary"
+                                                                               title="@Loc["Reset to 100%"]" aria-label="@Loc["Reset to 100%"]"
+                                                                               OnClick="@(() => OnParticipantVolumeChanged(pId, 100))" />
+                                                            }
+                                                        </div>
+                                                    </div>
+                                                    <MudSlider T="double" Value="@vol" ValueChanged="@(v => OnParticipantVolumeChanged(pId, v))"
+                                                               Min="0" Max="200" Step="1" Color="Color.Secondary" Class="ma-0" />
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="font-italic">
+                                            @Loc["No other participants currently in voice channel. Any volume adjustments you make will be remembered automatically across calls."]
+                                        </MudText>
+                                    }
                                 }
                                 else
                                 {
                                     <MudText Typo="Typo.caption" Color="Color.Secondary" Class="font-italic">
-                                        @Loc["No other participants currently in voice channel. Any volume adjustments you make will be remembered automatically across calls."]
+                                        @Loc["Join a voice call to adjust individual participant volumes. Custom settings are remembered automatically across calls."]
                                     </MudText>
                                 }
-                            }
-                            else
-                            {
-                                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="font-italic">
-                                    @Loc["Join a voice call to adjust individual participant volumes. Custom settings are remembered automatically across calls."]
-                                </MudText>
-                            }
 
-                            @* Saved Overrides Section (Collapsible) *@
-                            @if (_savedOverrides.Count > 0)
-                            {
-                                <div class="mt-3">
-                                    <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary"
-                                               StartIcon="@(_showSavedOverrides ? Icons.Material.Filled.KeyboardArrowUp : Icons.Material.Filled.KeyboardArrowDown)"
-                                               OnClick="() => _showSavedOverrides = !_showSavedOverrides">
-                                        @string.Format(Loc["Saved Volume Overrides ({0})"].Value, _savedOverrides.Count)
-                                    </MudButton>
+                                @* Saved Overrides Section (Collapsible) *@
+                                @if (_savedOverrides.Count > 0)
+                                {
+                                    <div class="mt-3">
+                                        <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary"
+                                                   StartIcon="@(_showSavedOverrides ? Icons.Material.Filled.KeyboardArrowUp : Icons.Material.Filled.KeyboardArrowDown)"
+                                                   OnClick="() => _showSavedOverrides = !_showSavedOverrides">
+                                            @string.Format(Loc["Saved Volume Overrides ({0})"].Value, _savedOverrides.Count)
+                                        </MudButton>
 
-                                    <MudCollapse Expanded="_showSavedOverrides">
-                                        @if (_showSavedOverrides)
-                                        {
-                                        <div class="d-flex flex-column gap-2 mt-2 pt-2" style="border-top: 1px dashed var(--mud-palette-divider);">
-                                            @foreach (var item in _savedOverrides)
+                                        <MudCollapse Expanded="_showSavedOverrides">
+                                            @if (_showSavedOverrides)
                                             {
-                                                var emp = ResolveVisibleVoiceEmployee(item.Key);
-                                                var name = emp?.FullName ?? Loc["Unknown User"].Value;
-                                                <div class="d-flex align-center justify-space-between px-2 py-1 rounded" style="background: var(--mud-palette-background-grey);">
-                                                    <div class="d-flex align-center gap-2">
-                                                        <MudAvatar Size="Size.Small" Color="Color.Default">@(emp?.Initials ?? "?")</MudAvatar>
-                                                        <MudText Typo="Typo.body2">@name</MudText>
+                                            <div class="d-flex flex-column gap-2 mt-2 pt-2" style="border-top: 1px dashed var(--mud-palette-divider);">
+                                                @foreach (var item in _savedOverrides)
+                                                {
+                                                    var emp = ResolveVisibleVoiceEmployee(item.Key);
+                                                    var name = emp?.FullName ?? Loc["Unknown User"].Value;
+                                                    <div class="d-flex align-center justify-space-between px-2 py-1 rounded" style="background: var(--mud-palette-background-grey);">
+                                                        <div class="d-flex align-center gap-2">
+                                                            <MudAvatar Size="Size.Small" Color="Color.Default">@(emp?.Initials ?? "?")</MudAvatar>
+                                                            <MudText Typo="Typo.body2">@name</MudText>
+                                                        </div>
+                                                        <div class="d-flex align-center gap-2">
+                                                            <MudText Typo="Typo.caption" Style="font-weight: 600;">@($"{Math.Round(item.Value)}%")</MudText>
+                                                            <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" Color="Color.Error"
+                                                                           title="@Loc["Reset to default"]"
+                                                                           OnClick="@(() => OnRemoveSavedOverride(item.Key))" />
+                                                        </div>
                                                     </div>
-                                                    <div class="d-flex align-center gap-2">
-                                                        <MudText Typo="Typo.caption" Style="font-weight: 600;">@($"{Math.Round(item.Value)}%")</MudText>
-                                                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small" Color="Color.Error"
-                                                                       title="@Loc["Reset to default"]"
-                                                                       OnClick="@(() => OnRemoveSavedOverride(item.Key))"
-                                                                       Disabled="@VoiceService.IsNativePlatform" />
-                                                    </div>
-                                                </div>
+                                                }
+                                            </div>
                                             }
-                                        </div>
-                                        }
-                                    </MudCollapse>
-                                </div>
-                            }
+                                        </MudCollapse>
+                                    </div>
+                                }
+                            </div>
                         </div>
-                    </div>
-                </MudPaper>
+                    </MudPaper>
+                }
 
                 @* ── Card 2: Microphone Diagnostic & Sound Wave ── *@
                 <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
@@ -461,7 +456,7 @@
 
         try
         {
-            var json = await JS.InvokeAsync<string?>("localStorage.getItem", "spokes_voice_settings_v1");
+            var json = await JS.InvokeSafeAsync<string?>("localStorage.getItem", null, "spokes_voice_settings_v1");
             if (!string.IsNullOrEmpty(json))
             {
                 var loaded = System.Text.Json.JsonSerializer.Deserialize<VoiceUserSettings>(json, VoiceUserSettings.JsonOptions);
@@ -540,6 +535,19 @@
             return null;
         }
 
+        if (LiveKitService.IsGuestParticipantIdentity(targetEmployeeId))
+        {
+            if (VoiceService.IsInVoiceCall &&
+                !string.IsNullOrEmpty(VoiceService.CurrentChannelId) &&
+                (VoiceService.CallParticipants.Contains(targetEmployeeId) ||
+                 VoiceState.GetVoiceParticipants(VoiceService.CurrentChannelId).Contains(targetEmployeeId)))
+            {
+                return VoiceState.CreateGuestEmployeePlaceholder(VoiceService.CurrentChannelId, targetEmployeeId, Loc["Guest"].Value);
+            }
+
+            return null;
+        }
+
         var target = Db.Employees.GetById(targetEmployeeId);
         if (target == null || !target.IsActive || target.IsBanned || target.IsSystem)
         {
@@ -602,12 +610,12 @@
         {
             var diff = DateTime.Now - _testStartTime;
             _testDurationText = $"{(int)diff.TotalMinutes}:{diff.Seconds:D2}";
-            InvokeAsync(StateHasChanged);
+            _ = SafeInvokeAsync(() => { });
         };
         _testTimer.Start();
 
         var micId = VoiceUiState.ActiveMicrophoneDeviceId;
-        var started = await JS.InvokeAsync<bool>("spokesMicDiagnostic.start", "voice-test-soundwave", micId);
+        var started = await JS.InvokeSafeAsync<bool>("spokesMicDiagnostic.start", false, "voice-test-soundwave", micId);
         if (!started)
         {
             await StopMicTest();
@@ -627,7 +635,7 @@
 
         try
         {
-            var url = await JS.InvokeAsync<string?>("spokesMicDiagnostic.stop");
+            var url = await JS.InvokeSafeAsync<string?>("spokesMicDiagnostic.stop", null);
             _testAudioUrl = url;
         }
         catch (Exception ex)
@@ -653,7 +661,7 @@
     private async Task OnNoiseSuppressionChanged(string type)
     {
         await VoiceService.SetNoiseSuppressionAsync(type);
-        await JS.InvokeVoidAsync("localStorage.setItem", "spokes_noise_filter", type);
+        await JS.InvokeVoidSafeAsync("localStorage.setItem", "spokes_noise_filter", type);
     }
 
     private async Task ConfigureIosVoiceIsolation()
@@ -694,7 +702,7 @@
         try
         {
             var json = System.Text.Json.JsonSerializer.Serialize(_voiceSettings);
-            await JS.InvokeVoidAsync("localStorage.setItem", "spokes_voice_settings_v1", json);
+            await JS.InvokeVoidSafeAsync("localStorage.setItem", "spokes_voice_settings_v1", json);
         }
         catch (Exception ex)
         {
@@ -709,24 +717,25 @@
 
     private void OnVoiceServiceChanged()
     {
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
     private void OnAudioDevicesChanged(List<AudioDevice> mics, string activeMicId, List<AudioDevice> speakers, string activeSpeakerId)
     {
-        InvokeAsync(StateHasChanged);
+        _ = SafeInvokeAsync(() => { });
     }
 
-    public async ValueTask DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         VoiceService.OnChange -= OnVoiceServiceChanged;
         VoiceService.OnDiagnosticsOrSettingsChanged -= OnVoiceServiceChanged;
         VoiceDeviceService.OnAudioDevicesChanged -= OnAudioDevicesChanged;
         if (_isTestingMic)
         {
-            try { await JS.InvokeAsync<string?>("spokesMicDiagnostic.stop"); } catch { }
+            _ = await JS.InvokeSafeAsync<string?>("spokesMicDiagnostic.stop", null);
         }
-        try { await JS.InvokeVoidAsync("spokesMicDiagnostic.cleanup"); } catch { }
+        await JS.InvokeVoidSafeAsync("spokesMicDiagnostic.cleanup");
         _testTimer?.Dispose();
+        await base.DisposeAsync();
     }
 }

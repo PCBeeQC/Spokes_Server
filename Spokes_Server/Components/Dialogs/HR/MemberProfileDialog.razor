@@ -1,12 +1,16 @@
 @using Spokes_Server.Core.Constants
-@implements IDisposable
+@inherits SpokesComponentBase
 
 @inject PresenceStateService PresenceState
 @inject ChatService ChatService
 @inject NavigationManager Nav
 @inject UserService UserService
+@inject IUserPrivacyService PrivacyService
 @inject Database Database
 @inject ISnackbar Snackbar
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IEnumerable<IEmployeeUiContributionProvider> EmployeeUiProviders
+@inject IServiceProvider Services
 
 <MudDialog Gutters="false">
     <DialogContent>
@@ -22,7 +26,7 @@
                 }
             </MudAvatar>
             <MudText Typo="Typo.h5" Style="font-weight: 700;">@Employee.FullName</MudText>
-            <MudText Typo="Typo.body1" Color="Color.Primary" Style="font-weight: 500;">@Employee.DisplaySubtitle</MudText>
+            <MudText Typo="Typo.body1" Color="Color.Primary" Style="font-weight: 500;">@Employee.GetDisplaySubtitle(CanViewEmail, ActiveEmployeeUi?.GetEmployeeSubtitle(Employee.Id))</MudText>
             
                 <div class="d-flex align-center mt-2">
                 @{
@@ -49,7 +53,7 @@
                     }
                     else
                     {
-                        lastSeenText = PresenceStateService.FormatLastSeen(lastSeen);
+                        lastSeenText = PresenceStateService.FormatLastSeen(lastSeen, Loc);
                     }
                 }
                 @if (presence == UserPresenceBadge.OnlineMobile)
@@ -72,7 +76,7 @@
                      <MudText Typo="Typo.subtitle2" Color="Color.Secondary" Class="mb-1">@Loc["Contact Information"]</MudText>
                  </MudItem>
                  
-                 @if (Employee.IsEmailPublic)
+                 @if (CanViewEmail && !string.IsNullOrEmpty(Employee.Email))
                  {
                      <MudItem xs="12" sm="12">
                          <div class="d-flex align-center gap-3 mb-2">
@@ -81,7 +85,7 @@
                          </div>
                      </MudItem>
                  }
-                 else
+                 else if (IsFriendEdition && !CanViewEmail)
                  {
                      <MudItem xs="12" sm="12">
                          <div class="d-flex align-center gap-3 mb-2">
@@ -91,7 +95,7 @@
                      </MudItem>
                  }
 
-                 @if (!string.IsNullOrEmpty(Employee.PhoneNumber) && (IsFriendEdition || _currentUser?.IsEffectiveAdmin == true || _currentUser?.Id == Employee.Id || _currentUser?.HasPermission(AppPermissions.Admin.ManageUsers) == true || _currentUser?.HasPermission(AppPermissions.Hr.ManageEmployees) == true))
+                 @if (!string.IsNullOrEmpty(Employee.PhoneNumber) && (IsFriendEdition || _currentUser?.IsEffectiveAdmin == true || _currentUser?.Id == Employee.Id || _currentUser?.HasPermission(AppPermissions.Admin.ManageUsers) == true || ActiveEmployeeUi?.CanManageEmployeeDetails(_currentUser) == true))
                  {
                      <MudItem xs="12" sm="12">
                          <div class="d-flex align-center gap-3 mb-2">
@@ -101,7 +105,7 @@
                      </MudItem>
                  }
                  
-                 @if (!string.IsNullOrEmpty(Employee.Address) && (IsFriendEdition || _currentUser?.IsEffectiveAdmin == true || _currentUser?.Id == Employee.Id || _currentUser?.HasPermission(AppPermissions.Admin.ManageUsers) == true || _currentUser?.HasPermission(AppPermissions.Hr.ManageEmployees) == true))
+                 @if (!string.IsNullOrEmpty(Employee.Address) && (IsFriendEdition || _currentUser?.IsEffectiveAdmin == true || _currentUser?.Id == Employee.Id || _currentUser?.HasPermission(AppPermissions.Admin.ManageUsers) == true || ActiveEmployeeUi?.CanManageEmployeeDetails(_currentUser) == true))
                  {
                      <MudItem xs="12" sm="12">
                          <div class="d-flex align-start gap-3 mb-2">
@@ -164,7 +168,11 @@
 
     private bool ShowMessageAction = false;
     private Employee? _currentUser;
-    private bool IsFriendEdition => Database.CompanyProfile.Get()?.Edition == "Family";
+    private IEmployeeUiContributionProvider? ActiveEmployeeUi =>
+        EmployeeUiProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
+
+    private bool IsFriendEdition => ActiveEmployeeUi == null;
+    private bool CanViewEmail => PrivacyService.CanViewUserEmail(_currentUser, Employee);
 
     protected override async Task OnInitializedAsync()
     {
@@ -184,16 +192,17 @@
     {
         if (userId == Employee.Id)
         {
-            InvokeAsync(StateHasChanged);
+            _ = SafeInvokeAsync(() => { });
         }
     }
 
-    public void Dispose()
+    public override ValueTask DisposeAsync()
     {
         if (PresenceState != null)
         {
             PresenceState.OnUserPresenceChanged -= HandlePresenceChanged;
         }
+        return base.DisposeAsync();
     }
 
     private void Close() => MudDialog.Cancel();

@@ -38,6 +38,7 @@ public class ConfigureOpenIdConnectOptionsTests : IDisposable
 
     public void Dispose()
     {
+        _persistence.Dispose();
         try
         {
             if (Directory.Exists(_tempDir))
@@ -51,7 +52,7 @@ public class ConfigureOpenIdConnectOptionsTests : IDisposable
         }
     }
 
-    private (IServiceProvider sp, IOptionsMonitorCache<OpenIdConnectOptions> cache) CreateProviderWithCache()
+    private (ServiceProvider sp, IOptionsMonitorCache<OpenIdConnectOptions> cache) CreateProviderWithCache()
     {
         var services = new ServiceCollection();
         services.AddOptions();
@@ -65,6 +66,7 @@ public class ConfigureOpenIdConnectOptionsTests : IDisposable
     public void Configure_WithDefaultConfig_SetsFallbackAuthorityAndClientId()
     {
         var (sp, optionsCache) = CreateProviderWithCache();
+        using var _ = sp;
         var configurator = new ConfigureOpenIdConnectOptions(sp, optionsCache);
 
         var options = new OpenIdConnectOptions();
@@ -87,6 +89,7 @@ public class ConfigureOpenIdConnectOptionsTests : IDisposable
         _systemConfigRepo.Save(config);
 
         var (sp, optionsCache) = CreateProviderWithCache();
+        using var _ = sp;
         var configurator = new ConfigureOpenIdConnectOptions(sp, optionsCache);
 
         var options = new OpenIdConnectOptions();
@@ -107,6 +110,7 @@ public class ConfigureOpenIdConnectOptionsTests : IDisposable
         _systemConfigRepo.Save(config);
 
         var (sp, optionsCache) = CreateProviderWithCache();
+        using var _ = sp;
         var configurator = new ConfigureOpenIdConnectOptions(sp, optionsCache);
 
         var options = new OpenIdConnectOptions();
@@ -119,6 +123,7 @@ public class ConfigureOpenIdConnectOptionsTests : IDisposable
     public void SystemConfigRepo_OnSaved_InvalidatesOptionsCache()
     {
         var (sp, optionsCache) = CreateProviderWithCache();
+        using var _ = sp;
         var cachedOptions = new OpenIdConnectOptions { ClientId = "initial_cached_client" };
         optionsCache.TryAdd(OpenIdConnectDefaults.AuthenticationScheme, cachedOptions);
 
@@ -137,6 +142,7 @@ public class ConfigureOpenIdConnectOptionsTests : IDisposable
     public void SystemConfigRepo_LoadFromDisk_InvalidatesOptionsCache()
     {
         var (sp, optionsCache) = CreateProviderWithCache();
+        using var _sp = sp;
         var cachedOptions = new OpenIdConnectOptions { ClientId = "initial_cached_client" };
         optionsCache.TryAdd(OpenIdConnectDefaults.AuthenticationScheme, cachedOptions);
 
@@ -153,6 +159,7 @@ public class ConfigureOpenIdConnectOptionsTests : IDisposable
     public void Configure_IgnoresDifferentSchemeName()
     {
         var (sp, optionsCache) = CreateProviderWithCache();
+        using var _ = sp;
         var configurator = new ConfigureOpenIdConnectOptions(sp, optionsCache);
 
         var options = new OpenIdConnectOptions { Authority = "https://untouched.org" };
@@ -174,12 +181,39 @@ public class ConfigureOpenIdConnectOptionsTests : IDisposable
         services.AddLogging();
         services.AddSpokesAuth();
 
-        var sp = services.BuildServiceProvider();
+        using var sp = services.BuildServiceProvider();
         var optionsMonitor = sp.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>();
         var resolvedOptions = optionsMonitor.Get(OpenIdConnectDefaults.AuthenticationScheme);
 
         Assert.NotNull(resolvedOptions);
         Assert.Equal("https://dynamic-idp.example.com", resolvedOptions.Authority);
         Assert.Equal("dynamic-client", resolvedOptions.ClientId);
+    }
+
+    [Theory]
+    [InlineData(IdpType.External, "https://idp.example.test", true)]
+    [InlineData(IdpType.External, "https://localhost:8443", true)]
+    [InlineData(IdpType.External, "http://idp.example.test", false)]
+    [InlineData(IdpType.External, "http://127.0.0.1:8000", false)]
+    [InlineData(IdpType.BuiltInCasdoor, "http://127.0.0.1:8000", false)]
+    [InlineData(IdpType.BuiltInCasdoor, "https://spokes.example.test", false)]
+    public void Configure_RequireHttpsMetadata_MatchesProviderTypeAndScheme(
+        IdpType providerType,
+        string authority,
+        bool expectedRequireHttpsMetadata)
+    {
+        var (sp, optionsCache) = CreateProviderWithCache();
+        using var _ = sp;
+        var configurator = new ConfigureOpenIdConnectOptions(sp, optionsCache);
+
+        var config = _systemConfigRepo.Get();
+        config.ProviderType = providerType;
+        config.Authority = authority;
+        _systemConfigRepo.Save(config);
+
+        var options = new OpenIdConnectOptions();
+        configurator.Configure(OpenIdConnectDefaults.AuthenticationScheme, options);
+
+        Assert.Equal(expectedRequireHttpsMetadata, options.RequireHttpsMetadata);
     }
 }

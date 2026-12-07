@@ -28,8 +28,8 @@ using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Communication.Notifications;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication.Chat;
-using Spokes_Server.Core.Services.Communication.Email;
 using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Notifications.Presentation;
 using Spokes_Server.Core.Services.Communication.Notifications.Routing;
@@ -142,7 +142,7 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
     }
 
     private CalendarService CreateCalendarService() =>
-        new(_db.CalendarEvents, _db.Employees, _db.CoreContext.CompanyProfile, null, _db.Teams, _queue);
+        new(_db.HrContext, _db.CoreContext, null, _queue);
 
     private static (string PublicKeyBase64, RSA PrivateKey) CreateRsaPair(int bits = 2048)
     {
@@ -182,7 +182,7 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
         var principal = new ClaimsPrincipal(identity);
         mockAuthState.Setup(s => s.GetAuthenticationStateAsync()).ReturnsAsync(new AuthenticationState(principal));
 
-        var userService = new UserService(mockAuthState.Object, _db.Employees, _db.CoreContext.OpenIdAccounts);
+        var userService = new UserService(mockAuthState.Object, _db.HrContext, _db.CoreContext);
         var mockLicense = new Mock<IPushLicenseEligibilityService>();
         mockLicense.Setup(l => l.IsNativePushAllowed()).Returns(nativePushAllowed);
         mockLicense.Setup(l => l.GetNativePushStatus()).Returns(new NativePushAvailability(nativePushAllowed, null, null));
@@ -206,9 +206,9 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
 
     private NotificationQueueBackgroundService CreateQueueBackgroundService(
         Mock<IChatAuthorizationService>? mockChatAuth = null,
-        Mock<IEmailInboxService>? mockEmailInbox = null,
         Mock<IWebPushService>? webPushOverride = null,
-        Mock<IPushDecisionService>? pushDecisionOverride = null)
+        Mock<IPushDecisionService>? pushDecisionOverride = null,
+        IEnumerable<IQueuedNotificationFilter>? moduleFilters = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(_db.HrContext);
@@ -218,13 +218,19 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
         services.AddSingleton(_db.ChatChannels);
         services.AddSingleton(_db.ChatMessages);
         services.AddSingleton(_db.ChatReadStates);
-        services.AddSingleton(_db.EmailMessages);
         services.AddSingleton(_db.ReportedMessages);
         services.AddSingleton(_db.CoreContext.CompanyProfile);
         services.AddSingleton(new ChatStateService());
         services.AddSingleton(new PresenceStateService(new VoiceStateService(), _db.CoreContext, _db.HrContext));
         services.AddSingleton(Mock.Of<ISystemLogService>());
         services.AddSingleton((webPushOverride ?? _mockWebPush).Object);
+        if (moduleFilters != null)
+        {
+            foreach (var filter in moduleFilters)
+            {
+                services.AddSingleton(filter);
+            }
+        }
 
         if (mockChatAuth != null)
         {
@@ -235,17 +241,6 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
             var defaultChatAuth = new Mock<IChatAuthorizationService>();
             defaultChatAuth.Setup(c => c.CanUserAccessChannel(It.IsAny<ChatChannel>(), It.IsAny<Employee?>())).Returns(true);
             services.AddSingleton(defaultChatAuth.Object);
-        }
-
-        if (mockEmailInbox != null)
-        {
-            services.AddSingleton(mockEmailInbox.Object);
-        }
-        else
-        {
-            var defaultEmailInbox = new Mock<IEmailInboxService>();
-            defaultEmailInbox.Setup(e => e.CanUserAccessEmailMessage(It.IsAny<Employee?>(), It.IsAny<string>(), It.IsAny<string>())).Returns(true);
-            services.AddSingleton(defaultEmailInbox.Object);
         }
 
         if (pushDecisionOverride != null)
@@ -438,7 +433,7 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
         Assert.False(svc.CanUserViewEvent(sharedEvent, unpermitted));
         Assert.False(svc.CanUserViewEvent(sharedEvent, outsider));
         Assert.True(svc.CanUserViewEvent(sharedEvent, invited));
-        Assert.True(svc.CanUserViewEvent(sharedEvent, teamMember, ["team-1"]));
+        Assert.True(svc.CanUserViewEvent(sharedEvent, teamMember));
         Assert.True(svc.CanUserViewEvent(sharedEvent, suspendedViewer));
     }
 
@@ -633,7 +628,7 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
     {
         var chatUser = SaveEmployee("chat-user", permissions: [AppPermissions.Chat.Use]);
         var revokedChatUser = SaveEmployee("revoked-chat", permissions: [AppPermissions.Chat.Use]);
-        var emailUser = SaveEmployee("email-user", permissions: [AppPermissions.Email.Use]);
+        var moduleUser = SaveEmployee("module-user");
         var modUser = SaveEmployee("mod-user", isAdmin: false);
         var calUser = SaveEmployee("cal-user"); // Missing Calendar.View
         var otherUser = SaveEmployee("other-user", permissions: [AppPermissions.Chat.Use]);
@@ -649,8 +644,6 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
         _db.ChatMessages.Save(new ChatMessage { Id = "m-revoked", ChannelId = "ch-revoked", SenderId = "sender", Content = "hi", SentAt = msgTime });
         _db.ChatReadStates.Save(new ChatReadState { Id = $"{chatUser.Id}_ch-ok", UserId = chatUser.Id, ChannelId = "ch-ok", LastReadAt = DateTime.UtcNow });
 
-        _db.EmailMessages.Save(new EmailMessage { Id = "em-read", AccountId = "acc-1", FolderPath = "INBOX", Subject = "Read", IsRead = true });
-        _db.EmailMessages.Save(new EmailMessage { Id = "em-revoked", AccountId = "acc-1", FolderPath = "INBOX", Subject = "Revoked", IsRead = false });
         _db.ReportedMessages.Save(new ReportedMessage { Id = "rep-resolved", ChannelId = "ch-ok", MessageId = "m-read", Status = ReportedMessageStatus.Resolved });
         _db.CalendarEvents.Save(new CalendarEvent { Id = "evt-no-cal", EmployeeId = calUser.Id, Title = "No Perm", Start = DateTime.UtcNow.AddMinutes(5), End = DateTime.UtcNow.AddHours(1) });
 
@@ -658,9 +651,17 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
         mockChatAuth.Setup(c => c.CanUserAccessChannel(It.IsAny<ChatChannel>(), It.IsAny<Employee?>()))
             .Returns((ChatChannel ch, Employee? emp) => ch.Id == "ch-ok" && emp?.Id == chatUser.Id);
 
-        var mockEmailInbox = new Mock<IEmailInboxService>();
-        mockEmailInbox.Setup(e => e.CanUserAccessEmailMessage(It.IsAny<Employee?>(), "acc-1", "em-read")).Returns(true);
-        mockEmailInbox.Setup(e => e.CanUserAccessEmailMessage(It.IsAny<Employee?>(), "acc-1", "em-revoked")).Returns(false);
+        var mockModuleFilter = new Mock<IQueuedNotificationFilter>();
+        mockModuleFilter.Setup(f => f.CanHandle(It.IsAny<PushNotificationRequest>(), It.IsAny<string?>()))
+            .Returns((PushNotificationRequest req, string? dt) => string.Equals(dt, "Email", StringComparison.OrdinalIgnoreCase));
+        mockModuleFilter.Setup(f => f.ShouldDrop(
+                It.IsAny<PushNotificationRequest>(),
+                It.IsAny<Employee?>(),
+                It.IsAny<string?>(),
+                It.IsAny<string?>(),
+                It.IsAny<string?>(),
+                It.IsAny<DateTime>()))
+            .Returns(true);
 
         // 1. Deleted chat message (queued)
         _queue.Enqueue(new QueuedNotification(new PushNotificationRequest
@@ -702,32 +703,16 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
         dRevokedChat.ProcessAtUtc = DateTime.UtcNow.AddSeconds(-5);
         _queue.EnqueueDelayedMobilePush(dRevokedChat);
 
-        // 4. Already read email & revoked email access (delayed mobile)
-        var dEmailRead = new DelayedMobileNotification(new PushNotificationRequest
+        // 4. Module-contributed notification dropped by IQueuedNotificationFilter (delayed mobile)
+        var dModuleDropped = new DelayedMobileNotification(new PushNotificationRequest
         {
-            UserId = emailUser.Id,
-            Title = "Read Email",
-            Body = "Already read email",
-            Category = NotificationCategories.Email,
-            SourceEmailAccountId = "acc-1",
-            SourceEmailFolderPath = "INBOX",
-            SourceEmailMessageId = "em-read"
-        }, "em-read", "acc-1", "Email", accountId: "acc-1", folderPath: "INBOX");
-        dEmailRead.ProcessAtUtc = DateTime.UtcNow.AddSeconds(-5);
-        _queue.EnqueueDelayedMobilePush(dEmailRead);
-
-        var dEmailRevoked = new DelayedMobileNotification(new PushNotificationRequest
-        {
-            UserId = emailUser.Id,
-            Title = "Revoked Email",
-            Body = "No longer accessible",
-            Category = NotificationCategories.Email,
-            SourceEmailAccountId = "acc-1",
-            SourceEmailFolderPath = "INBOX",
-            SourceEmailMessageId = "em-revoked"
-        }, "em-revoked", "acc-1", "Email", accountId: "acc-1", folderPath: "INBOX");
-        dEmailRevoked.ProcessAtUtc = DateTime.UtcNow.AddSeconds(-5);
-        _queue.EnqueueDelayedMobilePush(dEmailRevoked);
+            UserId = moduleUser.Id,
+            Title = "Filtered Module Notification",
+            Body = "Dropped by module filter",
+            Category = NotificationCategories.Email
+        }, "em-filtered", "acc-1", "Email", accountId: "acc-1", folderPath: "INBOX");
+        dModuleDropped.ProcessAtUtc = DateTime.UtcNow.AddSeconds(-5);
+        _queue.EnqueueDelayedMobilePush(dModuleDropped);
 
         // 5. Resolved report / non-admin moderation target (delayed mobile)
         var dMod = new DelayedMobileNotification(new PushNotificationRequest
@@ -771,7 +756,7 @@ public sealed class CalendarNotificationQueueAndRelaySecurityTests : IDisposable
             .Callback<PushNotificationRequest>(r => dispatched.Add(r))
             .Returns(Task.CompletedTask);
 
-        var bg = CreateQueueBackgroundService(mockChatAuth, mockEmailInbox, pushMock);
+        var bg = CreateQueueBackgroundService(mockChatAuth, pushMock, moduleFilters: [mockModuleFilter.Object]);
         await bg.StartAsync(CancellationToken.None);
         await bg.StopAsync(CancellationToken.None);
 

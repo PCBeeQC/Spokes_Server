@@ -1,3 +1,5 @@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
 @{
     var dmParticipant = GetDirectMessageParticipant();
 }
@@ -54,7 +56,7 @@
         @* Right Action Controls *@
         <div class="chat-header-actions d-flex align-center flex-shrink-0">
             @* Join Voice *@
-            @if (CanJoinVoice && Channel?.ChannelType == ChatChannelType.Direct && !IsSelfDirectMessage())
+            @if (CanJoinVoice && !IsInCurrentChannelVoiceCall && Channel?.ChannelType == ChatChannelType.Direct && !IsSelfDirectMessage())
             {
                 <MudIconButton Icon="@Icons.Material.Filled.Call" Size="@(IsMobile ? Size.Medium : Size.Small)"
                     Class="mr-md-1"
@@ -62,17 +64,29 @@
                     title="@Loc["Start Voice Call"]" aria-label="@Loc["Start Voice Call"]" />
             }
 
-            @* Search (Desktop Inline Input) *@
-            @if (!IsMobile && _showSearch)
+            @* Invite External Guest to Voice Channel *@
+            @if (CanInviteGuest && Channel?.IsVoiceChannel == true && !Channel.IsArchived)
             {
-                <ChatSearchBar ChannelId="@Channel?.Id" CurrentUserId="@CurrentUserId" Employees="Employees" SuggestionEmployees="SuggestionEmployees" OnResultSelected="OnSearchResultSelected" />
+                <MudIconButton Icon="@Icons.Material.Filled.PersonAddAlt1" Size="@(IsMobile ? Size.Medium : Size.Small)"
+                    Class="mr-md-1"
+                    Color="Color.Primary" OnClick="OnInviteGuest"
+                    title="@Loc["Invite Guest"]" aria-label="@Loc["Invite Guest"]" />
             }
 
-            <MudIconButton Icon="@Icons.Material.Filled.Search"
-                Size="@(IsMobile ? Size.Medium : Size.Small)"
-                Edge="@(IsMobile ? Edge.End : Edge.False)"
-                Color="@(_showSearch ? Color.Primary : Color.Default)" OnClick="ToggleSearch"
-                title="@Loc["Search messages"]" aria-label="@Loc["Search messages"]" />
+            @if (CanSearchMessages)
+            {
+                @* Search (Desktop Inline Input) *@
+                @if (!IsMobile && _showSearch)
+                {
+                    <ChatSearchBar ChannelId="@Channel?.Id" CurrentUserId="@CurrentUserId" Employees="Employees" SuggestionEmployees="SuggestionEmployees" OnResultSelected="OnSearchResultSelected" />
+                }
+
+                <MudIconButton Icon="@Icons.Material.Filled.Search"
+                    Size="@(IsMobile ? Size.Medium : Size.Small)"
+                    Edge="@(IsMobile ? Edge.End : Edge.False)"
+                    Color="@(_showSearch ? Color.Primary : Color.Default)" OnClick="ToggleSearch"
+                    title="@Loc["Search messages"]" aria-label="@Loc["Search messages"]" />
+            }
 
             @if (!IsMobile)
             {
@@ -136,7 +150,7 @@
     </div>
 
     @* Search (Mobile Panel) *@
-    @if (IsMobile && _showSearch)
+    @if (CanSearchMessages && IsMobile && _showSearch)
     {
         <div class="chat-header-mobile-search d-flex align-center gap-1 pb-2 pt-1 w-100">
             <div class="flex-grow-1" style="min-width: 0;">
@@ -166,20 +180,37 @@
     [Parameter] public EventCallback OnToggleInfo { get; set; }
     [Parameter] public bool ShowInfoPanel { get; set; }
     [Parameter] public bool CanJoinVoice { get; set; } = true;
+    [Parameter] public bool IsInCurrentChannelVoiceCall { get; set; }
+    [Parameter] public bool CanInviteGuest { get; set; }
+    [Parameter] public bool CanSearchMessages { get; set; } = true;
+    [Parameter] public EventCallback OnInviteGuest { get; set; }
     [Parameter] public bool IsMobile { get; set; }
 
     private bool _showSearch;
     private string? _lastChannelId;
+    private bool _lastIsMobile;
     private int _lastRenderFingerprint;
     private bool _hasRenderedOnce;
+    private DotNetObjectReference<ChatHeader>? _objRef;
+    private bool _mobileSearchBackRegistered;
 
     protected override void OnParametersSet()
     {
         if (!string.Equals(_lastChannelId, Channel?.Id, StringComparison.Ordinal))
         {
             _lastChannelId = Channel?.Id;
-            _showSearch = false;
+            if (_showSearch)
+            {
+                _showSearch = false;
+                _ = UnregisterMobileSearchBackAsync(popHistory: false);
+            }
         }
+
+        if (_lastIsMobile && !IsMobile && _mobileSearchBackRegistered)
+        {
+            _ = UnregisterMobileSearchBackAsync(popHistory: false);
+        }
+        _lastIsMobile = IsMobile;
     }
 
     private Employee? GetDirectMessageParticipant() =>
@@ -201,6 +232,9 @@
         hash.Add(NotificationLevel, StringComparer.Ordinal);
         hash.Add(ShowInfoPanel);
         hash.Add(CanJoinVoice);
+        hash.Add(IsInCurrentChannelVoiceCall);
+        hash.Add(CanInviteGuest);
+        hash.Add(CanSearchMessages);
         hash.Add(IsMobile);
         hash.Add(_showSearch);
         hash.Add(dmParticipant?.Id, StringComparer.Ordinal);
@@ -220,9 +254,69 @@
 
     protected override bool ShouldRender() => !_hasRenderedOnce || ComputeRenderFingerprint(GetDirectMessageParticipant()) != _lastRenderFingerprint;
 
-    private void ToggleSearch()
+    private async Task ToggleSearch()
     {
         _showSearch = !_showSearch;
+        if (IsMobile && _showSearch)
+        {
+            await RegisterMobileSearchBackAsync();
+        }
+        else if (_mobileSearchBackRegistered)
+        {
+            await UnregisterMobileSearchBackAsync(popHistory: false);
+        }
+    }
+
+    [JSInvokable]
+    public async Task<bool> HandleMobileSearchBack()
+    {
+        var wasOpen = _showSearch;
+        if (wasOpen)
+        {
+            _showSearch = false;
+            StateHasChanged();
+        }
+        await UnregisterMobileSearchBackAsync(popHistory: false);
+        return wasOpen;
+    }
+
+    private async Task RegisterMobileSearchBackAsync()
+    {
+        _objRef ??= DotNetObjectReference.Create(this);
+        _mobileSearchBackRegistered = true;
+        try
+        {
+            await JS.InvokeVoidSafeAsync(
+                "SpokesBridge.backStack.registerServerEntry",
+                "mobileChatSearch",
+                _objRef,
+                nameof(HandleMobileSearchBack),
+                new { useHistoryGuard = false, source = "chat-search", keepUntilRemoved = true });
+        }
+        catch (JSException) { }
+    }
+
+    private async Task UnregisterMobileSearchBackAsync(bool popHistory)
+    {
+        if (!_mobileSearchBackRegistered) return;
+        _mobileSearchBackRegistered = false;
+        try
+        {
+            await JS.InvokeVoidSafeAsync(
+                "SpokesBridge.backStack.remove",
+                "mobileChatSearch",
+                new { popHistory });
+        }
+        catch (JSException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_mobileSearchBackRegistered)
+        {
+            await UnregisterMobileSearchBackAsync(popHistory: false);
+        }
+        _objRef?.Dispose();
     }
 
     private async Task HandleTitleKeyDown(KeyboardEventArgs e)

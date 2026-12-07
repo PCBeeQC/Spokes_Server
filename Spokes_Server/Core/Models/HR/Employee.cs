@@ -1,5 +1,8 @@
 namespace Spokes_Server.Core.Models.HR;
 
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json.Serialization;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Data;
@@ -28,28 +31,16 @@ public class Employee : IDataEntity, IHasAssociatedFiles
     public string FullName => $"{FirstName} {LastName}".Trim();
     public string Initials => $"{(string.IsNullOrEmpty(FirstName) ? "" : FirstName[..1])}{(string.IsNullOrEmpty(LastName) ? "" : LastName[..1])}".ToUpper();
 
-    public DateOnly DateOfJoining { get; set; } = DateOnly.FromDateTime(DateTime.UtcNow);
-    public DateOnly? EmploymentEndDate { get; set; } // Null = currently employed, stops hour bank accumulation when set
     public string Email { get; set; } = string.Empty;
-    public string Position { get; set; } = string.Empty;
 
-    [JsonIgnore]
-    public string DisplaySubtitle => string.IsNullOrEmpty(Position) ? (IsEmailPublic ? Email : "") : Position;
+    public string GetDisplaySubtitle(bool canViewEmail, string? subtitleOverride = null) =>
+        !string.IsNullOrEmpty(subtitleOverride) ? subtitleOverride : (canViewEmail ? Email : string.Empty);
 
     public string TeamId { get; set; } = string.Empty;
-    public decimal WeeklyHours { get; set; } = 40.0m; // Default to 40 hours
-    public List<EmployeeWorkSchedule> WorkSchedules { get; set; } = [];
-    public decimal HourlyRate { get; set; }
-    public EmployeePayrollProfile Payroll { get; set; } = new();
 
-    // Personal Info
-    public string SocialInsuranceNumber { get; set; } = string.Empty;
+    // Personal Contact Info (shared across Family & Business)
     public string PhoneNumber { get; set; } = string.Empty;
     public string Address { get; set; } = string.Empty;
-    public DateOnly? DateOfBirth { get; set; }
-    public string EmergencyContact { get; set; } = string.Empty;
-    public string EmergencyContactPhone { get; set; } = string.Empty;
-    public string PersonalEmail { get; set; } = string.Empty;
 
     // Privacy Settings
     public bool IsEmailPublic { get; set; }
@@ -69,7 +60,6 @@ public class Employee : IDataEntity, IHasAssociatedFiles
     public bool ChatNotificationsEnabled { get; set; } = true;
     public bool ReactionNotificationsEnabled { get; set; } = true;
     public bool ReplyNotificationsTreatAsMention { get; set; } = true;
-    public bool EmailNotificationsEnabled { get; set; } = true;
     public bool ModerationNotificationsEnabled { get; set; } = true;
     public bool LimitConsecutiveNotificationSounds { get; set; }
     public int ConsecutiveNotificationSoundLimit { get; set; } = 3;
@@ -85,7 +75,6 @@ public class Employee : IDataEntity, IHasAssociatedFiles
         NotificationSounds[categoryId] = soundId;
 
     public string? LastSeenUpdateVersion { get; set; }
-    public DateTimeOffset? LastEmailVisitedAt { get; set; }
 
     // Custom Sidebar Ordering
     public bool UsesCustomSidebarOrder { get; set; }
@@ -152,12 +141,9 @@ public class Employee : IDataEntity, IHasAssociatedFiles
     public bool DismissedLicenseBannerPermanently { get; set; }
     public DateTimeOffset? LicenseBannerRemindLaterDate { get; set; }
 
-    // Handwritten Document Signature
-    public string? SignatureImageBase64 { get; set; }
-
     // The Flexible Permission List
     public List<string> Permissions { get; set; } = [];
-    
+
     // Dynamic Permission Group Links (Multi-role support)
     public List<string> PermissionGroupIds { get; set; } = [];
 
@@ -178,39 +164,30 @@ public class Employee : IDataEntity, IHasAssociatedFiles
             }
         }
     }
-    
+
     [JsonIgnore]
     public List<PermissionGroup> PermissionGroups { get; set; } = [];
 
     // Blocked Users
     public List<string> BlockedUserIds { get; set; } = [];
 
-    // The Logic: Admin can do anything. Others check assigned PermissionGroups and granular Permissions.
     public bool HasPermission(string permission) => HasEffectivePermission(permission, allowSuspended: false);
 
-    /// <summary>
-    /// Evaluates whether this employee currently holds <paramref name="permission"/>,
-    /// enforcing active, non-banned, and (unless <paramref name="allowSuspended"/> is true)
-    /// non-suspended account status, and checking multi-group assignments consistently.
-    /// </summary>
+    public bool HasAssignedPermission(string permission)
+    {
+        if (IsAdmin) return true;
+        if (PermissionGroupIds.Count > 0 && PermissionGroups.Any(g => g != null && g.Permissions.Contains(permission)))
+            return true;
+        return Permissions.Contains(permission);
+    }
+
     public bool HasEffectivePermission(string permission, bool allowSuspended = false)
     {
         if (!IsActive || IsBanned) return false;
         if (IsSuspended && !allowSuspended) return false;
-        if (IsAdmin) return !IsSuspended || allowSuspended;
-
-        if (PermissionGroupIds.Count > 0 && PermissionGroups.Any(g => g != null && g.Permissions.Contains(permission)))
-        {
-            return true;
-        }
-
-        return Permissions.Contains(permission);
+        return HasAssignedPermission(permission);
     }
 
-    /// <summary>
-    /// Returns the union of all permissions granted via assigned <see cref="PermissionGroups"/>
-    /// and direct <see cref="Permissions"/> when the employee is active and not banned.
-    /// </summary>
     public HashSet<string> GetEffectivePermissionSet(bool allowSuspended = false)
     {
         var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -245,12 +222,6 @@ public class Employee : IDataEntity, IHasAssociatedFiles
         if (!string.IsNullOrWhiteSpace(AvatarFile))
         {
             yield return AvatarFile;
-        }
-
-        if (!string.IsNullOrWhiteSpace(SignatureImageBase64) &&
-            SignatureImageBase64.StartsWith("/spokesapi/files/", StringComparison.OrdinalIgnoreCase))
-        {
-            yield return SignatureImageBase64;
         }
     }
 }

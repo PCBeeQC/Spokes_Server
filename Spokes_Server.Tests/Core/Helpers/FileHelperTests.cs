@@ -117,7 +117,18 @@ public class FileHelperTests
     [InlineData(null, null, false)]
     [InlineData("", "", false)]
     [InlineData("photo.jpg", null, true)]
+    [InlineData("photo.jpg", "application/octet-stream", true)]
     [InlineData("clip.mp4", null, true)]
+    [InlineData("clip.mov", "application/octet-stream", true)]
+    [InlineData("clip.mkv", "", true)]
+    [InlineData("clip.webm", "video/webm", true)]
+    [InlineData("clip.webm", "audio/webm", false)]
+    [InlineData("audio.ogg", "audio/ogg", false)]
+    [InlineData("audio.mp4", "audio/mp4", false)]
+    [InlineData("VoiceMessage_2026-01-01.ogg", "audio/ogg", false)]
+    [InlineData("VoiceMessage_2026-01-01.ogg", "", false)]
+    [InlineData("VoiceMessage_2026-01-01.webm", "audio/webm;codecs=opus", false)]
+    [InlineData("VoiceMessage_2026-01-01.weba", "audio/webm", false)]
     [InlineData("doc.pdf", null, false)]
     [InlineData("file.bin", "image/png", true)]
     [InlineData("file.bin", "video/mp4", true)]
@@ -127,6 +138,35 @@ public class FileHelperTests
     {
         var result = FileHelper.IsMediaFile(fileName, contentType);
         Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData("photo.jpg", "image/jpeg", true)]
+    [InlineData("photo.jpg", "application/octet-stream", true)]
+    [InlineData("photo.jpg", null, true)]
+    [InlineData("blob.bin", "image/webp", true)]
+    [InlineData("clip.mp4", "video/mp4", false)]
+    [InlineData("photo.jpg", "video/mp4", false)]
+    [InlineData("VoiceMessage_2026.ogg", "audio/ogg", false)]
+    public void IsImageMedia_DistinguishesImagesFromOtherTypes(string? fileName, string? contentType, bool expected)
+    {
+        Assert.Equal(expected, FileHelper.IsImageMedia(fileName, contentType));
+    }
+
+    [Theory]
+    [InlineData("clip.mp4", "video/mp4", true)]
+    [InlineData("clip.mov", "video/quicktime", true)]
+    [InlineData("clip.mkv", "application/octet-stream", true)]
+    [InlineData("clip.webm", null, true)]
+    [InlineData("blob.bin", "video/mp4; codecs=avc1", true)]
+    [InlineData("clip.webm", "audio/webm", false)]
+    [InlineData("clip.ogg", "audio/ogg", false)]
+    [InlineData("VoiceMessage_2026.ogg", "audio/ogg", false)]
+    [InlineData("VoiceMessage_2026.ogg", null, false)]
+    [InlineData("photo.jpg", "image/jpeg", false)]
+    public void IsVideoMedia_DistinguishesVideosFromAudioAndVoiceMemos(string? fileName, string? contentType, bool expected)
+    {
+        Assert.Equal(expected, FileHelper.IsVideoMedia(fileName, contentType));
     }
 
     [Theory]

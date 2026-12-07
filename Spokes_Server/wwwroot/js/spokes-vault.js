@@ -48,27 +48,52 @@ window.spokesVault = {
      * Stores the encrypted vault key to Capacitor Preferences.
      * Only operates on native mobile platforms.
      * @param {string} encryptedKey - The Data Protection-encrypted vault password.
+     * @returns {Promise<boolean>} True only after Preferences.set resolves cleanly.
      */
     storeVaultKey: async function (encryptedKey) {
-        if (window.Capacitor?.Plugins?.Preferences) {
-            const currentOrigin = this._getCurrentOrigin();
-            if (!currentOrigin) return;
+        if (!encryptedKey || !window.Capacitor?.Plugins?.Preferences) {
+            return false;
+        }
+        const currentOrigin = this._getCurrentOrigin();
+        if (!currentOrigin) {
+            return false;
+        }
+        try {
             const key = 'chat_vault_key::' + currentOrigin;
             await window.Capacitor.Plugins.Preferences.set({ key, value: encryptedKey });
+            return true;
+        } catch (e) {
+            console.warn('[Vault] Failed to persist vault key to Preferences:', e);
+            return false;
         }
     },
 
     /**
-     * Clears all stored vault keys from Capacitor Preferences for the current origin.
+     * Clears all stored vault keys (origin-scoped and legacy fallbacks) from Capacitor Preferences
+     * for the current origin so _getOriginPrefAsync cannot resurrect stale fallback entries.
      */
     clearStoredVaultKey: async function () {
         if (window.spokesMediaLoader && typeof window.spokesMediaLoader.clearEncryptedCache === 'function') {
             try { await window.spokesMediaLoader.clearEncryptedCache(); } catch (e) {}
         }
-        if (window.Capacitor?.isNativePlatform?.()) {
+        if (window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.Preferences) {
+            const prefs = window.Capacitor.Plugins.Preferences;
             const currentOrigin = this._getCurrentOrigin();
+            const keysToRemove = [];
             if (currentOrigin) {
-                await window.Capacitor.Plugins.Preferences.remove({ key: 'chat_vault_key::' + currentOrigin });
+                keysToRemove.push('chat_vault_key::' + currentOrigin);
+            }
+            if (window.location && window.location.hostname) {
+                keysToRemove.push('chat_vault_key_' + window.location.hostname);
+            }
+            keysToRemove.push('chat_vault_key');
+
+            for (const key of keysToRemove) {
+                try {
+                    await prefs.remove({ key });
+                } catch (e) {
+                    console.warn('[Vault] Failed to remove vault key from Preferences:', key, e);
+                }
             }
         }
     },

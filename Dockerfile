@@ -27,37 +27,11 @@ FROM build AS publish
 ARG APP_VERSION
 RUN dotnet publish "Spokes_Server.csproj" -c Release -r linux-x64 --no-self-contained -o /app/publish /p:UseAppHost=false /p:InformationalVersion=${APP_VERSION}
 
-# Install and run Obfuscar
-RUN dotnet tool install --global Obfuscar.GlobalTool
-ENV PATH="$PATH:/root/.dotnet/tools"
-RUN sed -i 's|</Obfuscator>||' obfuscar.xml && \
-    find /usr/share/dotnet/shared -mindepth 2 -maxdepth 2 -type d -exec echo '<AssemblySearchPath path="{}" />' \; >> obfuscar.xml && \
-    echo '</Obfuscator>' >> obfuscar.xml
-RUN obfuscar.console obfuscar.xml
-RUN cp /app/publish/Obfuscated/Spokes_Server.dll /app/publish/Spokes_Server.dll
-RUN rm -rf /app/publish/Obfuscated
-
 # Use the official .NET ASP.NET runtime image for the final image
 FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS final
 
-# Install Chromium dependencies for PuppeteerSharp PDF generation
+# Install runtime utilities (Family Edition does not require Chromium/PuppeteerSharp)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libnss3 \
-    libnspr4 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
-    libdrm2 \
-    libxkbcommon0 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libasound2 \
-    libpango-1.0-0 \
-    libcairo2 \
-    fonts-liberation \
     supervisor \
     curl \
     && rm -rf /var/lib/apt/lists/*
@@ -66,6 +40,7 @@ WORKDIR /app
 EXPOSE 8080
 ENV ASPNETCORE_URLS=http://+:8080
 ENV DataPath="/data"
+ENV SPOKES_ENTRY_DLL="Spokes_Server.dll"
 ARG SPOKES_RELAY_KEY
 ENV SPOKES_RELAY_KEY=${SPOKES_RELAY_KEY}
 COPY --from=publish /app/publish .

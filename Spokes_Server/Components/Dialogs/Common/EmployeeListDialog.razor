@@ -1,4 +1,5 @@
 @using Spokes_Server.Components.Shared
+@inject EmployeeDisplayService EmployeeDisplay
 
 <MudDialog>
     <TitleContent>
@@ -36,9 +37,10 @@
                                 <EmployeeAvatar Employee="@emp" Size="Size.Medium" />
                                 <div class="d-flex flex-column" style="min-width: 0;">
                                     <MudText Typo="Typo.body1" Style="font-weight: 600; overflow-wrap: anywhere;">@emp.FullName</MudText>
-                                    @if (!string.IsNullOrWhiteSpace(emp.Position))
+                                    @{ var empSubtitle = EmployeeDisplay.GetSubtitle(emp); }
+                                    @if (!string.IsNullOrWhiteSpace(empSubtitle))
                                     {
-                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="overflow-wrap: anywhere;">@emp.Position</MudText>
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="overflow-wrap: anywhere;">@empSubtitle</MudText>
                                     }
                                 </div>
                             </div>

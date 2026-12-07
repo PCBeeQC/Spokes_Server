@@ -15,7 +15,6 @@ public class SlideshowCastInitPayload
     public string ServerUrl { get; set; } = string.Empty;
     public string? CastTicket { get; set; }
     public string? ServerFingerprint { get; set; }
-    public string? DatabaseCreationVersion { get; set; }
     public bool IsDemo { get; set; }
     public string? AuthorizationError { get; set; }
     public string? AuthorizationErrorCode { get; set; }

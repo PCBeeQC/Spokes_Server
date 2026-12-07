@@ -11,6 +11,7 @@ using Spokes_Server.Tests;
 
 namespace Spokes_Server.Tests.Core.Services.Maintenance;
 
+[Collection("EnvironmentVariableTests")]
 public class ServerUpdateServiceTests : TestDataTestBase
 {
     private readonly ServiceProvider _serviceProvider;
@@ -106,6 +107,8 @@ public class ServerUpdateServiceTests : TestDataTestBase
     [InlineData("test-v2026.1.0", "test")]
     [InlineData("beta-v2026.1.0", "beta")]
     [InlineData("server-v2026.1.0", "server")]
+    [InlineData("addon-v2026.1.0", "addon")]
+    [InlineData("addon-test-v2026.1.0", "addon-test")]
     [InlineData("dev", "unknown")]
     [InlineData("", "unknown")]
     public void Constructor_InitializesChannelFromVersionMetadata(string rawVersion, string expectedChannel)
@@ -114,6 +117,18 @@ public class ServerUpdateServiceTests : TestDataTestBase
         var service = CreateService(version);
 
         Assert.Equal(expectedChannel, service.Channel);
+    }
+
+    [Theory]
+    [InlineData("server", "spokes", "server-v")]
+    [InlineData("beta", "spokes-beta", "beta-v")]
+    [InlineData("test", "spokes-test", "test-v")]
+    [InlineData("addon", "spokes-addon", "addon-v")]
+    [InlineData("addon-test", "spokes-addon-test", "addon-test-v")]
+    public void ResolveChannelTargets_MapsRepositoryAndTagPrefix(string channel, string expectedRepo, string expectedPrefix)
+    {
+        Assert.Equal(expectedRepo, ServerUpdateService.ResolveRepositoryName(channel));
+        Assert.Equal(expectedPrefix, ServerUpdateService.ResolveTagPrefix(channel));
     }
 
     #endregion
@@ -201,6 +216,162 @@ public class ServerUpdateServiceTests : TestDataTestBase
 
         Assert.Equal("server-v2026.11.0", service.LatestVersion);
         Assert.True(service.IsUpdateAvailable);
+        Assert.NotNull(service.LastCheckedAt);
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_WhenNewerMonthTagPublishedAfterThreeDigitPatch_SelectsHigherNumericVersion()
+    {
+        var handler = new FakeGhcrHandler("{\"tags\":[\"latest\",\"2026.11.98\",\"2026.11.99\",\"2026.11.100\",\"2026.12.0\",\"2026.12.1\"]}");
+        using var httpClient = new HttpClient(handler);
+        var service = CreateService(new VersionMetadata("test-v2026.11.88"), httpClient: httpClient);
+
+        await service.CheckForUpdatesAsync();
+
+        Assert.Equal("test-v2026.12.1", service.LatestVersion);
+        Assert.True(service.IsUpdateAvailable);
+        Assert.NotNull(service.LastCheckedAt);
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_WhenNewerTagAppearsOnSubsequentCheck_UpdatesLatestVersionAndRetriggersAutoUpdateOncePerVersion()
+    {
+        var systemConfig = _db.CoreContext.SystemConfigs.Get();
+        systemConfig.EnableAutoUpdate = true;
+        _db.CoreContext.SystemConfigs.Save(systemConfig);
+
+        var serverConfig = _db.CoreContext.ServerConfigs.GetOrCreateGlobalConfig();
+        serverConfig.DatabaseCreationVersion = "test-v2026.11.88";
+        _db.CoreContext.ServerConfigs.Save(serverConfig);
+
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["WATCHTOWER_HTTP_API_TOKEN"] = "test-token"
+        }).Build();
+
+        int watchtowerCalls = 0;
+        var currentTagsJson = "{\"tags\":[\"2026.11.100\"]}";
+        using var watchtowerSignal = new SemaphoreSlim(0);
+
+        using var httpClient = new HttpClient(new DynamicGhcrHandler(
+            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentTagsJson) },
+            () =>
+            {
+                Interlocked.Increment(ref watchtowerCalls);
+                watchtowerSignal.Release();
+            }));
+
+        var service = CreateService(new VersionMetadata("test-v2026.11.88"), configuration: config, httpClient: httpClient);
+
+        // 1st poll: detects test-v2026.11.100 and triggers Watchtower
+        await service.CheckForUpdatesAsync();
+        Assert.True(await watchtowerSignal.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal("test-v2026.11.100", service.LatestVersion);
+        Assert.Equal(1, watchtowerCalls);
+
+        // 2nd poll: newer test-v2026.12.1 published -> updates LatestVersion and triggers Watchtower again
+        currentTagsJson = "{\"tags\":[\"2026.11.100\",\"2026.12.0\",\"2026.12.1\"]}";
+        await service.CheckForUpdatesAsync();
+        Assert.True(await watchtowerSignal.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal("test-v2026.12.1", service.LatestVersion);
+        Assert.Equal(2, watchtowerCalls);
+
+        // 3rd poll: same version -> does not re-trigger Watchtower
+        await service.CheckForUpdatesAsync();
+        Assert.False(await watchtowerSignal.WaitAsync(TimeSpan.FromMilliseconds(150)));
+        Assert.Equal(2, watchtowerCalls);
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_WhenHighestTagNoLongerExceedsCurrentVersion_ClearsIsUpdateAvailable()
+    {
+        var currentTagsJson = "{\"tags\":[\"2026.12.1\"]}";
+        using var httpClient = new HttpClient(new DynamicGhcrHandler(
+            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(currentTagsJson) }));
+        var service = CreateService(new VersionMetadata("test-v2026.11.88"), httpClient: httpClient);
+
+        await service.CheckForUpdatesAsync();
+        Assert.True(service.IsUpdateAvailable);
+        Assert.Equal("test-v2026.12.1", service.LatestVersion);
+
+        currentTagsJson = "{\"tags\":[\"2026.11.88\"]}";
+        await service.CheckForUpdatesAsync();
+        Assert.False(service.IsUpdateAvailable);
+        Assert.Equal("test-v2026.11.88", service.LatestVersion);
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_FollowsGhcrLinkNextPaginationHeadersAcrossPages()
+    {
+        int tagPageRequests = 0;
+        using var httpClient = new HttpClient(new DynamicGhcrHandler(req =>
+        {
+            tagPageRequests++;
+            var uri = req.RequestUri!.ToString();
+            if (!uri.Contains("last="))
+            {
+                var resp = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"tags\":[\"2026.11.99\",\"2026.11.100\"]}")
+                };
+                resp.Headers.TryAddWithoutValidation("Link", "</v2/pcbeeqc/spokes-test/tags/list?n=2&last=2026.11.100>; rel=\"next\"");
+                return resp;
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"tags\":[\"2026.12.0\",\"2026.12.1\"]}")
+            };
+        }));
+
+        var service = CreateService(new VersionMetadata("test-v2026.11.88"), httpClient: httpClient);
+        await service.CheckForUpdatesAsync();
+
+        Assert.Equal(2, tagPageRequests);
+        Assert.Equal("test-v2026.12.1", service.LatestVersion);
+        Assert.True(service.IsUpdateAvailable);
+    }
+
+    [Theory]
+    [InlineData("</v2/pcbeeqc/spokes/tags/list?n=100&last=2026.11.0>; rel=\"next\"", true, "https://ghcr.io/v2/pcbeeqc/spokes/tags/list?n=100&last=2026.11.0")]
+    [InlineData("<https://ghcr.io/v2/pcbeeqc/spokes/tags/list?last=2026.11.0>; rel=next", true, "https://ghcr.io/v2/pcbeeqc/spokes/tags/list?last=2026.11.0")]
+    [InlineData("</v2/pcbeeqc/spokes/tags/list?last=2026.10.0>; rel=\"prev\", </v2/pcbeeqc/spokes/tags/list?last=2026.11.0>; rel=\"next\"", true, "https://ghcr.io/v2/pcbeeqc/spokes/tags/list?last=2026.11.0")]
+    [InlineData("</v2/pcbeeqc/spokes/tags/list?last=2026.10.0>; rel=\"prev\"", false, null)]
+    [InlineData("<https://evil.example/v2/pcbeeqc/spokes/tags/list?last=2026.11.0>; rel=\"next\"", false, null)]
+    public void TryParseNextLinkUri_ParsesAndValidatesSameOriginNextLinks(string linkHeader, bool expectedSuccess, string? expectedUri)
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.OK);
+        response.Headers.TryAddWithoutValidation("Link", linkHeader);
+        var currentUri = new Uri("https://ghcr.io/v2/pcbeeqc/spokes/tags/list");
+
+        bool success = ServerUpdateService.TryParseNextLinkUri(response.Headers, currentUri, out var nextUri);
+
+        Assert.Equal(expectedSuccess, success);
+        Assert.Equal(expectedUri, nextUri?.AbsoluteUri);
+    }
+
+    private sealed class DynamicGhcrHandler(
+        Func<HttpRequestMessage, HttpResponseMessage> onTagsRequest,
+        Action? onWatchtowerCall = null) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri?.ToString() ?? string.Empty;
+            if (url.Contains("watchtower", StringComparison.OrdinalIgnoreCase))
+            {
+                onWatchtowerCall?.Invoke();
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            }
+            if (url.Contains("/token"))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"token\":\"fake-ghcr-token\"}")
+                });
+            }
+
+            return Task.FromResult(onTagsRequest(request));
+        }
     }
 
     private sealed class FakeGhcrHandler : HttpMessageHandler
@@ -280,6 +451,85 @@ public class ServerUpdateServiceTests : TestDataTestBase
 
         Assert.False(success);
         Assert.Null(version);
+    }
+
+    [Fact]
+    public async Task IsLatestUpdatePermittedByLicense_And_TriggerWatchtower_FailClosedOnTamperedOrBlockedCeiling()
+    {
+        var originalToken = Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN");
+        try
+        {
+            Environment.SetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN", "test-token");
+            var profile = _db.CompanyProfile.Get();
+            profile.LicensePayload = "{\"licenseId\":\"tampered\",\"signature\":\"invalid\"}";
+            _db.CompanyProfile.Save(profile);
+
+            var triggered = false;
+            using var httpClient = new HttpClient(new FakeGhcrWithCallbackHandler(
+                "{\"tags\":[\"2026.12.0\"]}",
+                () => triggered = true));
+            var service = CreateService(new VersionMetadata("server-v2026.9.5"), httpClient: httpClient);
+
+            await service.CheckForUpdatesAsync();
+            Assert.True(service.IsUpdateAvailable);
+            Assert.Equal("server-v2026.12.0", service.LatestVersion);
+            Assert.False(service.IsLatestUpdatePermittedByLicense(out _));
+
+            await service.TriggerWatchtowerUpdateAsync();
+            await Task.Delay(50);
+            Assert.False(triggered);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN", originalToken);
+        }
+    }
+
+    [Fact]
+    public async Task IsLatestUpdatePermittedByLicense_And_TriggerWatchtower_FailClosedWhenLatestVersionEmptyAndLicenseInvalid()
+    {
+        var originalToken = Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN");
+        try
+        {
+            Environment.SetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN", "test-token");
+            var profile = _db.CompanyProfile.Get();
+            profile.LicensePayload = "{\"licenseId\":\"tampered\",\"signature\":\"invalid\"}";
+            _db.CompanyProfile.Save(profile);
+
+            var triggered = false;
+            using var httpClient = new HttpClient(new FakeGhcrWithCallbackHandler(
+                "{\"tags\":[]}",
+                () => triggered = true));
+            var service = CreateService(new VersionMetadata("server-v2026.9.5"), httpClient: httpClient);
+
+            Assert.True(string.IsNullOrWhiteSpace(service.LatestVersion));
+            Assert.False(service.IsLatestUpdatePermittedByLicense(out _));
+
+            await service.TriggerWatchtowerUpdateAsync();
+            await Task.Delay(50);
+            Assert.False(triggered);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN", originalToken);
+        }
+    }
+
+    private sealed class FakeGhcrWithCallbackHandler(string tagsJson, Action onWatchtowerCall) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri?.ToString() ?? string.Empty;
+            if (url.Contains("watchtower", StringComparison.OrdinalIgnoreCase))
+            {
+                onWatchtowerCall();
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            }
+            if (url.Contains("/token"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"token\":\"fake-ghcr-token\"}") });
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(tagsJson) });
+        }
     }
 
     #endregion

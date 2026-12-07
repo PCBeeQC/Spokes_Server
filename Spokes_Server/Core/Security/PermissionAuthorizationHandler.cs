@@ -1,12 +1,14 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
-using Spokes_Server.Aggregate;
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Modules;
 
 namespace Spokes_Server.Core.Security;
 
@@ -25,35 +27,66 @@ public class PermissionAuthorizationHandler : AuthorizationHandler<PermissionReq
     private readonly TeamRepository? _teams;
     private readonly CompanyProfileRepository? _companyProfile;
     private readonly Spokes_Server.Core.Services.Security.SessionService? _sessionService;
+    private readonly IPermissionCatalogService? _permissionCatalog;
+    private readonly ISpokesModuleRegistry? _moduleRegistry;
+    private readonly IReadOnlyList<IPermissionAuthorizationHook> _authHooks;
+    private readonly IServiceProvider? _services;
 
     [ActivatorUtilitiesConstructor]
     public PermissionAuthorizationHandler(
         HrContext hrContext,
         CompanyProfileRepository? companyProfile = null,
-        Spokes_Server.Core.Services.Security.SessionService? sessionService = null)
+        Spokes_Server.Core.Services.Security.SessionService? sessionService = null,
+        IPermissionCatalogService? permissionCatalog = null,
+        ISpokesModuleRegistry? moduleRegistry = null,
+        IEnumerable<IPermissionAuthorizationHook>? authHooks = null,
+        IServiceProvider? services = null)
     {
         _employees = hrContext.Employees;
         _teams = hrContext.Teams;
         _companyProfile = companyProfile;
         _sessionService = sessionService;
+        _permissionCatalog = permissionCatalog;
+        _moduleRegistry = moduleRegistry;
+        _authHooks = authHooks?.ToList() ?? [];
+        _services = services;
     }
 
     internal PermissionAuthorizationHandler(
         EmployeeRepository employees,
         TeamRepository? teams = null,
         CompanyProfileRepository? companyProfile = null,
-        Spokes_Server.Core.Services.Security.SessionService? sessionService = null)
+        Spokes_Server.Core.Services.Security.SessionService? sessionService = null,
+        IPermissionCatalogService? permissionCatalog = null,
+        ISpokesModuleRegistry? moduleRegistry = null,
+        IEnumerable<IPermissionAuthorizationHook>? authHooks = null,
+        IServiceProvider? services = null)
     {
         _employees = employees;
         _teams = teams;
         _companyProfile = companyProfile;
         _sessionService = sessionService;
+        _permissionCatalog = permissionCatalog;
+        _moduleRegistry = moduleRegistry;
+        _authHooks = authHooks?.ToList() ?? [];
+        _services = services;
     }
 
     protected override Task HandleRequirementAsync(AuthorizationHandlerContext context, PermissionRequirement requirement)
     {
-        if (requirement.Permission == AppPermissions.Email.Use &&
-            string.Equals(_companyProfile?.Get()?.Edition, "Family", StringComparison.OrdinalIgnoreCase))
+        var companyProfile = _companyProfile?.Get();
+
+        // Reject module-owned permissions when the owning module is not active.
+        var owningModuleId = _permissionCatalog?.GetOwningModuleId(requirement.Permission);
+        if (!string.IsNullOrEmpty(owningModuleId))
+        {
+            if (_moduleRegistry == null || _services == null || !_moduleRegistry.IsModuleActive(owningModuleId, _services))
+            {
+                return Task.CompletedTask;
+            }
+        }
+
+        if (!AppPermissions.IsPermissionFeatureEnabled(requirement.Permission, companyProfile))
         {
             return Task.CompletedTask;
         }
@@ -65,18 +98,16 @@ public class PermissionAuthorizationHandler : AuthorizationHandler<PermissionReq
             return Task.CompletedTask;
         }
 
-        if (string.Equals(employeeIdClaim.Value, Spokes_Server.Core.Middleware.RenderTokenMiddleware.SystemRendererId, StringComparison.OrdinalIgnoreCase))
+        // Delegate synthetic/scoped principal validation (e.g. headless PDF export tokens) to active module hooks
+        foreach (var hook in _authHooks)
         {
-            return Task.CompletedTask;
-        }
+            if (_moduleRegistry != null && _services != null && !_moduleRegistry.IsModuleActive(hook.ModuleId, _services))
+                continue;
 
-        var isDelegatedRenderSession =
-            context.User.HasClaim("RenderScope", Spokes_Server.Core.Middleware.RenderTokenMiddleware.DocumentExportScope) ||
-            context.User.HasClaim("Spokes_InternalRenderer", "true");
-        if (isDelegatedRenderSession &&
-            !Spokes_Server.Core.Middleware.RenderTokenMiddleware.IsAllowedDocumentExportPermission(requirement.Permission))
-        {
-            return Task.CompletedTask;
+            if (!hook.IsAllowedForPrincipal(context.User, requirement.Permission))
+            {
+                return Task.CompletedTask;
+            }
         }
 
         var employeeId = employeeIdClaim.Value;
@@ -95,7 +126,7 @@ public class PermissionAuthorizationHandler : AuthorizationHandler<PermissionReq
             }
 
             var allowSuspended = requirement.Permission != AppPermissions.Admin.RoleName &&
-                                 AppPermissions.IsReadOnlyAllowed(requirement.Permission);
+                                 (_permissionCatalog?.IsReadOnlyAllowed(requirement.Permission) ?? AppPermissions.IsReadOnlyAllowed(requirement.Permission));
             if (employee.IsSuspended && !allowSuspended)
             {
                 return Task.CompletedTask;
@@ -105,14 +136,19 @@ public class PermissionAuthorizationHandler : AuthorizationHandler<PermissionReq
                 ? employee.IsEffectiveAdmin
                 : employee.HasEffectivePermission(requirement.Permission, allowSuspended);
 
-            if (!isAuthorized && requirement.Permission == AppPermissions.Purchases.ViewPOs)
+            if (!isAuthorized)
             {
-                isAuthorized = employee.HasEffectivePermission(AppPermissions.Purchases.ManagePOs, allowSuspended);
-            }
+                foreach (var hook in _authHooks)
+                {
+                    if (_moduleRegistry != null && _services != null && !_moduleRegistry.IsModuleActive(hook.ModuleId, _services))
+                        continue;
 
-            if (!isAuthorized && requirement.Permission == AppPermissions.Timesheets.ViewReport)
-            {
-                isAuthorized = _teams?.GetAll().Any(t => t.LeaderId == employee.Id) == true;
+                    if (hook.HasImpliedPermission(employee, requirement.Permission, allowSuspended))
+                    {
+                        isAuthorized = true;
+                        break;
+                    }
+                }
             }
 
             if (isAuthorized)
