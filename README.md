@@ -1,45 +1,94 @@
-# Spokes Server - Self-Hosted Discord Alternative
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://spokes.sh/LogoWithTextWhite.png" />
+    <source media="(prefers-color-scheme: light)" srcset="https://spokes.sh/LogoWithText.png" />
+    <img src="https://spokes.sh/LogoWithText.png" alt="Spokes" width="240" />
+  </picture>
+</p>
 
-**Private, self-hosted chat, voice, video & photo albums in a single Docker container.**  
-The easy-to-host Discord alternative with official iOS and Android mobile apps and working push notifications.
+<p align="center">
+  <strong>The self-hosted Discord alternative for friends and family.</strong><br />
+  Text channels, drop-in voice and video, photo albums, and official iOS and Android apps in a single Docker container.
+</p>
 
-[Live Demo](https://demo.spokes.sh) • [Documentation](https://spokes.sh/introduction/) • [Compare Alternatives](https://github.com/PCBeeQC/self-hosted-discord-alternatives) • [Pricing](https://spokes.sh/pricing) • [Forum](https://forum.spokes.sh) • [Release Notes](https://spokes.sh/releases)
+<p align="center">
+  <a href="https://demo.spokes.sh">Live Demo</a> &bull;
+  <a href="https://spokes.sh">Website</a> &bull;
+  <a href="https://spokes.sh/introduction/">Documentation</a> &bull;
+  <a href="https://spokes.sh/compare/">Compare Alternatives</a> &bull;
+  <a href="https://spokes.sh/pricing/">Pricing</a> &bull;
+  <a href="https://spokes.sh/blog/">Blog</a> &bull;
+  <a href="https://forum.spokes.sh">Forum</a>
+</p>
 
----
+<p align="center">
+  <img src="https://spokes.sh/hero-bg.jpg" alt="Spokes Desktop and Mobile UI" width="900" />
+</p>
+
 
 ## What is Spokes?
 
-**Spokes** ([spokes.sh](https://spokes.sh)) is an all-in-one **self-hosted Discord alternative** built for friend groups, families, gaming communities, and small teams. It gives you organized text channels, direct messages, persistent drop-in voice and video rooms, shared photo albums, and a group calendar, all running on **your** server in a **single Docker container**.
+Spokes is a self-hosted Discord alternative for friends, families, and small teams. It is built to be easy to host on your own hardware and to keep friction as low as possible for the people using it every day.
 
-Unlike most open-source Discord clones that only work in a desktop browser or require 5 to 10 containers, Spokes includes **official iOS (App Store) and Android (Google Play) mobile apps** with reliable, end-to-end encrypted push notifications and an embedded LiveKit voice and video server out of the box.
+Most self-hosted chat platforms either take 4 to 6 containers to get voice working, or fall short on phones because Apple and Google require private developer signing keys for push notifications. Spokes handles those parts out of the box:
 
-## Features
+- **One Docker container, no external database.** The chat server, embedded LiveKit voice/video server, built-in Casdoor OIDC identity provider, and file-based JSON storage all run in a single container. Backing up or moving your server is copying one `/data` folder.
+- **Official mobile apps with working push notifications.** Friends and family can install Spokes straight from the [App Store](https://apps.apple.com/us/app/spokes/id6763387907) or [Google Play](https://play.google.com/store/apps/details?id=com.pcbee.spokes) and get reliable notifications through the Spokes Push Relay. Your server encrypts notification payloads locally before sending them, and the phone decrypts them on arrival, so neither the relay nor Apple or Google can read them. Standard Web Push and Unified Push is also supported.
+- **Simple channel encryption (Secure Chat).** Sensitive channels and DMs can be protected with a separate user-chosen Chat Password that unlocks a personal key vault. Messages stay unreadable on disk to a curious admin or leaked backup.
+- **Flat per-server pricing, never per-user.** The server is free to self-host forever with unlimited users. Only features that require external infrastructure require a paid Spokes Pass (Ex: Mobile push notifications through Apple or Google).
 
-| Feature | Description |
-| :--- | :--- |
-| **Channels & DMs** | Organize conversations into dedicated channels and categories or message users in private DMs and group chats |
-| **Voice & Video Channels** | Persistent Discord-style drop-in voice rooms, video calls, and screen sharing (embedded LiveKit server) |
-| **Noise Cancellation** | Built-in local noise cancellation for clear voice chat |
-| **Official Mobile Apps** | Free native [iOS (App Store)](https://apps.apple.com/us/app/spokes/id6763387907) and [Android (Google Play)](https://play.google.com/store/apps/details?id=com.pcbee.spokes) apps with working push notifications |
-| **Encrypted Notifications** | Push notification payloads are encrypted locally by your server before transit through the Spokes Relay and Apple APNs / Google FCM |
-| **Secure Channels** | Optional password-locked vault encryption on private channels and DMs to protect sensitive conversations at rest |
-| **Built-in SSO (OIDC)** | Includes an embedded Casdoor identity provider out of the box, plus support for external OIDC providers (Authentik, Pocket ID, Authelia) |
-| **Photo Albums** | Shared photo albums for private, organized picture and video sharing with your group |
-| **Event Calendar** | Built-in calendar for event planning, availability tracking, and group coordination |
-| **GIF Support** | Built-in GIF search integration |
-| **Multi-Language UI** | Per-user display language preferences synced across devices across [18 supported languages](https://spokes.sh/information/localization/) |
-| **Single Container** | Deploy the entire platform (chat server, LiveKit voice server, OIDC identity, and JSON file storage) in one Docker container with no external database required |
+If you want to see if Spokes fits your needs, you can try the [comparaison tool](https://spokes.sh/compare/) on our website.
+
+## What's Included
+
+**Chat, Media & Group Tools**
+- Discord-style server layout with categories, text channels, private DMs, group chats, reactions, replies, polls and built-in GIF support.
+- Shared photo albums and a built-in group event calendar with RSVPs so your group does not need separate apps for pictures and planning.
+- Per-user display language preferences across [18 supported languages](https://spokes.sh/information/localization/).
+
+**Voice, Video & Physical Rooms**
+- Persistent drop-in voice and video rooms plus screen sharing, powered by an embedded LiveKit server.
+- Built-in local noise cancellation.
+- [Physical Rooms](https://spokes.sh/information/physical-rooms/) for two or more people in the same physical room: removes cross-microphone echo and bleed, and sets up a direct LAN voice link (typically under 20 ms latency on the desktop client).
+
+**Clients & Hosting**
+- Official [iOS](https://apps.apple.com/us/app/spokes/id6763387907) and [Android](https://play.google.com/store/apps/details?id=com.pcbee.spokes) apps (plus direct Android APK), native Windows, macOS, and Linux [desktop apps](https://spokes.sh/download/), and Web/PWA.
+- Runs on a 1 GB RAM VPS, mini PC, or NAS (adjustable chat memory cache from 10 MB to 5,000 MB, default 500 MB).
+- Uses the bundled Casdoor OIDC provider out of the box, or connects to your existing OIDC provider (Authentik, Authelia, Keycloak, Pocket ID).
+
+## What Spokes is NOT
+
+Every self-hosted chat platform makes trade-offs. Spokes is probably not the right fit if you need:
+
+- **OSI open-source licensing or community PRs.** Spokes is source-available under [BSL 1.1](https://github.com/PCBeeQC/Spokes_Server/blob/main/LICENSE.md) (converting to Apache 2.0 after 4 years) so you can inspect, audit, and build the code yourself, but it does not accept external pull requests.
+- **Federation across servers.** Each Spokes instance is standalone. If you want federated rooms across independent servers, look at [Matrix + Element](https://spokes.sh/compare/matrix-element/).
+- **Full protocol-level per-device E2EE.** Spokes uses TLS in transit, end-to-end encrypted push payloads, and optional at-rest encryption via Secure Chat. 
+- **Bots, DevOps webhooks, or large public communities.** Spokes, currently, has no public bot API or external chat bridges (Coming soon). It is built for private groups and small teams rather than large online communities.
 
 ## Quick Start
 
-Spokes is available on both Docker Hub and GitHub Container Registry :
-- `pcbeeqc/spokes:latest`
-- `ghcr.io/pcbeeqc/spokes:latest`
+Spokes images are published on Docker Hub (`pcbeeqc/spokes:latest`) and GitHub Container Registry (`ghcr.io/pcbeeqc/spokes:latest`).
 
 **Prerequisites:**
-- A Linux host (or Unraid, TrueNAS, Synology, CasaOS, Portainer, Proxmox) with Docker installed
-- Ports 80, 443, 7881, and 30000-30007 available and forwarded
-- A domain name (e.g., `spokes.yourdomain.com`) pointing to your server's public IP
+- A Linux host, NAS, or VPS (Docker, Unraid, TrueNAS, CasaOS, Portainer, Proxmox, or DigitalOcean)
+- A domain name (e.g., `spokes.yourdomain.com`) pointed at your server's public IP
+- Ports `80` and `443` (HTTPS reverse proxy), TCP `7881` (LiveKit fallback), and UDP `30000-30007` (LiveKit voice/video) available and forwarded
+
+### Option 1: All-in-One Script (Fresh Linux Server / VPS)
+
+If you do not already run a reverse proxy on the machine, the install script sets up Spokes alongside Caddy (automatic HTTPS) and Watchtower (1-click updates from the UI) inside `/opt/spokes`:
+
+```bash
+curl -fsSL https://spokes.sh/install.sh | sudo bash
+cd /opt/spokes
+docker compose up -d
+```
+
+Make sure to copy the generated `SPOKES_MASTER_PASSWORD` from `/opt/spokes/.env` into your password manager. See the [All-in-One Docker Compose guide](https://spokes.sh/deployments/docker/docker-compose-all-in-one/) for details.
+
+### Option 2: Manual Docker Compose (Behind Your Own Reverse Proxy)
+
+If you already run Nginx Proxy Manager, Caddy, Traefik, Apache, or Cloudflare Tunnels:
 
 ```yaml
 services:
@@ -48,53 +97,70 @@ services:
     container_name: spokes_server
     restart: unless-stopped
     ports:
-      # Web UI and API (Can be mapped to any host port, e.g., "80:8080")
+      # Web UI and API
+      # IMPORTANT FOR PUBLIC VPS USERS: If your reverse proxy runs on this same VPS,
+      # change this to "127.0.0.1:8080:8080". Using "8080:8080" binds to 0.0.0.0 and
+      # bypasses ufw on Linux, exposing Spokes publicly over plain HTTP.
+      # On a home LAN / NAS with a separate reverse proxy machine, "8080:8080" is fine
+      # as long as port 8080 is not forwarded on your router.
       - "8080:8080"
 
-      # LiveKit TCP Fallback (Must be mapped 1-to-1)
+      # LiveKit TCP Fallback (must be mapped 1-to-1)
       - "7881:7881"
 
-      # LiveKit UDP Mux Range (Must be mapped 1-to-1)
+      # LiveKit UDP Mux Range (must be mapped 1-to-1)
       - "30000-30007:30000-30007/udp"
     volumes:
-      # Persistent data storage (databases, configuration, uploads)
+      # Persistent data storage (JSON data, config, uploads)
       - ./spokes-data:/data
     environment:
-      # Required: Master password used to encrypt server secrets, backups, and secure channel escrow
+      # Required: Back this password up. Needed to restore encrypted backups or migrate /data.
       - SPOKES_MASTER_PASSWORD=YourSecureMasterPasswordHere
 ```
 
-For platform-specific guides (Unraid, TrueNAS, CasaOS, Portainer, Docker Compose, Nginx Proxy Manager, Cloudflare Tunnels), see the [Deployment Documentation](https://spokes.sh/introduction/).
+> **Voice Ports & Master Password:** `7881` and `30000-30007/udp` must be mapped 1-to-1 between host and container. Keep a copy of `SPOKES_MASTER_PASSWORD` in a password manager, as you will need the exact same password to restore `.spkbackup` files or move `/data` to a new machine.
 
-## Design Principles
-
-- **Complete Data Ownership**: All data stays on your server in a single `/data` folder. Any data that transits through external services (like mobile push notifications) is encrypted before leaving your server.
-- **Frictionless for Real-Life Groups**: Spokes is built so non-technical friends and family members can download the official app from the App Store or Google Play, log in, and get reliable notifications right away.
-- **Simple to Host and Maintain**: Everything runs in a single Docker container with simple JSON file storage, so there is no external PostgreSQL, MongoDB, or Redis database to maintain or corrupt during updates.
-
-Read more about why Spokes is built this way : [What you actually need in a self-hosted Discord alternative (Matrix vs. Mattermost vs. Spokes)](https://dev.to/matsmd/what-you-actually-need-in-a-self-hosted-discord-alternative-matrix-vs-mattermost-vs-spokes-5fmj).
+For platform-specific guides (Unraid, TrueNAS, CasaOS, Portainer, Coolify, DigitalOcean, Nginx Proxy Manager, Cloudflare Tunnels), see the [Deployment Documentation](https://spokes.sh/introduction/).
 
 ## Licensing & Pricing
 
-Spokes Server is source-available under the [Business Source License 1.1](https://github.com/PCBeeQC/Spokes_Server/blob/main/LICENSE.md), converting to Apache 2.0 after four years.
+Spokes Server is source-available under the [Business Source License 1.1](https://github.com/PCBeeQC/Spokes_Server/blob/main/LICENSE.md), converting to Apache 2.0 four years after each release.
 
-- **Free Self-Hosted Server**: Spokes is free to deploy and run on your own hardware with unlimited users and channels.
-- **Web Push Included**: Browser and desktop PWA push notifications are built-in and completely free.
-- **2-Month Free Mobile Trial**: Every new server deployment includes 2 months of native mobile push notifications with no credit card required.
-- **[Spokes Pass](https://spokes.sh/pricing)**: Delivering push notifications to native iOS and Android apps requires external relay infrastructure. The Spokes Pass unlocks ongoing native mobile push notifications for your server while supporting development:
-  - **1-Year Pass**: $45 per server
-  - **2-Year Pass**: $70 per server
-  - **Lifetime Pass**: $385 per server
-- **Unlimited Members**: One pass covers your entire server instance. There are no per-user fees and never will be.
+- **Free self-hosted server forever:** Unlimited users, unlimited channels, desktop and mobile apps, and every server feature are free to self-host on your own hardware.
+- **Free Web Push and Unified Push:** Browser and desktop PWA notifications are built into the server with no relay required. The Android app also supports Unified Push.
+- **2-month free mobile push trial:** Every new server deployment includes a 2 months Spokes Pass free trial. 
+- **Optional [Spokes Pass](https://spokes.sh/pricing/):** The Pass supports the project and pays for the external infrastructure. 
+  - **1-Year Pass:** $45 per server
+  - **2-Year Pass:** $70 per server
+  - **Lifetime Pass:** $385 per server
+- **100% upgrade credit toward Lifetime:** 100% of every 1-Year and 2-Year Pass you buy counts toward a Lifetime Pass if you decide to upgrade later, so there is no penalty for starting small.
+
+## Building from Source, Issues & Security
+
+You are welcome to inspect the source code and build Spokes yourself:
+
+```bash
+# Prerequisites: .NET 9 SDK
+dotnet restore Spokes_Server/Spokes_Server.csproj
+dotnet build Spokes_Server/Spokes_Server.csproj -c Release
+
+# Or build the Docker image (app + LiveKit + Casdoor)
+docker build -t spokes-server .
+```
+
+- **Bug reports & feedback:** Spokes does not accept external pull requests, but bug reports and discussions are welcome via the [Forum](https://forum.spokes.sh). See [CONTRIBUTING.md](https://github.com/PCBeeQC/Spokes_Server/blob/main/CONTRIBUTING.md).
+- **Security vulnerabilities:** Do **not** open a public issue. Email `security@spokes.sh` following [SECURITY.md](https://github.com/PCBeeQC/Spokes_Server/blob/main/SECURITY.md).
 
 ## Links
 
 - [Website](https://spokes.sh)
 - [Live Demo](https://demo.spokes.sh)
-- [Documentation](https://spokes.sh/introduction)
-- [Source Code (GitHub)](https://github.com/PCBeeQC/Spokes_Server)
-- [Self-Hosted Discord Alternatives Comparison Repo (GitHub)](https://github.com/PCBeeQC/self-hosted-discord-alternatives)
+- [Documentation](https://spokes.sh/introduction/)
+- [Download Clients](https://spokes.sh/download/)
+- [Blog](https://spokes.sh/blog/)
+- [Forum](https://forum.spokes.sh)
+- [Release Notes](https://spokes.sh/releases/)
 - [Self-Hosted Discord Alternatives Compared](https://spokes.sh/compare/)
 - [Spokes vs. Matrix + Element](https://spokes.sh/compare/matrix-element/)
 - [Spokes vs. Mattermost, Rocket.Chat & Zulip](https://spokes.sh/compare/mattermost-rocketchat/)
-- [Spokes vs. Stoat (Revolt), Fluxer & Spacebar](https://spokes.sh/compare/stoat-revolt/)
+- [Spokes vs. Stoat (Revolt) & Fluxer](https://spokes.sh/compare/stoat-revolt/)
