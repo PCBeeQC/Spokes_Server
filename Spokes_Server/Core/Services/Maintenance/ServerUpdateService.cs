@@ -17,7 +17,6 @@ public class ServerUpdateService : BackgroundService
     private readonly ILogger<ServerUpdateService> _logger;
     private readonly HttpClient _httpClient;
     private readonly CoreContext _core;
-    private readonly LicenseValidationService _licenseService;
     private readonly VersionMetadata _versionMetadata;
     private readonly IConfiguration? _configuration;
     private readonly SemaphoreSlim _checkLock = new(1, 1);
@@ -35,35 +34,31 @@ public class ServerUpdateService : BackgroundService
     public ServerUpdateService(
         ILogger<ServerUpdateService> logger,
         CoreContext coreContext,
-        LicenseValidationService licenseService,
         VersionMetadata versionMetadata,
         IHttpClientFactory httpClientFactory,
         IConfiguration? configuration = null)
-        : this(logger, coreContext, licenseService, versionMetadata, configuration, httpClientFactory?.CreateClient("ServerUpdate") ?? new HttpClient())
+        : this(logger, coreContext, versionMetadata, configuration, httpClientFactory?.CreateClient("ServerUpdate") ?? new HttpClient())
     {
     }
 
     public ServerUpdateService(
         ILogger<ServerUpdateService> logger,
         CoreContext coreContext,
-        LicenseValidationService licenseService,
         VersionMetadata versionMetadata,
         IConfiguration? configuration = null)
-        : this(logger, coreContext, licenseService, versionMetadata, configuration, (HttpClient?)null)
+        : this(logger, coreContext, versionMetadata, configuration, (HttpClient?)null)
     {
     }
 
     internal ServerUpdateService(
         ILogger<ServerUpdateService> logger,
         CoreContext coreContext,
-        LicenseValidationService licenseService,
         VersionMetadata versionMetadata,
         IConfiguration? configuration,
         HttpClient? httpClient)
     {
         _logger = logger;
         _core = coreContext;
-        _licenseService = licenseService;
         _versionMetadata = versionMetadata;
         _configuration = configuration;
         _httpClient = httpClient ?? new HttpClient();
@@ -194,7 +189,7 @@ public class ServerUpdateService : BackgroundService
             }
 
             if (!string.Equals(_lastAutoUpdateTriggeredVersion, highestTag, StringComparison.OrdinalIgnoreCase) &&
-                TryTriggerAutoUpdate(highestVersion, highestTag, stoppingToken))
+                TryTriggerAutoUpdate(stoppingToken))
             {
                 _lastAutoUpdateTriggeredVersion = highestTag;
             }
@@ -328,81 +323,15 @@ public class ServerUpdateService : BackgroundService
         return Version.TryParse(cleanStr, out version);
     }
 
-    private bool TryTriggerAutoUpdate(Version highestVersion, string highestTag, CancellationToken stoppingToken)
+    private bool TryTriggerAutoUpdate(CancellationToken stoppingToken)
     {
         var config = _core.SystemConfigs.Get();
         var watchtowerToken = GetWatchtowerToken();
         if (config == null || !config.EnableAutoUpdate || string.IsNullOrEmpty(watchtowerToken))
             return false;
 
-        if (!IsUpdatePermittedByLicense(highestVersion, highestTag, out var maxVerStr))
-        {
-            _logger.LogInformation("Auto-update skipped because the latest version ({LatestVersion}) exceeds the maximum allowed version by the license ({MaxVerStr}).", LatestVersion, maxVerStr);
-            return false;
-        }
-
         SendWatchtowerUpdateRequest(watchtowerToken, stoppingToken);
         return true;
-    }
-
-    public bool IsLatestUpdatePermittedByLicense(out string maxVerStr)
-    {
-        if (string.IsNullOrWhiteSpace(LatestVersion))
-        {
-            var valResult = ValidateCurrentLicense(out maxVerStr);
-            if (valResult.Status != LicenseStatus.Valid)
-            {
-                return false;
-            }
-
-            // Fail closed when a license has an explicit version ceiling and the remote tag is unknown.
-            return string.IsNullOrWhiteSpace(valResult.MaxAllowedVersion) ||
-                   string.Equals(valResult.MaxAllowedVersion, "Unlimited", StringComparison.OrdinalIgnoreCase);
-        }
-
-        var expectedPrefix = $"{Channel}-v";
-        if (!TryParseVersion(LatestVersion, expectedPrefix, out var targetVersion) || targetVersion == null)
-        {
-            maxVerStr = string.Empty;
-            return false;
-        }
-
-        return IsUpdatePermittedByLicense(targetVersion, LatestVersion, out maxVerStr);
-    }
-
-    private bool IsUpdatePermittedByLicense(Version targetVersion, string targetTag, out string maxVerStr)
-    {
-        maxVerStr = string.Empty;
-
-        // Allow auto-update for security patches regardless of license status
-        if (!string.IsNullOrEmpty(targetTag) && targetTag.Contains("-security", StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        var valResult = ValidateCurrentLicense(out maxVerStr);
-        if (valResult.Status == LicenseStatus.HardLock)
-            return false;
-
-        if (valResult.Status == LicenseStatus.Valid &&
-            string.Equals(maxVerStr, "Unlimited", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (TryParseVersion(maxVerStr, "v", out var maxVer) && maxVer != null)
-        {
-            return targetVersion <= maxVer;
-        }
-
-        return false;
-    }
-
-    private LicenseValidationResult ValidateCurrentLicense(out string maxVerStr)
-    {
-        var profile = _core.CompanyProfile.Get();
-        var serverConfig = _core.ServerConfigs.GetOrCreateGlobalConfig();
-        var valResult = _licenseService.ValidateLicense(profile?.LicensePayload, serverConfig);
-        maxVerStr = valResult.MaxAllowedVersion ?? string.Empty;
-        return valResult;
     }
 
     private void SendWatchtowerUpdateRequest(string token, CancellationToken stoppingToken = default)
@@ -425,14 +354,6 @@ public class ServerUpdateService : BackgroundService
         var token = GetWatchtowerToken();
         if (!string.IsNullOrEmpty(token))
         {
-            if (!IsLatestUpdatePermittedByLicense(out var maxVerStr))
-            {
-                _logger.LogWarning(
-                    "Manual Watchtower update blocked because target version ({LatestVersion}) exceeds or cannot be verified against the license ceiling ({MaxVerStr}).",
-                    LatestVersion, maxVerStr);
-                return Task.CompletedTask;
-            }
-
             _logger.LogInformation("Manually triggering Watchtower auto-update for DigitalOcean deployment...");
             SendWatchtowerUpdateRequest(token);
         }

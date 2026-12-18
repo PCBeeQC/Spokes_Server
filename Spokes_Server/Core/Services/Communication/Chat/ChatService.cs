@@ -1,23 +1,26 @@
-using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data.Repositories.Communication;
+using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Extensions;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Services.Communication.Chat.Formatters;
 using Spokes_Server.Core.Models.Communication;
+using Spokes_Server.Core.Models.Communication.Integrations;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication;
+using Spokes_Server.Core.Services.Communication.Integrations;
 using Spokes_Server.Core.Services.Communication.Notifications.Routing;
 using Spokes_Server.Core.Services.Communication.Presence;
 using Spokes_Server.Core.Services.Communication.Voice;
 using Spokes_Server.Core.Services.Content;
+using Spokes_Server.Core.Services.HR;
 using Spokes_Server.Core.Services.Storage;
 using Spokes_Server.Core.Services.Security;
 using Spokes_Server.Core.Services.Security.ExternalShare;
@@ -34,7 +37,11 @@ public class ChatService : IChatService
     private readonly ChatReadStateRepository _readStates;
     private readonly IChatProjectAccessProvider? _projectAccess;
     private readonly ChatPollRepository? _polls;
+    private readonly CalendarEventRepository? _calendarEvents;
     private readonly ReportedMessageRepository? _reportedMessages;
+    private readonly ArrivalCheckInRepository? _arrivalCheckIns;
+    private readonly BotIntegrationRepository? _bots;
+    private readonly SiloRepository? _silos;
 
     private readonly ChatStateService _chatState;
     private readonly INotificationRoutingService _notificationRouting;
@@ -45,6 +52,7 @@ public class ChatService : IChatService
     private readonly IContentModerationService _moderationService;
     private readonly AlbumService _albumService;
     private readonly PollService? _pollService;
+    private readonly CalendarService? _calendarService;
     private readonly IChatAuthorizationService _chatAuth;
     private readonly IUserPrivacyService? _privacyService;
     private readonly FileTokenService? _fileTokenService;
@@ -73,7 +81,9 @@ public class ChatService : IChatService
         NotificationQueueService notificationQueue,
         ExternalShareService externalShareService,
         IChatProjectAccessProvider? projectAccess = null,
-        PollService? pollService = null)
+        PollService? pollService = null,
+        CalendarService? calendarService = null,
+        SiloRepository? silos = null)
         : this(
             false,
             communicationContext ?? throw new ArgumentNullException(nameof(communicationContext)),
@@ -94,7 +104,9 @@ public class ChatService : IChatService
             notificationQueue ?? throw new ArgumentNullException(nameof(notificationQueue)),
             externalShareService ?? throw new ArgumentNullException(nameof(externalShareService)),
             projectAccess,
-            pollService)
+            pollService,
+            calendarService,
+            silos)
     {
     }
 
@@ -116,7 +128,10 @@ public class ChatService : IChatService
         VoiceChannelService? voiceService = null,
         NotificationQueueService? notificationQueue = null,
         IChatProjectAccessProvider? projectAccess = null,
-        PollService? pollService = null)
+        PollService? pollService = null,
+        CalendarService? calendarService = null,
+        SiloRepository? silos = null,
+        ExternalShareService? externalShareService = null)
         : this(
             false,
             communicationContext,
@@ -135,9 +150,11 @@ public class ChatService : IChatService
             securityService,
             voiceService,
             notificationQueue,
-            externalShareService: null,
+            externalShareService,
             projectAccess,
-            pollService)
+            pollService,
+            calendarService,
+            silos)
     {
     }
 
@@ -161,7 +178,9 @@ public class ChatService : IChatService
         NotificationQueueService? notificationQueue,
         ExternalShareService? externalShareService,
         IChatProjectAccessProvider? projectAccess,
-        PollService? pollService)
+        PollService? pollService,
+        CalendarService? calendarService,
+        SiloRepository? silos)
     {
         ArgumentNullException.ThrowIfNull(communicationContext);
         ArgumentNullException.ThrowIfNull(hrContext);
@@ -174,7 +193,11 @@ public class ChatService : IChatService
         _readStates = communicationContext.ChatReadStates;
         _projectAccess = projectAccess;
         _polls = communicationContext.ChatPolls;
+        _calendarEvents = hrContext.CalendarEvents;
         _reportedMessages = communicationContext.ReportedMessages;
+        _arrivalCheckIns = communicationContext.ArrivalCheckIns;
+        _bots = communicationContext.BotIntegrations;
+        _silos = silos;
 
         _chatState = chatState;
         _notificationRouting = notificationRouting;
@@ -191,9 +214,12 @@ public class ChatService : IChatService
         _voiceService = voiceService;
         _notificationQueue = notificationQueue;
         _externalShareService = externalShareService;
-        _chatAuth = chatAuth ?? new ChatAuthorizationService(communicationContext, hrContext, privacyService, projectAccess);
+        _chatAuth = chatAuth ?? new ChatAuthorizationService(communicationContext, hrContext, privacyService, projectAccess, silos);
         _pollService = pollService ?? (communicationContext.ChatPolls != null
-            ? new PollService(communicationContext, hrContext, _chatAuth, _chatState, _crypto, projectAccess: projectAccess)
+            ? new PollService(communicationContext, hrContext, _chatAuth, _chatState, _crypto, projectAccess: projectAccess, privacyService: privacyService)
+            : null);
+        _calendarService = calendarService ?? (hrContext.CalendarEvents != null
+            ? new CalendarService(hrContext, coreContext: null, _chatState, _notificationQueue, _chatAuth, privacyService)
             : null);
     }
 
@@ -251,8 +277,13 @@ public class ChatService : IChatService
             return SpokesResult<ChatMessage>.Failure("User is not authorized to access or post to this channel.", "FORBIDDEN");
         }
 
+        bool isStructuredArrivalMessage =
+            !string.IsNullOrWhiteSpace(options.ArrivalCheckInId) &&
+            string.IsNullOrEmpty(content) &&
+            (attachments == null || attachments.Count == 0);
+
         string? plainChannelKey = null;
-        if (channel.IsEncrypted)
+        if (channel.IsEncrypted && !isStructuredArrivalMessage)
         {
             if (string.IsNullOrEmpty(privateKey))
             {
@@ -350,6 +381,8 @@ public class ChatService : IChatService
             ChannelType = channel.ChannelType,
             SenderId = employee.Id,
             Content = content ?? "",
+            MessageType = string.IsNullOrWhiteSpace(options.MessageType) ? ChatMessageType.Text : options.MessageType,
+            ArrivalCheckInId = options.ArrivalCheckInId,
             ReplyToId = replyToId,
             SentAt = DateTime.UtcNow,
             Attachments = processedAttachments,
@@ -374,8 +407,24 @@ public class ChatService : IChatService
                 pollSyncResult.Code);
         }
 
+        var eventSyncResult = SynchronizeMentionedEvents(message, channel, previousEventIds: Array.Empty<string>());
+        if (!eventSyncResult.IsSuccess)
+        {
+            return SpokesResult<ChatMessage>.Failure(
+                eventSyncResult.ErrorMessage ?? "Failed to share mentioned event.",
+                eventSyncResult.Code);
+        }
+
+        var eventAlbumSyncResult = SynchronizeMentionedEventAlbums(message, previousShareIds: Array.Empty<string>());
+        if (!eventAlbumSyncResult.IsSuccess)
+        {
+            return SpokesResult<ChatMessage>.Failure(
+                eventAlbumSyncResult.ErrorMessage ?? "Failed to share event album link.",
+                eventAlbumSyncResult.Code);
+        }
+
         // --- ENCRYPTION (Data-at-Rest) ---
-        if (channel.IsEncrypted)
+        if (channel.IsEncrypted && !isStructuredArrivalMessage)
         {
             if (plainChannelKey != null)
             {
@@ -415,8 +464,11 @@ public class ChatService : IChatService
         // 1. Notify local subscribers (Server-side Blazor) immediately
         _chatState.NotifyMessageReceived(message);
 
-        // 2. Delegate routing rules to the central notification routing service
-        _ = SafeDispatchNotificationAsync(() => _notificationRouting.RouteChatNotificationAsync(message, channel, employee), "chat message");
+        // 2. Delegate routing rules to the central notification routing service (unless explicitly silent)
+        if (!options.SuppressNotifications)
+        {
+            _ = SafeDispatchNotificationAsync(() => _notificationRouting.RouteChatNotificationAsync(message, channel, employee), "chat message");
+        }
 
         // 3. Synchronize sender previous read state in the background after durable save & real-time delivery
         _ = Task.Run(() => SynchronizeSenderPreviousReadStateAsync(channelId, employee.Id, message.Id, CancellationToken.None));
@@ -516,6 +568,325 @@ public class ChatService : IChatService
         _ = SafeDispatchNotificationAsync(() => _notificationRouting.RouteChatNotificationAsync(message, channel, guestSender), "guest voice channel message");
 
         return SpokesResult<ChatMessage>.Success(message);
+    }
+
+    /// <summary>
+    /// Canonical integration entry point for Bot and Incoming Webhook messages on unencrypted channels.
+    /// Flows through moderation, mention parsing, persistence, live ChatStateService broadcast,
+    /// and NotificationRoutingService so alerts wake human channel members.
+    /// </summary>
+    public virtual async Task<SpokesResult<ChatMessage>> SendIntegrationMessageAsync(
+        IntegrationSendRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (request == null ||
+            string.IsNullOrWhiteSpace(request.ChannelId) ||
+            string.IsNullOrWhiteSpace(request.SenderId) ||
+            !IntegrationIdentityHelper.IsIntegrationIdentity(request.SenderId))
+        {
+            return SpokesResult<ChatMessage>.Failure("Invalid integration sender.", "INVALID_INTEGRATION_SENDER");
+        }
+
+        var trimmed = (request.Content ?? string.Empty).Trim();
+        var embeds = request.Embeds ?? [];
+        var attachments = request.Attachments ?? [];
+
+        if (string.IsNullOrWhiteSpace(trimmed) && embeds.Count == 0 && attachments.Count == 0)
+        {
+            return SpokesResult<ChatMessage>.Failure("Message must contain text, embeds, or attachments.", "EMPTY_MESSAGE");
+        }
+
+        if (trimmed.Length > 8000)
+        {
+            trimmed = trimmed[..8000];
+        }
+
+        var channel = _channels.GetById(request.ChannelId);
+        if (channel == null || channel.IsArchived)
+        {
+            return SpokesResult<ChatMessage>.Failure($"Channel '{request.ChannelId}' not found.", "NOT_FOUND");
+        }
+
+        if (channel.IsEncrypted)
+        {
+            return SpokesResult<ChatMessage>.Failure("Bots and webhooks cannot post to encrypted channels.", "ENCRYPTED_CHANNEL");
+        }
+
+        if (!string.IsNullOrWhiteSpace(trimmed))
+        {
+            var modResult = await _moderationService.EvaluateTextAsync(trimmed, cancellationToken);
+            if (modResult.HasViolation)
+            {
+                if (modResult.Action == TextModerationAction.Block)
+                {
+                    _logger.LogWarning("SendIntegrationMessage blocked by moderation policy for {SenderId}", request.SenderId);
+                    return SpokesResult<ChatMessage>.Failure("Message content violates moderation policy.", "MODERATION_BLOCKED");
+                }
+                if (modResult.Action == TextModerationAction.Sanitize)
+                {
+                    trimmed = modResult.SanitizedText ?? trimmed;
+                }
+            }
+        }
+
+        var cleanName = string.IsNullOrWhiteSpace(request.SenderDisplayName) ? "Integration" : request.SenderDisplayName.Trim();
+        if (cleanName.Length > 64) cleanName = cleanName[..64];
+
+        var processedAttachments = new List<ChatAttachment>();
+        var expectedPrefix = $"/spokesapi/files/chat/{channel.Id}/";
+        foreach (var att in attachments)
+        {
+            if (att == null || string.IsNullOrWhiteSpace(att.FilePath)) continue;
+            var normalizedPath = att.FilePath.StartsWith('/') ? att.FilePath : "/" + att.FilePath;
+            if (normalizedPath.Contains("..", StringComparison.Ordinal) ||
+                !normalizedPath.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            att.FileName = FileHelper.SanitizeDisplayFileName(att.FileName);
+            att.FilePath = normalizedPath;
+            att.KeyEpoch = 0;
+            processedAttachments.Add(att);
+        }
+
+        string? validReplyToId = null;
+        if (!string.IsNullOrWhiteSpace(request.ReplyToId))
+        {
+            var parent = _messages.GetById(request.ReplyToId);
+            if (parent != null && string.Equals(parent.ChannelId, channel.Id, StringComparison.Ordinal))
+            {
+                validReplyToId = parent.Id;
+            }
+        }
+
+        var message = new ChatMessage
+        {
+            ChannelId = channel.Id,
+            ChannelType = channel.ChannelType,
+            SenderId = request.SenderId,
+            IntegrationSenderName = cleanName,
+            IntegrationAvatarUrl = ChatEmbedSanitizer.SanitizeExternalUrl(request.SenderAvatarUrl),
+            IntegrationKind = request.IntegrationKind,
+            Content = trimmed,
+            Embeds = embeds,
+            Attachments = processedAttachments,
+            ReplyToId = validReplyToId,
+            SentAt = DateTime.UtcNow,
+            ReadBy = [request.SenderId]
+        };
+
+        if (!string.IsNullOrWhiteSpace(trimmed))
+        {
+            var tokens = ExtractMessageTokens(trimmed);
+            if (!request.AllowEveryoneMentions)
+            {
+                tokens.MentionsEveryone = false;
+            }
+            ApplyTokensAndResolveMentions(message, tokens);
+        }
+
+        try
+        {
+            _messages.Save(message);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to save integration message {MessageId}", message.Id);
+            return SpokesResult<ChatMessage>.Failure($"Failed to persist message to database: {ex.Message}", "SAVE_FAILED");
+        }
+
+        _channels.UpdateLastActivity(channel.Id);
+        _chatState.NotifyMessageReceived(message);
+
+        var syntheticSender = new Employee
+        {
+            Id = request.SenderId,
+            FirstName = cleanName,
+            LastName = string.Empty,
+            ProfileColor = string.IsNullOrWhiteSpace(request.SenderProfileColor) ? "#5c6bc0" : request.SenderProfileColor,
+            IsActive = true
+        };
+        _ = SafeDispatchNotificationAsync(() => _notificationRouting.RouteChatNotificationAsync(message, channel, syntheticSender), "integration chat message");
+
+        return SpokesResult<ChatMessage>.Success(message);
+    }
+
+    public virtual async Task<SpokesResult<ChatMessage>> EditIntegrationMessageAsync(
+        string expectedSenderId,
+        string channelId,
+        string messageId,
+        string? newContent,
+        List<ChatMessageEmbed>? newEmbeds = null,
+        CancellationToken cancellationToken = default)
+    {
+        var message = _messages.GetById(messageId);
+        if (message == null || message.IsDeleted || !string.Equals(message.ChannelId, channelId, StringComparison.Ordinal))
+        {
+            return SpokesResult<ChatMessage>.Failure("Message not found.", "NOT_FOUND");
+        }
+
+        if (!string.Equals(message.SenderId, expectedSenderId, StringComparison.Ordinal))
+        {
+            return SpokesResult<ChatMessage>.Failure("Integration can only edit its own messages.", "FORBIDDEN");
+        }
+
+        var channel = _channels.GetById(channelId);
+        if (channel == null || channel.IsArchived || channel.IsEncrypted)
+        {
+            return SpokesResult<ChatMessage>.Failure("Target channel is unavailable or encrypted.", "FORBIDDEN");
+        }
+
+        var updatedText = newContent != null ? newContent.Trim() : message.Content;
+        if (updatedText.Length > 8000) updatedText = updatedText[..8000];
+
+        if (!string.IsNullOrWhiteSpace(updatedText))
+        {
+            var modResult = await _moderationService.EvaluateTextAsync(updatedText, cancellationToken);
+            if (modResult.HasViolation)
+            {
+                if (modResult.Action == TextModerationAction.Block)
+                {
+                    return SpokesResult<ChatMessage>.Failure("Message content violates moderation policy.", "MODERATION_BLOCKED");
+                }
+                if (modResult.Action == TextModerationAction.Sanitize)
+                {
+                    updatedText = modResult.SanitizedText ?? updatedText;
+                }
+            }
+        }
+
+        message.Content = updatedText;
+        if (newEmbeds != null)
+        {
+            message.Embeds = newEmbeds;
+        }
+        message.EditedAt = DateTime.UtcNow;
+
+        _messages.Save(message);
+        _chatState.NotifyMessageEdited(message);
+        return SpokesResult<ChatMessage>.Success(message);
+    }
+
+    public virtual async Task<SpokesResult> DeleteIntegrationMessageAsync(
+        string expectedSenderId,
+        string channelId,
+        string messageId)
+    {
+        var message = _messages.GetById(messageId);
+        if (message == null || message.IsDeleted || !string.Equals(message.ChannelId, channelId, StringComparison.Ordinal))
+        {
+            return SpokesResult.Failure("Message not found.", "NOT_FOUND");
+        }
+
+        if (!string.Equals(message.SenderId, expectedSenderId, StringComparison.Ordinal))
+        {
+            return SpokesResult.Failure("Integration can only delete its own messages.", "FORBIDDEN");
+        }
+
+        var channel = _channels.GetById(channelId);
+        if (channel == null || channel.IsArchived || channel.IsEncrypted)
+        {
+            return SpokesResult.Failure("Target channel is unavailable or encrypted.", "FORBIDDEN");
+        }
+
+        var attachmentsToDelete = message.Attachments?.ToList() ?? [];
+        message.IsDeleted = true;
+        message.Content = string.Empty;
+        message.Embeds.Clear();
+        message.Attachments?.Clear();
+        message.MentionedUserIds.Clear();
+        message.MentionedBotIds.Clear();
+        _messages.Save(message);
+
+        if (_fileService != null && attachmentsToDelete.Count > 0)
+        {
+            foreach (var att in attachmentsToDelete)
+            {
+                if (!string.IsNullOrWhiteSpace(att.FilePath))
+                {
+                    try { await _fileService.DeleteAsync(att.FilePath); } catch { }
+                }
+            }
+        }
+
+        _chatState.NotifyMessageDeleted(channelId, messageId);
+        return SpokesResult.Success();
+    }
+
+    public virtual Task<SpokesResult> SetIntegrationReactionAsync(
+        string integrationSenderId,
+        string displayName,
+        string channelId,
+        string messageId,
+        string emoji,
+        bool add)
+    {
+        if (string.IsNullOrWhiteSpace(emoji))
+        {
+            return Task.FromResult(SpokesResult.Failure("Emoji is required.", "INVALID_EMOJI"));
+        }
+
+        var message = _messages.GetById(messageId);
+        if (message == null || message.IsDeleted || !string.Equals(message.ChannelId, channelId, StringComparison.Ordinal))
+        {
+            return Task.FromResult(SpokesResult.Failure("Message not found.", "NOT_FOUND"));
+        }
+
+        var channel = _channels.GetById(channelId);
+        if (channel == null || channel.IsArchived || channel.IsEncrypted)
+        {
+            return Task.FromResult(SpokesResult.Failure("Channel is unavailable or encrypted.", "FORBIDDEN"));
+        }
+
+        var trimmedEmoji = emoji.Trim();
+        var reactionKey = $"{trimmedEmoji}:{integrationSenderId}";
+        if (add)
+        {
+            if (!message.Reactions.Contains(reactionKey))
+            {
+                message.Reactions.Add(reactionKey);
+                _messages.Save(message);
+                _chatState.NotifyReactionAdded(channelId, messageId, trimmedEmoji, integrationSenderId, displayName);
+            }
+        }
+        else
+        {
+            if (message.Reactions.Remove(reactionKey))
+            {
+                _messages.Save(message);
+                _chatState.NotifyReactionRemoved(channelId, messageId, trimmedEmoji, integrationSenderId);
+            }
+        }
+
+        return Task.FromResult(SpokesResult.Success());
+    }
+
+    public virtual SpokesResult<ChatChannel> GetOrCreateBotDirectChannel(string employeeId, string botId)
+    {
+        var employee = _employees.GetById(employeeId);
+        if (employee == null || !employee.IsActive || employee.IsSuspended || employee.IsBanned || !employee.HasPermission(AppPermissions.Chat.Use))
+        {
+            return SpokesResult<ChatChannel>.Failure("User is not authorized to use chat.", "FORBIDDEN");
+        }
+
+        var bot = _bots?.GetById(botId);
+        if (bot == null || !bot.IsEnabled || !bot.AllowDirectMessages)
+        {
+            return SpokesResult<ChatChannel>.Failure("Direct messages are not available for this bot.", "FORBIDDEN");
+        }
+
+        var botSenderId = IntegrationIdentityHelper.ToBotSenderId(bot.Id);
+        var channel = _channels.GetOrCreateDirectChannel(employee.Id, botSenderId, isEncrypted: false, createdById: employee.Id);
+        if (string.IsNullOrWhiteSpace(channel.Name) ||
+            string.Equals(channel.Name, "Direct Message", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(channel.Name, bot.DisplayName, StringComparison.Ordinal))
+        {
+            channel.Name = bot.DisplayName;
+            _channels.Save(channel);
+            _chatState.NotifyChannelUpdated(channel);
+        }
+        _chatState.NotifyChannelCreated(channel);
+        return SpokesResult<ChatChannel>.Success(channel);
     }
 
     private async Task SynchronizeSenderPreviousReadStateAsync(string channelId, string senderId, string currentMessageId, CancellationToken cancellationToken = default)
@@ -738,7 +1109,9 @@ public class ChatService : IChatService
 
         var previousUserIds = workingMessage.MentionedUserIds.ToList();
         var previousAlbumIds = workingMessage.MentionedAlbumIds.ToList();
+        var previousEventAlbumShareIds = workingMessage.MentionedEventAlbumShareIds.ToList();
         var previousPollIds = workingMessage.MentionedPollIds.ToList();
+        var previousEventIds = workingMessage.MentionedEventIds.ToList();
         var previousMentionsTeam = workingMessage.MentionsTeam;
         var previousMentionsEveryone = workingMessage.MentionsEveryone;
 
@@ -750,7 +1123,9 @@ public class ChatService : IChatService
             plainContent,
             previousUserIds,
             previousAlbumIds,
+            previousEventAlbumShareIds,
             previousPollIds,
+            previousEventIds,
             previousMentionsTeam,
             previousMentionsEveryone,
             requestingUserPrivateKey,
@@ -922,7 +1297,9 @@ public class ChatService : IChatService
 
         var previousUserIds = workingMessage.MentionedUserIds.ToList();
         var previousAlbumIds = workingMessage.MentionedAlbumIds.ToList();
+        var previousEventAlbumShareIds = workingMessage.MentionedEventAlbumShareIds.ToList();
         var previousPollIds = workingMessage.MentionedPollIds.ToList();
+        var previousEventIds = workingMessage.MentionedEventIds.ToList();
         var previousMentionsTeam = workingMessage.MentionsTeam;
         var previousMentionsEveryone = workingMessage.MentionsEveryone;
 
@@ -936,7 +1313,9 @@ public class ChatService : IChatService
             plainContent,
             previousUserIds,
             previousAlbumIds,
+            previousEventAlbumShareIds,
             previousPollIds,
+            previousEventIds,
             previousMentionsTeam,
             previousMentionsEveryone,
             privateKey,
@@ -958,7 +1337,9 @@ public class ChatService : IChatService
         string? plainContent,
         List<string> previousUserIds,
         List<string> previousAlbumIds,
+        List<string> previousEventAlbumShareIds,
         List<string> previousPollIds,
+        List<string> previousEventIds,
         bool previousMentionsTeam,
         bool previousMentionsEveryone,
         string? requestingUserPrivateKey,
@@ -976,6 +1357,16 @@ public class ChatService : IChatService
         if (!pollSyncResult.IsSuccess)
         {
             return pollSyncResult;
+        }
+        var eventSyncResult = SynchronizeMentionedEvents(message, channel, previousEventIds);
+        if (!eventSyncResult.IsSuccess)
+        {
+            return eventSyncResult;
+        }
+        var eventAlbumSyncResult = SynchronizeMentionedEventAlbums(message, previousEventAlbumShareIds);
+        if (!eventAlbumSyncResult.IsSuccess)
+        {
+            return eventAlbumSyncResult;
         }
         RouteEditMentionNotifications(message, channel, previousUserIds, previousMentionsTeam, previousMentionsEveryone);
 
@@ -995,9 +1386,11 @@ public class ChatService : IChatService
     internal sealed class ParsedMessageTokens
     {
         public List<string> MentionedDisplayNames { get; set; } = [];
+        public List<string> MentionedHandles { get; set; } = [];
         public bool MentionsEveryone { get; set; }
         public List<string> MentionedEventIds { get; set; } = [];
         public List<string> MentionedAlbumIds { get; set; } = [];
+        public List<string> MentionedEventAlbumShareIds { get; set; } = [];
         public List<string> MentionedPollIds { get; set; } = [];
     }
 
@@ -1014,6 +1407,18 @@ public class ChatService : IChatService
             if (!tokens.MentionedDisplayNames.Contains(displayName, StringComparer.OrdinalIgnoreCase))
             {
                 tokens.MentionedDisplayNames.Add(displayName);
+            }
+        }
+
+        // Bare @handle mentions (preceded by start-of-line or whitespace so email addresses are ignored)
+        var handleMatches = System.Text.RegularExpressions.Regex.Matches(plainContent, @"(?:^|[\s(])@([a-zA-Z0-9][a-zA-Z0-9._-]{1,31})\b");
+        foreach (System.Text.RegularExpressions.Match match in handleMatches)
+        {
+            var handle = match.Groups[1].Value;
+            if (!string.Equals(handle, "everyone", StringComparison.OrdinalIgnoreCase) &&
+                !tokens.MentionedHandles.Contains(handle, StringComparer.OrdinalIgnoreCase))
+            {
+                tokens.MentionedHandles.Add(handle);
             }
         }
 
@@ -1035,6 +1440,12 @@ public class ChatService : IChatService
                         tokens.MentionedAlbumIds.Add(id);
                     }
                     break;
+                case "eventalbum":
+                    if (!tokens.MentionedEventAlbumShareIds.Contains(id))
+                    {
+                        tokens.MentionedEventAlbumShareIds.Add(id);
+                    }
+                    break;
                 case "poll":
                     if (!tokens.MentionedPollIds.Contains(id))
                     {
@@ -1050,17 +1461,20 @@ public class ChatService : IChatService
     private void ApplyTokensAndResolveMentions(ChatMessage message, ParsedMessageTokens tokens)
     {
         message.MentionedUserIds.Clear();
+        message.MentionedBotIds.Clear();
         message.MentionedEventIds.Clear();
         message.MentionedAlbumIds.Clear();
+        message.MentionedEventAlbumShareIds.Clear();
         message.MentionedPollIds.Clear();
         message.MentionsTeam = false;
         message.MentionsEveryone = tokens.MentionsEveryone;
 
         message.MentionedEventIds.AddRange(tokens.MentionedEventIds);
         message.MentionedAlbumIds.AddRange(tokens.MentionedAlbumIds);
+        message.MentionedEventAlbumShareIds.AddRange(tokens.MentionedEventAlbumShareIds);
         message.MentionedPollIds.AddRange(tokens.MentionedPollIds);
 
-        if (tokens.MentionedDisplayNames.Count == 0)
+        if (tokens.MentionedDisplayNames.Count == 0 && tokens.MentionedHandles.Count == 0)
             return;
 
         var employees = _employees.GetAll().ToList();
@@ -1079,12 +1493,37 @@ public class ChatService : IChatService
             .GroupBy(e => e.TeamId!)
             .ToDictionary(g => g.Key, g => g.ToList());
 
+        var channelBots = _bots?.GetForChannel(message.ChannelId, enabledOnly: true) ?? [];
+        var botByHandle = channelBots
+            .GroupBy(b => b.Handle, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var botByName = channelBots
+            .GroupBy(b => b.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var handle in tokens.MentionedHandles)
+        {
+            if (botByHandle.TryGetValue(handle, out var mentionedBot) &&
+                !message.MentionedBotIds.Contains(mentionedBot.Id))
+            {
+                message.MentionedBotIds.Add(mentionedBot.Id);
+            }
+        }
+
         foreach (var displayName in tokens.MentionedDisplayNames)
         {
             if (employeeLookup.TryGetValue(displayName, out var mentionedEmployee))
             {
                 if (!message.MentionedUserIds.Contains(mentionedEmployee.Id))
                     message.MentionedUserIds.Add(mentionedEmployee.Id);
+                continue;
+            }
+
+            if (botByHandle.TryGetValue(displayName, out var mentionedBot) ||
+                botByName.TryGetValue(displayName, out mentionedBot))
+            {
+                if (!message.MentionedBotIds.Contains(mentionedBot.Id))
+                    message.MentionedBotIds.Add(mentionedBot.Id);
                 continue;
             }
 
@@ -1175,7 +1614,12 @@ public class ChatService : IChatService
         return SpokesResult.Success();
     }
 
-    private bool HasOtherAlbumMentionsInChannel(string channelId, string excludeMessageId, string albumId)
+    private bool HasOtherEntityMentionsInChannel(
+        string channelId,
+        string excludeMessageId,
+        string entityId,
+        Func<ChatIndexEntry, List<string>?> getIndexIds,
+        Func<ChatMessage, List<string>?> getMessageIds)
     {
         var index = _messages.GetIndexForChannel(channelId);
         foreach (var entry in index)
@@ -1185,8 +1629,8 @@ public class ChatService : IChatService
                 continue;
             }
 
-            // 1. Fast-path: Check indexed album metadata (in-memory, 0 disk I/O)
-            if (entry.MentionedAlbumIds != null && entry.MentionedAlbumIds.Contains(albumId))
+            // 1. Fast-path: Check indexed mention metadata (in-memory, 0 disk I/O)
+            if (getIndexIds(entry)?.Contains(entityId) == true)
             {
                 return true;
             }
@@ -1195,18 +1639,18 @@ public class ChatService : IChatService
             var cached = _messages.GetCachedMessage(entry.Id);
             if (cached != null)
             {
-                if (cached.MentionedAlbumIds != null && cached.MentionedAlbumIds.Contains(albumId))
+                if (getMessageIds(cached)?.Contains(entityId) == true)
                 {
                     return true;
                 }
                 continue;
             }
 
-            // 3. Pre-filter by index metadata: only inspect disk if SearchText explicitly contains the album ID
-            if (entry.SearchText != null && entry.SearchText.Contains(albumId, StringComparison.OrdinalIgnoreCase))
+            // 3. Pre-filter by index metadata: only inspect disk if SearchText explicitly contains the entity ID
+            if (entry.SearchText != null && entry.SearchText.Contains(entityId, StringComparison.OrdinalIgnoreCase))
             {
                 var msg = _messages.GetByIdOrLoad(channelId, entry.Id);
-                if (msg != null && msg.MentionedAlbumIds != null && msg.MentionedAlbumIds.Contains(albumId))
+                if (msg != null && getMessageIds(msg)?.Contains(entityId) == true)
                 {
                     return true;
                 }
@@ -1214,6 +1658,9 @@ public class ChatService : IChatService
         }
         return false;
     }
+
+    private bool HasOtherAlbumMentionsInChannel(string channelId, string excludeMessageId, string albumId) =>
+        HasOtherEntityMentionsInChannel(channelId, excludeMessageId, albumId, static e => e.MentionedAlbumIds, static m => m.MentionedAlbumIds);
 
     private SpokesResult SynchronizeMentionedPolls(ChatMessage message, ChatChannel channel, IReadOnlyCollection<string> previousPollIds, string? privateKey)
     {
@@ -1269,42 +1716,93 @@ public class ChatService : IChatService
         return SpokesResult.Success();
     }
 
-    private bool HasOtherPollMentionsInChannel(string channelId, string excludeMessageId, string pollId)
+    private bool HasOtherPollMentionsInChannel(string channelId, string excludeMessageId, string pollId) =>
+        HasOtherEntityMentionsInChannel(channelId, excludeMessageId, pollId, static e => e.MentionedPollIds, static m => m.MentionedPollIds);
+
+    private SpokesResult SynchronizeMentionedEvents(ChatMessage message, ChatChannel channel, IReadOnlyCollection<string> previousEventIds)
     {
-        var index = _messages.GetIndexForChannel(channelId);
-        foreach (var entry in index)
+        if (_calendarService == null)
         {
-            if (entry.Id == excludeMessageId || entry.IsDeleted)
-            {
-                continue;
-            }
+            return SpokesResult.Success();
+        }
 
-            if (entry.MentionedPollIds != null && entry.MentionedPollIds.Contains(pollId))
+        var newEventIds = message.MentionedEventIds.Except(previousEventIds).ToList();
+        foreach (var eventId in newEventIds)
+        {
+            try
             {
-                return true;
-            }
-
-            var cached = _messages.GetCachedMessage(entry.Id);
-            if (cached != null)
-            {
-                if (cached.MentionedPollIds != null && cached.MentionedPollIds.Contains(pollId))
+                var shareResult = _calendarService.ShareEventWithChannel(eventId, message.SenderId, channel.Id);
+                if (!shareResult.IsSuccess)
                 {
-                    return true;
+                    if (string.Equals(shareResult.Code, "FORBIDDEN", StringComparison.Ordinal))
+                    {
+                        message.MentionedEventIds.Remove(eventId);
+                        continue;
+                    }
+
+                    if (!string.Equals(shareResult.Code, "NOT_FOUND", StringComparison.Ordinal))
+                    {
+                        _logger.LogWarning("Failed to share event {EventId} with channel {ChannelId}: {Error}", eventId, channel.Id, shareResult.ErrorMessage);
+                        return shareResult;
+                    }
                 }
-                continue;
             }
-
-            if (entry.SearchText != null && entry.SearchText.Contains(pollId, StringComparison.OrdinalIgnoreCase))
+            catch (Exception ex)
             {
-                var msg = _messages.GetByIdOrLoad(channelId, entry.Id);
-                if (msg != null && msg.MentionedPollIds != null && msg.MentionedPollIds.Contains(pollId))
+                _logger.LogWarning(ex, "Failed to share event {EventId} with channel {ChannelId} in message {MessageId}", eventId, channel.Id, message.Id);
+            }
+        }
+
+        var removedEventIds = previousEventIds.Except(message.MentionedEventIds).ToList();
+        foreach (var eventId in removedEventIds)
+        {
+            if (!HasOtherEventMentionsInChannel(channel.Id, message.Id, eventId))
+            {
+                try
                 {
-                    return true;
+                    _calendarService.RemoveChannelShareForScrubbedMentions(eventId, channel.Id);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to unshare event {EventId} from channel {ChannelId}", eventId, channel.Id);
                 }
             }
         }
-        return false;
+
+        return SpokesResult.Success();
     }
+
+    private SpokesResult SynchronizeMentionedEventAlbums(ChatMessage message, IReadOnlyCollection<string> previousShareIds)
+    {
+        if (message.MentionedEventAlbumShareIds == null || message.MentionedEventAlbumShareIds.Count == 0)
+        {
+            return SpokesResult.Success();
+        }
+
+        if (_externalShareService == null)
+        {
+            message.MentionedEventAlbumShareIds.Clear();
+            return SpokesResult.Success();
+        }
+
+        var sender = _employees.GetById(message.SenderId);
+        var newShareIds = message.MentionedEventAlbumShareIds.Except(previousShareIds, StringComparer.Ordinal).ToList();
+        foreach (var shareId in newShareIds)
+        {
+            var grant = _externalShareService.GetValidShareLinkById(shareId);
+            if (grant == null ||
+                !string.Equals(grant.ResourceType, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase) ||
+                !_externalShareService.CanAccessGrantSecret(grant, sender))
+            {
+                message.MentionedEventAlbumShareIds.Remove(shareId);
+            }
+        }
+
+        return SpokesResult.Success();
+    }
+
+    private bool HasOtherEventMentionsInChannel(string channelId, string excludeMessageId, string eventId) =>
+        HasOtherEntityMentionsInChannel(channelId, excludeMessageId, eventId, static e => e.MentionedEventIds, static m => m.MentionedEventIds);
 
     private void RouteEditMentionNotifications(ChatMessage message, ChatChannel channel, IReadOnlyCollection<string> previousUserIds, bool wasTeamMentioned, bool wasEveryoneMentioned)
     {
@@ -1343,7 +1841,7 @@ public class ChatService : IChatService
 
         var actor = _employees.GetById(requestingUserId);
         if (actor == null || !actor.IsActive || actor.IsSuspended || actor.IsBanned ||
-            (!actor.IsAdmin && (!actor.HasPermission(AppPermissions.Chat.Moderator) || !actor.HasPermission(AppPermissions.Chat.Use))))
+            (!actor.IsAdmin && !actor.HasPermission(AppPermissions.Chat.Use)))
         {
             _logger.LogWarning("AdminDeleteMessageAsync rejected: user {UserId} lacks moderation privileges", requestingUserId);
             return SpokesResult.Failure("User is not authorized to perform moderation message deletion.", "ACCESS_DENIED");
@@ -1355,23 +1853,105 @@ public class ChatService : IChatService
         var channel = _channels.GetById(message.ChannelId);
         if (!actor.IsAdmin)
         {
-            if (channel == null ||
-                string.Equals(channel.ChannelType, ChatChannelType.Direct, StringComparison.Ordinal) ||
-                string.Equals(channel.ChannelType, ChatChannelType.Group, StringComparison.Ordinal) ||
-                !_chatAuth.CanUserAccessChannel(channel, actor))
+            if (channel == null || !_chatAuth.CanUserModerateChannel(channel, actor))
             {
                 _logger.LogWarning("AdminDeleteMessageAsync rejected: moderator {UserId} lacks channel access to {ChannelId}", requestingUserId, message.ChannelId);
                 return SpokesResult.Failure("User is not authorized to moderate messages in this channel.", "ACCESS_DENIED");
             }
 
-            if (!ModerationAuthorizationHelper.CanModerateMessageAuthor(actor, message.SenderId, _employees))
+            if (!_chatAuth.CanUserModerateChannelAuthor(actor, message.SenderId, channel))
             {
                 _logger.LogWarning("AdminDeleteMessageAsync rejected: moderator {UserId} failed target hierarchy check for {TargetUserId}", requestingUserId, message.SenderId);
                 return SpokesResult.Failure("User is not authorized to moderate messages from this user.", "ACCESS_DENIED");
             }
         }
 
-        await ScrubAndDeleteMessageCoreAsync(message, channel, cancellationToken);
+        if (message.IsDeleted && !message.IsModerationDeleted)
+        {
+            return SpokesResult.Success();
+        }
+
+        await SoftDeleteModerationMessageCoreAsync(message, channel, actor);
+        return SpokesResult.Success();
+    }
+
+    public async Task<SpokesResult<ChatMessage>> ReinstateModerationDeletedMessageAsync(
+        string messageId,
+        string requestingUserId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(requestingUserId))
+        {
+            return SpokesResult<ChatMessage>.Failure("Requesting user ID is required.", "ACCESS_DENIED");
+        }
+
+        var actor = _employees.GetById(requestingUserId);
+        if (actor == null || !actor.IsActive || actor.IsSuspended || actor.IsBanned ||
+            (!actor.IsAdmin && !actor.HasPermission(AppPermissions.Chat.Use)))
+        {
+            return SpokesResult<ChatMessage>.Failure("User is not authorized to reinstate moderated messages.", "ACCESS_DENIED");
+        }
+
+        var message = _messages.GetById(messageId);
+        if (message == null)
+        {
+            return SpokesResult<ChatMessage>.Failure($"Message '{messageId}' not found.", "NOT_FOUND");
+        }
+
+        if (!message.IsDeleted || !message.IsModerationDeleted)
+        {
+            return SpokesResult<ChatMessage>.Failure("Message is not eligible for reinstatement.", "INVALID_STATE");
+        }
+
+        var channel = _channels.GetById(message.ChannelId);
+        if (!actor.IsAdmin)
+        {
+            if (channel == null || !_chatAuth.CanUserModerateChannel(channel, actor))
+            {
+                return SpokesResult<ChatMessage>.Failure("User is not authorized to moderate messages in this channel.", "ACCESS_DENIED");
+            }
+
+            if (!_chatAuth.CanUserModerateChannelAuthor(actor, message.SenderId, channel))
+            {
+                return SpokesResult<ChatMessage>.Failure("User is not authorized to reinstate messages from this user.", "ACCESS_DENIED");
+            }
+        }
+
+        message.IsDeleted = false;
+        message.IsModerationDeleted = false;
+        message.ModeratedDeletedById = null;
+        message.ModeratedDeletedByRole = null;
+        message.ModeratedDeletedAtUtc = null;
+        _messages.Save(message);
+
+        if (channel != null && !channel.IsEncrypted)
+        {
+            SynchronizeMentionedAlbums(message, channel, [], privateKey: null);
+            SynchronizeMentionedPolls(message, channel, [], privateKey: null);
+            SynchronizeMentionedEvents(message, channel, []);
+        }
+
+        _chatState.NotifyMessageReinstated(message);
+        return SpokesResult<ChatMessage>.Success(message);
+    }
+
+    public async Task<SpokesResult> PermanentlyScrubModerationDeletedMessageAsync(
+        string messageId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(messageId))
+        {
+            return SpokesResult.Success();
+        }
+
+        var message = _messages.GetById(messageId);
+        if (message == null || !message.IsModerationDeleted)
+        {
+            return SpokesResult.Success();
+        }
+
+        var channel = _channels.GetById(message.ChannelId);
+        await ScrubAndDeleteMessageCoreAsync(message, channel);
         return SpokesResult.Success();
     }
 
@@ -1389,14 +1969,43 @@ public class ChatService : IChatService
             return SpokesResult.Failure("User is not authorized to delete this message.", "FORBIDDEN");
         }
 
-        await ScrubAndDeleteMessageCoreAsync(message, channel, cancellationToken);
+        if (string.Equals(message.SenderId, userId, StringComparison.Ordinal))
+        {
+            await ScrubAndDeleteMessageCoreAsync(message, channel);
+        }
+        else
+        {
+            await SoftDeleteModerationMessageCoreAsync(message, channel, employee!);
+        }
+
         return SpokesResult.Success();
     }
 
-    private async Task ScrubAndDeleteMessageCoreAsync(ChatMessage message, ChatChannel? channel, CancellationToken cancellationToken)
+    private Task SoftDeleteModerationMessageCoreAsync(ChatMessage message, ChatChannel? channel, Employee actor)
     {
         var previousAlbumIds = message.MentionedAlbumIds?.ToList() ?? [];
         var previousPollIds = message.MentionedPollIds?.ToList() ?? [];
+        var previousEventIds = message.MentionedEventIds?.ToList() ?? [];
+
+        message.IsDeleted = true;
+        message.IsModerationDeleted = true;
+        message.ModeratedDeletedById = actor.Id;
+        message.ModeratedDeletedByRole = ModerationAuthorizationHelper.ResolveModerationActorRole(actor, channel, _silos);
+        message.ModeratedDeletedAtUtc = DateTime.UtcNow;
+        _messages.Save(message);
+
+        UnshareOrphanedMentionsAndCancelCheckIn(message, channel, previousAlbumIds, previousPollIds, previousEventIds);
+
+        _chatState.NotifyMessageModerationDeleted(message);
+        _notificationQueue?.PurgeForChatMessage(message.ChannelId, message.Id);
+        return Task.CompletedTask;
+    }
+
+    private async Task ScrubAndDeleteMessageCoreAsync(ChatMessage message, ChatChannel? channel)
+    {
+        var previousAlbumIds = message.MentionedAlbumIds?.ToList() ?? [];
+        var previousPollIds = message.MentionedPollIds?.ToList() ?? [];
+        var previousEventIds = message.MentionedEventIds?.ToList() ?? [];
 
         if (message.Attachments != null && message.Attachments.Count > 0)
         {
@@ -1418,13 +2027,19 @@ public class ChatService : IChatService
         }
 
         message.Reactions?.Clear();
+        message.Embeds?.Clear();
         message.MentionedUserIds?.Clear();
         message.MentionedAlbumIds?.Clear();
+        message.MentionedEventAlbumShareIds?.Clear();
         message.MentionedPollIds?.Clear();
         message.MentionedEventIds?.Clear();
         message.MentionsTeam = false;
         message.MentionsEveryone = false;
         message.IsDeleted = true;
+        message.IsModerationDeleted = false;
+        message.ModeratedDeletedById = null;
+        message.ModeratedDeletedByRole = null;
+        message.ModeratedDeletedAtUtc = null;
         message.Content = string.Empty;
         _messages.Save(message);
 
@@ -1441,6 +2056,19 @@ public class ChatService : IChatService
             }
         }
 
+        UnshareOrphanedMentionsAndCancelCheckIn(message, channel, previousAlbumIds, previousPollIds, previousEventIds);
+
+        _chatState.NotifyMessageDeleted(message.ChannelId, message.Id);
+        _notificationQueue?.PurgeForChatMessage(message.ChannelId, message.Id);
+    }
+
+    private void UnshareOrphanedMentionsAndCancelCheckIn(
+        ChatMessage message,
+        ChatChannel? channel,
+        List<string> previousAlbumIds,
+        List<string> previousPollIds,
+        List<string> previousEventIds)
+    {
         if (channel != null && previousAlbumIds.Count > 0)
         {
             foreach (var albumId in previousAlbumIds)
@@ -1453,7 +2081,7 @@ public class ChatService : IChatService
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogWarning(ex, "ScrubAndDeleteMessageCoreAsync: Failed to unshare album {AlbumId} from channel {ChannelId}", albumId, channel.Id);
+                        _logger.LogWarning(ex, "UnshareOrphanedMentionsAndCancelCheckIn: Failed to unshare album {AlbumId} from channel {ChannelId}", albumId, channel.Id);
                     }
                 }
             }
@@ -1471,14 +2099,43 @@ public class ChatService : IChatService
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogWarning(ex, "ScrubAndDeleteMessageCoreAsync: Failed to unshare poll {PollId} from channel {ChannelId}", pollId, channel.Id);
+                        _logger.LogWarning(ex, "UnshareOrphanedMentionsAndCancelCheckIn: Failed to unshare poll {PollId} from channel {ChannelId}", pollId, channel.Id);
                     }
                 }
             }
         }
 
-        _chatState.NotifyMessageDeleted(message.ChannelId, message.Id);
-        _notificationQueue?.PurgeForChatMessage(message.ChannelId, message.Id);
+        if (channel != null && _calendarService != null && previousEventIds.Count > 0)
+        {
+            foreach (var eventId in previousEventIds)
+            {
+                if (!HasOtherEventMentionsInChannel(channel.Id, message.Id, eventId))
+                {
+                    try
+                    {
+                        _calendarService.RemoveChannelShareForScrubbedMentions(eventId, channel.Id);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "UnshareOrphanedMentionsAndCancelCheckIn: Failed to unshare event {EventId} from channel {ChannelId}", eventId, channel.Id);
+                    }
+                }
+            }
+        }
+
+        if (_arrivalCheckIns != null && !string.IsNullOrWhiteSpace(message.ArrivalCheckInId))
+        {
+            var linkedCheckIn = _arrivalCheckIns.GetById(message.ArrivalCheckInId);
+            if (linkedCheckIn != null &&
+                string.Equals(linkedCheckIn.MessageId, message.Id, StringComparison.Ordinal) &&
+                linkedCheckIn.Status == ArrivalCheckInStatus.OnTheWay)
+            {
+                linkedCheckIn.Status = ArrivalCheckInStatus.Cancelled;
+                linkedCheckIn.CancelledAtUtc = DateTime.UtcNow;
+                _arrivalCheckIns.Save(linkedCheckIn);
+                _chatState.NotifyArrivalCheckInUpdated(linkedCheckIn);
+            }
+        }
     }
 
     public virtual Task<SpokesResult> ToggleReactionAsync(string userId, string messageId, string emoji, CancellationToken cancellationToken = default)
@@ -1491,10 +2148,10 @@ public class ChatService : IChatService
         }
 
         var message = _messages.GetById(messageId);
-        if (message == null) return Task.FromResult(SpokesResult.Failure($"Message '{messageId}' not found.", "NOT_FOUND"));
+        if (message == null || message.IsDeleted) return Task.FromResult(SpokesResult.Failure($"Message '{messageId}' not found.", "NOT_FOUND"));
 
         var channel = _channels.GetById(message.ChannelId);
-        if (channel == null || channel.IsArchived || !_chatAuth.CanUserAccessChannel(channel, employee))
+        if (channel == null || channel.IsArchived || !_chatAuth.CanUserAccessChannel(channel, employee) || _chatAuth.IsUserSuspendedInChannelSilo(channel, employee))
         {
             _logger.LogWarning("ToggleReaction failed: User {UserId} denied access to Channel {ChannelId}", employee.Id, message.ChannelId);
             return Task.FromResult(SpokesResult.Failure("User is not authorized to react in this channel.", "FORBIDDEN"));
@@ -1649,9 +2306,15 @@ public class ChatService : IChatService
             throw new ArgumentException("At least one team ID is required.", nameof(teamIds));
         }
 
-        if (distinctTeamIds.Any(id => _teams.GetById(id) == null))
+        var resolvedTeams = new List<Team>(distinctTeamIds.Count);
+        foreach (var id in distinctTeamIds)
         {
-            throw new ArgumentException("One or more specified teams were not found.", nameof(teamIds));
+            var team = _teams.GetById(id);
+            if (team == null)
+            {
+                throw new ArgumentException("One or more specified teams were not found.", nameof(teamIds));
+            }
+            resolvedTeams.Add(team);
         }
 
         if (actor.IsAdmin)
@@ -1660,25 +2323,37 @@ public class ChatService : IChatService
         }
 
         var actorTeamIds = _chatAuth.GetUserTeamIds(actor);
-        if (distinctTeamIds.Any(id => !actorTeamIds.Contains(id)))
-        {
-            throw new UnauthorizedAccessException("User can only create team channels for teams they belong to.");
-        }
+        HashSet<string>? discoverableTeamIds = null;
 
-        if (_privacyService != null)
+        foreach (var team in resolvedTeams)
         {
-            var discoverableTeamIds = _privacyService
-                .FilterDiscoverableTeams(actor, _teams.GetAll())
-                .Select(t => t.Id)
-                .ToHashSet(StringComparer.Ordinal);
-            if (distinctTeamIds.Any(id => !discoverableTeamIds.Contains(id)))
+            bool isSiloMgrForTeam = _silos != null &&
+                                    _silos.HasAnySilos() &&
+                                    _chatAuth.CanUserManageSiloChat(actor, SiloConstants.NormalizeSiloId(team.SiloId));
+            if (isSiloMgrForTeam)
             {
-                throw new UnauthorizedAccessException("User can only target discoverable teams.");
+                continue;
+            }
+
+            if (!actorTeamIds.Contains(team.Id))
+            {
+                throw new UnauthorizedAccessException("User can only create team channels for teams they belong to.");
+            }
+
+            if (_privacyService != null)
+            {
+                discoverableTeamIds ??= (_privacyService.FilterDiscoverableTeams(actor, _teams.GetAll()) ?? [])
+                    .Select(t => t.Id)
+                    .ToHashSet(StringComparer.Ordinal);
+                if (!discoverableTeamIds.Contains(team.Id))
+                {
+                    throw new UnauthorizedAccessException("User can only target discoverable teams.");
+                }
             }
         }
     }
 
-    public ChatChannel CreateTeamChannel(string initiatorUserId, List<string> teamIds)
+    public ChatChannel CreateTeamChannel(string initiatorUserId, List<string> teamIds, string? defaultNotificationLevel = null)
     {
         if (string.IsNullOrWhiteSpace(initiatorUserId))
             throw new UnauthorizedAccessException("Initiator user ID is required.");
@@ -1686,15 +2361,43 @@ public class ChatService : IChatService
             throw new ArgumentException("At least one team ID is required.", nameof(teamIds));
 
         var actor = EnsureActorCanCreateChannel(initiatorUserId);
-        if (!actor.IsAdmin && !actor.HasPermission(AppPermissions.Chat.CreateChannels))
-        {
-            throw new UnauthorizedAccessException("User is not authorized to create channels.");
-        }
 
         var distinctTeamIds = teamIds
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .Distinct(StringComparer.Ordinal)
             .ToList();
+
+        var targetTeams = distinctTeamIds
+            .Select(id => _teams.GetById(id))
+            .Where(t => t != null)
+            .ToList();
+
+        if (targetTeams.Count != distinctTeamIds.Count || distinctTeamIds.Count == 0)
+        {
+            throw new ArgumentException("One or more specified teams were not found.", nameof(teamIds));
+        }
+
+        var resolvedSiloId = targetTeams
+            .Select(t => t!.SiloId)
+            .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));
+        if (!string.IsNullOrWhiteSpace(resolvedSiloId))
+        {
+            resolvedSiloId = SiloConstants.NormalizeSiloId(resolvedSiloId);
+        }
+        else if (_silos != null && _silos.HasAnySilos())
+        {
+            resolvedSiloId = SiloConstants.DefaultSiloId;
+        }
+
+        bool canCreateInAllTargetSilos = _silos != null && _silos.HasAnySilos()
+            ? targetTeams.All(t => _chatAuth.CanUserCreateChannelInSilo(actor, SiloConstants.NormalizeSiloId(t!.SiloId)))
+            : _chatAuth.CanUserCreateChannelInSilo(actor, resolvedSiloId);
+
+        if (!canCreateInAllTargetSilos)
+        {
+            throw new UnauthorizedAccessException("User is not authorized to create channels.");
+        }
+
         ValidateTeamChannelTargets(actor, distinctTeamIds);
 
         if (distinctTeamIds.Count == 1)
@@ -1706,25 +2409,24 @@ public class ChatService : IChatService
             }
         }
 
-        var teamNames = distinctTeamIds
-            .Select(id => _teams.GetById(id))
-            .Where(t => t != null)
-            .Select(t => t!.Name)
-            .ToList();
+        var teamNames = targetTeams.Select(t => t!.Name).ToList();
         var defaultName = string.Join(", ", teamNames);
 
         var channel = new ChatChannel
         {
             Name = defaultName,
             ChannelType = ChatChannelType.Team,
+            SiloId = resolvedSiloId,
             LinkedEntityId = distinctTeamIds.Count == 1 ? distinctTeamIds[0] : null,
             AllowedTeamIds = distinctTeamIds,
             ParticipantIds = new List<string>(),
             CreatedById = initiatorUserId,
             CreatedAt = DateTime.UtcNow,
             LastActivityAt = DateTime.UtcNow,
-            IsEncrypted = false
+            IsEncrypted = false,
+            DefaultNotificationLevel = ChatNotificationLevel.Normalize(defaultNotificationLevel)
         };
+        channel.Normalize();
 
         _channels.Save(channel);
         _chatState.NotifyChannelCreated(channel);
@@ -1757,7 +2459,52 @@ public class ChatService : IChatService
         }
         else
         {
-            if (!actor.IsAdmin && !actor.HasPermission(AppPermissions.Chat.CreateChannels))
+            // Resolve target SiloId for General / Team channels
+            string? targetSiloId = null;
+            if (channel.ChannelType == ChatChannelType.General || channel.ChannelType == ChatChannelType.Team)
+            {
+                if (_silos != null && _silos.HasAnySilos())
+                {
+                    if (!string.IsNullOrWhiteSpace(channel.SiloId))
+                    {
+                        targetSiloId = channel.SiloId.Trim();
+                    }
+                    else if (channel.ChannelType == ChatChannelType.Team && !string.IsNullOrWhiteSpace(channel.LinkedEntityId))
+                    {
+                        var linkedTeam = _teams.GetById(channel.LinkedEntityId);
+                        targetSiloId = SiloConstants.NormalizeSiloId(linkedTeam?.SiloId);
+                    }
+                    else
+                    {
+                        var actorSilos = _silos.GetSilosForUser(actor.Id);
+                        targetSiloId = actorSilos.Count == 1
+                            ? actorSilos[0].Id
+                            : SiloConstants.DefaultSiloId;
+                    }
+
+                    var targetSilo = _silos.GetById(targetSiloId);
+                    if (targetSilo == null)
+                    {
+                        throw new UnauthorizedAccessException("Target silo does not exist.");
+                    }
+
+                    if (!targetSilo.IsMember(actor.Id))
+                    {
+                        throw new UnauthorizedAccessException("User must belong to the target silo to create channels in it.");
+                    }
+
+                    channel.SiloId = targetSilo.Id;
+                }
+            }
+
+            bool isTargetSiloManager = !string.IsNullOrWhiteSpace(targetSiloId) &&
+                                       _chatAuth.CanUserManageSiloChat(actor, targetSiloId);
+
+            bool canCreate = channel.ChannelType == ChatChannelType.Project
+                ? (actor.IsAdmin || actor.HasPermission(AppPermissions.Chat.CreateChannels))
+                : _chatAuth.CanUserCreateChannelInSilo(actor, targetSiloId);
+
+            if (!canCreate)
             {
                 throw new UnauthorizedAccessException("User is not authorized to create channels.");
             }
@@ -1775,7 +2522,10 @@ public class ChatService : IChatService
                     targetTeamIds.Add(channel.LinkedEntityId);
                 }
 
-                ValidateTeamChannelTargets(actor, targetTeamIds);
+                if (!isTargetSiloManager)
+                {
+                    ValidateTeamChannelTargets(actor, targetTeamIds);
+                }
             }
 
             if (channel.ChannelType == ChatChannelType.General)
@@ -1786,7 +2536,7 @@ public class ChatService : IChatService
                     throw new UnauthorizedAccessException("User is not authorized to create public channels.");
                 }
 
-                if (!actor.IsAdmin && channel.AllowedTeamIds != null && channel.AllowedTeamIds.Count > 0)
+                if (!actor.IsAdmin && !isTargetSiloManager && channel.AllowedTeamIds != null && channel.AllowedTeamIds.Count > 0)
                 {
                     var actorTeamIds = _chatAuth.GetUserTeamIds(actor);
                     if (channel.AllowedTeamIds.Any(id => !actorTeamIds.Contains(id)))
@@ -1795,6 +2545,11 @@ public class ChatService : IChatService
                     }
                 }
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(channel.Icon) && !SvgIconValidator.IsValidIconSvg(channel.Icon))
+        {
+            throw new ArgumentException("Invalid channel icon.", nameof(channel));
         }
 
         channel.Normalize();
@@ -1887,6 +2642,13 @@ public class ChatService : IChatService
             return SpokesResult.Failure(accessError, "ACCESS_DENIED");
         }
 
+        if (!string.IsNullOrWhiteSpace(channel.Icon) && !SvgIconValidator.IsValidIconSvg(channel.Icon))
+        {
+            RestoreRejectedChannelMutation(existingSnapshot, channel);
+            _logger.LogWarning("UpdateChannel rejected: invalid SVG icon for channel {ChannelId} by {UserId}", channel.Id, requestingUserId);
+            return SpokesResult.Failure("Invalid channel icon.", "INVALID_ICON");
+        }
+
         channel.Normalize();
 
         EvictRevokedChannelUsers(existing, channel);
@@ -1951,6 +2713,13 @@ public class ChatService : IChatService
 
         if (!actor.IsAdmin)
         {
+            var targetChannel = existing ?? updated;
+            bool isSiloMgrForChannel = _chatAuth.IsSiloManagerForChannel(targetChannel, actor);
+            string? channelSiloId = _silos != null && _silos.HasAnySilos() &&
+                (targetChannel.ChannelType == ChatChannelType.General || targetChannel.ChannelType == ChatChannelType.Team)
+                ? SiloConstants.NormalizeSiloId(targetChannel.SiloId)
+                : null;
+
             var addedTeams = existing == null
                 ? updatedTeams.ToList()
                 : updatedTeams.Where(t => !existingTeams.Contains(t)).ToList();
@@ -1976,6 +2745,11 @@ public class ChatService : IChatService
 
                 foreach (var targetId in addedUsers.Where(id => !string.Equals(id, actor.Id, StringComparison.Ordinal)))
                 {
+                    if (isSiloMgrForChannel && !string.IsNullOrWhiteSpace(channelSiloId) && _silos!.IsUserInSilo(channelSiloId, targetId))
+                    {
+                        continue;
+                    }
+
                     var target = _employees.GetById(targetId);
                     if (target != null && !_privacyService.CanDiscoverUser(actor, target))
                     {
@@ -2028,7 +2802,9 @@ public class ChatService : IChatService
                     _logger.LogWarning(ex, "DeleteChannel: failed to delete attachment {FilePath} for message {MessageId}", filePath, messageId);
                 }
             },
-            pollService: _pollService);
+            pollService: _pollService,
+            calendarService: _calendarService,
+            calendarEventsFallback: _calendarEvents);
 
         EvictUsersFromTransportAndTokens(channelId, impactedUserIds);
         if (_externalShareService != null && channel.IsVoiceChannel)
@@ -2060,7 +2836,9 @@ public class ChatService : IChatService
         FileTokenService? fileTokenService,
         NotificationQueueService? notificationQueue,
         Action<string, string> deleteAttachmentFile,
-        PollService? pollService = null)
+        PollService? pollService = null,
+        CalendarService? calendarService = null,
+        CalendarEventRepository? calendarEventsFallback = null)
     {
         channels?.Delete(channelId);
 
@@ -2148,6 +2926,21 @@ public class ChatService : IChatService
                 album.SharedWithChannelIds.RemoveAll(id => string.Equals(id, channelId, StringComparison.Ordinal));
                 album.EncryptedAlbumKeys.Remove(channelKeyName);
                 albumsFallback.Save(album);
+            }
+        }
+
+        if (calendarService != null)
+        {
+            calendarService.RemoveDeletedChannelShares(channelId);
+        }
+        else if (calendarEventsFallback != null)
+        {
+            foreach (var evt in calendarEventsFallback.GetAll()
+                .Where(e => e.SharedWithChannelIds != null && e.SharedWithChannelIds.Contains(channelId, StringComparer.Ordinal))
+                .ToList())
+            {
+                evt.SharedWithChannelIds.RemoveAll(id => string.Equals(id, channelId, StringComparison.Ordinal));
+                calendarEventsFallback.Save(evt);
             }
         }
 
@@ -2249,8 +3042,7 @@ public class ChatService : IChatService
         }
 
         var employee = _employees.GetById(requestingUserId);
-        if (employee == null || !employee.IsActive || employee.IsSuspended || employee.IsBanned ||
-            (!employee.IsAdmin && !employee.HasPermission(AppPermissions.Chat.EditAllPublicChannels)))
+        if (employee == null || !_chatAuth.CanUserManageAnyCategories(employee))
         {
             _logger.LogWarning("UpdateChannelOrders rejected: user {UserId} lacks channel ordering permissions", requestingUserId);
             return SpokesResult.Failure("User is not authorized to reorder channels.", "ACCESS_DENIED");
@@ -2263,16 +3055,26 @@ public class ChatService : IChatService
                 channel.ChannelType != ChatChannelType.Direct &&
                 channel.ChannelType != ChatChannelType.Group)
             {
+                if (_silos != null && _silos.HasAnySilos())
+                {
+                    var channelSiloId = SiloConstants.NormalizeSiloId(channel.SiloId);
+                    if (!_chatAuth.CanUserManageCategoriesInSilo(employee, channelSiloId))
+                    {
+                        continue;
+                    }
+                }
+
                 channel.DisplayOrder = kvp.Value;
                 _channels.Save(channel);
                 _chatState.NotifyChannelCreated(channel);
             }
         }
 
+        _chatState.NotifySidebarOrderChanged(null);
         return SpokesResult.Success();
     }
 
-    private bool TryAuthorizeCategoryManager(string requestingUserId, out Employee? actor)
+    private bool TryAuthorizeCategoryManager(string requestingUserId, out Employee? actor, string? targetSiloId = null)
     {
         actor = null;
         if (string.IsNullOrWhiteSpace(requestingUserId))
@@ -2281,9 +3083,7 @@ public class ChatService : IChatService
         }
 
         var candidate = _employees.GetById(requestingUserId);
-        if (candidate is not { IsActive: true, IsSuspended: false, IsBanned: false } ||
-            !candidate.HasPermission(AppPermissions.Chat.Use) ||
-            (!candidate.IsAdmin && !candidate.HasPermission(AppPermissions.Chat.EditAllPublicChannels)))
+        if (candidate == null || !_chatAuth.CanUserManageCategoriesInSilo(candidate, targetSiloId))
         {
             return false;
         }
@@ -2300,7 +3100,8 @@ public class ChatService : IChatService
 
     public int GetCategoryChannelCount(string categoryId, string requestingUserId)
     {
-        if (!TryAuthorizeCategoryManager(requestingUserId, out var actor) || actor == null)
+        var category = _categories?.GetById(categoryId);
+        if (!TryAuthorizeCategoryManager(requestingUserId, out var actor, category?.SiloId) || actor == null)
         {
             throw new UnauthorizedAccessException("User is not authorized to manage chat categories.");
         }
@@ -2310,16 +3111,35 @@ public class ChatService : IChatService
             return 0;
         }
 
-        bool canViewArchive = actor.IsAdmin || actor.HasPermission(AppPermissions.Chat.ViewArchive);
         return _channels.GetAll().Count(c =>
             string.Equals(c.CategoryId, categoryId, StringComparison.Ordinal) &&
-            (!c.IsArchived || canViewArchive) &&
+            (!c.IsArchived || _chatAuth.CanUserViewArchivedChannel(c, actor)) &&
             _chatAuth.CanUserAccessChannel(c, actor));
     }
 
-    public SpokesResult<ChatCategory> CreateCategory(string name, string requestingUserId)
+    public SpokesResult<ChatCategory> CreateCategory(string name, string requestingUserId, string? siloId = null)
     {
-        if (!TryAuthorizeCategoryManager(requestingUserId, out _))
+        string? resolvedSiloId = null;
+        if (_silos != null && _silos.HasAnySilos())
+        {
+            if (!string.IsNullOrWhiteSpace(siloId))
+            {
+                resolvedSiloId = siloId.Trim();
+                if (_silos.GetById(resolvedSiloId) == null)
+                {
+                    return SpokesResult<ChatCategory>.Failure("Target silo not found.", "NOT_FOUND");
+                }
+            }
+            else
+            {
+                var emp = _employees.GetById(requestingUserId);
+                bool hasGlobalSiloManage = emp != null && (emp.IsEffectiveAdmin || emp.HasEffectivePermission(AppPermissions.Silos.ManageAll, allowSuspended: false));
+                var managed = emp != null ? _silos.GetManagedSilos(emp.Id, hasGlobalSiloManage) : [];
+                resolvedSiloId = managed.Count == 1 ? managed[0].Id : SiloConstants.DefaultSiloId;
+            }
+        }
+
+        if (!TryAuthorizeCategoryManager(requestingUserId, out _, resolvedSiloId))
         {
             _logger.LogWarning("CreateCategory rejected: user {UserId} lacks category management permissions", requestingUserId);
             return SpokesResult<ChatCategory>.Failure("User is not authorized to manage chat categories.", "ACCESS_DENIED");
@@ -2336,32 +3156,45 @@ public class ChatService : IChatService
         }
 
         var categories = GetCategories();
-        var publicCat = categories.FirstOrDefault(c => c.Id == "sys_public");
-        var startOrder = publicCat?.DisplayOrder ?? -600;
-        var projectsCat = categories.FirstOrDefault(c => c.Id == "sys_projects");
-        var endOrder = projectsCat?.DisplayOrder ?? -500;
-
-        var customCatsInSpace = categories
-            .Where(c => !c.IsSystem && c.DisplayOrder > startOrder && c.DisplayOrder < endOrder)
+        var nonArchiveCategories = categories
+            .Where(c => !string.Equals(c.Id, SidebarOrderHelper.ArchiveCategoryId, StringComparison.Ordinal))
             .ToList();
-        var newOrder = customCatsInSpace.Count > 0 ? customCatsInSpace.Max(c => c.DisplayOrder) + 1 : startOrder + 1;
 
-        if (newOrder >= endOrder)
+        var targetSilo = !string.IsNullOrWhiteSpace(resolvedSiloId) ? _silos?.GetById(resolvedSiloId) : null;
+        var owningSiloCats = !string.IsNullOrWhiteSpace(resolvedSiloId)
+            ? nonArchiveCategories
+                .Where(c => SidebarOrderHelper.DoesCategoryBelongToSilo(c, resolvedSiloId, targetSilo?.DefaultCategoryId))
+                .ToList()
+            : [];
+
+        int newOrder;
+        if (owningSiloCats.Count > 0)
         {
-            foreach (var c in categories.Where(c => c.Id != "sys_archive" && c.DisplayOrder >= newOrder))
-            {
-                c.DisplayOrder++;
-                _categories.Save(c);
-            }
+            newOrder = owningSiloCats.Max(c => c.DisplayOrder) + 1;
+        }
+        else
+        {
+            var anySiloCats = nonArchiveCategories
+                .Where(c => !string.IsNullOrWhiteSpace(c.SiloId) || string.Equals(c.Id, SidebarOrderHelper.PublicCategoryId, StringComparison.Ordinal))
+                .ToList();
+            newOrder = anySiloCats.Count > 0 ? anySiloCats.Max(c => c.DisplayOrder) + 1 : -599;
+        }
+
+        foreach (var c in nonArchiveCategories.Where(c => c.DisplayOrder >= newOrder))
+        {
+            c.DisplayOrder++;
+            _categories.Save(c);
         }
 
         var newCat = new ChatCategory
         {
             Name = name.Trim(),
-            DisplayOrder = newOrder
+            DisplayOrder = newOrder,
+            SiloId = resolvedSiloId
         };
 
         _categories.Save(newCat);
+        _chatState.NotifySidebarOrderChanged(null);
         return SpokesResult<ChatCategory>.Success(newCat);
     }
 
@@ -2372,7 +3205,7 @@ public class ChatService : IChatService
             return SpokesResult.Failure("Category orders are required.", "INVALID_INPUT");
         }
 
-        if (!TryAuthorizeCategoryManager(requestingUserId, out _))
+        if (!TryAuthorizeCategoryManager(requestingUserId, out var actor) || actor == null)
         {
             _logger.LogWarning("UpdateCategoryOrders rejected: user {UserId} lacks category management permissions", requestingUserId);
             return SpokesResult.Failure("User is not authorized to reorder chat categories.", "ACCESS_DENIED");
@@ -2388,12 +3221,78 @@ public class ChatService : IChatService
             var cat = _categories.GetById(kvp.Key);
             if (cat == null) continue;
 
-            cat.DisplayOrder = string.Equals(cat.Id, "sys_archive", StringComparison.Ordinal)
-                ? 10000
+            if (_silos != null && _silos.HasAnySilos() && !_chatAuth.CanUserManageCategoriesInSilo(actor, cat.SiloId))
+            {
+                continue;
+            }
+
+            cat.DisplayOrder = string.Equals(cat.Id, SidebarOrderHelper.ArchiveCategoryId, StringComparison.Ordinal)
+                ? SidebarOrderHelper.ArchiveDisplayOrder
                 : kvp.Value;
             _categories.Save(cat);
         }
 
+        _chatState.NotifySidebarOrderChanged(null);
+        return SpokesResult.Success();
+    }
+
+    public SpokesResult SavePersonalSidebarOrder(
+        string userId,
+        Dictionary<string, int>? customSiloOrder = null,
+        Dictionary<string, int>? customCategoryOrder = null,
+        Dictionary<string, int>? customChannelOrder = null)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return SpokesResult.Failure("User ID is required.", "ACCESS_DENIED");
+        }
+
+        var employee = _employees.GetById(userId);
+        if (employee is not { IsActive: true, IsSuspended: false, IsBanned: false })
+        {
+            return SpokesResult.Failure("User is not authorized to update sidebar order.", "ACCESS_DENIED");
+        }
+
+        if (customSiloOrder != null)
+        {
+            employee.CustomSiloOrder = new Dictionary<string, int>(customSiloOrder, StringComparer.Ordinal);
+        }
+
+        if (customCategoryOrder != null)
+        {
+            employee.CustomCategoryOrder = new Dictionary<string, int>(customCategoryOrder, StringComparer.Ordinal);
+        }
+
+        if (customChannelOrder != null)
+        {
+            employee.CustomChannelOrder = new Dictionary<string, int>(customChannelOrder, StringComparer.Ordinal);
+        }
+
+        employee.UsesCustomSidebarOrder = true;
+        _employees.Save(employee);
+        _chatState.NotifySidebarOrderChanged(employee.Id);
+        return SpokesResult.Success();
+    }
+
+    public SpokesResult ResetPersonalSidebarOrder(string userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return SpokesResult.Failure("User ID is required.", "ACCESS_DENIED");
+        }
+
+        var employee = _employees.GetById(userId);
+        if (employee is not { IsActive: true, IsSuspended: false, IsBanned: false })
+        {
+            return SpokesResult.Failure("User is not authorized to reset sidebar order.", "ACCESS_DENIED");
+        }
+
+        employee.UsesCustomSidebarOrder = false;
+        employee.CustomSiloOrder.Clear();
+        employee.CustomCategoryOrder.Clear();
+        employee.CustomChannelOrder.Clear();
+        _employees.Save(employee);
+        _chatState.NotifySidebarOrderChanged(employee.Id);
         return SpokesResult.Success();
     }
 
@@ -2404,7 +3303,8 @@ public class ChatService : IChatService
             return SpokesResult.Failure("Category ID is required.", "INVALID_INPUT");
         }
 
-        if (!TryAuthorizeCategoryManager(requestingUserId, out var actor) || actor == null)
+        var existingCat = _categories?.GetById(categoryId);
+        if (!TryAuthorizeCategoryManager(requestingUserId, out var actor, existingCat?.SiloId) || actor == null)
         {
             _logger.LogWarning("DeleteCategory rejected: user {UserId} lacks category management permissions", requestingUserId);
             return SpokesResult.Failure("User is not authorized to delete chat categories.", "ACCESS_DENIED");
@@ -2415,13 +3315,13 @@ public class ChatService : IChatService
             return SpokesResult.Failure("Category repository is not configured.", "UNAVAILABLE");
         }
 
-        var cat = _categories.GetById(categoryId);
+        var cat = existingCat;
         if (cat == null)
         {
             return SpokesResult.Failure("Category not found.", "NOT_FOUND");
         }
 
-        if (cat.IsSystem)
+        if (cat.IsSystem || cat.IsSiloDefault)
         {
             return SpokesResult.Failure("System categories cannot be deleted.", "FORBIDDEN");
         }
@@ -2430,7 +3330,6 @@ public class ChatService : IChatService
             .Where(c => string.Equals(c.CategoryId, categoryId, StringComparison.Ordinal))
             .ToList();
 
-        bool canViewArchive = actor.IsAdmin || actor.HasPermission(AppPermissions.Chat.ViewArchive);
         foreach (var ch in channelsInCat)
         {
             if (ch.IsEncrypted && !isSessionUnlocked)
@@ -2438,7 +3337,7 @@ public class ChatService : IChatService
                 return SpokesResult.Failure("Session must have secure chat unlocked to modify encrypted channels in this category.", "VAULT_LOCKED");
             }
 
-            if ((ch.IsArchived && !canViewArchive) ||
+            if ((ch.IsArchived && !_chatAuth.CanUserViewArchivedChannel(ch, actor)) ||
                 !_chatAuth.CanUserAccessChannel(ch, actor) ||
                 !_chatAuth.CanUserManageChannel(ch, actor, isSessionUnlocked))
             {

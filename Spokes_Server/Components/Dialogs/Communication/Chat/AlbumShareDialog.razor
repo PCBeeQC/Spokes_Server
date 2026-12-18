@@ -1,0 +1,734 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@using Spokes_Server.Core.Services.Storage
+@using Spokes_Server.Components.Shared
+@using Spokes_Server.Components.Shared.ExternalShare
+@inject Database Db
+@inject IChatChannelAccessService ChatAccess
+@inject IChatAuthorizationService ChatAuth
+@inject IUserPrivacyService PrivacyService
+@inject AlbumService AlbumService
+@inject ExternalShareService ShareService
+@inject AlbumExternalShareProvider AlbumShareProvider
+@inject ScopedKeystoreService ScopedKeystore
+@inject IFileService FileService
+@inject EmployeeDisplayService EmployeeDisplay
+@inject IDialogService DialogService
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.Share" Size="Size.Small" Color="Color.Primary" />
+            <MudText Typo="Typo.h6">@Loc["Share Album"]</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div style="max-height: 78vh; overflow-y: auto;">
+        <div class="d-flex flex-column gap-4 pb-2">
+            @* --- Top Action Bar: Share to Chat + Create Share Link --- *@
+            @if (IsOwner)
+            {
+                <div class="d-flex flex-wrap gap-2">
+                    @if (CanShareToChat)
+                    {
+                        <MudButton Variant="Variant.Outlined"
+                                   Color="Color.Primary"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.Chat"
+                                   OnClick="TriggerShareToChat"
+                                   Class="flex-grow-1">
+                            @Loc["Share to Chat"]
+                        </MudButton>
+                    }
+                    @if (CanExternalShare)
+                    {
+                        <MudButton Variant="Variant.Outlined"
+                                   Color="Color.Primary"
+                                   Size="Size.Small"
+                                   StartIcon="@(_showCreateLinkForm ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.Link)"
+                                   OnClick="@(() => { _showCreateLinkForm = !_showCreateLinkForm; _errorMessage = null; })"
+                                   Class="flex-grow-1">
+                            @Loc["Create Share Link"]
+                        </MudButton>
+                    }
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(_errorMessage))
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined">@_errorMessage</MudAlert>
+            }
+
+            @* --- Inline Create View-Only Gallery Link Form --- *@
+            @if (_showCreateLinkForm && IsOwner && CanExternalShare)
+            {
+                <MudPaper Elevation="0" Outlined="true" Class="pa-4 rounded-lg">
+                    <MudText Typo="Typo.subtitle2" Style="font-weight: 600;" Class="mb-1">@Loc["New Public Share Link"]</MudText>
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="mb-3 d-block">
+                        @Loc["Anyone with this view-only link can browse and download photos from this album without a Spokes account. For guest photo uploads, use Event Link & QR."]
+                    </MudText>
+
+                    @if (_album?.IsEncrypted == true && string.IsNullOrWhiteSpace(PlainAlbumKey))
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-3">
+                            @Loc["Unlock your Secure Vault before creating a public share link for an encrypted album."]
+                        </MudAlert>
+                    }
+
+                    <MudStack Spacing="3">
+                        <LinkLifetimePicker Duration="@_linkLifetime"
+                                            Label="@Loc["Link Expiration"]"
+                                            AllowNever="@(_serverMaxLifetime == null || _serverMaxLifetime.IsNever)" />
+
+                        <MudTextField T="string"
+                                      @bind-Value="_passcode"
+                                      Label="@Loc["Optional Passcode"]"
+                                      Placeholder="@Loc["Leave blank for direct link access"]"
+                                      Variant="Variant.Outlined"
+                                      Margin="Margin.Dense"
+                                      MaxLength="64"
+                                      HelperText="@Loc["4–64 characters. Visitors must enter this passcode to open the gallery."]" />
+
+                        <div class="d-flex justify-end gap-2">
+                            <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => _showCreateLinkForm = false)">@Loc["Cancel"]</MudButton>
+                            <MudButton Variant="Variant.Filled"
+                                       Color="Color.Primary"
+                                       Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.AddLink"
+                                       Disabled="@(_isCreatingLink || (_album?.IsEncrypted == true && string.IsNullOrWhiteSpace(PlainAlbumKey)))"
+                                       OnClick="CreateViewOnlyLinkAsync">
+                                @if (_isCreatingLink)
+                                {
+                                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                                }
+                                @Loc["Create Link"]
+                            </MudButton>
+                        </div>
+                    </MudStack>
+                </MudPaper>
+            }
+
+            @* --- Section 1: Active Share Links --- *@
+            @if (CanExternalShare || _activeLinks.Count > 0)
+            {
+                <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                    <div class="d-flex align-center justify-space-between px-4 py-2" style="background-color: var(--mud-palette-background-gray); border-bottom: 1px solid var(--mud-palette-lines-default);">
+                        <div class="d-flex align-center gap-2">
+                            <MudIcon Icon="@Icons.Material.Filled.Link" Size="Size.Small" Color="Color.Primary" />
+                            <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Active Share Links"]</MudText>
+                        </div>
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Class="ma-0">@_activeLinks.Count</MudChip>
+                    </div>
+
+                    @if (_activeLinks.Count == 0)
+                    {
+                        <div class="px-4 py-3">
+                            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                                @Loc["No active public share links for this album."]
+                            </MudText>
+                        </div>
+                    }
+                    else
+                    {
+                        <MudStack Spacing="2" Class="pa-3">
+                            @foreach (var link in _activeLinks)
+                            {
+                                var settings = link.GetSettings<AlbumShareSettings>();
+                                var isEventLink = link.Capabilities.Contains(ExternalShareCapabilities.Album.Upload, StringComparer.OrdinalIgnoreCase);
+                                var fullUrl = _revealedUrls.TryGetValue(link.Id, out var u) ? u : string.Empty;
+                                var qrExpanded = _expandedQrLinkIds.Contains(link.Id);
+
+                                <MudPaper @key="link.Id" Outlined="true" Class="pa-3 rounded-lg">
+                                    <div class="d-flex align-center justify-space-between gap-2 flex-wrap">
+                                        <div class="d-flex align-center gap-2 flex-wrap" style="min-width: 0;">
+                                            <MudChip T="string"
+                                                     Size="Size.Small"
+                                                     Color="@(isEventLink ? Color.Info : Color.Success)"
+                                                     Variant="Variant.Outlined"
+                                                     Class="ma-0">
+                                                @(isEventLink ? (settings.IsPublished ? Loc["Event (Published)"] : Loc["Event (Collecting)"]) : Loc["Share Link"])
+                                            </MudChip>
+                                            @if (link.HasPasscode)
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Icon="@Icons.Material.Filled.Lock" Class="ma-0">@Loc["Passcode"]</MudChip>
+                                            }
+                                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                                @(link.ExpiresAtUtc.HasValue
+                                                    ? string.Format(Loc["Expires {0}"].Value, link.ExpiresAtUtc.Value.ToLocalTime().ToString("MMM dd, yyyy"))
+                                                    : Loc["Never expires"].Value)
+                                            </MudText>
+                                        </div>
+
+                                        <div class="d-flex align-center gap-1 flex-shrink-0">
+                                            @if (!string.IsNullOrEmpty(fullUrl))
+                                            {
+                                                <MudIconButton Icon="@Icons.Material.Filled.ContentCopy"
+                                                               Size="Size.Small"
+                                                               title="@Loc["Copy Link"]"
+                                                               OnClick="@(() => CopyUrlAsync(fullUrl))" />
+                                                <MudIconButton Icon="@Icons.Material.Filled.QrCode2"
+                                                               Size="Size.Small"
+                                                               Color="@(qrExpanded ? Color.Primary : Color.Default)"
+                                                               title="@Loc["Show QR Code"]"
+                                                               OnClick="@(() => ToggleQr(link.Id))" />
+                                            }
+                                            @if (CurrentUser != null && ShareService.CanRevokeGrant(link, CurrentUser))
+                                            {
+                                                <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline"
+                                                               Size="Size.Small"
+                                                               Color="Color.Error"
+                                                               title="@Loc["Revoke Link"]"
+                                                               OnClick="@(() => RevokeLinkAsync(link))" />
+                                            }
+                                        </div>
+                                    </div>
+
+                                    @if (CurrentUser != null && ShareService.CanRevokeGrant(link, CurrentUser))
+                                    {
+                                        <div class="mt-2">
+                                            <ShareLinkPasscodeControl Link="@link"
+                                                                      CurrentUser="@CurrentUser"
+                                                                      Compact="true"
+                                                                      OnChanged="OnShareLinkPasscodeChanged" />
+                                        </div>
+                                    }
+
+                                    @if (qrExpanded && !string.IsNullOrEmpty(fullUrl))
+                                    {
+                                        <div class="mt-3 pt-3" style="border-top: 1px solid var(--mud-palette-lines-default);">
+                                            <QrCodeDisplay Url="@fullUrl"
+                                                           EventTitle="@(_album?.Title ?? Loc["Shared Album"].Value)"
+                                                           PasscodeHint="@(link.HasPasscode ? Loc["Passcode required — ask the host"].Value : null)"
+                                                           ShowPrintCard="@isEventLink"
+                                                           ServerProfile="@Db.CompanyProfile.Get()" />
+                                        </div>
+                                    }
+                                </MudPaper>
+                            }
+                        </MudStack>
+                    }
+                </MudPaper>
+            }
+
+            @* --- Section 2: Server Access (Channels, Contributors, & Members) --- *@
+            <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                <div class="d-flex align-center justify-space-between px-4 py-2" style="background-color: var(--mud-palette-background-gray); border-bottom: 1px solid var(--mud-palette-lines-default);">
+                    <div class="d-flex align-center gap-2">
+                        <MudIcon Icon="@Icons.Material.Filled.People" Size="Size.Small" Color="Color.Primary" />
+                        <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Server Access"]</MudText>
+                    </div>
+                    @if (IsOwner)
+                    {
+                        <MudButton Variant="Variant.Text"
+                                   Size="Size.Small"
+                                   Color="Color.Primary"
+                                   StartIcon="@(_editingContributors ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.PersonAdd)"
+                                   OnClick="@(() => _editingContributors = !_editingContributors)">
+                            @Loc["Manage Contributors"]
+                        </MudButton>
+                    }
+                </div>
+
+                <div class="pa-3 d-flex flex-column gap-3">
+                    @* Inline Contributor Editor (Owner only) *@
+                    @if (IsOwner && _editingContributors)
+                    {
+                        <MudPaper Elevation="0" Outlined="true" Class="pa-3 rounded-lg" Style="background-color: var(--mud-palette-background-gray);">
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="mb-2 d-block">
+                                @Loc["Contributors can upload and delete their own media, and add captions based on their permission below."]
+                            </MudText>
+                            <UserGroupPicker Target="UserGroupPickerTarget.UsersOnly"
+                                             Style="UserGroupPickerStyle.Checklist"
+                                             AllowSelf="false"
+                                             @bind-SelectedUserIds="_selectedContributorIds"
+                                             MaxChecklistHeightPx="200" />
+
+                            @if (SelectedContributorEmployees.Count > 0)
+                            {
+                                <MudDivider Class="my-2" />
+                                <MudText Typo="Typo.caption" Style="font-weight: 600;" Class="mb-1 d-block">@Loc["Caption Permissions"]</MudText>
+                                <MudStack Spacing="1">
+                                    @foreach (var emp in SelectedContributorEmployees)
+                                    {
+                                        var canCaptionAll = !_captionRestrictedIds.Contains(emp.Id);
+                                        <div @key="emp.Id" class="d-flex align-center justify-space-between gap-2">
+                                            <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                                <EmployeeAvatar Employee="@emp" Size="Size.Small" ShowPresence="false" />
+                                                <div style="min-width: 0;">
+                                                    <MudText Typo="Typo.body2" Class="text-truncate">@emp.FullName</MudText>
+                                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                                        @(canCaptionAll ? Loc["Can caption all photos"] : Loc["Own uploads only"])
+                                                    </MudText>
+                                                </div>
+                                            </div>
+                                            <MudSwitch T="bool"
+                                                       Value="@canCaptionAll"
+                                                       ValueChanged="@(v => SetCanCaptionAll(emp.Id, v))"
+                                                       Color="Color.Primary"
+                                                       Size="Size.Small"
+                                                       Class="ma-0 flex-shrink-0" />
+                                        </div>
+                                    }
+                                </MudStack>
+                            }
+
+                            <div class="d-flex justify-end gap-2 mt-3">
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="CancelContributorEdit">@Loc["Cancel"]</MudButton>
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="@_isSavingContributors" OnClick="SaveContributorsAsync">
+                                    @Loc["Save Contributors"]
+                                </MudButton>
+                            </div>
+                        </MudPaper>
+                    }
+
+                    @* Shared Channels *@
+                    @if (_channels.Count > 0)
+                    {
+                        <div>
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600; text-transform: uppercase;" Class="mb-1 d-block">
+                                @string.Format(Loc["Shared Channels ({0})"].Value, _channels.Count)
+                            </MudText>
+                            <MudStack Spacing="1">
+                                @foreach (var ch in _channels)
+                                {
+                                    <div @key="ch.Id" class="d-flex align-center justify-space-between gap-2 py-1 px-2 rounded" style="background: var(--mud-palette-background-gray);">
+                                        <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                            <MudIcon Icon="@Icons.Material.Filled.Tag" Size="Size.Small" Style="color: var(--mud-palette-text-secondary);" />
+                                            <MudText Typo="Typo.body2" Style="font-weight: 600;" Class="text-truncate">@ch.Name</MudText>
+                                        </div>
+                                        @if (IsOwner)
+                                        {
+                                            <MudIconButton Icon="@Icons.Material.Filled.Close"
+                                                           Color="Color.Error"
+                                                           Size="Size.Small"
+                                                           title="@Loc["Unshare from channel"]"
+                                                           OnClick="@(() => UnshareChannel(ch.Id))" />
+                                        }
+                                    </div>
+                                }
+                            </MudStack>
+                        </div>
+                    }
+
+                    @if (_hasPublicAudience)
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Text" Icon="@Icons.Material.Filled.Campaign">
+                            @Loc["Shared with an announcement or public channel — accessible to all members with channel access."]
+                        </MudAlert>
+                    }
+
+                    @* Server Members with Access (Owner + Contributors + Channel viewers) *@
+                    @if (_membersWithAccess.Count > 0)
+                    {
+                        <div>
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600; text-transform: uppercase;" Class="mb-1 d-block">
+                                @string.Format(Loc["Members with Access ({0})"].Value, _membersWithAccess.Count)
+                            </MudText>
+                            <MudStack Spacing="1">
+                                @foreach (var entry in _membersWithAccess)
+                                {
+                                    <div @key="entry.Employee.Id" class="d-flex align-center justify-space-between gap-2 py-1 px-1">
+                                        <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                            <EmployeeAvatar Employee="@entry.Employee" Size="Size.Small" ShowPresence="false" />
+                                            <div style="min-width: 0;">
+                                                <MudText Typo="Typo.body2" Style="font-weight: 500;" Class="text-truncate">@entry.Employee.FullName</MudText>
+                                                @{ var subtitle = EmployeeDisplay.GetSubtitle(entry.Employee); }
+                                                @if (!string.IsNullOrWhiteSpace(subtitle))
+                                                {
+                                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="text-truncate d-block">@subtitle</MudText>
+                                                }
+                                            </div>
+                                        </div>
+                                        <MudChip T="string"
+                                                 Size="Size.Small"
+                                                 Variant="Variant.Outlined"
+                                                 Color="@(entry.RoleLabel == "Owner" ? Color.Primary : (entry.RoleLabel == "Contributor" ? Color.Success : Color.Default))"
+                                                 Class="ma-0 flex-shrink-0">
+                                            @Loc[entry.RoleLabel]
+                                        </MudChip>
+                                    </div>
+                                }
+                            </MudStack>
+                        </div>
+                    }
+                    else if (_channels.Count == 0 && !_hasPublicAudience)
+                    {
+                        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                            @Loc["Only you have access on this server. Share to a chat channel or add contributors above."]
+                        </MudText>
+                    }
+                </div>
+            </MudPaper>
+        </div>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close" Color="Color.Default">@Loc["Close"]</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    public sealed record AlbumShareDialogResult(bool ShareToChatRequested = false, bool Mutated = false);
+    private sealed record MemberAccessEntry(Employee Employee, string RoleLabel);
+
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter, EditorRequired] public string AlbumId { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string CurrentUserId { get; set; } = string.Empty;
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public bool IsOwner { get; set; }
+    [Parameter] public string? PlainAlbumKey { get; set; }
+    [Parameter] public bool CanShareToChat { get; set; }
+    [Parameter] public bool CanExternalShare { get; set; }
+    [Parameter] public bool OpenContributorsInitially { get; set; }
+    [Parameter] public List<Employee> DiscoverableEmployees { get; set; } = [];
+
+    private Album? _album;
+    private List<ExternalShareLink> _activeLinks = [];
+    private Dictionary<string, string> _revealedUrls = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _expandedQrLinkIds = new(StringComparer.Ordinal);
+
+    private List<ChatChannel> _channels = [];
+    private List<MemberAccessEntry> _membersWithAccess = [];
+    private bool _hasPublicAudience;
+
+    private bool _showCreateLinkForm;
+    private LinkLifetimeDuration _linkLifetime = new() { Value = 30, Unit = LinkLifetimeUnit.Days };
+    private LinkLifetimeDuration? _serverMaxLifetime;
+    private string _passcode = string.Empty;
+    private bool _isCreatingLink;
+    private string? _errorMessage;
+
+    private bool _editingContributors;
+    private bool _isSavingContributors;
+    private HashSet<string> _selectedContributorIds = new(StringComparer.Ordinal);
+    private HashSet<string> _captionRestrictedIds = new(StringComparer.Ordinal);
+    private bool _mutated;
+
+    private List<Employee> SelectedContributorEmployees =>
+        DiscoverableEmployees
+            .Where(e => _selectedContributorIds.Contains(e.Id))
+            .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    protected override void OnInitialized()
+    {
+        _editingContributors = IsOwner && OpenContributorsInitially;
+        var profile = Db.CompanyProfile.Get();
+        _serverMaxLifetime = profile?.ExternalShare?.MaxLinkLifetime;
+        if (_serverMaxLifetime != null && !_serverMaxLifetime.IsNever)
+        {
+            _linkLifetime = new LinkLifetimeDuration { Value = _serverMaxLifetime.Value, Unit = _serverMaxLifetime.Unit };
+        }
+        LoadAll();
+    }
+
+    private void LoadAll()
+    {
+        _album = Db.Albums.GetById(AlbumId);
+        if (_album == null) return;
+
+        // 1. Active external share links
+        _activeLinks = ShareService.GetActiveLinksForResource(
+            ExternalShareCapabilities.ResourceTypeAlbum,
+            _album.Id,
+            CurrentUser);
+
+        _revealedUrls.Clear();
+        var baseUrl = Nav.BaseUri.TrimEnd('/');
+        foreach (var link in _activeLinks)
+        {
+            var revealed = ShareService.RevealShareRelativeUrl(link.Id, CurrentUser);
+            if (revealed.IsSuccess && !string.IsNullOrWhiteSpace(revealed.Value))
+            {
+                _revealedUrls[link.Id] = baseUrl + revealed.Value;
+            }
+        }
+
+        // 2. Contributor edit state
+        var discoverableIds = DiscoverableEmployees.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+        _selectedContributorIds = new HashSet<string>(_album.ContributorUserIds.Where(id => discoverableIds.Contains(id)), StringComparer.Ordinal);
+        _captionRestrictedIds = new HashSet<string>(_album.CaptionRestrictedContributorIds.Where(id => _selectedContributorIds.Contains(id)), StringComparer.Ordinal);
+
+        // 3. Shared channels & members with access
+        _channels = [];
+        _hasPublicAudience = false;
+        var viewerEmployeeIds = new HashSet<string>(StringComparer.Ordinal);
+        var viewer = CurrentUser ?? Db.Employees.GetById(CurrentUserId);
+        bool restrictAlbumAudience = PrivacyService.ShouldRestrictAlbumAudience(_album, viewer);
+
+        if (_album.SharedWithChannelIds != null)
+        {
+            foreach (var channelId in _album.SharedWithChannelIds)
+            {
+                var channel = Db.ChatChannels.GetById(channelId);
+                if (channel == null) continue;
+                if (!IsOwner && !ChatAuth.CanUserAccessChannel(channel, viewer)) continue;
+
+                _channels.Add(channel);
+
+                if (PrivacyService.ShouldHideMemberList(channel, viewer) ||
+                    (restrictAlbumAudience && (channel.IsPublicChannel || channel.IsAnnouncementOnly)))
+                {
+                    _hasPublicAudience = true;
+                    continue;
+                }
+
+                foreach (var empId in ChatAccess.GetUsersForChannel(channel.Id))
+                {
+                    var emp = Db.Employees.GetById(empId);
+                    if (emp is { IsActive: true, IsSystem: false, IsBanned: false } &&
+                        (PrivacyService.CanDiscoverUser(viewer, emp) || string.Equals(emp.Id, CurrentUserId, StringComparison.Ordinal)))
+                    {
+                        viewerEmployeeIds.Add(emp.Id);
+                    }
+                }
+            }
+        }
+
+        var accessMap = new Dictionary<string, MemberAccessEntry>(StringComparer.Ordinal);
+        var ownerEmp = Db.Employees.GetById(_album.OwnerId);
+        if (ownerEmp != null &&
+            (string.Equals(ownerEmp.Id, CurrentUserId, StringComparison.Ordinal) ||
+             PrivacyService.CanDiscoverUser(viewer, ownerEmp)))
+        {
+            accessMap[ownerEmp.Id] = new MemberAccessEntry(ownerEmp, "Owner");
+        }
+
+        foreach (var cid in _album.ContributorUserIds)
+        {
+            if (accessMap.ContainsKey(cid)) continue;
+            var emp = Db.Employees.GetById(cid);
+            if (emp != null && (PrivacyService.CanDiscoverUser(viewer, emp) || string.Equals(emp.Id, CurrentUserId, StringComparison.Ordinal)))
+            {
+                accessMap[emp.Id] = new MemberAccessEntry(emp, "Contributor");
+            }
+        }
+
+        foreach (var vid in viewerEmployeeIds)
+        {
+            if (accessMap.ContainsKey(vid)) continue;
+            var emp = Db.Employees.GetById(vid);
+            if (emp != null && (PrivacyService.CanDiscoverUser(viewer, emp) || string.Equals(emp.Id, CurrentUserId, StringComparison.Ordinal)))
+            {
+                accessMap[emp.Id] = new MemberAccessEntry(emp, "Viewer");
+            }
+        }
+
+        _membersWithAccess = accessMap.Values
+            .OrderBy(e => e.RoleLabel == "Owner" ? 0 : (e.RoleLabel == "Contributor" ? 1 : 2))
+            .ThenBy(e => e.Employee.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private void TriggerShareToChat() =>
+        MudDialog.Close(DialogResult.Ok(new AlbumShareDialogResult(ShareToChatRequested: true, Mutated: _mutated)));
+
+    private async Task CreateViewOnlyLinkAsync()
+    {
+        if (_album == null || CurrentUser == null || _isCreatingLink) return;
+        _errorMessage = null;
+        _isCreatingLink = true;
+        try
+        {
+            var trimmedPass = string.IsNullOrWhiteSpace(_passcode) ? null : _passcode.Trim();
+            if (trimmedPass != null && (trimmedPass.Length < 4 || trimmedPass.Length > 64))
+            {
+                _errorMessage = Loc["Passcode must be between 4 and 64 characters."].Value;
+                return;
+            }
+
+            var settings = new AlbumShareSettings
+            {
+                IsPublished = true,
+                AllowUploadsAfterPublish = false,
+                PublishedAtUtc = DateTime.UtcNow,
+                EncryptedAlbumKey = _album.IsEncrypted && !string.IsNullOrWhiteSpace(PlainAlbumKey)
+                    ? AlbumShareProvider.WrapAlbumKeyForShare(PlainAlbumKey)
+                    : null
+            };
+
+            var tempLink = new ExternalShareLink();
+            tempLink.SetSettings(settings);
+
+            var now = DateTime.UtcNow;
+            var request = new ExternalShareCreateRequest(
+                ResourceType: ExternalShareCapabilities.ResourceTypeAlbum,
+                ResourceId: _album.Id,
+                Capabilities: [ExternalShareCapabilities.Album.View],
+                Label: _album.Title,
+                ExpiresAtUtc: _linkLifetime.IsNever ? null : _linkLifetime.ComputeExpiryUtc(now),
+                Passcode: trimmedPass,
+                UseShortCode: false,
+                Settings: tempLink.Settings,
+                NeverExpires: _linkLifetime.IsNever);
+
+            var result = ShareService.CreateGrant(CurrentUser, request);
+            if (!result.IsSuccess || result.Value == null)
+            {
+                _errorMessage = result.ErrorMessage ?? Loc["Unable to create share link."].Value;
+                return;
+            }
+
+            _showCreateLinkForm = false;
+            _passcode = string.Empty;
+            _mutated = true;
+            LoadAll();
+
+            var createdUrl = _revealedUrls.TryGetValue(result.Value.Link.Id, out var u)
+                ? u
+                : Nav.BaseUri.TrimEnd('/') + result.Value.RelativeUrl;
+            if (!string.IsNullOrEmpty(createdUrl))
+            {
+                await CopyUrlAsync(createdUrl, showToast: false);
+            }
+            Snackbar.Add(Loc["Share link created and copied!"].Value, Severity.Success);
+        }
+        finally
+        {
+            _isCreatingLink = false;
+        }
+    }
+
+    private void ToggleQr(string linkId)
+    {
+        if (!_expandedQrLinkIds.Add(linkId))
+        {
+            _expandedQrLinkIds.Remove(linkId);
+        }
+    }
+
+    private void OnShareLinkPasscodeChanged()
+    {
+        _mutated = true;
+        LoadAll();
+    }
+
+    private async Task CopyUrlAsync(string url, bool showToast = true)
+    {
+        var copied = await JS.InvokeSafeAsync<bool>("SpokesBridge.copyText", false, url);
+        if (copied && showToast)
+        {
+            Snackbar.Add(Loc["Link copied to clipboard."].Value, Severity.Success);
+        }
+        else if (!copied && showToast)
+        {
+            Snackbar.Add(Loc["Unable to copy link automatically."].Value, Severity.Warning);
+        }
+    }
+
+    private async Task RevokeLinkAsync(ExternalShareLink link)
+    {
+        if (CurrentUser == null) return;
+        var res = await ShareService.RevokeGrantAsync(link.Id, CurrentUser);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to revoke link."].Value, Severity.Error);
+            return;
+        }
+        _expandedQrLinkIds.Remove(link.Id);
+        _mutated = true;
+        LoadAll();
+        StateHasChanged();
+        Snackbar.Add(Loc["Share link revoked."].Value, Severity.Info);
+    }
+
+    private void UnshareChannel(string channelId)
+    {
+        if (_album == null || !IsOwner) return;
+        var res = AlbumService.UnshareAlbumWithChannel(_album.Id, CurrentUserId, channelId);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to unshare from channel."].Value, Severity.Error);
+            return;
+        }
+        _mutated = true;
+        LoadAll();
+        Snackbar.Add(Loc["Album unshared from channel."].Value, Severity.Success);
+    }
+
+    private void SetCanCaptionAll(string userId, bool canCaptionAll)
+    {
+        if (canCaptionAll) _captionRestrictedIds.Remove(userId);
+        else _captionRestrictedIds.Add(userId);
+    }
+
+    private void CancelContributorEdit()
+    {
+        _editingContributors = false;
+        LoadAll();
+    }
+
+    private async Task SaveContributorsAsync()
+    {
+        if (_album == null || !IsOwner || _isSavingContributors) return;
+        _isSavingContributors = true;
+        try
+        {
+            var discoverableIds = DiscoverableEmployees.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+            var hiddenExisting = _album.ContributorUserIds
+                .Where(id => !string.Equals(id, CurrentUserId, StringComparison.Ordinal) && !discoverableIds.Contains(id))
+                .ToList();
+            var hiddenRestricted = _album.CaptionRestrictedContributorIds
+                .Where(id => !string.Equals(id, CurrentUserId, StringComparison.Ordinal) && !discoverableIds.Contains(id))
+                .ToList();
+
+            var mergedContributors = _selectedContributorIds
+                .Where(id => discoverableIds.Contains(id))
+                .Concat(hiddenExisting)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            var mergedRestricted = _captionRestrictedIds
+                .Where(id => discoverableIds.Contains(id))
+                .Concat(hiddenRestricted)
+                .Where(id => mergedContributors.Contains(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            var removed = _album.ContributorUserIds.Where(id => !mergedContributors.Contains(id)).ToList();
+            if (removed.Count > 0)
+            {
+                bool? confirm = await DialogService.ShowMessageBoxAsync(
+                    Loc["Remove Contributors"].Value,
+                    Loc["Removing contributors will permanently delete all photos they have uploaded to this album. Are you sure you want to proceed?"].Value,
+                    yesText: Loc["Remove"].Value,
+                    cancelText: Loc["Cancel"].Value);
+                if (confirm != true) return;
+            }
+
+            var privateKey = ScopedKeystore.GetPrivateKey();
+            var updateResult = AlbumService.UpdateContributors(_album.Id, CurrentUserId, mergedContributors, privateKey, mergedRestricted);
+            if (!updateResult.IsSuccess)
+            {
+                Snackbar.Add(updateResult.ErrorMessage ?? Loc["Failed to update contributors."].Value, Severity.Error);
+                return;
+            }
+
+            foreach (var media in updateResult.Value ?? [])
+            {
+                if (media.FilePath.StartsWith($"/spokesapi/files/albums/{_album.Id}/"))
+                {
+                    try { await FileService.DeleteAsync(media.FilePath); } catch { }
+                }
+            }
+
+            _editingContributors = false;
+            _mutated = true;
+            LoadAll();
+            Snackbar.Add(Loc["Contributors updated"].Value, Severity.Success);
+        }
+        finally
+        {
+            _isSavingContributors = false;
+        }
+    }
+
+    private void Close() => MudDialog.Close(DialogResult.Ok(new AlbumShareDialogResult(ShareToChatRequested: false, Mutated: _mutated)));
+}

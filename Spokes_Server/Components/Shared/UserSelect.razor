@@ -1,0 +1,615 @@
+@using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Data.Repositories.HR
+@using Spokes_Server.Core.Helpers
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Identity
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.UI
+@inject EmployeeRepository EmployeeRepo
+@inject UserService UserService
+@inject IUserPrivacyService PrivacyService
+@inject EmployeeDisplayService EmployeeDisplay
+@inject AppLabelService AppLabels
+
+<div class="spokes-user-select @(MultiSelection ? "is-multi" : "is-single") @Class" style="@Style">
+    @if (!MultiSelection && !ResetOnSelect && EffectiveValue != null && !_isEditingSelection)
+    {
+        var selectedUser = EffectiveValue;
+        var canViewEmail = CanCallerViewEmail(selectedUser);
+        var subtitle = ShowSubtitle ? EmployeeDisplay.GetSubtitle(selectedUser) : null;
+        var lines = UserSelectDisplayHelper.GetDisplayLines(selectedUser, DisplayMode, canViewEmail, subtitle);
+        var isInteractive = !Disabled && !ReadOnly;
+
+        <div class="spokes-user-select-selected @(Variant == Variant.Outlined ? "is-outlined" : "is-standard") @(Dense ? "is-dense" : "") @(Disabled ? "is-disabled" : "") @(isInteractive ? "is-interactive" : "")"
+             role="@(isInteractive ? "button" : null)"
+             tabindex="@(isInteractive ? 0 : -1)"
+             aria-label="@EffectiveLabel"
+             @onclick="BeginEditSelectionAsync"
+             @onkeydown="HandleSelectedKeyDownAsync">
+            @if (!string.IsNullOrWhiteSpace(EffectiveLabel))
+            {
+                <span class="spokes-user-select-floating-label">@EffectiveLabel</span>
+            }
+
+            <div class="spokes-user-select-selected-body">
+                @if (ShowAvatar)
+                {
+                    <EmployeeAvatar Employee="@selectedUser" Size="Size.Small" ShowPresence="false" Class="flex-shrink-0" />
+                }
+                <div class="spokes-user-select-text">
+                    <span class="spokes-user-select-primary">@lines.Primary</span>
+                    @if (!string.IsNullOrWhiteSpace(lines.Secondary))
+                    {
+                        <span class="spokes-user-select-secondary">@lines.Secondary</span>
+                    }
+                </div>
+            </div>
+
+            @if (isInteractive)
+            {
+                <div class="spokes-user-select-actions">
+                    @if (Clearable)
+                    {
+                        <button type="button"
+                                class="spokes-user-select-icon-btn"
+                                title="@Loc["Clear"]"
+                                aria-label="@Loc["Clear"]"
+                                @onclick="ClearSelectionAsync"
+                                @onclick:stopPropagation="true">
+                            <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" />
+                        </button>
+                    }
+                    <MudIcon Icon="@Icons.Material.Filled.ArrowDropDown"
+                             Size="Size.Small"
+                             Class="spokes-user-select-caret" />
+                </div>
+            }
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(HelperText))
+        {
+            <div class="mud-input-control-helper-container">
+                <p class="mud-input-helper-text">@HelperText</p>
+            </div>
+        }
+    }
+    else
+    {
+        <div class="d-flex align-center gap-1">
+            <div class="flex-grow-1" style="min-width: 0;">
+                <SpokesAutocomplete @ref="_autocomplete"
+                                    TItem="Employee"
+                                    Value="@(EffectiveResetOnSelect ? null : EffectiveValue)"
+                                    ValueChanged="@HandleAutocompleteValueChanged"
+                                    PagedSearchFunc="@InternalPagedSearchAsync"
+                                    ToStringFunc="@FormatSingleLine"
+                                    Label="@EffectiveLabel"
+                                    Placeholder="@EffectivePlaceholder"
+                                    HelperText="@HelperText"
+                                    NoItemsText="@NoItemsText"
+                                    Variant="@Variant"
+                                    Margin="@Margin"
+                                    Underline="@Underline"
+                                    Clearable="@Clearable"
+                                    Disabled="@Disabled"
+                                    ReadOnly="@ReadOnly"
+                                    Required="@(Required && (!MultiSelection || EffectiveSelectedIds.Count == 0))"
+                                    ShrinkLabel="@ShrinkLabel"
+                                    FullWidth="@FullWidth"
+                                    AnchorOrigin="@AnchorOrigin"
+                                    TransformOrigin="@TransformOrigin"
+                                    ResetValueOnEmptyText="@ResetValueOnEmptyText"
+                                    ShowProgressIndicator="@ShowProgressIndicator"
+                                    DebounceInterval="@DebounceInterval"
+                                    MaxItems="@MaxItems"
+                                    ResetOnSelect="@EffectiveResetOnSelect"
+                                    PopoverClass="spokes-user-select-popover"
+                                    Dense="@Dense">
+                    <ItemTemplate Context="user">
+                        @{
+                            var canViewEmail = CanCallerViewEmail(user);
+                            var subtitle = ShowSubtitle ? EmployeeDisplay.GetSubtitle(user) : null;
+                            var lines = UserSelectDisplayHelper.GetDisplayLines(user, DisplayMode, canViewEmail, subtitle);
+                        }
+                        <div class="d-flex align-center gap-2 py-1" style="min-width: 0;">
+                            @if (ShowAvatar)
+                            {
+                                <EmployeeAvatar Employee="@user" Size="Size.Small" ShowPresence="false" Class="flex-shrink-0" />
+                            }
+                            <div class="spokes-user-select-text">
+                                <span class="spokes-user-select-primary">@lines.Primary</span>
+                                @if (!string.IsNullOrWhiteSpace(lines.Secondary))
+                                {
+                                    <span class="spokes-user-select-secondary">@lines.Secondary</span>
+                                }
+                            </div>
+                        </div>
+                    </ItemTemplate>
+                </SpokesAutocomplete>
+            </div>
+
+            @if (!MultiSelection && !ResetOnSelect && _isEditingSelection && EffectiveValue != null)
+            {
+                <MudIconButton Icon="@Icons.Material.Filled.Close"
+                               Size="Size.Small"
+                               title="@Loc["Cancel"]"
+                               aria-label="@Loc["Cancel"]"
+                               OnClick="CancelEditSelection" />
+            }
+        </div>
+    }
+
+    @if (MultiSelection && ShowSelectedChips && EffectiveSelectedIds.Count > 0)
+    {
+        <div class="d-flex flex-wrap gap-1 mt-2">
+            @foreach (var userId in EffectiveSelectedIds)
+            {
+                var user = ResolveChipEmployee(userId);
+                var isLocked = IsLockedUser(userId);
+                if (user != null)
+                {
+                    var canViewEmail = CanCallerViewEmail(user);
+                    var chipText = UserSelectDisplayHelper.GetSingleLineText(user, DisplayMode, canViewEmail);
+                    <EmployeeChip @key="userId"
+                                  Employee="@user"
+                                  Text="@chipText"
+                                  ShowAvatar="@ShowAvatar"
+                                  OnClose="@(isLocked || Disabled || ReadOnly ? default : EventCallback.Factory.Create(this, () => RemoveSelectedUserAsync(userId)))"
+                                  Disabled="@Disabled"
+                                  Size="@ChipSize"
+                                  Color="@ChipColor"
+                                  Variant="@ChipVariant" />
+                }
+                else if (IsExistingUndiscoverableUser(userId))
+                {
+                    <MudChip @key="userId"
+                             T="string"
+                             Color="Color.Default"
+                             Variant="Variant.Outlined"
+                             Size="@ChipSize"
+                             Disabled="@Disabled">
+                        @AppLabels.Employee
+                    </MudChip>
+                }
+                else
+                {
+                    <MudChip @key="userId"
+                             T="string"
+                             Color="Color.Default"
+                             Variant="Variant.Outlined"
+                             Size="@ChipSize"
+                             Disabled="@Disabled"
+                             OnClose="@(isLocked || Disabled || ReadOnly ? default : EventCallback.Factory.Create<MudChip<string>>(this, _ => RemoveSelectedUserAsync(userId)))">
+                        @Loc["Deleted User"]
+                    </MudChip>
+                }
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private SpokesAutocomplete<Employee>? _autocomplete;
+    private Employee? _currentUser;
+    private bool _isEditingSelection;
+    private bool _focusPending;
+
+    // ─── Selection Mode & Values ───────────────────────────────────────────
+    [Parameter] public bool MultiSelection { get; set; }
+
+    [Parameter] public Employee? Value { get; set; }
+    [Parameter] public EventCallback<Employee?> ValueChanged { get; set; }
+    [Parameter] public string? ValueId { get; set; }
+    [Parameter] public EventCallback<string?> ValueIdChanged { get; set; }
+
+    [Parameter] public IReadOnlyCollection<string>? SelectedUserIds { get; set; }
+    [Parameter] public EventCallback<IReadOnlyCollection<string>> SelectedUserIdsChanged { get; set; }
+
+    /// <summary>
+    /// Optional IDs that remain visible in multi-select mode but cannot be removed via chip close (e.g., Silo Managers inside Members).
+    /// </summary>
+    [Parameter] public IEnumerable<string>? LockedUserIds { get; set; }
+    [Parameter] public bool ShowSelectedChips { get; set; } = true;
+
+    // ─── Data Source & Filtering ───────────────────────────────────────────
+    [Parameter] public IEnumerable<Employee>? Employees { get; set; }
+    [Parameter] public IEnumerable<string>? ExcludedIds { get; set; }
+    [Parameter] public Func<string, CancellationToken, Task<IEnumerable<Employee>>>? SearchFunc { get; set; }
+    [Parameter] public Func<string?, CancellationToken, Task<AutocompleteSearchPage<Employee>>>? PagedSearchFunc { get; set; }
+    [Parameter] public bool IncludeInactive { get; set; }
+    [Parameter] public bool IncludeSuspended { get; set; }
+    /// <summary>
+    /// When true and <see cref="Employees"/> is provided by an authorized admin/settings screen
+    /// (e.g., selecting Reachable Admins when <c>AdminVisibility</c> is <c>DesignatedAdminsOnly</c>),
+    /// searches the caller-supplied <see cref="Employees"/> pool directly instead of re-filtering
+    /// through <see cref="IUserPrivacyService.CanDiscoverUser"/>.
+    /// </summary>
+    [Parameter] public bool BypassDiscoveryFilter { get; set; }
+    [Parameter] public bool ResetOnSelect { get; set; }
+    [Parameter] public bool ExcludeCurrentUser { get; set; }
+    [Parameter] public string? CurrentUserId { get; set; }
+
+    // ─── Display Configuration ─────────────────────────────────────────────
+    [Parameter] public UserSelectDisplayMode DisplayMode { get; set; } = UserSelectDisplayMode.NameOnly;
+    [Parameter] public bool ShowAvatar { get; set; } = true;
+    [Parameter] public bool ShowSubtitle { get; set; } = true;
+
+    // ─── Presentation & MudBlazor Props ────────────────────────────────────
+    [Parameter] public string? Label { get; set; }
+    [Parameter] public string? Placeholder { get; set; }
+    [Parameter] public string? HelperText { get; set; }
+    [Parameter] public string? NoItemsText { get; set; }
+    [Parameter] public Variant Variant { get; set; } = Variant.Outlined;
+    [Parameter] public Margin Margin { get; set; } = Margin.Dense;
+    [Parameter] public bool Underline { get; set; } = true;
+    [Parameter] public bool Clearable { get; set; } = true;
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public bool Required { get; set; }
+    [Parameter] public bool ShrinkLabel { get; set; }
+    [Parameter] public bool FullWidth { get; set; } = true;
+    [Parameter] public Origin AnchorOrigin { get; set; } = Origin.BottomLeft;
+    [Parameter] public Origin TransformOrigin { get; set; } = Origin.TopLeft;
+    [Parameter] public bool ResetValueOnEmptyText { get; set; } = true;
+    [Parameter] public bool ShowProgressIndicator { get; set; } = true;
+    [Parameter] public bool Dense { get; set; } = true;
+    [Parameter] public int DebounceInterval { get; set; } = 200;
+    [Parameter] public int? MaxItems { get; set; } = AutocompleteSearchHelper.DefaultMaxItems;
+
+    [Parameter] public Size ChipSize { get; set; } = Size.Small;
+    [Parameter] public Color ChipColor { get; set; } = Color.Primary;
+    [Parameter] public Variant ChipVariant { get; set; } = Variant.Outlined;
+
+    [Parameter] public string Class { get; set; } = "";
+    [Parameter] public string Style { get; set; } = "";
+
+    private bool EffectiveResetOnSelect => MultiSelection || ResetOnSelect;
+
+    private string? EffectiveLabel =>
+        Label != null ? Label : Loc["Add User"].Value;
+
+    private string? EffectivePlaceholder
+    {
+        get
+        {
+            if (!string.IsNullOrEmpty(Placeholder))
+            {
+                return Placeholder;
+            }
+
+            return PrivacyService.GetPrivacyConfig().DiscoveryMethod switch
+            {
+                UserDiscoveryMethod.ExactEmailOnly => Loc["Enter full email address..."].Value,
+                UserDiscoveryMethod.ExactEmailOrUsername => Loc["Enter email or full name..."].Value,
+                _ => null
+            };
+        }
+    }
+
+    private IReadOnlyList<string> EffectiveSelectedIds =>
+        SelectedUserIds == null || SelectedUserIds.Count == 0
+            ? []
+            : SelectedUserIds as IReadOnlyList<string> ?? SelectedUserIds.ToList();
+
+    private Employee? EffectiveValue
+    {
+        get
+        {
+            if (MultiSelection)
+            {
+                return null;
+            }
+            if (Value != null)
+            {
+                return Value;
+            }
+            if (string.IsNullOrWhiteSpace(ValueId))
+            {
+                return null;
+            }
+            return Employees?.FirstOrDefault(e => string.Equals(e.Id, ValueId, StringComparison.OrdinalIgnoreCase))
+                   ?? EmployeeRepo.GetById(ValueId);
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _currentUser = await UserService.GetEmployeeAsync(allowSuspended: true);
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (!MultiSelection && Value == null && string.IsNullOrWhiteSpace(ValueId))
+        {
+            _isEditingSelection = false;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusPending && _autocomplete != null)
+        {
+            _focusPending = false;
+            await _autocomplete.FocusAsync();
+        }
+    }
+
+    public Task ClearAsync()
+    {
+        _isEditingSelection = false;
+        return _autocomplete != null ? _autocomplete.ClearAsync() : Task.CompletedTask;
+    }
+
+    public ValueTask FocusAsync() =>
+        _autocomplete != null ? _autocomplete.FocusAsync() : ValueTask.CompletedTask;
+
+    private Employee? ResolveCaller() =>
+        _currentUser ?? (!string.IsNullOrWhiteSpace(CurrentUserId) ? EmployeeRepo.GetById(CurrentUserId) : null);
+
+    private bool CanCallerViewEmail(Employee target)
+    {
+        var caller = ResolveCaller();
+        return caller != null && PrivacyService.CanViewUserEmail(caller, target);
+    }
+
+    private string FormatSingleLine(Employee? user) =>
+        user == null ? string.Empty : UserSelectDisplayHelper.GetSingleLineText(user, DisplayMode, CanCallerViewEmail(user));
+
+    private void BeginEditSelectionAsync()
+    {
+        if (Disabled || ReadOnly)
+        {
+            return;
+        }
+        _isEditingSelection = true;
+        _focusPending = true;
+    }
+
+    private void CancelEditSelection()
+    {
+        _isEditingSelection = false;
+    }
+
+    private Task HandleSelectedKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (Disabled || ReadOnly)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (e.Key is "Enter" or " " or "ArrowDown")
+        {
+            BeginEditSelectionAsync();
+        }
+        else if (e.Key is "Backspace" or "Delete" && Clearable)
+        {
+            return ClearSelectionAsync();
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task ClearSelectionAsync()
+    {
+        if (Disabled || ReadOnly)
+        {
+            return;
+        }
+        _isEditingSelection = false;
+        if (ValueChanged.HasDelegate || !ValueIdChanged.HasDelegate)
+        {
+            Value = null;
+        }
+        if (ValueIdChanged.HasDelegate || !ValueChanged.HasDelegate)
+        {
+            ValueId = null;
+        }
+        if (ValueChanged.HasDelegate)
+        {
+            await ValueChanged.InvokeAsync(null);
+        }
+        if (ValueIdChanged.HasDelegate)
+        {
+            await ValueIdChanged.InvokeAsync(null);
+        }
+    }
+
+    private async Task HandleAutocompleteValueChanged(Employee? emp)
+    {
+        if (MultiSelection)
+        {
+            if (emp == null || Disabled || ReadOnly)
+            {
+                return;
+            }
+
+            var updated = new List<string>(EffectiveSelectedIds);
+            if (!updated.Contains(emp.Id, StringComparer.OrdinalIgnoreCase))
+            {
+                updated.Add(emp.Id);
+                SelectedUserIds = updated;
+                if (SelectedUserIdsChanged.HasDelegate)
+                {
+                    await SelectedUserIdsChanged.InvokeAsync(updated);
+                }
+            }
+            return;
+        }
+
+        _isEditingSelection = false;
+        if (ValueChanged.HasDelegate || !ValueIdChanged.HasDelegate)
+        {
+            Value = ResetOnSelect ? null : emp;
+        }
+        if (ValueIdChanged.HasDelegate || !ValueChanged.HasDelegate)
+        {
+            ValueId = ResetOnSelect ? null : emp?.Id;
+        }
+
+        if (ValueChanged.HasDelegate && (!ResetOnSelect || emp != null))
+        {
+            await ValueChanged.InvokeAsync(emp);
+        }
+
+        if (ValueIdChanged.HasDelegate && (!ResetOnSelect || emp != null))
+        {
+            await ValueIdChanged.InvokeAsync(emp?.Id);
+        }
+    }
+
+    private async Task RemoveSelectedUserAsync(string userId)
+    {
+        if (Disabled || ReadOnly || IsLockedUser(userId) || IsExistingUndiscoverableUser(userId))
+        {
+            return;
+        }
+
+        var updated = EffectiveSelectedIds
+            .Where(id => !string.Equals(id, userId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (updated.Count != EffectiveSelectedIds.Count)
+        {
+            SelectedUserIds = updated;
+            if (SelectedUserIdsChanged.HasDelegate)
+            {
+                await SelectedUserIdsChanged.InvokeAsync(updated);
+            }
+        }
+    }
+
+    private bool IsLockedUser(string userId) =>
+        LockedUserIds != null && LockedUserIds.Any(id => string.Equals(id, userId, StringComparison.OrdinalIgnoreCase));
+
+    private Employee? ResolveChipEmployee(string id)
+    {
+        var caller = ResolveCaller();
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return null;
+        }
+
+        var emp = Employees?.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase))
+                  ?? EmployeeRepo.GetById(id);
+        if (emp == null || emp.IsSystem)
+        {
+            return null;
+        }
+
+        if (caller == null)
+        {
+            return Employees != null ? emp : null;
+        }
+
+        if (PrivacyService.CanDiscoverUser(caller, emp))
+        {
+            return emp;
+        }
+
+        // If caller explicitly supplied a curated Employees pool (e.g., SiloDialog editing an existing silo),
+        // allow displaying already-present members from that curated pool.
+        return Employees != null && Employees.Any(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase))
+            ? emp
+            : null;
+    }
+
+    private bool IsExistingUndiscoverableUser(string id) =>
+        !string.IsNullOrWhiteSpace(id) && EmployeeRepo.GetById(id) != null && ResolveChipEmployee(id) == null;
+
+    private async Task<AutocompleteSearchPage<Employee>> InternalPagedSearchAsync(string? value, CancellationToken ct)
+    {
+        if (PagedSearchFunc != null)
+        {
+            return await PagedSearchFunc(value, ct);
+        }
+
+        if (SearchFunc != null)
+        {
+            var raw = (await SearchFunc(value ?? string.Empty, ct))?.ToList() ?? [];
+            return new AutocompleteSearchPage<Employee>(raw, raw.Count);
+        }
+
+        if (_currentUser == null)
+        {
+            _currentUser = await UserService.GetEmployeeAsync(allowSuspended: true);
+        }
+
+        var caller = ResolveCaller();
+        var source = Employees ?? (IncludeInactive ? EmployeeRepo.GetAll() : EmployeeRepo.GetActiveEmployees());
+
+        var excludedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (MultiSelection)
+        {
+            foreach (var id in EffectiveSelectedIds)
+            {
+                if (!string.IsNullOrWhiteSpace(id))
+                {
+                    excludedSet.Add(id);
+                }
+            }
+        }
+        if (ExcludedIds != null)
+        {
+            foreach (var id in ExcludedIds)
+            {
+                if (!string.IsNullOrWhiteSpace(id))
+                {
+                    excludedSet.Add(id);
+                }
+            }
+        }
+        if (ExcludeCurrentUser)
+        {
+            var effectiveCurrentUserId = !string.IsNullOrEmpty(CurrentUserId) ? CurrentUserId : caller?.Id;
+            if (!string.IsNullOrEmpty(effectiveCurrentUserId))
+            {
+                excludedSet.Add(effectiveCurrentUserId);
+            }
+        }
+
+        if (excludedSet.Count > 0)
+        {
+            source = source.Where(e => !excludedSet.Contains(e.Id));
+        }
+
+        int fetchLimit = MaxItems is > 0 ? MaxItems.Value : 0;
+
+        if (BypassDiscoveryFilter && Employees != null)
+        {
+            var curatedPool = source.Where(e =>
+                e != null &&
+                !e.IsSystem &&
+                !e.IsBanned &&
+                e.Id != AccountDeletionService.SystemDeletedUserId);
+
+            IEnumerable<string?> SecondaryTexts(Employee target)
+            {
+                var subtitle = ShowSubtitle ? EmployeeDisplay.GetSubtitle(target) : null;
+                if (!string.IsNullOrWhiteSpace(subtitle))
+                {
+                    yield return subtitle;
+                }
+                if (CanCallerViewEmail(target) && !string.IsNullOrWhiteSpace(target.Email))
+                {
+                    yield return target.Email;
+                }
+            }
+
+            return AutocompleteSearchHelper.Search(
+                curatedPool,
+                value,
+                e => e.FullName,
+                SecondaryTexts,
+                maxItems: fetchLimit,
+                cancellationToken: ct);
+        }
+
+        return await PrivacyService.SearchDiscoverableEmployeesPageAsync(
+            caller,
+            value ?? string.Empty,
+            source,
+            maxResults: fetchLimit,
+            includeInactive: IncludeInactive,
+            includeSuspended: IncludeSuspended,
+            cancellationToken: ct);
+    }
+}

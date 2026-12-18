@@ -40,6 +40,8 @@ public class PushController : SpokesControllerBase
     private readonly PushTokenService? _pushTokenService;
     private readonly ISystemLogService? _systemLog;
     private readonly INotificationRoutingService? _routingService;
+    private readonly IDataProtectionProvider? _dataProtection;
+    private readonly ICryptoService _crypto = new CryptoService();
 
     [ActivatorUtilitiesConstructor]
     public PushController(
@@ -60,6 +62,7 @@ public class PushController : SpokesControllerBase
         _userService = userService;
         _licenseEligibility = licenseEligibility ?? throw new System.ArgumentNullException(nameof(licenseEligibility));
         _logger = logger;
+        _dataProtection = dataProtection;
         _pushTokenService = pushTokenService ?? (dataProtection != null ? new PushTokenService(dataProtection) : null);
         _systemLog = systemLog;
         _routingService = routingService;
@@ -154,6 +157,24 @@ public class PushController : SpokesControllerBase
             }
         }
 
+        // Security: When a session has an unlocked vault (HasVaultCookie == true), require proof of the
+        // session-bound vault cookie or X-Chat-Vault-Key header before allowing push routing/encryption key changes
+        // so an attacker with only a session cookie cannot redirect decrypted E2EE push previews to their own endpoint.
+        var nextPushPublicKey = subscriptionType == PushSubscriptionType.NativeRelay ? effectivePublicKey! : string.Empty;
+        bool pushRoutingChanging =
+            !string.Equals(session.PushEndpoint ?? string.Empty, request.Endpoint, StringComparison.Ordinal) ||
+            !string.Equals(session.PushP256dh ?? string.Empty, request.P256dh ?? string.Empty, StringComparison.Ordinal) ||
+            !string.Equals(session.PushAuth ?? string.Empty, request.Auth ?? string.Empty, StringComparison.Ordinal) ||
+            !string.Equals(session.PushSubscriptionType ?? string.Empty, subscriptionType, StringComparison.Ordinal) ||
+            !string.Equals(session.PushPublicKey ?? string.Empty, nextPushPublicKey, StringComparison.Ordinal);
+
+        if (session.HasVaultCookie && pushRoutingChanging && !HasValidSessionVaultProof(session, userId))
+        {
+            return ForbiddenError(
+                "Vault verification is required to modify push endpoints on a vault-unlocked session.",
+                "VAULT_VERIFICATION_REQUIRED");
+        }
+
         // Dedup: If another session owned by the same user already has this push endpoint, clear it.
         // Never clear push endpoints on other users' sessions (prevents cross-user DoS).
         var existingWithEndpoint = _sessions.GetByPushEndpoint(request.Endpoint);
@@ -164,8 +185,8 @@ public class PushController : SpokesControllerBase
 
         // Stamp push fields onto the DeviceSession
         session.PushEndpoint = request.Endpoint;
-        session.PushP256dh = request.P256dh;
-        session.PushAuth = request.Auth;
+        session.PushP256dh = request.P256dh ?? string.Empty;
+        session.PushAuth = request.Auth ?? string.Empty;
         session.PushSubscriptionType = subscriptionType;
         session.PushPublicKey = subscriptionType == PushSubscriptionType.NativeRelay
             ? effectivePublicKey!
@@ -331,6 +352,19 @@ public class PushController : SpokesControllerBase
 
     // --- Device Management ---
 
+    private bool HasValidSessionVaultProof(DeviceSession session, string userId)
+    {
+        if (!VaultCookieProtector.TryResolveSessionVaultPassword(_dataProtection, Request, session, userId, out var password, out _, out _))
+        {
+            return false;
+        }
+
+        var employee = _employees.GetById(userId);
+        return employee == null ||
+               string.IsNullOrEmpty(employee.EncryptedPrivateKey) ||
+               VaultCookieProtector.TryVerifyVaultPassword(_crypto, employee.Id, employee.EncryptedPrivateKey, password, out _);
+    }
+
     private bool TryGetOwnedDevice(string id, out DeviceSession? session, out IActionResult? errorResult)
     {
         session = null;
@@ -421,7 +455,7 @@ public class PushController : SpokesControllerBase
                 Body = $"Rich push notification test from {sender.FirstName}",
                 Icon = icon,
                 Category = category
-            });
+            }, HttpContext.RequestAborted);
             return Ok(new PushMessageResponse(testResult.IsPayloadEncrypted
                 ? "Test notification sent (Encrypted)"
                 : "Test notification sent (Content-Free Wakeup - Re-enable Push to Encrypt)"));

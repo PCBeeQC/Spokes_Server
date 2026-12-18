@@ -25,17 +25,6 @@ public class DateFormattingTests : IDisposable
         CultureInfo.DefaultThreadCurrentCulture = _originalDefaultThreadCulture;
     }
 
-    [Fact]
-    public void DateDisplayFormats_AvailableFormats_ContainsStandardPresets()
-    {
-        Assert.Contains(DateDisplayFormats.AvailableFormats, f => f.Format == "yyyy-MM-dd");
-        Assert.Contains(DateDisplayFormats.AvailableFormats, f => f.Format == "dd/MM/yyyy");
-        Assert.Contains(DateDisplayFormats.AvailableFormats, f => f.Format == "MM/dd/yyyy");
-        Assert.Contains(DateDisplayFormats.AvailableFormats, f => f.Format == "dd.MM.yyyy");
-        Assert.Contains(DateDisplayFormats.AvailableFormats, f => f.Format == "dd MMM yyyy");
-        Assert.Contains(DateDisplayFormats.AvailableFormats, f => f.Format == "MMM dd, yyyy");
-    }
-
     [Theory]
     [InlineData(null, DateDisplayFormats.Iso)]
     [InlineData("", DateDisplayFormats.Iso)]
@@ -45,6 +34,8 @@ public class DateFormattingTests : IDisposable
     [InlineData("dd/MM/yyyy", "dd/MM/yyyy")]
     [InlineData("MM/dd/yyyy", "MM/dd/yyyy")]
     [InlineData("dd.MM.yyyy", "dd.MM.yyyy")]
+    [InlineData("dd MMM yyyy", "dd MMM yyyy")]
+    [InlineData("MMM dd, yyyy", "MMM dd, yyyy")]
     public void DateDisplayFormats_Normalize_ResolvesExpectedFormat(string? input, string expected)
     {
         Assert.Equal(expected, DateDisplayFormats.Normalize(input));

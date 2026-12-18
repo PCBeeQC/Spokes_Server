@@ -116,12 +116,10 @@ public sealed class EncryptedFieldCipherCache
             return string.Empty;
         }
 
-        if (value.StartsWith(EncryptedV2Prefix, StringComparison.Ordinal))
+        if (value.StartsWith(EncryptedV2Prefix, StringComparison.Ordinal) &&
+            _encryptionService.TryDecrypt(value, out var decrypted))
         {
-            if (_encryptionService.TryDecrypt(value, out var decrypted))
-            {
-                _cache[cacheKey] = (decrypted, value);
-            }
+            _cache[cacheKey] = (decrypted, value);
             return value;
         }
 

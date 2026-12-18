@@ -20,9 +20,11 @@ public class GifSearchService : IGifSearchService
 {
     public const string HttpClientName = "GifProvider";
     public const int DefaultPageSize = 20;
+    public const int MaxCacheEntries = 500;
     public static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(15);
     public static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromMilliseconds(300);
-    public static readonly TimeSpan PopulatedCacheTtl = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan PopulatedCacheTtl = TimeSpan.FromHours(6);
+    public static readonly TimeSpan PopulatedCacheSlidingTtl = TimeSpan.FromHours(2);
     public static readonly TimeSpan EmptyCacheTtl = TimeSpan.FromSeconds(60);
 
     private readonly IHttpClientFactory _httpClientFactory;
@@ -236,17 +238,24 @@ public class GifSearchService : IGifSearchService
 
         if (_cache != null && string.IsNullOrEmpty(result.ErrorMessage))
         {
-            var ttl = result.Results.Count > 0 ? PopulatedCacheTtl : EmptyCacheTtl;
-            _cache.Set(cacheKey, result, new MemoryCacheEntryOptions
+            var isPopulated = result.Results.Count > 0;
+            var cacheOptions = new MemoryCacheEntryOptions
             {
-                AbsoluteExpirationRelativeToNow = ttl
-            });
+                AbsoluteExpirationRelativeToNow = isPopulated ? PopulatedCacheTtl : EmptyCacheTtl,
+                Size = 1
+            };
+            if (isPopulated)
+            {
+                cacheOptions.SlidingExpiration = PopulatedCacheSlidingTtl;
+            }
+
+            _cache.Set(cacheKey, result, cacheOptions);
         }
 
         return result;
     }
 
-    private async Task<GifSearchResult> FetchDirectProviderAsync(
+    private Task<GifSearchResult> FetchDirectProviderAsync(
         string provider,
         string url,
         int effectiveOffset,
@@ -255,80 +264,35 @@ public class GifSearchService : IGifSearchService
     {
         var httpClient = _httpClientFactory.CreateClient(HttpClientName);
 
-        const int maxAttempts = 2;
-        for (int attempt = 1; attempt <= maxAttempts; attempt++)
-        {
-            using var attemptCts = new CancellationTokenSource(_requestTimeout);
-            try
+        return ExecuteWithRetryAsync(
+            providerLabel: $"GIF provider {provider}",
+            effectiveOffset,
+            append,
+            fallbackErrorMessage: "Error fetching GIFs. Please try again.",
+            async () =>
             {
+                using var attemptCts = new CancellationTokenSource(_requestTimeout);
                 using var response = await httpClient.GetAsync(url, attemptCts.Token);
                 if (response.IsSuccessStatusCode)
                 {
                     var json = await response.Content.ReadAsStringAsync(attemptCts.Token);
-                    return parser(json);
+                    return (response.StatusCode, parser(json), (string?)null, (string?)null);
                 }
 
-                if (IsTransientStatus(response.StatusCode) && attempt < maxAttempts)
-                {
-                    _logger.LogWarning(
-                        "GIF provider {Provider} returned transient HTTP {StatusCode} (attempt {Attempt}/{MaxAttempts}); retrying.",
-                        provider,
-                        (int)response.StatusCode,
-                        attempt,
-                        maxAttempts);
-                    await DelayRetryAsync();
-                    continue;
-                }
-
-                if (response.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    return new GifSearchResult
-                    {
-                        HasMore = false,
-                        ErrorMessage = "GIF search rate limit reached. Please wait a moment."
-                    };
-                }
-
-                if (append && response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
-                {
-                    _logger.LogInformation(
-                        "GIF provider {Provider} returned HTTP {StatusCode} during pagination; treating as end of results.",
-                        provider,
-                        (int)response.StatusCode);
-                    return new GifSearchResult
-                    {
-                        HasMore = false,
-                        NewOffset = effectiveOffset
-                    };
-                }
-
-                _logger.LogError("GIF provider {Provider} rejected request with HTTP {StatusCode}", provider, response.StatusCode);
+                return (response.StatusCode, (GifSearchResult?)null, (string?)null, (string?)null);
+            },
+            (statusCode, _, _) =>
+            {
+                _logger.LogError("GIF provider {Provider} rejected request with HTTP {StatusCode}", provider, statusCode);
                 return new GifSearchResult
                 {
                     HasMore = false,
-                    ErrorMessage = $"GIF Provider HTTP Error: {(int)response.StatusCode}"
+                    ErrorMessage = $"GIF Provider HTTP Error: {(int)statusCode}"
                 };
-            }
-            catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) && attempt < maxAttempts)
-            {
-                _logger.LogWarning(
-                    ex,
-                    "Transient failure contacting GIF provider {Provider} (attempt {Attempt}/{MaxAttempts}); retrying.",
-                    provider,
-                    attempt,
-                    maxAttempts);
-                await DelayRetryAsync();
-            }
-        }
-
-        return new GifSearchResult
-        {
-            HasMore = false,
-            ErrorMessage = "Error fetching GIFs. Please try again."
-        };
+            });
     }
 
-    private async Task<GifSearchResult> SearchViaRelayAsync(
+    private Task<GifSearchResult> SearchViaRelayAsync(
         string query,
         int page,
         int offset,
@@ -350,58 +314,29 @@ public class GifSearchService : IGifSearchService
 
         var relayUrl = _relayClient.ResolveGifRelayUrl();
 
-        const int maxAttempts = 2;
-        for (int attempt = 1; attempt <= maxAttempts; attempt++)
-        {
-            try
+        return ExecuteWithRetryAsync(
+            providerLabel: $"GIF relay (page {page})",
+            offset,
+            append,
+            fallbackErrorMessage: "Spokes GIF relay is currently unavailable.",
+            async () =>
             {
                 using var response = await _relayClient.PostJsonAsync(relayUrl, relayPayload, CancellationToken.None, _requestTimeout);
                 if (response.IsSuccessStatusCode)
                 {
-                    return ParseKlipyJson(response.RawBody, offset, page);
+                    return (response.StatusCode, ParseKlipyJson(response.RawBody, offset, page), response.Code, response.Detail);
                 }
 
-                if (IsTransientStatus(response.StatusCode) && attempt < maxAttempts)
-                {
-                    _logger.LogWarning(
-                        "GIF relay returned transient HTTP {StatusCode} (code: {Code}) on attempt {Attempt}/{MaxAttempts}; retrying.",
-                        (int)response.StatusCode,
-                        response.Code ?? "none",
-                        attempt,
-                        maxAttempts);
-                    await DelayRetryAsync();
-                    continue;
-                }
-
-                if (response.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    return new GifSearchResult
-                    {
-                        HasMore = false,
-                        ErrorMessage = "GIF search rate limit reached. Please wait a moment."
-                    };
-                }
-
-                if (append && response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
-                {
-                    _logger.LogInformation(
-                        "GIF relay returned HTTP {StatusCode} (code: {Code}) on page {Page} during pagination; treating as end of results.",
-                        (int)response.StatusCode,
-                        response.Code ?? "none",
-                        page);
-                    return new GifSearchResult
-                    {
-                        HasMore = false,
-                        NewOffset = offset
-                    };
-                }
-
-                if (response.StatusCode is HttpStatusCode.GatewayTimeout or HttpStatusCode.RequestTimeout)
+                return (response.StatusCode, (GifSearchResult?)null, response.Code, response.Detail);
+            },
+            (statusCode, code, detail) =>
+            {
+                if (statusCode is HttpStatusCode.GatewayTimeout or HttpStatusCode.RequestTimeout)
                 {
                     _logger.LogWarning(
                         "GIF relay timed out with HTTP {StatusCode} (code: {Code}) on page {Page}.",
-                        (int)response.StatusCode,
-                        response.Code ?? "none",
+                        (int)statusCode,
+                        code ?? "none",
                         page);
                     return new GifSearchResult
                     {
@@ -412,21 +347,80 @@ public class GifSearchService : IGifSearchService
 
                 _logger.LogError(
                     "GIF relay rejected request with status code {StatusCode} (code: {Code}, detail: {Detail})",
-                    response.StatusCode,
-                    response.Code ?? "none",
-                    response.Detail ?? "none");
+                    statusCode,
+                    code ?? "none",
+                    detail ?? "none");
                 return new GifSearchResult
                 {
                     HasMore = false,
                     ErrorMessage = "Spokes GIF relay is currently unavailable."
                 };
+            });
+    }
+
+    private async Task<GifSearchResult> ExecuteWithRetryAsync(
+        string providerLabel,
+        int effectiveOffset,
+        bool append,
+        string fallbackErrorMessage,
+        Func<Task<(HttpStatusCode StatusCode, GifSearchResult? Result, string? Code, string? Detail)>> sendAsync,
+        Func<HttpStatusCode, string?, string?, GifSearchResult> mapFailure)
+    {
+        const int maxAttempts = 2;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                var (statusCode, result, code, detail) = await sendAsync();
+                if (result != null)
+                {
+                    return result;
+                }
+
+                if (IsTransientStatus(statusCode) && attempt < maxAttempts)
+                {
+                    _logger.LogWarning(
+                        "{ProviderLabel} returned transient HTTP {StatusCode} (code: {Code}, attempt {Attempt}/{MaxAttempts}); retrying.",
+                        providerLabel,
+                        (int)statusCode,
+                        code ?? "none",
+                        attempt,
+                        maxAttempts);
+                    await DelayRetryAsync();
+                    continue;
+                }
+
+                if (statusCode == HttpStatusCode.TooManyRequests)
+                {
+                    return new GifSearchResult
+                    {
+                        HasMore = false,
+                        ErrorMessage = "GIF search rate limit reached. Please wait a moment."
+                    };
+                }
+
+                if (append && statusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity)
+                {
+                    _logger.LogInformation(
+                        "{ProviderLabel} returned HTTP {StatusCode} (code: {Code}) during pagination; treating as end of results.",
+                        providerLabel,
+                        (int)statusCode,
+                        code ?? "none");
+                    return new GifSearchResult
+                    {
+                        HasMore = false,
+                        NewOffset = effectiveOffset
+                    };
+                }
+
+                return mapFailure(statusCode, code, detail);
             }
             catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) && attempt < maxAttempts)
             {
                 _logger.LogWarning(
                     ex,
-                    "Transient failure contacting Spokes GIF relay on page {Page} (attempt {Attempt}/{MaxAttempts}); retrying.",
-                    page,
+                    "Transient failure contacting {ProviderLabel} (attempt {Attempt}/{MaxAttempts}); retrying.",
+                    providerLabel,
                     attempt,
                     maxAttempts);
                 await DelayRetryAsync();
@@ -436,7 +430,7 @@ public class GifSearchService : IGifSearchService
         return new GifSearchResult
         {
             HasMore = false,
-            ErrorMessage = "Spokes GIF relay is currently unavailable."
+            ErrorMessage = fallbackErrorMessage
         };
     }
 

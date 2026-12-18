@@ -445,7 +445,7 @@
             var avatarUrl = (emp != null && emp.HasCustomAvatar)
                 ? $"/spokesapi/Media/Avatar/{emp.Id}?v={emp.AvatarVersion}"
                 : string.Empty;
-            var profileColor = string.IsNullOrEmpty(emp?.ProfileColor) ? Colors.DeepPurple.Default : emp.ProfileColor;
+            var profileColor = HexColorHelper.NormalizeOrDefault(emp?.ProfileColor, Colors.DeepPurple.Default);
             var muted = VoiceService.IsParticipantMuted(pid);
 
             participantDtos.Add(new VoicePipParticipantDto

@@ -19,6 +19,7 @@ using Spokes_Server.Core.Models.HR;
 public interface ISlideshowSessionService
 {
     event Action<string, SlideshowStagePayload>? OnSessionStarted;
+    event Action<string, SlideshowStagePayload>? OnPlaylistUpdated;
     event Action<string, int>? OnSlideChanged;
     event Action<string, double, double, double, bool>? OnZoomUpdated;
     event Action<string, bool, double, bool, bool>? OnVideoControlUpdated;
@@ -39,6 +40,8 @@ public interface ISlideshowSessionService
     bool ValidateHostCommand(string sessionId, string callerConnectionId, out SlideshowSession? session);
     void UpdateCurrentIndex(string sessionId, int newIndex);
     void NotifySessionStarted(string sessionId, SlideshowStagePayload payload);
+    void NotifyPlaylistUpdated(string sessionId, SlideshowStagePayload payload);
+    IReadOnlyList<SlideshowSession> GetActiveSessionsForAlbum(string albumId);
     void NotifySlideChanged(string sessionId, int newIndex);
     void NotifyZoomUpdated(string sessionId, double scale, double x, double y, bool isPanning = false);
     void NotifyVideoControlUpdated(string sessionId, bool isPlaying, double currentTime, bool isMuted, bool isLooping = true);
@@ -48,6 +51,7 @@ public interface ISlideshowSessionService
     void NotifyTvVideoEnded(string sessionId);
     void RecordActivity(string sessionId);
     void EndSession(string sessionId);
+    int EndAllSessions();
     int EndSessionsForUser(string? userId, bool vaultBackedOnly = false);
     int EndSessionsForDeviceSession(string? deviceSessionId, bool vaultBackedOnly = false);
     SlideshowSession? HandleDisconnect(string connectionId);
@@ -58,6 +62,7 @@ public interface ISlideshowSessionService
 public class SlideshowSessionService : ISlideshowSessionService
 {
     public event Action<string, SlideshowStagePayload>? OnSessionStarted;
+    public event Action<string, SlideshowStagePayload>? OnPlaylistUpdated;
     public event Action<string, int>? OnSlideChanged;
     public event Action<string, double, double, double, bool>? OnZoomUpdated;
     public event Action<string, bool, double, bool, bool>? OnVideoControlUpdated;
@@ -73,7 +78,6 @@ public class SlideshowSessionService : ISlideshowSessionService
     private readonly object _unpairedCreationLock = new();
     private readonly ILogger<SlideshowSessionService>? _logger;
 
-    private const int MaxFailedAttempts = 5;
     private const int MaxFailedPinAttemptsPerMinute = 5;
     private const int MaxUnpairedSessionsPerIp = 5;
     private const int MaxGlobalUnpairedSessions = 100;
@@ -265,13 +269,6 @@ public class SlideshowSessionService : ISlideshowSessionService
                 return false;
             }
 
-            if (foundSession.FailedAttempts >= MaxFailedAttempts)
-            {
-                EndSession(sessionId);
-                error = "Too many failed attempts. This pairing code has been locked.";
-                return false;
-            }
-
             if (foundSession.IsPaired)
             {
                 error = "This session is already paired with another host.";
@@ -408,6 +405,34 @@ public class SlideshowSessionService : ISlideshowSessionService
         OnSessionStarted?.Invoke(sessionId, payload);
     }
 
+    public void NotifyPlaylistUpdated(string sessionId, SlideshowStagePayload payload)
+    {
+        if (_sessionsById.TryGetValue(sessionId, out var session))
+        {
+            session.StagePayload = payload;
+            session.CurrentIndex = payload.InitialIndex;
+            session.LastActivityUtc = DateTime.UtcNow;
+            session.ExpiresAtUtc = DateTime.UtcNow.AddMinutes(SessionTtlMinutes);
+        }
+        OnPlaylistUpdated?.Invoke(sessionId, payload);
+    }
+
+    public IReadOnlyList<SlideshowSession> GetActiveSessionsForAlbum(string albumId)
+    {
+        if (string.IsNullOrWhiteSpace(albumId))
+        {
+            return [];
+        }
+
+        CleanExpiredSessions();
+        var now = DateTime.UtcNow;
+        return _sessionsById.Values
+            .Where(s => s.IsPaired &&
+                        s.ExpiresAtUtc > now &&
+                        string.Equals(s.AlbumId, albumId, StringComparison.Ordinal))
+            .ToList();
+    }
+
     public void NotifySlideChanged(string sessionId, int newIndex)
     {
         UpdateCurrentIndex(sessionId, newIndex);
@@ -475,6 +500,17 @@ public class SlideshowSessionService : ISlideshowSessionService
         }
     }
 
+    public int EndAllSessions()
+    {
+        int ended = 0;
+        foreach (var sessionId in _sessionsById.Keys.ToList())
+        {
+            EndSession(sessionId);
+            ended++;
+        }
+        return ended;
+    }
+
     public int EndSessionsForUser(string? userId, bool vaultBackedOnly = false) =>
         EndMatchingSessions(userId, (session, id) => string.Equals(session.HostUserId, id, StringComparison.OrdinalIgnoreCase), vaultBackedOnly);
 
@@ -503,7 +539,7 @@ public class SlideshowSessionService : ISlideshowSessionService
     /// host device session (including <c>HasVaultCookie</c> when encrypted), album existence, and live view/decrypt access.
     /// </summary>
     public static bool ValidateLiveHostSessionAccess(
-        IServiceProvider serviceProvider,
+        IServiceProvider? serviceProvider,
         string? hostUserId,
         string albumId,
         string? hostDeviceSessionId,
@@ -513,7 +549,8 @@ public class SlideshowSessionService : ISlideshowSessionService
         EmployeeRepository? employeeRepo = null,
         DeviceSessionRepository? deviceSessionRepo = null,
         AlbumRepository? albumRepo = null,
-        AlbumService? albumService = null)
+        AlbumService? albumService = null,
+        CompanyProfileRepository? companyProfileRepo = null)
     {
         liveUser = null;
         if (string.IsNullOrWhiteSpace(hostUserId) || string.IsNullOrWhiteSpace(albumId))
@@ -521,7 +558,13 @@ public class SlideshowSessionService : ISlideshowSessionService
             return false;
         }
 
-        employeeRepo ??= serviceProvider.GetService<EmployeeRepository>() ?? serviceProvider.GetService<Database>()?.Employees;
+        companyProfileRepo ??= serviceProvider?.GetService<CompanyProfileRepository>() ?? serviceProvider?.GetService<Database>()?.CompanyProfile;
+        if (companyProfileRepo != null && !(companyProfileRepo.Get()?.IsAlbumsEnabled ?? true))
+        {
+            return false;
+        }
+
+        employeeRepo ??= serviceProvider?.GetService<EmployeeRepository>() ?? serviceProvider?.GetService<Database>()?.Employees;
         liveUser = employeeRepo != null ? employeeRepo.GetById(hostUserId) : fallbackUser;
         if (liveUser is not { IsActiveUnsuspended: true } || !liveUser.HasPermission(AppPermissions.Albums.View))
         {
@@ -530,7 +573,7 @@ public class SlideshowSessionService : ISlideshowSessionService
 
         if (!string.IsNullOrWhiteSpace(hostDeviceSessionId))
         {
-            deviceSessionRepo ??= serviceProvider.GetService<DeviceSessionRepository>() ?? serviceProvider.GetService<Database>()?.DeviceSessions;
+            deviceSessionRepo ??= serviceProvider?.GetService<DeviceSessionRepository>() ?? serviceProvider?.GetService<Database>()?.DeviceSessions;
             if (deviceSessionRepo != null)
             {
                 var deviceSession = deviceSessionRepo.GetById(hostDeviceSessionId);
@@ -545,8 +588,8 @@ public class SlideshowSessionService : ISlideshowSessionService
             }
         }
 
-        albumRepo ??= serviceProvider.GetService<AlbumRepository>() ?? serviceProvider.GetService<Database>()?.Albums;
-        albumService ??= serviceProvider.GetService<AlbumService>();
+        albumRepo ??= serviceProvider?.GetService<AlbumRepository>() ?? serviceProvider?.GetService<Database>()?.Albums;
+        albumService ??= serviceProvider?.GetService<AlbumService>();
         if (albumRepo != null)
         {
             var album = albumRepo.GetById(albumId);

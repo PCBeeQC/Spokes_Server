@@ -1,0 +1,85 @@
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Services.Silos
+@inject ISiloService SiloService
+@inject ISiloJoinService SiloJoinService
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@SiloConstants.ResolveIcon(_icon)" Style="@($"color: {_color};")" />
+            <MudText Typo="Typo.h6">@Loc["Request New Silo"]</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3" Class="pt-1">
+            <MudAlert Severity="Severity.Info" Variant="Variant.Text" Dense="true" Icon="@Icons.Material.Filled.Info">
+                @Loc["Your request will be sent to server administrators in Silo Admin. Once approved, you will automatically become the manager of the new silo."]
+            </MudAlert>
+
+            <SiloAppearanceEditor @bind-Name="_name"
+                                  @bind-Description="_description"
+                                  @bind-Color="_color"
+                                  @bind-Icon="_icon"
+                                  Disabled="@_isSubmitting" />
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="@_isSubmitting">@Loc["Cancel"]</MudButton>
+        <MudButton Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   OnClick="SubmitAsync"
+                   Disabled="@(_isSubmitting || string.IsNullOrWhiteSpace(_name))">
+            @if (_isSubmitting)
+            {
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+            }
+            @Loc["Submit Request"]
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public string ActingUserId { get; set; } = string.Empty;
+
+    private string _name = string.Empty;
+    private string _description = string.Empty;
+    private string _color = SiloConstants.DefaultColor;
+    private string? _icon = SiloConstants.DefaultIcon;
+    private bool _isSubmitting;
+
+    protected override void OnInitialized()
+    {
+        _color = SiloService.GetFirstUnusedColor();
+        _icon = SiloService.GetFirstUnusedIcon();
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_name)) return;
+
+        _isSubmitting = true;
+        try
+        {
+            var res = await SiloJoinService.SubmitSiloCreationRequestAsync(
+                new SubmitSiloCreationRequestInput(_name, _description, _color, _icon),
+                ActingUserId);
+
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to submit silo request."].Value, Severity.Error);
+                return;
+            }
+
+            Snackbar.Add(string.Format(Loc["Requested new silo '{0}'. An administrator will review it soon."].Value, res.Value!.RequestedName), Severity.Success);
+            MudDialog.Close(DialogResult.Ok(res.Value));
+        }
+        finally
+        {
+            _isSubmitting = false;
+        }
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

@@ -398,19 +398,9 @@
     <value>{0} z {1}</value>
 
   </data>
-  <data name="{0} people" xml:space="preserve">
-
-    <value>{0} osob</value>
-
-  </data>
   <data name="{0} permission(s)" xml:space="preserve">
 
     <value>{0} oprávnění</value>
-
-  </data>
-  <data name="{0} person" xml:space="preserve">
-
-    <value>{0} osoba</value>
 
   </data>
   <data name="{0} Profile" xml:space="preserve">
@@ -761,11 +751,6 @@
   <data name="Album deleted" xml:space="preserve">
 
     <value>Album bylo smazáno</value>
-
-  </data>
-  <data name="Album Shared With" xml:space="preserve">
-
-    <value>Album sdíleno s</value>
 
   </data>
   <data name="Albums shared with you by other members will appear here." xml:space="preserve">
@@ -1238,16 +1223,6 @@
     <value>Změnit poskytovatele</value>
 
   </data>
-  <data name="Channel" xml:space="preserve">
-
-    <value>Kanál</value>
-
-  </data>
-  <data name="Channel access removed." xml:space="preserve">
-
-    <value>Přístup ke kanálu byl odebrán.</value>
-
-  </data>
   <data name="Channel archived" xml:space="preserve">
 
     <value>Kanál archivován</value>
@@ -1288,11 +1263,6 @@
     <value>Kanál je nyní veřejný pro všechny členy</value>
 
   </data>
-  <data name="Channel is now restricted. You can add specific teams and members." xml:space="preserve">
-
-    <value>Kanál je nyní omezený. Můžete přidat konkrétní týmy a členy.</value>
-
-  </data>
   <data name="Channel Name" xml:space="preserve">
 
     <value>Název kanálu</value>
@@ -1316,11 +1286,6 @@
   <data name="Chat Reactions" xml:space="preserve">
 
     <value>Reakce v chatu</value>
-
-  </data>
-  <data name="Chat Settings" xml:space="preserve">
-
-    <value>Nastavení chatu</value>
 
   </data>
   <data name="Checking for locally stored credentials" xml:space="preserve">
@@ -1466,11 +1431,6 @@
   <data name="Contributors updated" xml:space="preserve">
 
     <value>Přispěvatelé byli aktualizováni</value>
-
-  </data>
-  <data name="Control how {0} can discover and contact one another on this {1}." xml:space="preserve">
-
-    <value>Určete, jak se mohou {0} navzájem vyhledávat a kontaktovat ({1}).</value>
 
   </data>
   <data name="Copied to clipboard" xml:space="preserve">
@@ -2238,11 +2198,6 @@
     <value>Nepodařilo se přihlásit k odběru push oznámení.</value>
 
   </data>
-  <data name="Failed to unshare channel." xml:space="preserve">
-
-    <value>Zrušení sdílení kanálu se nezdařilo.</value>
-
-  </data>
   <data name="Failed to update calendar categories." xml:space="preserve">
 
     <value>Nepodařilo se aktualizovat kategorie kalendáře.</value>
@@ -2426,11 +2381,6 @@
   <data name="Identity" xml:space="preserve">
 
     <value>Identita</value>
-
-  </data>
-  <data name="Identity Provider" xml:space="preserve">
-
-    <value>Poskytovatel identity</value>
 
   </data>
   <data name="Identity Provider settings saved. A server restart is required for changes to take effect." xml:space="preserve">
@@ -2683,11 +2633,6 @@
     <value>Datum protokolu</value>
 
   </data>
-  <data name="Log In" xml:space="preserve">
-
-    <value>Přihlásit se</value>
-
-  </data>
   <data name="Log Out" xml:space="preserve">
 
     <value>Odhlásit se</value>
@@ -2788,11 +2733,6 @@
     <value>Média byla odebrána</value>
 
   </data>
-  <data name="Members with Access" xml:space="preserve">
-
-    <value>Členové s přístupem</value>
-
-  </data>
   <data name="Memo" xml:space="preserve">
 
     <value>Hlasová zpráva</value>
@@ -2806,11 +2746,6 @@
   <data name="Message" xml:space="preserve">
 
     <value>Napsat zprávu</value>
-
-  </data>
-  <data name="Message deleted globally." xml:space="preserve">
-
-    <value>Zpráva byla globálně smazána.</value>
 
   </data>
   <data name="Message reported successfully." xml:space="preserve">
@@ -2853,11 +2788,6 @@
     <value>Mobilní zařízení</value>
 
   </data>
-  <data name="Mobile Login" xml:space="preserve">
-
-    <value>Mobilní přihlášení</value>
-
-  </data>
   <data name="Mobile Notifications Paused" xml:space="preserve">
 
     <value>Mobilní oznámení pozastavena</value>
@@ -2881,11 +2811,6 @@
   <data name="Moderation Dashboard" xml:space="preserve">
 
     <value>Přehled moderování</value>
-
-  </data>
-  <data name="Modify Default Order" xml:space="preserve">
-
-    <value>Upravit výchozí pořadí</value>
 
   </data>
   <data name="Mon" xml:space="preserve">
@@ -3243,11 +3168,6 @@
     <value>Starší zálohy jsou automaticky mazány</value>
 
   </data>
-  <data name="Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes." xml:space="preserve">
-
-    <value>Jakmile administrátor propojí váš účet OpenID s vaším profilem ({0}), získáte plný přístup do Spokes.</value>
-
-  </data>
   <data name="Online" xml:space="preserve">
 
     <value>Online</value>
@@ -3286,11 +3206,6 @@
   <data name="Only when you're @mentioned" xml:space="preserve">
 
     <value>Pouze když vás někdo @zmíní</value>
-
-  </data>
-  <data name="Only you will see this event unless shared with {0} or other people." xml:space="preserve">
-
-    <value>Tuto událost uvidíte pouze vy, pokud ji nesdílíte s ostatními (nebo: {0}).</value>
 
   </data>
   <data name="Open" xml:space="preserve">
@@ -3378,11 +3293,6 @@
     <value>Oprávnění</value>
 
   </data>
-  <data name="Permissions Count" xml:space="preserve">
-
-    <value>Počet oprávnění</value>
-
-  </data>
   <data name="person" xml:space="preserve">
 
     <value>osoba</value>
@@ -3441,11 +3351,6 @@
   <data name="Please select a reason for reporting this message." xml:space="preserve">
 
     <value>Vyberte prosím důvod nahlášení této zprávy.</value>
-
-  </data>
-  <data name="Please sign in to access the management portal." xml:space="preserve">
-
-    <value>Pro přístup k portálu správy se prosím přihlaste.</value>
 
   </data>
   <data name="Preview" xml:space="preserve">
@@ -3628,16 +3533,6 @@
     <value>Důvod: {0}</value>
 
   </data>
-  <data name="Reattach to Default" xml:space="preserve">
-
-    <value>Obnovit výchozí pořadí</value>
-
-  </data>
-  <data name="Receive notifications when a user reports a message." xml:space="preserve">
-
-    <value>Dostávat oznámení, když uživatel nahlásí zprávu.</value>
-
-  </data>
   <data name="Receive notifications when another user reacts to your messages." xml:space="preserve">
 
     <value>Dostávat oznámení, když jiný uživatel zareaguje na vaše zprávy.</value>
@@ -3751,11 +3646,6 @@
   <data name="Rename" xml:space="preserve">
 
     <value>Přejmenovat</value>
-
-  </data>
-  <data name="Reorder Channels" xml:space="preserve">
-
-    <value>Změnit pořadí kanálů</value>
 
   </data>
   <data name="Reply" xml:space="preserve">
@@ -3923,11 +3813,6 @@
     <value>Uložit konfiguraci</value>
 
   </data>
-  <data name="Save Order" xml:space="preserve">
-
-    <value>Uložit pořadí</value>
-
-  </data>
   <data name="Save Settings" xml:space="preserve">
 
     <value>Uložit nastavení</value>
@@ -4001,11 +3886,6 @@
   <data name="Search messages" xml:space="preserve">
 
     <value>Hledat zprávy</value>
-
-  </data>
-  <data name="Search Reports..." xml:space="preserve">
-
-    <value>Hledat v nahlášeních...</value>
 
   </data>
   <data name="Search..." xml:space="preserve">
@@ -4181,11 +4061,6 @@
   <data name="Shared Calendar Alerts" xml:space="preserve">
 
     <value>Upozornění sdíleného kalendáře</value>
-
-  </data>
-  <data name="Shared Channels" xml:space="preserve">
-
-    <value>Sdílené kanály</value>
 
   </data>
   <data name="Shared event reminders updated" xml:space="preserve">
@@ -4506,11 +4381,6 @@
   <data name="This album is no longer available." xml:space="preserve">
 
     <value>Toto album již není k dispozici.</value>
-
-  </data>
-  <data name="This album is not shared with any channels." xml:space="preserve">
-
-    <value>Toto album není sdíleno s žádnými kanály.</value>
 
   </data>
   <data name="this category" xml:space="preserve">
@@ -4863,11 +4733,6 @@
     <value>Uživatel byl zablokován. Jeho zprávy byly skryty.</value>
 
   </data>
-  <data name="User Privacy &amp; Discovery" xml:space="preserve">
-
-    <value>Soukromí a vyhledávání uživatelů</value>
-
-  </data>
   <data name="User suspended." xml:space="preserve">
 
     <value>Uživatel pozastaven.</value>
@@ -5048,11 +4913,6 @@
     <value>Týdny předem</value>
 
   </data>
-  <data name="Welcome back. Please log in to continue." xml:space="preserve">
-
-    <value>Vítejte zpět. Pro pokračování se prosím přihlaste.</value>
-
-  </data>
   <data name="Welcome to Spokes! Before we begin, please review and accept our End User License Agreement." xml:space="preserve">
 
     <value>Vítejte ve Spokes! Než začneme, přečtěte si prosím a přijměte naši licenční smlouvu s koncovým uživatelem.</value>
@@ -5218,11 +5078,6 @@
     <value>Globální ({0})</value>
 
   </data>
-  <data name="{0}-wide events are restricted to administrators by server privacy policy." xml:space="preserve">
-
-    <value>Globální události ({0}) jsou podle zásad ochrany soukromí serveru vyhrazeny správcům.</value>
-
-  </data>
   <data name="A restricted channel must have at least one {0} or {1}. Switch access type to Public if you want everyone to access." xml:space="preserve">
 
     <value>Do omezeného kanálu musí být přidána alespoň jedna položka: {0} nebo {1}. Pokud chcete přístup pro všechny, přepněte typ přístupu na Veřejný.</value>
@@ -5236,21 +5091,6 @@
   <data name="Add Contact" xml:space="preserve">
 
     <value>Přidat kontakt</value>
-
-  </data>
-  <data name="Admin Visibility" xml:space="preserve">
-
-    <value>Viditelnost správců</value>
-
-  </data>
-  <data name="All (Everyone visible)" xml:space="preserve">
-
-    <value>Všichni (každý je viditelný)</value>
-
-  </data>
-  <data name="All Admins Discoverable" xml:space="preserve">
-
-    <value>Všichni správci jsou dohledatelní</value>
 
   </data>
   <data name="Are you sure you want to delete the {0} '{1}'? This action cannot be undone. Any OpenID accounts linked to this {0} will be unlinked." xml:space="preserve">
@@ -5268,11 +5108,6 @@
     <value>Opravdu chcete odebrat {0} ze svých kontaktů? Nebudete si moci posílat zprávy ani se navzájem vidět, dokud si kontakt znovu nepřidáte.</value>
 
   </data>
-  <data name="Base Network Scope" xml:space="preserve">
-
-    <value>Základní rozsah sítě</value>
-
-  </data>
   <data name="Contact added successfully!" xml:space="preserve">
 
     <value>Kontakt byl úspěšně přidán!</value>
@@ -5286,21 +5121,6 @@
   <data name="Contacts Only" xml:space="preserve">
 
     <value>Pouze kontakty</value>
-
-  </data>
-  <data name="Custom Configuration" xml:space="preserve">
-
-    <value>Vlastní konfigurace</value>
-
-  </data>
-  <data name="Designated Admins Only" xml:space="preserve">
-
-    <value>Pouze určení správci</value>
-
-  </data>
-  <data name="Designated Support Admins" xml:space="preserve">
-
-    <value>Určení správci podpory</value>
 
   </data>
   <data name="Disabled" xml:space="preserve">
@@ -5321,11 +5141,6 @@
   <data name="Exact Email Only" xml:space="preserve">
 
     <value>Pouze přesný e-mail</value>
-
-  </data>
-  <data name="Hidden (Follows base scope)" xml:space="preserve">
-
-    <value>Skryto (řídí se základním rozsahem)</value>
 
   </data>
   <data name="Link to this {0}" xml:space="preserve">
@@ -5363,34 +5178,14 @@
     <value>K tomuto profilu ({0}) nejsou připojeny žádné účty OpenID.</value>
 
   </data>
-  <data name="None (Isolated)" xml:space="preserve">
-
-    <value>Žádný (izolovaný)</value>
-
-  </data>
   <data name="Open Partial Search" xml:space="preserve">
 
     <value>Otevřené částečné vyhledávání</value>
 
   </data>
-  <data name="Out-of-Band Discovery Method" xml:space="preserve">
-
-    <value>Metoda vyhledávání mimo síť</value>
-
-  </data>
   <data name="Phone Number" xml:space="preserve">
 
     <value>Telefonní číslo</value>
-
-  </data>
-  <data name="Privacy Preset" xml:space="preserve">
-
-    <value>Předvolba soukromí</value>
-
-  </data>
-  <data name="Private Contacts Only (No directory; connect via exact credentials)" xml:space="preserve">
-
-    <value>Pouze soukromé kontakty (bez adresáře; propojení přes přesné údaje)</value>
 
   </data>
   <data name="Remove Contact" xml:space="preserve">
@@ -5403,19 +5198,9 @@
     <value>Kontakt {0} byl odebrán.</value>
 
   </data>
-  <data name="Same {0} Only" xml:space="preserve">
-
-    <value>Pouze v rámci: {0}</value>
-
-  </data>
   <data name="Search Contacts..." xml:space="preserve">
 
     <value>Hledat kontakty...</value>
-
-  </data>
-  <data name="This event is marked &lt;strong&gt;{0}-Wide&lt;/strong&gt; and will appear on all {0} calendars. You can still tag specific attendees or {1} below." xml:space="preserve">
-
-    <value>Tato událost je označena jako &lt;strong&gt;Globální ({0})&lt;/strong&gt; a zobrazí se ve všech kalendářích ({0}). Níže můžete stále označit konkrétní účastníky nebo {1}.</value>
 
   </data>
   <data name="User is already in your contacts." xml:space="preserve">
@@ -5523,16 +5308,6 @@
     <value>Zakázáno (žádné veřejné kanály)</value>
 
   </data>
-  <data name="Public channels on this server are restricted to announcements only. Only authorized users or teams can post." xml:space="preserve">
-
-    <value>Veřejné kanály na tomto serveru jsou omezeny pouze na oznámení. Zprávy mohou zveřejňovat pouze oprávnění uživatelé nebo týmy.</value>
-
-  </data>
-  <data name="Public Channels Policy" xml:space="preserve">
-
-    <value>Zásady veřejných kanálů</value>
-
-  </data>
   <data name="User identities are hidden in this channel." xml:space="preserve">
 
     <value>Identity uživatelů jsou v tomto kanálu skryté.</value>
@@ -5543,139 +5318,9 @@
     <value>Veřejné kanály musí podle zásad serveru zůstat pouze pro oznámení.</value>
 
   </data>
-  <data name="Channel Audience" xml:space="preserve">
-
-    <value>Okruh uživatelů kanálu</value>
-
-  </data>
   <data name="Public Audience" xml:space="preserve">
 
     <value>Veřejný přístup</value>
-
-  </data>
-  <data name="Public Channel" xml:space="preserve">
-
-    <value>Veřejný kanál</value>
-
-  </data>
-  <data name="This album is shared with an announcement or public channel and is accessible to all members with channel access." xml:space="preserve">
-
-    <value>Toto album je sdíleno s oznamovacím nebo veřejným kanálem a je přístupné všem členům, kteří mají ke kanálu přístup.</value>
-
-  </data>
-  <data name="Active Preset:" xml:space="preserve">
-
-    <value>Aktivní předvolba:</value>
-
-  </data>
-  <data name="Calendar &amp; Media Sharing" xml:space="preserve">
-
-    <value>Sdílení kalendáře a médií</value>
-
-  </data>
-  <data name="Control event creation permissions and photo album audience visibility." xml:space="preserve">
-
-    <value>Spravujte oprávnění k vytváření událostí a viditelnost fotoalb.</value>
-
-  </data>
-  <data name="Custom Configuration Active" xml:space="preserve">
-
-    <value>Aktivní vlastní konfigurace</value>
-
-  </data>
-  <data name="Customize Settings" xml:space="preserve">
-
-    <value>Přizpůsobit nastavení</value>
-
-  </data>
-  <data name="Individual privacy, channel, and discovery policies can be customized below." xml:space="preserve">
-
-    <value>Jednotlivé zásady soukromí, kanálů a vyhledávání lze přizpůsobit níže.</value>
-
-  </data>
-  <data name="Manage public channel posting, member roster privacy, and broadcast announcement reactions." xml:space="preserve">
-
-    <value>Spravujte publikování ve veřejných kanálech, soukromí seznamu členů a reakce na hromadná oznámení.</value>
-
-  </data>
-  <data name="Private Contacts Only" xml:space="preserve">
-
-    <value>Pouze soukromé kontakty</value>
-
-  </data>
-  <data name="Public Channels &amp; Chat" xml:space="preserve">
-
-    <value>Veřejné kanály a chat</value>
-
-  </data>
-  <data name="Select administrators who will appear in the directory as reachable support contacts." xml:space="preserve">
-
-    <value>Vyberte správce, kteří se v adresáři zobrazí jako dostupné kontakty podpory.</value>
-
-  </data>
-  <data name="Staff &amp; Support Access" xml:space="preserve">
-
-    <value>Přístup k personálu a podpoře</value>
-
-  </data>
-  <data name="Stealth / Support Only" xml:space="preserve">
-
-    <value>Skrytý režim / pouze podpora</value>
-
-  </data>
-  <data name="{0} + Exact Discovery" xml:space="preserve">
-
-    <value>{0} + přesné vyhledání</value>
-
-  </data>
-  <data name="{0} + Exact Discovery ({1} silo with exact email or full name lookup)" xml:space="preserve">
-
-    <value>{0} + přesné vyhledání (izolace: {1}, s vyhledáním přesného e-mailu nebo celého jména)</value>
-
-  </data>
-  <data name="{0} are isolated from each other and can only discover and contact designated administrators for support." xml:space="preserve">
-
-    <value>{0} jsou od sebe izolováni a mohou vyhledat a kontaktovat pouze určené správce pro podporu.</value>
-
-  </data>
-  <data name="{0} are scoped to shared {1}, but can connect across {2} by searching exact emails or full names." xml:space="preserve">
-
-    <value>{0} jsou omezeni na sdílené {1}, ale mohou se propojit i mimo své {2} vyhledáním přesného e-mailu nebo celého jména.</value>
-
-  </data>
-  <data name="{0} are strictly scoped to shared {1}. Directory browsing and out-of-band discovery are disabled." xml:space="preserve">
-
-    <value>{0} jsou přísně omezeni na sdílené {1}. Procházení adresáře a externí vyhledávání jsou zakázány.</value>
-
-  </data>
-  <data name="{0} directory and public channels are disabled. {1} only see and reach explicit private contacts." xml:space="preserve">
-
-    <value>Adresář ({0}) a veřejné kanály jsou zakázány. {1} vidí a mohou kontaktovat pouze výslovně přidané soukromé kontakty.</value>
-
-  </data>
-  <data name="{0} Silo" xml:space="preserve">
-
-    <value>Izolace: {0}</value>
-
-  </data>
-  <data name="{0} Silo (Isolated to members within shared {1})" xml:space="preserve">
-
-    <value>Izolace: {0} (omezeno na členy sdílející stejné {1})</value>
-
-  </data>
-  <data name="All {0} are discoverable across the {1} with open search and directory browsing." xml:space="preserve">
-
-    <value>Všichni {0} jsou vyhledatelní ({1}) s otevřeným vyhledáváním a procházením adresáře.</value>
-
-  </data>
-  <data name="Allow {0} Directory Browsing" xml:space="preserve">
-
-    <value>Povolit procházení adresáře ({0})</value>
-
-  </data>
-  <data name="Allow Regular {0} to Create {1}-Wide Calendar Events" xml:space="preserve">
-
-    <value>Běžní {0} mohou vytvářet události v kalendáři ({1})</value>
 
   </data>
   <data name="Allowed (All {0} can post &amp; chat)" xml:space="preserve">
@@ -5683,54 +5328,9 @@
     <value>Povoleno (všichni {0} mohou psát a chatovat)</value>
 
   </data>
-  <data name="Allowed (Standard with {0} names)" xml:space="preserve">
-
-    <value>Povoleno (standardní se jmény – {0})</value>
-
-  </data>
-  <data name="Announcement Only (Staff post, {0} read)" xml:space="preserve">
-
-    <value>Pouze oznámení (správci píší, {0} čtou)</value>
-
-  </data>
-  <data name="Configure default {0} visibility and how {1} find and connect with one another." xml:space="preserve">
-
-    <value>Nastavte výchozí viditelnost ({0}) a způsob, jakým se {1} navzájem vyhledávají a propojují.</value>
-
-  </data>
   <data name="Control whether announcement reactions display {0} names or anonymous counts." xml:space="preserve">
 
     <value>Určete, zda reakce na oznámení zobrazují jména ({0}) nebo anonymní počty.</value>
-
-  </data>
-  <data name="Controls whether staff can be discovered even when {0} discovery is restricted." xml:space="preserve">
-
-    <value>Určuje, zda lze vyhledat personál i tehdy, když je vyhledávání ({0}) omezeno.</value>
-
-  </data>
-  <data name="Default visibility boundary for {0}." xml:space="preserve">
-
-    <value>Výchozí hranice viditelnosti ({0}).</value>
-
-  </data>
-  <data name="Define who can participate in public {0} channels." xml:space="preserve">
-
-    <value>Určete, kdo se může zapojit do veřejných kanálů ({0}).</value>
-
-  </data>
-  <data name="Determine if {0} can find administrators and contact support when discovery is limited." xml:space="preserve">
-
-    <value>Určete, zda {0} mohou vyhledat správce a kontaktovat podporu, když je vyhledávání omezeno.</value>
-
-  </data>
-  <data name="Directory &amp; {0} Discovery" xml:space="preserve">
-
-    <value>Adresář a vyhledávání ({0})</value>
-
-  </data>
-  <data name="Enable {0} to browse the {1} directory." xml:space="preserve">
-
-    <value>Umožnit, aby {0} mohli procházet adresář ({1}).</value>
 
   </data>
   <data name="Hide Public Channel {0} List" xml:space="preserve">
@@ -5738,39 +5338,9 @@
     <value>Skrýt seznam ve veřejném kanálu ({0})</value>
 
   </data>
-  <data name="Hides viewer and shared {0} lists on photo albums linked to public channels." xml:space="preserve">
-
-    <value>Skryje seznamy diváků a sdílení ({0}) u fotoalb propojených s veřejnými kanály.</value>
-
-  </data>
-  <data name="How {0} find people outside their base network." xml:space="preserve">
-
-    <value>Jak {0} vyhledávají lidi mimo svou základní síť.</value>
-
-  </data>
-  <data name="Open (Standard {0} directory and search)" xml:space="preserve">
-
-    <value>Otevřený (standardní adresář a vyhledávání – {0})</value>
-
-  </data>
-  <data name="Prevents non-admin {0} from viewing the complete roster in public channels." xml:space="preserve">
-
-    <value>Zabrání tomu, aby {0} bez oprávnění správce viděli celý seznam ve veřejných kanálech.</value>
-
-  </data>
   <data name="Restrict Album {0} List on Public Channels" xml:space="preserve">
 
     <value>Omezit seznam u alba ve veřejných kanálech ({0})</value>
-
-  </data>
-  <data name="Stealth / Support Only ({0} can only see and reach staff)" xml:space="preserve">
-
-    <value>Skrytý režim / pouze podpora ({0} vidí a mohou kontaktovat jen personál)</value>
-
-  </data>
-  <data name="When enabled, standard {0} can schedule events visible on the {1} calendar." xml:space="preserve">
-
-    <value>Pokud je povoleno, běžní {0} mohou plánovat události viditelné v kalendáři ({1}).</value>
 
   </data>
   <data name="Detecting device status..." xml:space="preserve">
@@ -5996,11 +5566,6 @@
   <data name="Configure real-time exception transmission and debugging options." xml:space="preserve">
 
     <value>Konfigurace přenosu výjimek v reálném čase a možností ladění.</value>
-
-  </data>
-  <data name="Configure the system's global identity provider (Built-in Casdoor or External OIDC)." xml:space="preserve">
-
-    <value>Konfigurace globálního poskytovatele identity systému (vestavěný Casdoor nebo externí OIDC).</value>
 
   </data>
   <data name="File Storage &amp; Uploads" xml:space="preserve">
@@ -7158,11 +6723,6 @@
     <value>Zabezpečený obsah</value>
 
   </data>
-  <data name="Some selected contributors have not yet set up their Secure Vault. They will be prompted to set up their vault before they can view or contribute media." xml:space="preserve">
-
-    <value>Někteří vybraní přispěvatelé si ještě nenastavili zabezpečený trezor. Před zobrazením nebo přidáním médií budou vyzváni k jeho nastavení.</value>
-
-  </data>
   <data name="This album is end-to-end encrypted. Enter your vault password to unlock your vault and view photos." xml:space="preserve">
 
     <value>Toto album je chráněno koncovým šifrováním. Zadejte heslo k trezoru, abyste trezor odemkli a mohli si prohlížet fotografie.</value>
@@ -8238,11 +7798,6 @@
     <value>Vše ({0})</value>
 
   </data>
-  <data name="Are you sure you want to permanently remove all resolved and dismissed reports?" xml:space="preserve">
-
-    <value>Opravdu chcete trvale odstranit všechna vyřešená a zamítnutá hlášení?</value>
-
-  </data>
   <data name="Clear History" xml:space="preserve">
 
     <value>Vymazat historii</value>
@@ -8283,11 +7838,6 @@
     <value>Nepodařilo se aktualizovat stav uživatele.</value>
 
   </data>
-  <data name="History ({0})" xml:space="preserve">
-
-    <value>Historie ({0})</value>
-
-  </data>
   <data name="Moderation history cleared." xml:space="preserve">
 
     <value>Historie moderování byla vymazána.</value>
@@ -8301,11 +7851,6 @@
   <data name="No Moderation History" xml:space="preserve">
 
     <value>Žádná historie moderování</value>
-
-  </data>
-  <data name="Open ({0})" xml:space="preserve">
-
-    <value>Otevřená ({0})</value>
 
   </data>
   <data name="Report removed from history." xml:space="preserve">
@@ -8928,11 +8473,6 @@
     <value>+{0} dalších</value>
 
   </data>
-  <data name="No users to display." xml:space="preserve">
-
-    <value>Žádní uživatelé k zobrazení.</value>
-
-  </data>
   <data name="People" xml:space="preserve">
 
     <value>Lidé</value>
@@ -8956,11 +8496,6 @@
   <data name="Channel Configuration" xml:space="preserve">
 
     <value>Konfigurace kanálu</value>
-
-  </data>
-  <data name="Channel Details" xml:space="preserve">
-
-    <value>Podrobnosti kanálu</value>
 
   </data>
   <data name="Only affects you" xml:space="preserve">
@@ -9793,11 +9328,6 @@
     <value>Nepodařilo se aktualizovat uzamčení schůzky.</value>
 
   </data>
-  <data name="Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room." xml:space="preserve">
-
-    <value>Použít krátký kód (např. abcd-efgh) — vyžaduje přístupový kód nebo čekárnu.</value>
-
-  </data>
   <data name="Waiting Room (Lobby)" xml:space="preserve">
 
     <value>Čekárna (Lobby)</value>
@@ -9908,19 +9438,9 @@
     <value>Není k dispozici pro šifrované hlasové kanály.</value>
 
   </data>
-  <data name="Apps &amp; Features" xml:space="preserve">
-
-    <value>Aplikace a funkce</value>
-
-  </data>
   <data name="Collapse" xml:space="preserve">
 
     <value>Sbalit</value>
-
-  </data>
-  <data name="Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests." xml:space="preserve">
-
-    <value>Určete, zda mohou členové generovat veřejné odkazy ke sdílení (například schůzky pro hosty a pozvánky do hlasových kanálů) pro osoby bez účtu. Zakázáním se okamžitě zablokují všechny stávající odkazy ke sdílení a odpojí se aktivní hosté.</value>
 
   </data>
   <data name="Disabled in Features" xml:space="preserve">
@@ -9951,11 +9471,6 @@
   <data name="Meetings are currently disabled" xml:space="preserve">
 
     <value>Schůzky jsou momentálně zakázány</value>
-
-  </data>
-  <data name="Server Administration" xml:space="preserve">
-
-    <value>Správa serveru</value>
 
   </data>
   <data name="{0} - Shared by {1}" xml:space="preserve">
@@ -10063,16 +9578,6 @@
     <value>Umožňuje přístup ke kalendáři.</value>
 
   </data>
-  <data name="Allows creating new chat channels." xml:space="preserve">
-
-    <value>Umožňuje vytvářet nové chatovací kanály.</value>
-
-  </data>
-  <data name="Allows editing all public channels, even if not the creator." xml:space="preserve">
-
-    <value>Umožňuje upravovat všechny veřejné kanály, i když nejste jejich tvůrcem.</value>
-
-  </data>
   <data name="Allows using the {0} chat." xml:space="preserve">
 
     <value>Umožňuje používat chat ({0}).</value>
@@ -10081,11 +9586,6 @@
   <data name="Allows viewing and interacting with albums." xml:space="preserve">
 
     <value>Umožňuje zobrazovat alba a pracovat s nimi.</value>
-
-  </data>
-  <data name="Allows viewing archived chat channels." xml:space="preserve">
-
-    <value>Umožňuje zobrazovat archivované chatovací kanály.</value>
 
   </data>
   <data name="Auto-Login User Pool" xml:space="preserve">
@@ -10533,16 +10033,6 @@
     <value>Název složky</value>
 
   </data>
-  <data name="Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}." xml:space="preserve">
-
-    <value>Aktualizace na nejnovější verzi zablokuje váš server. Vaše aktuální licence neumožňuje aktualizace nad verzi {0}. Můžete zůstat na verzi {0}, jak dlouho budete chtít, nebo si můžete zakoupit novou licenci na {1}.</value>
-
-  </data>
-  <data name="Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}." xml:space="preserve">
-
-    <value>Aktualizace na nejnovější verzi zablokuje váš server. Váš demo server neumožňuje aktualizace nad verzi {0}. Můžete zůstat na verzi {0}, jak dlouho budete chtít, nebo si můžete zakoupit licenci na {1}.</value>
-
-  </data>
   <data name="Change Landing Page" xml:space="preserve">
 
     <value>Změnit úvodní stránku</value>
@@ -10708,11 +10198,6 @@
     <value>Povolte samostatné video a hlasové schůzky. Zakázání skryje Schůzky z navigace, ukončí aktivní schůzky a zakáže oprávnění pro Schůzky, aniž by ovlivnilo hlasové kanály.</value>
 
   </data>
-  <data name="Enable the Meetings feature below to allow guest meeting links." xml:space="preserve">
-
-    <value>Chcete-li povolit odkazy pro hosty na schůzky, povolte níže funkci Schůzky.</value>
-
-  </data>
   <data name="End the meeting automatically {0} minutes after everyone leaves." xml:space="preserve">
 
     <value>Automaticky ukončit schůzku {0} minut po odchodu všech účastníků.</value>
@@ -10798,11 +10283,6 @@
     <value>Roky</value>
 
   </data>
-  <data name="Allows creating and revoking your own guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Umožňuje vytvářet a odvolávat vlastní pozvánkové odkazy pro hosty v dostupných hlasových kanálech.</value>
-
-  </data>
   <data name="Allows creating temporary standalone meetings and managing meetings you host." xml:space="preserve">
 
     <value>Umožňuje vytvářet dočasné samostatné schůzky a spravovat schůzky, které pořádáte.</value>
@@ -10811,16 +10291,6 @@
   <data name="Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}." xml:space="preserve">
 
     <value>Umožňuje spravovat, zamykat, ukončovat a odvolávat odkazy pro jakoukoli samostatnou schůzku ({0}).</value>
-
-  </data>
-  <data name="Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links)." xml:space="preserve">
-
-    <value>Umožňuje moderovat chatovací kanály (např. mazat nahlášené zprávy a spravovat pozvánkové odkazy hlasových kanálů).</value>
-
-  </data>
-  <data name="Allows viewing and copying active guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Umožňuje zobrazovat a kopírovat aktivní pozvánkové odkazy pro hosty v dostupných hlasových kanálech.</value>
 
   </data>
   <data name="Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links." xml:space="preserve">

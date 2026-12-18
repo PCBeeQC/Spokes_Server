@@ -59,7 +59,7 @@ public class FeaturesSettingsSectionTests : BunitContext
         Services.AddSpokesDatabase();
         Services.AddSingleton<Spokes_Server.Core.Modules.ISpokesModuleRegistry>(new Spokes_Server.Core.Modules.SpokesModuleRegistry([]));
         Services.AddSingleton<Spokes_Server.Core.Security.IPermissionCatalogService, Spokes_Server.Core.Security.PermissionCatalogService>();
-        Services.AddSingleton<AppLabelService>(sp => new AppLabelService(sp.GetRequiredService<Database>().CoreContext));
+        Services.AddSingleton<AppLabelService>(_ => new AppLabelService());
         Services.AddSingleton(sp =>
         {
             var db = sp.GetRequiredService<Database>();
@@ -116,38 +116,44 @@ public class FeaturesSettingsSectionTests : BunitContext
     public void Render_AutoExpandsEnabledFeaturesAndCollapsesDisabledFeatures()
     {
         var profile = new CompanyProfile();
-        profile.ExternalShare.Enabled = true;
         profile.Calendar.Enabled = true;
-        profile.Albums.Enabled = false;
         profile.Meetings.Enabled = false;
+        profile.ArrivalCheckIns.Enabled = false;
 
         var cut = Render<FeaturesSettingsSection>(p => p
-            .Add(c => c.Profile, profile)
-            .Add(c => c.CurrentUser, _admin));
+            .Add(c => c.Profile, profile));
 
         var cards = cut.FindComponents<FeatureSettingsCard>();
-        Assert.Equal(4, cards.Count);
+        Assert.Equal(3, cards.Count);
 
         // Enabled cards start expanded; disabled cards start collapsed
         Assert.True(cards[0].FindComponent<MudCollapse>().Instance.Expanded);
-        Assert.True(cards[1].FindComponent<MudCollapse>().Instance.Expanded);
+        Assert.False(cards[1].FindComponent<MudCollapse>().Instance.Expanded);
         Assert.False(cards[2].FindComponent<MudCollapse>().Instance.Expanded);
-        Assert.False(cards[3].FindComponent<MudCollapse>().Instance.Expanded);
-
-        // Enabling Albums auto-expands it and updates Profile.Albums.Enabled
-        cards[2].FindComponent<MudSwitch<bool>>().Find("input[type='checkbox']").Change(true);
-        Assert.True(profile.Albums.Enabled);
-        Assert.True(cards[2].FindComponent<MudCollapse>().Instance.Expanded);
 
         // Enabling Meetings auto-expands it and updates Profile.Meetings.Enabled
-        cards[3].FindComponent<MudSwitch<bool>>().Find("input[type='checkbox']").Change(true);
+        cards[1].FindComponent<MudSwitch<bool>>().Find("input[type='checkbox']").Change(true);
         Assert.True(profile.Meetings.Enabled);
-        Assert.True(cards[3].FindComponent<MudCollapse>().Instance.Expanded);
+        Assert.True(cards[1].FindComponent<MudCollapse>().Instance.Expanded);
 
-        // Disabling External Sharing auto-collapses it and updates Profile.ExternalShare.Enabled
+        // Enabling Home Safe auto-expands it and updates Profile.ArrivalCheckIns.Enabled
+        cards[2].FindComponent<MudSwitch<bool>>().Find("input[type='checkbox']").Change(true);
+        Assert.True(profile.ArrivalCheckIns.Enabled);
+        Assert.True(cards[2].FindComponent<MudCollapse>().Instance.Expanded);
+
+        // Disabling Calendar auto-collapses it and updates Profile.Calendar.Enabled
         cards[0].FindComponent<MudSwitch<bool>>().Find("input[type='checkbox']").Change(false);
-        Assert.False(profile.ExternalShare.Enabled);
+        Assert.False(profile.Calendar.Enabled);
         Assert.False(cards[0].FindComponent<MudCollapse>().Instance.Expanded);
+
+        // Promoted Albums section toggles & auto-expands independently
+        profile.Albums.Enabled = false;
+        var albumsCut = Render<AlbumsSettingsSection>(p => p.Add(c => c.Profile, profile));
+        var albumsCard = Assert.Single(albumsCut.FindComponents<FeatureSettingsCard>());
+        Assert.False(albumsCard.FindComponent<MudCollapse>().Instance.Expanded);
+        albumsCard.FindComponent<MudSwitch<bool>>().Find("input[type='checkbox']").Change(true);
+        Assert.True(profile.Albums.Enabled);
+        Assert.True(albumsCard.FindComponent<MudCollapse>().Instance.Expanded);
     }
 
     [Fact]
@@ -213,15 +219,20 @@ public class FeaturesSettingsSectionTests : BunitContext
         Assert.NotNull(profile.ExternalShare.EnabledResourceTypes);
         Assert.False(profile.ExternalShare.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting));
 
-        var cut = Render<FeaturesSettingsSection>(p => p
+        var cut = Render<ExternalSharingSettingsSection>(p => p
             .Add(c => c.Profile, profile)
             .Add(c => c.CurrentUser, _admin));
 
-        var externalCard = cut.FindComponents<FeatureSettingsCard>()[0];
+        var externalCard = Assert.Single(cut.FindComponents<FeatureSettingsCard>());
         var switches = externalCard.FindComponents<MudSwitch<bool>>();
         // switches[0] is the card master switch; switches[1] is "Allow Guest Meeting Links"
         switches[1].Find("input[type='checkbox']").Change(true);
         Assert.True(profile.ExternalShare.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting));
+
+        // Disabling External Sharing auto-collapses the promoted card
+        switches[0].Find("input[type='checkbox']").Change(false);
+        Assert.False(profile.ExternalShare.Enabled);
+        Assert.False(externalCard.FindComponent<MudCollapse>().Instance.Expanded);
 
         var mixedCase = JsonSerializer.Deserialize<ExternalShareConfig>(
             """{"Enabled":true,"EnabledResourceTypes":{"MEETING":true,"meeting":false}}""")!;
@@ -237,13 +248,14 @@ public class FeaturesSettingsSectionTests : BunitContext
         profile.Albums.Enabled = false;
         profile.Meetings.Enabled = false;
         profile.ExternalShare.Enabled = false;
+        profile.Integrations.Enabled = false;
         _db.CompanyProfile.Save(profile);
 
         var group = new PermissionGroup
         {
             Id = "grp-family",
             Name = "Family Member",
-            Permissions = [AppPermissions.Chat.Use, AppPermissions.Calendar.View, AppPermissions.Albums.View, AppPermissions.Meetings.View, AppPermissions.Meetings.Create, AppPermissions.Chat.CreateInviteLinks]
+            Permissions = [AppPermissions.Chat.Use, AppPermissions.Calendar.View, AppPermissions.Albums.View, AppPermissions.Meetings.View, AppPermissions.Meetings.Create, AppPermissions.Chat.CreateInviteLinks, AppPermissions.Chat.ManageWebhooks]
         };
 
         Render<MudPopoverProvider>();
@@ -258,13 +270,15 @@ public class FeaturesSettingsSectionTests : BunitContext
         var disabledCheckboxes = checkboxes.Where(cb => cb.Instance.Disabled).ToList();
 
         // Calendar.View ("View"), Albums.View ("View"), Meetings.View ("View"), Meetings.Create ("Create"),
-        // Meetings.Manage ("Manage"), Chat.ViewInviteLinks ("ViewInviteLinks"), Chat.CreateInviteLinks ("CreateInviteLinks")
-        Assert.Equal(7, disabledCheckboxes.Count);
+        // Meetings.Manage ("Manage"), Chat.ViewInviteLinks ("ViewInviteLinks"), Chat.CreateInviteLinks ("CreateInviteLinks"),
+        // Chat.ManageWebhooks ("ManageWebhooks")
+        Assert.Equal(8, disabledCheckboxes.Count);
         Assert.Equal(3, disabledCheckboxes.Count(cb => cb.Instance.Label == "View" && cb.Find("input[type='checkbox']").HasAttribute("checked")));
         Assert.Contains(disabledCheckboxes, cb => cb.Instance.Label == "Create" && cb.Find("input[type='checkbox']").HasAttribute("checked"));
         Assert.Contains(disabledCheckboxes, cb => cb.Instance.Label == "Manage" && !cb.Find("input[type='checkbox']").HasAttribute("checked"));
         Assert.Contains(disabledCheckboxes, cb => cb.Instance.Label == "CreateInviteLinks" && cb.Find("input[type='checkbox']").HasAttribute("checked"));
         Assert.Contains(disabledCheckboxes, cb => cb.Instance.Label == "ViewInviteLinks" && !cb.Find("input[type='checkbox']").HasAttribute("checked"));
+        Assert.Contains(disabledCheckboxes, cb => cb.Instance.Label == "ManageWebhooks" && cb.Find("input[type='checkbox']").HasAttribute("checked"));
         // Core Chat.Use stays enabled even when ExternalShare/ChatInviteLinks is disabled
         Assert.Contains(checkboxes, cb => cb.Instance.Label == "Use" && !cb.Instance.Disabled);
 

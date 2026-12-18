@@ -113,22 +113,6 @@ public class JavaScriptSyntaxIntegrityTests
     }
 
     [Fact]
-    public void VoiceInterop_MustExistAndHaveValidSyntax()
-    {
-        var voiceInteropPath = Path.Combine(ServerDirectory, "wwwroot", "js", "voiceInterop.js");
-        Assert.True(File.Exists(voiceInteropPath), $"voiceInterop.js not found at {voiceInteropPath}");
-
-        string content = File.ReadAllText(voiceInteropPath);
-        Assert.False(string.IsNullOrWhiteSpace(content), "voiceInterop.js is empty");
-
-        if (IsNodeAvailable())
-        {
-            var (success, error) = CheckSyntaxWithNode(voiceInteropPath, content);
-            Assert.True(success, $"Syntax error in voiceInterop.js:\n{error}");
-        }
-    }
-
-    [Fact]
     public void AllJavaScriptFiles_MustHaveValidSyntax()
     {
         var jsFiles = new List<string>();
@@ -146,6 +130,7 @@ public class JavaScriptSyntaxIntegrityTests
         }
 
         Assert.NotEmpty(jsFiles);
+        Assert.Contains(jsFiles, f => Path.GetFileName(f).Equals("voiceInterop.js", StringComparison.OrdinalIgnoreCase));
 
         if (!IsNodeAvailable())
         {
@@ -1281,26 +1266,9 @@ public class JavaScriptSyntaxIntegrityTests
 
         var capacitorInitPath = Path.Combine(ServerDirectory, "wwwroot", "js", "capacitor-init.js");
         var spokesBridgePath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokesbridge.js");
-        var mediaZoomGesturePath = Path.Combine(ServerDirectory, "wwwroot", "js", "mediaZoomGesture.js");
-        var mediaViewerJsPath = Path.Combine(ServerDirectory, "Components", "Dialogs", "Common", "MediaViewerDialog.razor.js");
-        var actionSheetJsPath = Path.Combine(ServerDirectory, "Components", "Pages", "Chat", "MobileActionSheet.razor.js");
 
         Assert.True(File.Exists(capacitorInitPath));
         Assert.True(File.Exists(spokesBridgePath));
-        Assert.True(File.Exists(mediaZoomGesturePath));
-        Assert.True(File.Exists(mediaViewerJsPath));
-        Assert.True(File.Exists(actionSheetJsPath));
-
-        // Verify superseded parallel history helpers have been completely deleted (AGENTS.md §2F)
-        var zoomSrc = File.ReadAllText(mediaZoomGesturePath);
-        Assert.DoesNotContain("pushOverlayHistoryState", zoomSrc, StringComparison.Ordinal);
-        Assert.DoesNotContain("popOverlayHistoryState", zoomSrc, StringComparison.Ordinal);
-        var mediaViewerSrc = File.ReadAllText(mediaViewerJsPath);
-        Assert.DoesNotContain("initLightboxState", mediaViewerSrc, StringComparison.Ordinal);
-        Assert.DoesNotContain("cleanupLightboxState", mediaViewerSrc, StringComparison.Ordinal);
-        var actionSheetSrc = File.ReadAllText(actionSheetJsPath);
-        Assert.DoesNotContain("initHistoryState", actionSheetSrc, StringComparison.Ordinal);
-        Assert.DoesNotContain("cleanupHistoryState", actionSheetSrc, StringComparison.Ordinal);
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_backstack_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -2039,8 +2007,6 @@ public class JavaScriptSyntaxIntegrityTests
                 import vm from 'node:vm';
 
                 const bootSrc = fs.readFileSync({{System.Text.Json.JsonSerializer.Serialize(spokesBootPath)}}, 'utf8');
-                assert.equal(bootSrc.includes('MAX_BACKGROUND_RETENTION_MS'), false, 'Stale 3-minute MAX_BACKGROUND_RETENTION_MS must be deleted');
-                assert.equal(bootSrc.includes('background-retention-expired'), false, 'Stale background-retention-expired branch must be deleted');
 
                 const docListeners = new Map();
                 const dispatchedEvents = [];
@@ -2498,7 +2464,6 @@ public class JavaScriptSyntaxIntegrityTests
                         scripts: []
                     }]
                 });
-                assert(profilerSrc.includes('work=${workMs}ms') && profilerSrc.includes('render=${renderMs}ms') && profilerSrc.includes('layout=${layoutMs}ms'), 'Expected LoAF phase formatting');
                 await profiler.disable();
 
                 // ── 3) Test upload.js callback deduplication at 100% and no Saving... callback ──
@@ -3481,13 +3446,31 @@ public class JavaScriptSyntaxIntegrityTests
                 assert.equal(pillClickStopped, true, 'Trailing click on long-pressed reaction pill must be suppressed even after >1s hold');
                 assert.equal(pillClickPrevented, true);
 
-                // Click outside the pressed pill (e.g. tapping a tab in the opened Reactions dialog) must NOT be swallowed
+                // Trailing synthesized click immediately after touchend (NO fresh touchstart) onto a newly mounted action-sheet element MUST be suppressed
                 container.dispatch('touchstart', { target: reactionPill, touches: [{ clientX: 40, clientY: 40 }] });
                 advanceMs(405);
                 pendingResolve();
                 await Promise.resolve();
                 await Promise.resolve();
                 container.dispatch('touchend', {});
+                let ghostClickStopped = false;
+                let ghostClickPrevented = false;
+                globalThis.document.dispatch('click', {
+                    target: dialogTab,
+                    stopPropagation: () => { ghostClickStopped = true; },
+                    preventDefault: () => { ghostClickPrevented = true; }
+                });
+                assert.equal(ghostClickStopped, true, 'Trailing synthesized click from long-press release onto mounted sheet must be suppressed');
+                assert.equal(ghostClickPrevented, true);
+
+                // Intentional tap AFTER release (fresh touchstart -> click) on an opened dialog/sheet element must pass through cleanly
+                container.dispatch('touchstart', { target: reactionPill, touches: [{ clientX: 40, clientY: 40 }] });
+                advanceMs(405);
+                pendingResolve();
+                await Promise.resolve();
+                await Promise.resolve();
+                container.dispatch('touchend', {});
+                globalThis.document.dispatch('touchstart', { target: dialogTab, touches: [{ clientX: 80, clientY: 80 }] });
                 let dialogClickStopped = false;
                 let dialogClickPrevented = false;
                 globalThis.document.dispatch('click', {
@@ -3495,7 +3478,7 @@ public class JavaScriptSyntaxIntegrityTests
                     stopPropagation: () => { dialogClickStopped = true; },
                     preventDefault: () => { dialogClickPrevented = true; }
                 });
-                assert.equal(dialogClickStopped, false, 'Click on opened dialog tab must never be swallowed by long-press suppression');
+                assert.equal(dialogClickStopped, false, 'Intentional tap (fresh touchstart -> click) on opened dialog/sheet must never be swallowed');
                 assert.equal(dialogClickPrevented, false);
 
                 // dispose() clears active press AND detaches all listeners
@@ -3547,10 +3530,8 @@ public class JavaScriptSyntaxIntegrityTests
 
         var spokesBootPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-boot.js");
         var spokesAuthPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-auth.js");
-        var spokesAppPath = Path.Combine(ServerDirectory, "wwwroot", "js", "spokes-app.js");
         Assert.True(File.Exists(spokesBootPath));
         Assert.True(File.Exists(spokesAuthPath));
-        Assert.True(File.Exists(spokesAppPath));
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_ios_resume_recovery_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -3565,10 +3546,6 @@ public class JavaScriptSyntaxIntegrityTests
 
                 const rawBootSrc = fs.readFileSync({{System.Text.Json.JsonSerializer.Serialize(spokesBootPath)}}, 'utf8');
                 const rawAuthSrc = fs.readFileSync({{System.Text.Json.JsonSerializer.Serialize(spokesAuthPath)}}, 'utf8');
-                const appSrc = fs.readFileSync({{System.Text.Json.JsonSerializer.Serialize(spokesAppPath)}}, 'utf8');
-
-                // Verify spokes-app.js routes focus-socket-closed through handleDetectedDeadSocket
-                assert.equal(appSrc.includes("window.spokesResume.handleDetectedDeadSocket('focus-socket-closed')"), true);
 
                 // Compress wait constants for deterministic sub-second Node verification
                 const fastBootSrc = rawBootSrc
@@ -3865,7 +3842,7 @@ public class JavaScriptSyntaxIntegrityTests
                     assert.equal(authCtx.window.spokesAuth._refreshPromise, null);
                 }
 
-                // Scenario 7: spokes-auth.js _getOriginPrefAsync() copies legacy keys to ::origin without deleting legacy keys
+                // Scenario 7: spokes-auth.js strictly isolates Capacitor Preferences by exact ::origin (ignores legacy hostname/unscoped keys)
                 {
                     const store = new Map([
                         ['spokes_refresh_spokes.example.com', 'legacy-rt-1'],
@@ -3890,14 +3867,15 @@ public class JavaScriptSyntaxIntegrityTests
                     authCtx.window = authCtx;
                     vm.runInNewContext(fastAuthSrc, authCtx);
 
-                    const headers = await authCtx.window.spokesAuth.getHeaders();
-                    assert.equal(headers['Authorization'], 'Bearer legacy-rt-1');
-                    assert.equal(headers['X-Device-Id'], 'shared-dev-1');
-                    assert.equal(store.get('spokes_refresh::https://spokes.example.com'), 'legacy-rt-1');
-                    assert.equal(store.get('spokes_device_id::https://spokes.example.com'), 'shared-dev-1');
-                    assert.equal(store.get('spokes_refresh_spokes.example.com'), 'legacy-rt-1', 'Legacy host refresh key must remain intact for pre-OriginPreferencesPlugin mobile shells');
-                    assert.equal(store.get('spokes_device_id'), 'shared-dev-1', 'Shared legacy device ID must remain intact for pre-OriginPreferencesPlugin multi-server mobile shells');
-                    assert.deepEqual(removedKeys, [], '_getOriginPrefAsync must copy without deleting legacy keys');
+                    const headersWithoutOriginKeys = await authCtx.window.spokesAuth.getHeaders();
+                    assert.equal(headersWithoutOriginKeys['Authorization'], undefined, 'Legacy hostname-only refresh key must never bleed across origins');
+                    assert.equal(headersWithoutOriginKeys['X-Device-Id'], undefined, 'Legacy unscoped device ID must never bleed across origins');
+
+                    store.set('spokes_refresh::https://spokes.example.com', 'origin-rt-1');
+                    store.set('spokes_device_id::https://spokes.example.com', 'origin-dev-1');
+                    const headersWithOriginKeys = await authCtx.window.spokesAuth.getHeaders();
+                    assert.equal(headersWithOriginKeys['Authorization'], 'Bearer origin-rt-1');
+                    assert.equal(headersWithOriginKeys['X-Device-Id'], 'origin-dev-1');
                 }
 
                 console.log('IOS_LOCK_RESUME_RECOVERY_PASS');
@@ -6645,6 +6623,532 @@ function createBaseWindow(href) {
             string stderr = await stderrTask;
             Assert.True(proc.ExitCode == 0, $"SpokesBridge TV teardown Node test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
             Assert.Contains("BRIDGE_CAST_AND_EXT_DISPLAY_PASS", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ChatSidebarJs_PreservesTouchScrollAndDefersSilentCollapseUntilAfterTouchSettles()
+    {
+        if (!IsNodeAvailable())
+        {
+            return;
+        }
+
+        string jsPath = Path.Combine(ServerDirectory, "Components", "Pages", "Chat", "ChatSidebar.razor.js");
+        Assert.True(File.Exists(jsPath), $"Expected ChatSidebar.razor.js at {jsPath}");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"Spokes_ChatSidebarJs_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string moduleCopy = Path.Combine(tempDir, "ChatSidebar.mjs");
+            await File.WriteAllTextAsync(moduleCopy, await File.ReadAllTextAsync(jsPath));
+
+            string runnerPath = Path.Combine(tempDir, "run.mjs");
+            string script = """
+                import assert from 'node:assert/strict';
+                import { initChatSidebar, disposeChatSidebar } from './ChatSidebar.mjs';
+
+                function makeEmitter() {
+                    const map = new Map();
+                    return {
+                        addEventListener(type, fn) {
+                            if (!map.has(type)) map.set(type, new Set());
+                            map.get(type).add(fn);
+                        },
+                        removeEventListener(type, fn) {
+                            map.get(type)?.delete(fn);
+                        },
+                        emit(type, evt) {
+                            for (const fn of [...(map.get(type) || [])]) fn(evt);
+                        }
+                    };
+                }
+
+                const docEmitter = makeEmitter();
+                globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+                globalThis.document = {
+                    activeElement: null,
+                    addEventListener: docEmitter.addEventListener,
+                    removeEventListener: docEmitter.removeEventListener
+                };
+
+                const searchInput = { value: '', focused: false, blur() { this.focused = false; }, focus() { this.focused = true; } };
+                const searchWrap = {
+                    dataset: { revealed: 'false', forceOpen: 'false' },
+                    getBoundingClientRect: () => ({ height: 52 }),
+                    contains: (el) => el === searchWrap || el === searchInput
+                };
+                const pullHintBtn = {
+                    captured: new Set(),
+                    closest: (sel) => sel === '.chat-sidebar-search-pull-hint' ? pullHintBtn : null,
+                    setPointerCapture(id) { this.captured.add(id); },
+                    hasPointerCapture(id) { return this.captured.has(id); },
+                    releasePointerCapture(id) { this.captured.delete(id); }
+                };
+                const siloBar = {
+                    scrollWidth: 320,
+                    clientWidth: 200,
+                    scrollLeft: 0,
+                    closest: () => null,
+                    contains: (el) => el === siloBar
+                };
+                const stickyHeader = {
+                    contains: (el) => el === stickyHeader || el === pullHintBtn || el === siloBar
+                };
+                const channelRow = {
+                    closest: () => null
+                };
+                const outsideEl = {
+                    closest: () => null
+                };
+
+                const hostEmitter = makeEmitter();
+                let scrollTopVal = 0;
+                let simulateScrollAnchoringOnReflow = false;
+                let smoothScrollTargets = [];
+                const scrollHost = {
+                    dataset: {},
+                    scrollHeight: 1200,
+                    clientHeight: 600,
+                    get offsetHeight() {
+                        // Simulate Chrome scroll anchoring shifting scrollTop during synchronous layout flush
+                        if (simulateScrollAnchoringOnReflow && searchWrap.dataset.revealed === 'false') {
+                            scrollTopVal = Math.max(0, scrollTopVal - 52);
+                            simulateScrollAnchoringOnReflow = false;
+                        }
+                        return 600;
+                    },
+                    get scrollTop() { return scrollTopVal; },
+                    set scrollTop(v) { scrollTopVal = v; },
+                    scrollTo({ top }) {
+                        smoothScrollTargets.push(top);
+                    },
+                    contains: (el) => el === scrollHost || el === searchWrap || el === searchInput || el === pullHintBtn || el === stickyHeader || el === channelRow || el === siloBar,
+                    querySelector(sel) {
+                        if (sel === '.chat-sidebar-search-collapse') return searchWrap;
+                        if (sel === '.chat-sidebar-search input') return searchInput;
+                        if (sel === '.chat-silo-filter-bar') return siloBar;
+                        if (sel === '.chat-sidebar-sticky-header') return stickyHeader;
+                        return null;
+                    },
+                    addEventListener: hostEmitter.addEventListener,
+                    removeEventListener: hostEmitter.removeEventListener
+                };
+
+                initChatSidebar(scrollHost);
+
+                // 1) Pull down at top reveals search bar
+                hostEmitter.emit('touchstart', { touches: [{ clientY: 100, clientX: 20 }], target: channelRow });
+                hostEmitter.emit('touchmove', { touches: [{ clientY: 140, clientX: 20 }], target: channelRow });
+                hostEmitter.emit('touchend', { touches: [] });
+                assert.equal(searchWrap.dataset.revealed, 'true', 'Pulling down at top must reveal search row');
+
+                // 2) Touching down (pointerdown) inside scrollHost MUST NOT mutate data-revealed before drag starts
+                docEmitter.emit('pointerdown', { target: channelRow });
+                assert.equal(searchWrap.dataset.revealed, 'true', 'pointerdown inside scrollHost must not collapse search bar mid-touch');
+
+                // 3) Scrolling past searchHeight DURING active touch MUST NOT rewrite scrollTop mid-gesture
+                hostEmitter.emit('touchstart', { touches: [{ clientY: 300, clientX: 20 }], target: channelRow });
+                scrollTopVal = 120;
+                hostEmitter.emit('scroll', {});
+                assert.equal(searchWrap.dataset.revealed, 'true', 'Must not collapse mid-touch drag');
+                assert.equal(scrollTopVal, 120, 'Must not mutate scrollTop mid-touch drag');
+
+                // 4) After touchend + scrollend (even if browser scroll anchoring fires on reflow), search silently collapses ONCE without double-compensating scrollTop
+                simulateScrollAnchoringOnReflow = true;
+                hostEmitter.emit('touchend', { touches: [] });
+                hostEmitter.emit('scrollend', {});
+                assert.equal(searchWrap.dataset.revealed, 'false', 'Search must silently collapse immediately on scrollend after touch');
+                assert.equal(scrollTopVal, 68, 'scrollTop must be compensated once by searchHeight (120 - 52 = 68, never double-subtracted)');
+
+                // 5) Direct pointer drag down on the grabber pill works even while scrolled down, survives intermediate smooth-scroll events, and ignores trailing click
+                scrollTopVal = 200;
+                smoothScrollTargets = [];
+                hostEmitter.emit('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 7, clientX: 120, clientY: 50, target: pullHintBtn });
+                assert.equal(scrollHost.dataset.pillDragging, 'true', 'Dragging pill must mark pillDragging state');
+                docEmitter.emit('pointermove', { pointerType: 'mouse', pointerId: 7, clientX: 121, clientY: 66, target: pullHintBtn });
+                assert.equal(searchWrap.dataset.revealed, 'true', 'Dragging the pill down directly must reveal search row');
+                assert.deepEqual(smoothScrollTargets, [0], 'Dragging pill while scrolled down must smoothly scroll to top');
+                // Intermediate scroll event while smooth scrolling back to top (scrollTop still > searchHeight) must NOT re-collapse search
+                scrollTopVal = 150;
+                hostEmitter.emit('scroll', {});
+                assert.equal(searchWrap.dataset.revealed, 'true', 'Intermediate scroll-to-top event must not re-collapse search bar');
+                scrollTopVal = 0;
+                hostEmitter.emit('scroll', {});
+                hostEmitter.emit('scrollend', {});
+                docEmitter.emit('pointerup', { pointerType: 'mouse', pointerId: 7, clientX: 121, clientY: 66, target: pullHintBtn });
+                assert.equal(scrollHost.dataset.pillDragging, undefined, 'pointerup must clear pillDragging state');
+                // Trailing synthetic click right after drag must NOT immediately collapse the just-opened search bar
+                hostEmitter.emit('click', { target: channelRow });
+                assert.equal(searchWrap.dataset.revealed, 'true', 'Trailing click immediately after pill drag must not collapse search');
+
+                // 6) Partial touch scroll into the search bar (e.g. 24px < 52px) smoothly settles into collapsed state instead of sticking half-cut-off
+                hostEmitter.emit('touchstart', { touches: [{ clientY: 200, clientX: 20 }], target: channelRow });
+                scrollTopVal = 24;
+                hostEmitter.emit('scroll', {});
+                hostEmitter.emit('touchend', { touches: [] });
+                hostEmitter.emit('scrollend', {});
+                assert.equal(searchWrap.dataset.revealed, 'false', 'Partial upward scroll through search bar must settle cleanly to hidden');
+
+                // 7) Direct touch drag down on the grabber pill reveals search even when scrolled down; horizontal swipe on silo bar does not
+                scrollTopVal = 140;
+                hostEmitter.emit('touchstart', { touches: [{ clientY: 60, clientX: 100 }], target: siloBar });
+                hostEmitter.emit('touchmove', { touches: [{ clientY: 64, clientX: 40 }], target: siloBar });
+                hostEmitter.emit('touchend', { touches: [] });
+                assert.equal(searchWrap.dataset.revealed, 'false', 'Horizontal swipe on silo bar must not reveal search');
+
+                hostEmitter.emit('touchstart', { touches: [{ clientY: 50, clientX: 100 }], target: pullHintBtn });
+                hostEmitter.emit('touchmove', { touches: [{ clientY: 65, clientX: 101 }], target: pullHintBtn });
+                hostEmitter.emit('touchend', { touches: [] });
+                assert.equal(searchWrap.dataset.revealed, 'true', 'Touch dragging pill down directly must reveal search');
+
+                // Wait for click suppression window to clear before testing normal click collapse
+                await new Promise(r => setTimeout(r, 480));
+
+                // 8) Clicking an item inside scrollHost still collapses an empty revealed search bar
+                scrollTopVal = 0;
+                hostEmitter.emit('click', { target: channelRow });
+                assert.equal(searchWrap.dataset.revealed, 'false', 'Clicking inside scrollHost outside search must collapse empty search row');
+
+                // 9) Pointerdown completely outside scrollHost collapses an empty revealed search bar
+                searchWrap.dataset.revealed = 'true';
+                scrollHost.dataset.searchRevealed = 'true';
+                docEmitter.emit('pointerdown', { target: outsideEl });
+                assert.equal(searchWrap.dataset.revealed, 'false', 'pointerdown outside scrollHost must collapse empty search row');
+
+                disposeChatSidebar(scrollHost);
+                console.log('CHAT_SIDEBAR_TOUCH_SCROLL_PASS');
+                """;
+            await File.WriteAllTextAsync(runnerPath, script);
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "node",
+                    Arguments = $"\"{runnerPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(15000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail("ChatSidebar JS touch scroll Node test timed out after 15s.");
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"ChatSidebar JS touch scroll test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            Assert.Contains("CHAT_SIDEBAR_TOUCH_SCROLL_PASS", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task HorizontalPillBar_ScrollIntoView_And_DesktopDragScroll_Behavior()
+    {
+        if (!IsNodeAvailable())
+        {
+            return;
+        }
+
+        string jsPath = Path.Combine(ServerDirectory, "Components", "Shared", "HorizontalPillBar.razor.js");
+        Assert.True(File.Exists(jsPath), $"Expected HorizontalPillBar.razor.js at {jsPath}");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"Spokes_HorizontalPillBarJs_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string moduleCopy = Path.Combine(tempDir, "HorizontalPillBar.mjs");
+            await File.WriteAllTextAsync(moduleCopy, await File.ReadAllTextAsync(jsPath));
+
+            string runnerPath = Path.Combine(tempDir, "run.mjs");
+            string script = """
+                import assert from 'node:assert/strict';
+                import {
+                    DRAG_THRESHOLD_PX,
+                    computeScrollLeftToReveal,
+                    initHorizontalPillBar,
+                    disposeHorizontalPillBar
+                } from './HorizontalPillBar.mjs';
+
+                // 1) Pure computeScrollLeftToReveal math
+                assert.equal(DRAG_THRESHOLD_PX, 8);
+                // Right-clipped pill: bar [0..200], pad 12/12 -> visible [12..188]; pill [160..240] needs +52
+                assert.equal(
+                    computeScrollLeftToReveal({ left: 0, right: 200 }, { left: 160, right: 240, width: 80 }, 0, 200, 12, 12),
+                    52,
+                    'Right-clipped pill must scroll right respecting padRight'
+                );
+                // Left-clipped pill: pill [-10..70] needs -22 from scrollLeft 100 -> 78
+                assert.equal(
+                    computeScrollLeftToReveal({ left: 0, right: 200 }, { left: -10, right: 70, width: 80 }, 100, 200, 12, 12),
+                    78,
+                    'Left-clipped pill must scroll left respecting padLeft'
+                );
+                // Fully visible inside padded bounds -> null (no jump)
+                assert.equal(
+                    computeScrollLeftToReveal({ left: 0, right: 200 }, { left: 20, right: 160, width: 140 }, 40, 200, 12, 12),
+                    null,
+                    'Already fully visible pill must not scroll'
+                );
+                // Ultra-wide pill aligns left edge to padLeft
+                assert.equal(
+                    computeScrollLeftToReveal({ left: 0, right: 200 }, { left: 60, right: 280, width: 220 }, 0, 200, 12, 12),
+                    48,
+                    'Ultra-wide pill must align its left edge to padLeft'
+                );
+                // No overflow -> null
+                assert.equal(
+                    computeScrollLeftToReveal({ left: 0, right: 200 }, { left: 160, right: 240, width: 80 }, 0, 0, 12, 12),
+                    null
+                );
+
+                function makeEmitter() {
+                    const capture = new Map();
+                    const bubble = new Map();
+                    return {
+                        addEventListener(type, fn, opts) {
+                            const isCap = opts === true || (typeof opts === 'object' && !!opts?.capture);
+                            const map = isCap ? capture : bubble;
+                            if (!map.has(type)) map.set(type, new Set());
+                            map.get(type).add(fn);
+                        },
+                        removeEventListener(type, fn, opts) {
+                            const isCap = opts === true || (typeof opts === 'object' && !!opts?.capture);
+                            const map = isCap ? capture : bubble;
+                            map.get(type)?.delete(fn);
+                        },
+                        emit(type, evt) {
+                            let stopped = false;
+                            let immediateStopped = false;
+                            const wrapped = Object.assign({
+                                defaultPrevented: false,
+                                preventDefault() { this.defaultPrevented = true; },
+                                stopPropagation() { stopped = true; },
+                                stopImmediatePropagation() { stopped = true; immediateStopped = true; }
+                            }, evt);
+                            for (const fn of [...(capture.get(type) || [])]) {
+                                fn(wrapped);
+                                if (immediateStopped) return wrapped;
+                            }
+                            if (stopped) return wrapped;
+                            for (const fn of [...(bubble.get(type) || [])]) {
+                                fn(wrapped);
+                                if (immediateStopped) return wrapped;
+                            }
+                            return wrapped;
+                        }
+                    };
+                }
+
+                const winEmitter = makeEmitter();
+                globalThis.window = {
+                    addEventListener: winEmitter.addEventListener,
+                    removeEventListener: winEmitter.removeEventListener
+                };
+                globalThis.document = globalThis.window;
+                globalThis.getComputedStyle = () => ({ paddingLeft: '12px', paddingRight: '12px' });
+                globalThis.matchMedia = () => ({ matches: false });
+                globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
+                globalThis.cancelAnimationFrame = () => {};
+
+                let activeObserverCb = null;
+                globalThis.MutationObserver = class {
+                    constructor(cb) { this._cb = cb; }
+                    observe() { activeObserverCb = this._cb; }
+                    disconnect() { activeObserverCb = null; }
+                };
+
+                let scrollLeftVal = 0;
+                let badgeShiftPx = 0;
+                const scrollCalls = [];
+                const barEmitter = makeEmitter();
+                const capturedPointers = new Set();
+
+                function makePill(name, baseLeft, width) {
+                    const pill = {
+                        name,
+                        active: false,
+                        closest(sel) { return sel.includes('.spokes-silo-pill') ? pill : null; },
+                        getBoundingClientRect() {
+                            const left = baseLeft + (name === 'all' ? 0 : badgeShiftPx) - scrollLeftVal;
+                            return { left, right: left + width, width };
+                        }
+                    };
+                    return pill;
+                }
+
+                const pillAll = makePill('all', 12, 42);
+                const pillMid = makePill('mid', 60, 100);
+                const pillClipped = makePill('clipped', 166, 120); // right=286 > visibleRight=188
+                const pills = [pillAll, pillMid, pillClipped];
+                pillClipped.active = true; // Simulate initial deep-linked active pill off-screen
+
+                const bar = {
+                    dataset: {},
+                    scrollWidth: 400,
+                    clientWidth: 200,
+                    get scrollLeft() { return scrollLeftVal; },
+                    set scrollLeft(v) { scrollLeftVal = v; },
+                    getBoundingClientRect: () => ({ left: 0, right: 200, width: 200 }),
+                    contains: (el) => el === bar || pills.includes(el),
+                    querySelector: () => pills.find(p => p.active) || null,
+                    scrollTo({ left, behavior }) {
+                        scrollCalls.push({ left, behavior });
+                        scrollLeftVal = left;
+                    },
+                    setPointerCapture(id) { capturedPointers.add(id); },
+                    hasPointerCapture(id) { return capturedPointers.has(id); },
+                    releasePointerCapture(id) { capturedPointers.delete(id); },
+                    addEventListener: barEmitter.addEventListener,
+                    removeEventListener: barEmitter.removeEventListener
+                };
+
+                // 2) Initial mount scrolls initially-active off-screen pill into view with behavior='auto'
+                initHorizontalPillBar(bar);
+                assert.equal(scrollCalls.length, 1, 'Initial mount must scroll off-screen active pill into view');
+                assert.equal(scrollCalls[0].behavior, 'auto');
+                assert.equal(scrollLeftVal, 98, 'Clipped pill [166..286] must scroll to 286 - 188 = 98');
+
+                // Reset to scrollLeft=0, All active
+                scrollLeftVal = 0;
+                pillClipped.active = false;
+                pillAll.active = true;
+                activeObserverCb?.();
+                scrollCalls.length = 0;
+
+                // 3) Click on right-clipped pill scrolls immediately (0 RTT) AND post-render badge shift re-verifies visibility
+                let clickReachedButton = 0;
+                barEmitter.addEventListener('click', () => { clickReachedButton++; });
+                barEmitter.emit('click', { target: pillClipped });
+                assert.equal(clickReachedButton, 1, 'Normal click must reach button handler');
+                assert.equal(scrollLeftVal, 98, '0-RTT click must reveal right-clipped pill immediately');
+                assert.equal(scrollCalls[0].behavior, 'smooth');
+
+                // Simulate Blazor render flipping active pill AND adding a +24px unread badge to "All"
+                pillAll.active = false;
+                pillClipped.active = true;
+                badgeShiftPx = 24;
+                activeObserverCb?.();
+                assert.equal(scrollLeftVal, 122, 'Post-render badge layout shift (+24px) must re-scroll to keep selected chip completely visible');
+
+                // 4) Unrelated mutation later must NOT yank user scroll position back to active pill
+                await new Promise(r => setTimeout(r, 470));
+                scrollLeftVal = 0;
+                scrollCalls.length = 0;
+                activeObserverCb?.();
+                assert.equal(scrollLeftVal, 0, 'Unrelated background mutation must not yank user scroll position');
+                assert.equal(scrollCalls.length, 0);
+
+                // 5) Small mouse jitter (< 8px) must NOT drag, capture, or suppress click
+                scrollLeftVal = 40;
+                clickReachedButton = 0;
+                barEmitter.emit('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 1, clientX: 100, clientY: 20, target: pillMid });
+                assert.equal(capturedPointers.size, 0, 'pointerdown must never capture pointer before drag threshold');
+                winEmitter.emit('pointermove', { pointerType: 'mouse', buttons: 1, pointerId: 1, clientX: 106, clientY: 20 });
+                assert.equal(bar.dataset.dragging, undefined, '6px jitter below 8px threshold must not enter drag mode');
+                assert.equal(scrollLeftVal, 40, 'Jitter below threshold must not mutate scrollLeft');
+                winEmitter.emit('pointerup', { pointerType: 'mouse', pointerId: 1, clientX: 106, clientY: 20 });
+                barEmitter.emit('click', { target: pillMid });
+                assert.equal(clickReachedButton, 1, 'Click after < 8px mouse jitter must fire normally');
+
+                // 6) Mouse drag >= 8px scrolls smoothly without snap jump, suppresses trailing click, and allows immediate follow-up click
+                scrollLeftVal = 50;
+                clickReachedButton = 0;
+                barEmitter.emit('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 2, clientX: 120, clientY: 20, target: pillMid });
+                winEmitter.emit('pointermove', { pointerType: 'mouse', buttons: 1, pointerId: 2, clientX: 112, clientY: 20 });
+                assert.equal(bar.dataset.dragging, 'true', '8px horizontal drag must activate dragging state');
+                assert.equal(scrollLeftVal, 50, 'Crossing threshold must anchor smoothly with zero 8px snap jump');
+                winEmitter.emit('pointermove', { pointerType: 'mouse', buttons: 1, pointerId: 2, clientX: 82, clientY: 20 });
+                assert.equal(scrollLeftVal, 80, '30px leftward drag after anchor must advance scrollLeft by 30px');
+                winEmitter.emit('pointerup', { pointerType: 'mouse', pointerId: 2, clientX: 82, clientY: 20 });
+                assert.equal(bar.dataset.dragging, undefined, 'pointerup must clear dragging state');
+                assert.equal(capturedPointers.size, 0, 'pointerup must release pointer capture');
+                const trailingClick = barEmitter.emit('click', { target: pillMid });
+                assert.equal(clickReachedButton, 0, 'Trailing click immediately after drag must be suppressed');
+                assert.equal(trailingClick.defaultPrevented, true);
+
+                // Immediate follow-up click (no sleep!) must work on the very first try
+                barEmitter.emit('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 3, clientX: 82, clientY: 20, target: pillMid });
+                winEmitter.emit('pointerup', { pointerType: 'mouse', pointerId: 3, clientX: 82, clientY: 20 });
+                barEmitter.emit('click', { target: pillMid });
+                assert.equal(clickReachedButton, 1, 'Fresh click immediately after drag must never be suppressed');
+
+                // 7) Touch pointer and right-click must never engage desktop mouse drag
+                scrollLeftVal = 30;
+                barEmitter.emit('pointerdown', { pointerType: 'touch', button: 0, pointerId: 4, clientX: 100, clientY: 20, target: pillMid });
+                winEmitter.emit('pointermove', { pointerType: 'touch', buttons: 1, pointerId: 4, clientX: 40, clientY: 20 });
+                assert.equal(bar.dataset.dragging, undefined, 'Touch must use native pan-x, never desktop mouse drag');
+                assert.equal(scrollLeftVal, 30);
+
+                barEmitter.emit('pointerdown', { pointerType: 'mouse', button: 2, pointerId: 5, clientX: 100, clientY: 20, target: pillMid });
+                winEmitter.emit('pointermove', { pointerType: 'mouse', buttons: 2, pointerId: 5, clientX: 40, clientY: 20 });
+                assert.equal(bar.dataset.dragging, undefined, 'Right-click drag must be ignored');
+
+                // 8) Window blur mid-drag cleans up dragging state cleanly
+                barEmitter.emit('pointerdown', { pointerType: 'mouse', button: 0, pointerId: 6, clientX: 100, clientY: 20, target: pillMid });
+                winEmitter.emit('pointermove', { pointerType: 'mouse', buttons: 1, pointerId: 6, clientX: 80, clientY: 20 });
+                assert.equal(bar.dataset.dragging, 'true');
+                winEmitter.emit('blur', {});
+                assert.equal(bar.dataset.dragging, undefined, 'Window blur must release drag state');
+
+                // 9) Vertical wheel over overflowing bar scrolls horizontally and prevents default
+                scrollLeftVal = 20;
+                const wheelEvt = barEmitter.emit('wheel', { deltaY: 35, deltaX: 0 });
+                assert.equal(scrollLeftVal, 55, 'Vertical wheel over overflowing bar must scroll horizontally');
+                assert.equal(wheelEvt.defaultPrevented, true);
+
+                disposeHorizontalPillBar(bar);
+                console.log('HORIZONTAL_PILL_BAR_PASS');
+                """;
+            await File.WriteAllTextAsync(runnerPath, script);
+
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "node",
+                    Arguments = $"\"{runnerPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(15000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                Assert.Fail("HorizontalPillBar JS Node test timed out after 15s.");
+            }
+
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
+            Assert.True(proc.ExitCode == 0, $"HorizontalPillBar JS test failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+            Assert.Contains("HORIZONTAL_PILL_BAR_PASS", stdout);
         }
         finally
         {

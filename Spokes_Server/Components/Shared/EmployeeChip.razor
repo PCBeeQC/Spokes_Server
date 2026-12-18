@@ -3,40 +3,37 @@
 
 @{
     var emp = Employee ?? (!string.IsNullOrEmpty(UserId) ? EmployeeRepo.GetById(UserId) : null);
-    var displayName = emp?.FullName ?? Text ?? Loc["Unknown"].Value;
+    var displayName = !string.IsNullOrWhiteSpace(Text)
+        ? Text
+        : (emp?.FullName ?? Loc["Unknown"].Value);
     var avatarSize = Size switch
     {
         Size.Large => Size.Medium,
         _ => Size.Small
     };
+    RenderFragment? avatarFragment = ShowAvatar && emp != null
+        ? @<EmployeeAvatar Employee="@emp" Size="@avatarSize" ShowPresence="false" />
+        : null;
 }
 
 <MudChip T="string"
          Size="@Size"
          Color="@Color"
          Variant="@Variant"
+         AvatarContent="@avatarFragment"
          OnClose="@(OnClose.HasDelegate ? EventCallback.Factory.Create<MudChip<string>>(this, HandleClose) : default)"
          Disabled="@Disabled"
          Class="@Class"
          Style="@Style"
          Value="@(emp?.Id ?? UserId ?? displayName)">
-    <AvatarContent>
-        @if (emp != null)
-        {
-            <EmployeeAvatar Employee="@emp"
-                            Size="@avatarSize"
-                            ShowPresence="false" />
-        }
-    </AvatarContent>
-    <ChildContent>
-        @displayName
-    </ChildContent>
+    @displayName
 </MudChip>
 
 @code {
     [Parameter] public Employee? Employee { get; set; }
     [Parameter] public string? UserId { get; set; }
     [Parameter] public string? Text { get; set; }
+    [Parameter] public bool ShowAvatar { get; set; } = true;
     [Parameter] public Size Size { get; set; } = Size.Small;
     [Parameter] public Color Color { get; set; } = Color.Default;
     [Parameter] public Variant Variant { get; set; } = Variant.Filled;

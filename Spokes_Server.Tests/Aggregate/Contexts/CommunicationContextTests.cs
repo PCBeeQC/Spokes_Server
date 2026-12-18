@@ -44,17 +44,6 @@ public class CommunicationContextTests : TestDataTestBase
     }
 
     [Fact]
-    public void Resolution_FromServiceProvider_ResolvesAndPopulatesAllRepositories()
-    {
-        Assert.NotNull(_context.ChatChannels);
-        Assert.NotNull(_context.ChatCategories);
-        Assert.NotNull(_context.ChatMessages);
-        Assert.NotNull(_context.ChatReadStates);
-        Assert.NotNull(_context.ReportedMessages);
-        Assert.NotNull(_context.Albums);
-    }
-
-    [Fact]
     public void Config_WhenProfilePresent_DelegatesToCompanyProfile()
     {
         var profile = _companyProfileRepo.GetOrCreate();

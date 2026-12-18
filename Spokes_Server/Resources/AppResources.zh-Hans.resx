@@ -398,19 +398,9 @@
     <value>{0} / {1}</value>
 
   </data>
-  <data name="{0} people" xml:space="preserve">
-
-    <value>{0} 人</value>
-
-  </data>
   <data name="{0} permission(s)" xml:space="preserve">
 
     <value>{0} 项权限</value>
-
-  </data>
-  <data name="{0} person" xml:space="preserve">
-
-    <value>{0} 人</value>
 
   </data>
   <data name="{0} Profile" xml:space="preserve">
@@ -761,11 +751,6 @@
   <data name="Album deleted" xml:space="preserve">
 
     <value>相册已删除</value>
-
-  </data>
-  <data name="Album Shared With" xml:space="preserve">
-
-    <value>相册共享对象</value>
 
   </data>
   <data name="Albums shared with you by other members will appear here." xml:space="preserve">
@@ -1238,16 +1223,6 @@
     <value>更改提供商</value>
 
   </data>
-  <data name="Channel" xml:space="preserve">
-
-    <value>频道</value>
-
-  </data>
-  <data name="Channel access removed." xml:space="preserve">
-
-    <value>已移除频道访问权限。</value>
-
-  </data>
   <data name="Channel archived" xml:space="preserve">
 
     <value>频道已归档</value>
@@ -1288,11 +1263,6 @@
     <value>频道现已对所有成员公开</value>
 
   </data>
-  <data name="Channel is now restricted. You can add specific teams and members." xml:space="preserve">
-
-    <value>频道现已设为受限。您可以添加指定的团队和成员。</value>
-
-  </data>
   <data name="Channel Name" xml:space="preserve">
 
     <value>频道名称</value>
@@ -1316,11 +1286,6 @@
   <data name="Chat Reactions" xml:space="preserve">
 
     <value>聊天表情回应</value>
-
-  </data>
-  <data name="Chat Settings" xml:space="preserve">
-
-    <value>聊天设置</value>
 
   </data>
   <data name="Checking for locally stored credentials" xml:space="preserve">
@@ -1466,11 +1431,6 @@
   <data name="Contributors updated" xml:space="preserve">
 
     <value>贡献者已更新</value>
-
-  </data>
-  <data name="Control how {0} can discover and contact one another on this {1}." xml:space="preserve">
-
-    <value>控制{0}在此{1}上彼此发现和联系的方式。</value>
 
   </data>
   <data name="Copied to clipboard" xml:space="preserve">
@@ -2238,11 +2198,6 @@
     <value>订阅推送通知失败。</value>
 
   </data>
-  <data name="Failed to unshare channel." xml:space="preserve">
-
-    <value>取消共享频道失败。</value>
-
-  </data>
   <data name="Failed to update calendar categories." xml:space="preserve">
 
     <value>更新日历分类失败。</value>
@@ -2426,11 +2381,6 @@
   <data name="Identity" xml:space="preserve">
 
     <value>身份</value>
-
-  </data>
-  <data name="Identity Provider" xml:space="preserve">
-
-    <value>身份提供商</value>
 
   </data>
   <data name="Identity Provider settings saved. A server restart is required for changes to take effect." xml:space="preserve">
@@ -2683,11 +2633,6 @@
     <value>日志日期</value>
 
   </data>
-  <data name="Log In" xml:space="preserve">
-
-    <value>登录</value>
-
-  </data>
   <data name="Log Out" xml:space="preserve">
 
     <value>退出登录</value>
@@ -2788,11 +2733,6 @@
     <value>媒体已移除</value>
 
   </data>
-  <data name="Members with Access" xml:space="preserve">
-
-    <value>有权限的成员</value>
-
-  </data>
   <data name="Memo" xml:space="preserve">
 
     <value>语音备忘</value>
@@ -2806,11 +2746,6 @@
   <data name="Message" xml:space="preserve">
 
     <value>发消息</value>
-
-  </data>
-  <data name="Message deleted globally." xml:space="preserve">
-
-    <value>消息已全局删除。</value>
 
   </data>
   <data name="Message reported successfully." xml:space="preserve">
@@ -2853,11 +2788,6 @@
     <value>移动设备</value>
 
   </data>
-  <data name="Mobile Login" xml:space="preserve">
-
-    <value>移动端登录</value>
-
-  </data>
   <data name="Mobile Notifications Paused" xml:space="preserve">
 
     <value>移动设备通知已暂停</value>
@@ -2881,11 +2811,6 @@
   <data name="Moderation Dashboard" xml:space="preserve">
 
     <value>内容审核面板</value>
-
-  </data>
-  <data name="Modify Default Order" xml:space="preserve">
-
-    <value>修改默认排序</value>
 
   </data>
   <data name="Mon" xml:space="preserve">
@@ -3243,11 +3168,6 @@
     <value>较早的备份将被自动删除</value>
 
   </data>
-  <data name="Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes." xml:space="preserve">
-
-    <value>管理员将您的 OpenID 账号关联到您的{0}资料后，您即可获得 Spokes 的完整访问权限。</value>
-
-  </data>
   <data name="Online" xml:space="preserve">
 
     <value>在线</value>
@@ -3286,11 +3206,6 @@
   <data name="Only when you're @mentioned" xml:space="preserve">
 
     <value>仅在@提及您时</value>
-
-  </data>
-  <data name="Only you will see this event unless shared with {0} or other people." xml:space="preserve">
-
-    <value>除非与{0}或其他人共享，否则仅您自己可见此日程。</value>
 
   </data>
   <data name="Open" xml:space="preserve">
@@ -3378,11 +3293,6 @@
     <value>权限</value>
 
   </data>
-  <data name="Permissions Count" xml:space="preserve">
-
-    <value>权限数量</value>
-
-  </data>
   <data name="person" xml:space="preserve">
 
     <value>人</value>
@@ -3441,11 +3351,6 @@
   <data name="Please select a reason for reporting this message." xml:space="preserve">
 
     <value>请选择举报此消息的原因。</value>
-
-  </data>
-  <data name="Please sign in to access the management portal." xml:space="preserve">
-
-    <value>请登录以访问管理门户。</value>
 
   </data>
   <data name="Preview" xml:space="preserve">
@@ -3628,16 +3533,6 @@
     <value>原因：{0}</value>
 
   </data>
-  <data name="Reattach to Default" xml:space="preserve">
-
-    <value>恢复默认排序</value>
-
-  </data>
-  <data name="Receive notifications when a user reports a message." xml:space="preserve">
-
-    <value>当有用户举报消息时接收通知。</value>
-
-  </data>
   <data name="Receive notifications when another user reacts to your messages." xml:space="preserve">
 
     <value>当其他用户对您的消息添加回应时接收通知。</value>
@@ -3751,11 +3646,6 @@
   <data name="Rename" xml:space="preserve">
 
     <value>重命名</value>
-
-  </data>
-  <data name="Reorder Channels" xml:space="preserve">
-
-    <value>调整频道顺序</value>
 
   </data>
   <data name="Reply" xml:space="preserve">
@@ -3923,11 +3813,6 @@
     <value>保存配置</value>
 
   </data>
-  <data name="Save Order" xml:space="preserve">
-
-    <value>保存顺序</value>
-
-  </data>
   <data name="Save Settings" xml:space="preserve">
 
     <value>保存设置</value>
@@ -4001,11 +3886,6 @@
   <data name="Search messages" xml:space="preserve">
 
     <value>搜索消息</value>
-
-  </data>
-  <data name="Search Reports..." xml:space="preserve">
-
-    <value>搜索举报...</value>
 
   </data>
   <data name="Search..." xml:space="preserve">
@@ -4181,11 +4061,6 @@
   <data name="Shared Calendar Alerts" xml:space="preserve">
 
     <value>共享日历提醒</value>
-
-  </data>
-  <data name="Shared Channels" xml:space="preserve">
-
-    <value>已共享频道</value>
 
   </data>
   <data name="Shared event reminders updated" xml:space="preserve">
@@ -4506,11 +4381,6 @@
   <data name="This album is no longer available." xml:space="preserve">
 
     <value>此相册已不可用。</value>
-
-  </data>
-  <data name="This album is not shared with any channels." xml:space="preserve">
-
-    <value>此相册尚未共享到任何频道。</value>
 
   </data>
   <data name="this category" xml:space="preserve">
@@ -4863,11 +4733,6 @@
     <value>已屏蔽该用户，其消息已被隐藏。</value>
 
   </data>
-  <data name="User Privacy &amp; Discovery" xml:space="preserve">
-
-    <value>用户隐私与发现</value>
-
-  </data>
   <data name="User suspended." xml:space="preserve">
 
     <value>用户已暂停。</value>
@@ -5048,11 +4913,6 @@
     <value>周前</value>
 
   </data>
-  <data name="Welcome back. Please log in to continue." xml:space="preserve">
-
-    <value>欢迎回来，请登录以继续。</value>
-
-  </data>
   <data name="Welcome to Spokes! Before we begin, please review and accept our End User License Agreement." xml:space="preserve">
 
     <value>欢迎使用 Spokes！在开始之前，请阅读并接受我们的《最终用户许可协议》。</value>
@@ -5218,11 +5078,6 @@
     <value>全{0}</value>
 
   </data>
-  <data name="{0}-wide events are restricted to administrators by server privacy policy." xml:space="preserve">
-
-    <value>根据服务器隐私政策，全{0}日程仅限管理员使用。</value>
-
-  </data>
   <data name="A restricted channel must have at least one {0} or {1}. Switch access type to Public if you want everyone to access." xml:space="preserve">
 
     <value>受限频道至少需要包含一个{0}或{1}。如果您希望所有人都能访问，请将访问类型切换为公开。</value>
@@ -5236,21 +5091,6 @@
   <data name="Add Contact" xml:space="preserve">
 
     <value>添加联系人</value>
-
-  </data>
-  <data name="Admin Visibility" xml:space="preserve">
-
-    <value>管理员可见性</value>
-
-  </data>
-  <data name="All (Everyone visible)" xml:space="preserve">
-
-    <value>全部（所有人可见）</value>
-
-  </data>
-  <data name="All Admins Discoverable" xml:space="preserve">
-
-    <value>所有管理员可被发现</value>
 
   </data>
   <data name="Are you sure you want to delete the {0} '{1}'? This action cannot be undone. Any OpenID accounts linked to this {0} will be unlinked." xml:space="preserve">
@@ -5268,11 +5108,6 @@
     <value>确定要将 {0} 从您的联系人中移除吗？除非重新添加，否则您将无法再互相发送消息或看到彼此。</value>
 
   </data>
-  <data name="Base Network Scope" xml:space="preserve">
-
-    <value>基础网络范围</value>
-
-  </data>
   <data name="Contact added successfully!" xml:space="preserve">
 
     <value>联系人添加成功！</value>
@@ -5286,21 +5121,6 @@
   <data name="Contacts Only" xml:space="preserve">
 
     <value>仅联系人</value>
-
-  </data>
-  <data name="Custom Configuration" xml:space="preserve">
-
-    <value>自定义配置</value>
-
-  </data>
-  <data name="Designated Admins Only" xml:space="preserve">
-
-    <value>仅指定管理员</value>
-
-  </data>
-  <data name="Designated Support Admins" xml:space="preserve">
-
-    <value>指定支持管理员</value>
 
   </data>
   <data name="Disabled" xml:space="preserve">
@@ -5321,11 +5141,6 @@
   <data name="Exact Email Only" xml:space="preserve">
 
     <value>仅精确邮箱</value>
-
-  </data>
-  <data name="Hidden (Follows base scope)" xml:space="preserve">
-
-    <value>隐藏（遵循基础范围）</value>
 
   </data>
   <data name="Link to this {0}" xml:space="preserve">
@@ -5363,34 +5178,14 @@
     <value>尚未将任何 OpenID 账户关联到此{0}。</value>
 
   </data>
-  <data name="None (Isolated)" xml:space="preserve">
-
-    <value>无（隔离）</value>
-
-  </data>
   <data name="Open Partial Search" xml:space="preserve">
 
     <value>开放式模糊搜索</value>
 
   </data>
-  <data name="Out-of-Band Discovery Method" xml:space="preserve">
-
-    <value>范围外发现方式</value>
-
-  </data>
   <data name="Phone Number" xml:space="preserve">
 
     <value>电话号码</value>
-
-  </data>
-  <data name="Privacy Preset" xml:space="preserve">
-
-    <value>隐私预设</value>
-
-  </data>
-  <data name="Private Contacts Only (No directory; connect via exact credentials)" xml:space="preserve">
-
-    <value>仅私人联系人（无目录；通过精确凭据建立联系）</value>
 
   </data>
   <data name="Remove Contact" xml:space="preserve">
@@ -5403,19 +5198,9 @@
     <value>已将 {0} 从联系人中移除。</value>
 
   </data>
-  <data name="Same {0} Only" xml:space="preserve">
-
-    <value>仅限同一{0}</value>
-
-  </data>
   <data name="Search Contacts..." xml:space="preserve">
 
     <value>搜索联系人...</value>
-
-  </data>
-  <data name="This event is marked &lt;strong&gt;{0}-Wide&lt;/strong&gt; and will appear on all {0} calendars. You can still tag specific attendees or {1} below." xml:space="preserve">
-
-    <value>此日程已标记为&lt;strong&gt;全{0}&lt;/strong&gt;，将会显示在所有{0}日历上。您仍可在下方标记特定参与者或{1}。</value>
 
   </data>
   <data name="User is already in your contacts." xml:space="preserve">
@@ -5523,16 +5308,6 @@
     <value>已禁用（无公开频道）</value>
 
   </data>
-  <data name="Public channels on this server are restricted to announcements only. Only authorized users or teams can post." xml:space="preserve">
-
-    <value>此服务器上的公开频道仅限用于发布公告。只有授权用户或团队才能发帖。</value>
-
-  </data>
-  <data name="Public Channels Policy" xml:space="preserve">
-
-    <value>公开频道策略</value>
-
-  </data>
   <data name="User identities are hidden in this channel." xml:space="preserve">
 
     <value>此频道中已隐藏用户身份。</value>
@@ -5543,139 +5318,9 @@
     <value>根据服务器策略，公开频道必须保持仅限公告模式。</value>
 
   </data>
-  <data name="Channel Audience" xml:space="preserve">
-
-    <value>频道受众</value>
-
-  </data>
   <data name="Public Audience" xml:space="preserve">
 
     <value>公开可见</value>
-
-  </data>
-  <data name="Public Channel" xml:space="preserve">
-
-    <value>公开频道</value>
-
-  </data>
-  <data name="This album is shared with an announcement or public channel and is accessible to all members with channel access." xml:space="preserve">
-
-    <value>此相册已共享至公告或公开频道，所有有权访问该频道的成员均可查看。</value>
-
-  </data>
-  <data name="Active Preset:" xml:space="preserve">
-
-    <value>当前预设：</value>
-
-  </data>
-  <data name="Calendar &amp; Media Sharing" xml:space="preserve">
-
-    <value>日历与媒体共享</value>
-
-  </data>
-  <data name="Control event creation permissions and photo album audience visibility." xml:space="preserve">
-
-    <value>控制事件创建权限和相册受众可见性。</value>
-
-  </data>
-  <data name="Custom Configuration Active" xml:space="preserve">
-
-    <value>已启用自定义配置</value>
-
-  </data>
-  <data name="Customize Settings" xml:space="preserve">
-
-    <value>自定义设置</value>
-
-  </data>
-  <data name="Individual privacy, channel, and discovery policies can be customized below." xml:space="preserve">
-
-    <value>您可以在下方自定义各项隐私、频道和查找策略。</value>
-
-  </data>
-  <data name="Manage public channel posting, member roster privacy, and broadcast announcement reactions." xml:space="preserve">
-
-    <value>管理公开频道发帖权限、成员名单隐私以及广播公告的表情回应。</value>
-
-  </data>
-  <data name="Private Contacts Only" xml:space="preserve">
-
-    <value>仅限私人联系人</value>
-
-  </data>
-  <data name="Public Channels &amp; Chat" xml:space="preserve">
-
-    <value>公开频道与聊天</value>
-
-  </data>
-  <data name="Select administrators who will appear in the directory as reachable support contacts." xml:space="preserve">
-
-    <value>选择将在目录中显示为可联系支持人员的管理员。</value>
-
-  </data>
-  <data name="Staff &amp; Support Access" xml:space="preserve">
-
-    <value>管理人员与支持访问</value>
-
-  </data>
-  <data name="Stealth / Support Only" xml:space="preserve">
-
-    <value>隐身 / 仅限支持</value>
-
-  </data>
-  <data name="{0} + Exact Discovery" xml:space="preserve">
-
-    <value>{0} + 精确查找</value>
-
-  </data>
-  <data name="{0} + Exact Discovery ({1} silo with exact email or full name lookup)" xml:space="preserve">
-
-    <value>{0} + 精确查找（{1}隔离，支持通过精确邮箱或全名查找）</value>
-
-  </data>
-  <data name="{0} are isolated from each other and can only discover and contact designated administrators for support." xml:space="preserve">
-
-    <value>{0}彼此隔离，仅可查找并联系指定的管理员以获取支持。</value>
-
-  </data>
-  <data name="{0} are scoped to shared {1}, but can connect across {2} by searching exact emails or full names." xml:space="preserve">
-
-    <value>{0}限定在共同的{1}范围内，但可通过搜索精确邮箱或全名跨{2}建立联系。</value>
-
-  </data>
-  <data name="{0} are strictly scoped to shared {1}. Directory browsing and out-of-band discovery are disabled." xml:space="preserve">
-
-    <value>{0}严格限定在共同的{1}范围内。目录浏览和范围外查找均已禁用。</value>
-
-  </data>
-  <data name="{0} directory and public channels are disabled. {1} only see and reach explicit private contacts." xml:space="preserve">
-
-    <value>{0}目录和公开频道均已禁用。{1}仅可查看并联系明确添加的私人联系人。</value>
-
-  </data>
-  <data name="{0} Silo" xml:space="preserve">
-
-    <value>{0}隔离</value>
-
-  </data>
-  <data name="{0} Silo (Isolated to members within shared {1})" xml:space="preserve">
-
-    <value>{0}隔离（仅限共同{1}内的成员）</value>
-
-  </data>
-  <data name="All {0} are discoverable across the {1} with open search and directory browsing." xml:space="preserve">
-
-    <value>所有{0}均可在整个{1}范围内被查找到，支持开放搜索和目录浏览。</value>
-
-  </data>
-  <data name="Allow {0} Directory Browsing" xml:space="preserve">
-
-    <value>允许浏览{0}目录</value>
-
-  </data>
-  <data name="Allow Regular {0} to Create {1}-Wide Calendar Events" xml:space="preserve">
-
-    <value>允许普通{0}创建{1}范围的日历事件</value>
 
   </data>
   <data name="Allowed (All {0} can post &amp; chat)" xml:space="preserve">
@@ -5683,54 +5328,9 @@
     <value>允许（所有{0}均可发帖与聊天）</value>
 
   </data>
-  <data name="Allowed (Standard with {0} names)" xml:space="preserve">
-
-    <value>允许（标准模式，显示{0}姓名）</value>
-
-  </data>
-  <data name="Announcement Only (Staff post, {0} read)" xml:space="preserve">
-
-    <value>仅限公告（管理人员发布，{0}只读）</value>
-
-  </data>
-  <data name="Configure default {0} visibility and how {1} find and connect with one another." xml:space="preserve">
-
-    <value>配置默认的{0}可见性，以及{1}如何相互查找和建立联系。</value>
-
-  </data>
   <data name="Control whether announcement reactions display {0} names or anonymous counts." xml:space="preserve">
 
     <value>控制公告表情回应是显示{0}姓名还是仅显示匿名计数。</value>
-
-  </data>
-  <data name="Controls whether staff can be discovered even when {0} discovery is restricted." xml:space="preserve">
-
-    <value>控制当{0}查找受限时，是否仍可查找到管理人员。</value>
-
-  </data>
-  <data name="Default visibility boundary for {0}." xml:space="preserve">
-
-    <value>{0}的默认可见性边界。</value>
-
-  </data>
-  <data name="Define who can participate in public {0} channels." xml:space="preserve">
-
-    <value>定义谁可以参与{0}公开频道。</value>
-
-  </data>
-  <data name="Determine if {0} can find administrators and contact support when discovery is limited." xml:space="preserve">
-
-    <value>决定当查找受限时，{0}是否可以查找管理员并联系支持人员。</value>
-
-  </data>
-  <data name="Directory &amp; {0} Discovery" xml:space="preserve">
-
-    <value>目录与{0}查找</value>
-
-  </data>
-  <data name="Enable {0} to browse the {1} directory." xml:space="preserve">
-
-    <value>允许{0}浏览{1}目录。</value>
 
   </data>
   <data name="Hide Public Channel {0} List" xml:space="preserve">
@@ -5738,39 +5338,9 @@
     <value>隐藏公开频道{0}列表</value>
 
   </data>
-  <data name="Hides viewer and shared {0} lists on photo albums linked to public channels." xml:space="preserve">
-
-    <value>隐藏关联到公开频道的相册上的查看者和共享{0}列表。</value>
-
-  </data>
-  <data name="How {0} find people outside their base network." xml:space="preserve">
-
-    <value>{0}如何查找基础网络之外的人员。</value>
-
-  </data>
-  <data name="Open (Standard {0} directory and search)" xml:space="preserve">
-
-    <value>开放（标准{0}目录与搜索）</value>
-
-  </data>
-  <data name="Prevents non-admin {0} from viewing the complete roster in public channels." xml:space="preserve">
-
-    <value>禁止非管理员{0}在公开频道中查看完整成员名单。</value>
-
-  </data>
   <data name="Restrict Album {0} List on Public Channels" xml:space="preserve">
 
     <value>限制公开频道上的相册{0}列表</value>
-
-  </data>
-  <data name="Stealth / Support Only ({0} can only see and reach staff)" xml:space="preserve">
-
-    <value>隐身 / 仅限支持（{0}仅可查看并联系管理人员）</value>
-
-  </data>
-  <data name="When enabled, standard {0} can schedule events visible on the {1} calendar." xml:space="preserve">
-
-    <value>启用后，普通{0}可以安排在{1}日历上可见的事件。</value>
 
   </data>
   <data name="Detecting device status..." xml:space="preserve">
@@ -5996,11 +5566,6 @@
   <data name="Configure real-time exception transmission and debugging options." xml:space="preserve">
 
     <value>配置实时异常传输和调试选项。</value>
-
-  </data>
-  <data name="Configure the system's global identity provider (Built-in Casdoor or External OIDC)." xml:space="preserve">
-
-    <value>配置系统的全局身份提供商（内置 Casdoor 或外部 OIDC）。</value>
 
   </data>
   <data name="File Storage &amp; Uploads" xml:space="preserve">
@@ -7158,11 +6723,6 @@
     <value>受保护的内容</value>
 
   </data>
-  <data name="Some selected contributors have not yet set up their Secure Vault. They will be prompted to set up their vault before they can view or contribute media." xml:space="preserve">
-
-    <value>部分所选协作者尚未设置安全保管库。系统将提示他们先完成保管库设置，然后才能查看或添加媒体文件。</value>
-
-  </data>
   <data name="This album is end-to-end encrypted. Enter your vault password to unlock your vault and view photos." xml:space="preserve">
 
     <value>此相册已端到端加密。请输入您的保管库密码以解锁保管库并查看照片。</value>
@@ -8238,11 +7798,6 @@
     <value>全部 ({0})</value>
 
   </data>
-  <data name="Are you sure you want to permanently remove all resolved and dismissed reports?" xml:space="preserve">
-
-    <value>您确定要永久移除所有已解决和已忽略的举报吗？</value>
-
-  </data>
   <data name="Clear History" xml:space="preserve">
 
     <value>清除历史记录</value>
@@ -8283,11 +7838,6 @@
     <value>更新用户状态失败。</value>
 
   </data>
-  <data name="History ({0})" xml:space="preserve">
-
-    <value>历史记录 ({0})</value>
-
-  </data>
   <data name="Moderation history cleared." xml:space="preserve">
 
     <value>审核历史记录已清除。</value>
@@ -8301,11 +7851,6 @@
   <data name="No Moderation History" xml:space="preserve">
 
     <value>暂无审核历史记录</value>
-
-  </data>
-  <data name="Open ({0})" xml:space="preserve">
-
-    <value>待处理 ({0})</value>
 
   </data>
   <data name="Report removed from history." xml:space="preserve">
@@ -8928,11 +8473,6 @@
     <value>另有 {0} 人</value>
 
   </data>
-  <data name="No users to display." xml:space="preserve">
-
-    <value>暂无可显示的用户。</value>
-
-  </data>
   <data name="People" xml:space="preserve">
 
     <value>人员</value>
@@ -8956,11 +8496,6 @@
   <data name="Channel Configuration" xml:space="preserve">
 
     <value>频道配置</value>
-
-  </data>
-  <data name="Channel Details" xml:space="preserve">
-
-    <value>频道详情</value>
 
   </data>
   <data name="Only affects you" xml:space="preserve">
@@ -9793,11 +9328,6 @@
     <value>无法更新会议锁定状态。</value>
 
   </data>
-  <data name="Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room." xml:space="preserve">
-
-    <value>使用短代码（例如 abcd-efgh）——需要设置密码或启用等候室。</value>
-
-  </data>
   <data name="Waiting Room (Lobby)" xml:space="preserve">
 
     <value>等候室（大厅）</value>
@@ -9908,19 +9438,9 @@
     <value>加密语音频道不可用。</value>
 
   </data>
-  <data name="Apps &amp; Features" xml:space="preserve">
-
-    <value>应用与功能</value>
-
-  </data>
   <data name="Collapse" xml:space="preserve">
 
     <value>收起</value>
-
-  </data>
-  <data name="Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests." xml:space="preserve">
-
-    <value>控制成员是否可以为没有账号的人员生成公开共享链接（例如访客会议和语音频道邀请）。禁用后将立即阻止所有现有共享链接并断开当前在线访客的连接。</value>
 
   </data>
   <data name="Disabled in Features" xml:space="preserve">
@@ -9951,11 +9471,6 @@
   <data name="Meetings are currently disabled" xml:space="preserve">
 
     <value>会议功能当前已禁用</value>
-
-  </data>
-  <data name="Server Administration" xml:space="preserve">
-
-    <value>服务器管理</value>
 
   </data>
   <data name="{0} - Shared by {1}" xml:space="preserve">
@@ -10063,16 +9578,6 @@
     <value>允许访问日历。</value>
 
   </data>
-  <data name="Allows creating new chat channels." xml:space="preserve">
-
-    <value>允许创建新的聊天频道。</value>
-
-  </data>
-  <data name="Allows editing all public channels, even if not the creator." xml:space="preserve">
-
-    <value>允许编辑所有公开频道，即使不是创建者。</value>
-
-  </data>
   <data name="Allows using the {0} chat." xml:space="preserve">
 
     <value>允许使用{0}聊天。</value>
@@ -10081,11 +9586,6 @@
   <data name="Allows viewing and interacting with albums." xml:space="preserve">
 
     <value>允许查看相册并与之互动。</value>
-
-  </data>
-  <data name="Allows viewing archived chat channels." xml:space="preserve">
-
-    <value>允许查看已归档的聊天频道。</value>
 
   </data>
   <data name="Auto-Login User Pool" xml:space="preserve">
@@ -10533,16 +10033,6 @@
     <value>文件夹名称</value>
 
   </data>
-  <data name="Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}." xml:space="preserve">
-
-    <value>更新到最新版本将锁定您的服务器。您当前的许可证不允许更新至 {0} 之后的版本。您可以继续无限期使用 {0}，也可以前往 {1} 购买新许可证。</value>
-
-  </data>
-  <data name="Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}." xml:space="preserve">
-
-    <value>更新到最新版本将锁定您的服务器。您的演示服务器不允许更新至 {0} 之后的版本。您可以继续无限期使用 {0}，也可以前往 {1} 购买许可证。</value>
-
-  </data>
   <data name="Change Landing Page" xml:space="preserve">
 
     <value>更改起始页</value>
@@ -10708,11 +10198,6 @@
     <value>启用独立的视频和语音会议。禁用后将从导航栏隐藏“会议”、结束正在进行的会议并停用会议权限，但不会影响语音频道。</value>
 
   </data>
-  <data name="Enable the Meetings feature below to allow guest meeting links." xml:space="preserve">
-
-    <value>请在下方启用“会议”功能，以允许使用访客会议链接。</value>
-
-  </data>
   <data name="End the meeting automatically {0} minutes after everyone leaves." xml:space="preserve">
 
     <value>所有人离开 {0} 分钟后自动结束会议。</value>
@@ -10798,11 +10283,6 @@
     <value>年</value>
 
   </data>
-  <data name="Allows creating and revoking your own guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>允许在可访问的语音频道上创建和撤销您自己的访客邀请链接。</value>
-
-  </data>
   <data name="Allows creating temporary standalone meetings and managing meetings you host." xml:space="preserve">
 
     <value>允许创建临时独立会议并管理您主持的会议。</value>
@@ -10811,16 +10291,6 @@
   <data name="Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}." xml:space="preserve">
 
     <value>允许管理、锁定、结束{0}上的任何独立会议并撤销其链接。</value>
-
-  </data>
-  <data name="Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links)." xml:space="preserve">
-
-    <value>允许审核管理聊天频道（例如删除被举报的消息和管理语音频道邀请链接）。</value>
-
-  </data>
-  <data name="Allows viewing and copying active guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>允许查看和复制可访问的语音频道上的有效访客邀请链接。</value>
 
   </data>
   <data name="Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links." xml:space="preserve">

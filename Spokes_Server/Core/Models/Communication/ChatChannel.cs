@@ -2,6 +2,7 @@ namespace Spokes_Server.Core.Models.Communication;
 
 using System.Text.Json.Serialization;
 using Spokes_Server.Core.Data;
+using Spokes_Server.Core.Models.Communication.Integrations;
 
 public class ChatChannel : IDataEntity
 {
@@ -29,6 +30,12 @@ public class ChatChannel : IDataEntity
     /// For custom dynamic routing, the ID of the ChatCategory this channel belongs to.
     /// </summary>
     public string? CategoryId { get; set; }
+
+    /// <summary>
+    /// Owning Silo ID for workspace-scoped channels (General, Team).
+    /// Null on Direct, Group, and Project channels; legacy null on General/Team resolves to the default silo.
+    /// </summary>
+    public string? SiloId { get; set; }
 
     /// <summary>
     /// Type of channel: "Project", "Team", "Direct", "General"
@@ -69,6 +76,24 @@ public class ChatChannel : IDataEntity
     public bool IsAnnouncementOnly { get; set; }
 
     /// <summary>
+    /// Optional per-channel default notification level ("All", "Mentions", or "None") for non-DM channels.
+    /// Null inherits the server/channel-type default.
+    /// </summary>
+    public string? DefaultNotificationLevel { get; set; }
+
+    /// <summary>
+    /// Resolves the effective default notification level for this channel (for users who have not customized their preference).
+    /// </summary>
+    public string ResolveDefaultNotificationLevel(string defaultPublicSub = ChatNotificationLevel.Mentions)
+    {
+        if (ChannelType != ChatChannelType.Direct && ChatNotificationLevel.IsValid(DefaultNotificationLevel))
+        {
+            return DefaultNotificationLevel!;
+        }
+        return ChatReadState.DefaultNotificationLevel(ChannelType, IsVoiceChannel, defaultPublicSub);
+    }
+
+    /// <summary>
     /// Direct messages are personal 1-to-1 conversations and cannot be converted into announcement channels.
     /// Announcements are only applicable to broadcast channels (General, Team, Project, Group).
     /// </summary>
@@ -83,12 +108,33 @@ public class ChatChannel : IDataEntity
                                    (AllowedTeamIds == null || AllowedTeamIds.Count == 0) &&
                                    (ParticipantIds == null || ParticipantIds.Count == 0);
 
+    [JsonIgnore]
+    public bool IsBotDirectChannel => ChannelType == ChatChannelType.Direct &&
+                                      ParticipantIds != null &&
+                                      ParticipantIds.Any(IntegrationIdentityHelper.IsBotIdentity);
+
+    public string? GetBotDirectParticipantId()
+    {
+        if (!IsBotDirectChannel || ParticipantIds == null) return null;
+        var botSenderId = ParticipantIds.FirstOrDefault(IntegrationIdentityHelper.IsBotIdentity);
+        return IntegrationIdentityHelper.ExtractBotId(botSenderId);
+    }
+
     /// <summary>
     /// Normalizes channel state to maintain domain invariants.
     /// If the channel does not support announcements, announcement flags and access lists are reset.
     /// </summary>
     public void Normalize()
     {
+        Icon = Spokes_Server.Core.Helpers.SvgIconValidator.SanitizeOrNull(Icon);
+        if (ChannelType == ChatChannelType.Direct || !ChatNotificationLevel.IsValid(DefaultNotificationLevel))
+        {
+            DefaultNotificationLevel = null;
+        }
+        else
+        {
+            DefaultNotificationLevel = ChatNotificationLevel.Normalize(DefaultNotificationLevel);
+        }
         if (!SupportsAnnouncements)
         {
             IsAnnouncementOnly = false;
@@ -160,9 +206,76 @@ public class ChatChannel : IDataEntity
     public bool HasAnyEpochKey(string keyOwnerId)
     {
         if (string.IsNullOrEmpty(keyOwnerId)) return false;
-        if (EncryptedChannelKeys != null && EncryptedChannelKeys.ContainsKey(keyOwnerId)) return true;
+        if (EncryptedChannelKeys != null &&
+            EncryptedChannelKeys.TryGetValue(keyOwnerId, out var currentKey) &&
+            !string.IsNullOrEmpty(currentKey))
+        {
+            return true;
+        }
+
         return EncryptedEpochKeys != null &&
-               EncryptedEpochKeys.Values.Any(d => d != null && d.ContainsKey(keyOwnerId));
+               EncryptedEpochKeys.Values.Any(d => d != null &&
+                                                  d.TryGetValue(keyOwnerId, out var epochKey) &&
+                                                  !string.IsNullOrEmpty(epochKey));
+    }
+
+    /// <summary>
+    /// Bidirectionally synchronizes non-empty key entries between <see cref="EncryptedChannelKeys"/>
+    /// and <see cref="EncryptedEpochKeys"/>[<see cref="CurrentKeyEpoch"/>] so legacy or partially synced
+    /// key maps never diverge.
+    /// </summary>
+    public bool NormalizeCurrentEpochKeyMaps()
+    {
+        EncryptedChannelKeys ??= [];
+        EncryptedEpochKeys ??= [];
+
+        bool modified = false;
+        if (!EncryptedEpochKeys.TryGetValue(CurrentKeyEpoch, out var currentEpochMap) || currentEpochMap == null)
+        {
+            if (EncryptedChannelKeys.Count == 0)
+            {
+                return false;
+            }
+
+            currentEpochMap = new Dictionary<string, string>();
+            foreach (var (ownerId, cipherKey) in EncryptedChannelKeys)
+            {
+                if (!string.IsNullOrEmpty(ownerId) && !string.IsNullOrEmpty(cipherKey))
+                {
+                    currentEpochMap[ownerId] = cipherKey;
+                }
+            }
+
+            if (currentEpochMap.Count == 0)
+            {
+                return false;
+            }
+
+            EncryptedEpochKeys[CurrentKeyEpoch] = currentEpochMap;
+            return true;
+        }
+
+        foreach (var (ownerId, cipherKey) in EncryptedChannelKeys)
+        {
+            if (string.IsNullOrEmpty(ownerId) || string.IsNullOrEmpty(cipherKey)) continue;
+            if (!currentEpochMap.TryGetValue(ownerId, out var existing) || string.IsNullOrEmpty(existing))
+            {
+                currentEpochMap[ownerId] = cipherKey;
+                modified = true;
+            }
+        }
+
+        foreach (var (ownerId, cipherKey) in currentEpochMap)
+        {
+            if (string.IsNullOrEmpty(ownerId) || string.IsNullOrEmpty(cipherKey)) continue;
+            if (!EncryptedChannelKeys.TryGetValue(ownerId, out var existing) || string.IsNullOrEmpty(existing))
+            {
+                EncryptedChannelKeys[ownerId] = cipherKey;
+                modified = true;
+            }
+        }
+
+        return modified;
     }
 
     public IEnumerable<string> GetAllEncryptedKeysForOwner(string keyOwnerId)
@@ -236,6 +349,7 @@ public class ChatChannel : IDataEntity
             Name = Name,
             Icon = Icon,
             CategoryId = CategoryId,
+            SiloId = SiloId,
             ChannelType = ChannelType,
             LinkedEntityId = LinkedEntityId,
             Description = Description,
@@ -243,6 +357,7 @@ public class ChatChannel : IDataEntity
             IsDefaultGeneral = IsDefaultGeneral,
             IsVoiceChannel = IsVoiceChannel,
             IsAnnouncementOnly = IsAnnouncementOnly,
+            DefaultNotificationLevel = DefaultNotificationLevel,
             AllowedPostUserIds = AllowedPostUserIds != null ? [.. AllowedPostUserIds] : [],
             AllowedPostTeamIds = AllowedPostTeamIds != null ? [.. AllowedPostTeamIds] : [],
             PinnedMessageIds = PinnedMessageIds != null ? [.. PinnedMessageIds] : [],

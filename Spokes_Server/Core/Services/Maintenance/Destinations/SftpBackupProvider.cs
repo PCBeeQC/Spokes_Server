@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Renci.SshNet;
 using Renci.SshNet.Sftp;
 using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Security;
 
 namespace Spokes_Server.Core.Services.Maintenance.Destinations;
@@ -162,13 +163,39 @@ public class SftpBackupProvider : IBackupDestinationProvider
         }
     }
 
+    internal static bool IsSafeTargetHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        var trimmed = host.Trim();
+        if (!SafeExternalHttpPolicy.AllowPrivateLanNoLoopback.IsHostnameAllowed(trimmed))
+        {
+            return false;
+        }
+        if (System.Net.IPAddress.TryParse(trimmed, out var ip))
+        {
+            return SafeExternalHttpPolicy.AllowPrivateLanNoLoopback.IsIpAddressAllowed(ip, trimmed);
+        }
+        return true;
+    }
+
     private (SftpClient Client, HostKeyVerificationState HostKeyState) CreateClient()
     {
         var config = _profiles.Get()?.Backup.Sftp ?? throw new InvalidOperationException("SFTP is not configured.");
+        if (!IsSafeTargetHost(config.Host))
+        {
+            throw new InvalidOperationException("SFTP Host is blocked or invalid (loopback and cloud metadata addresses are not permitted).");
+        }
+
+        var resolvedAddresses = SafeExternalHttpHandler
+            .ResolveSafeExternalAddressesAsync(config.Host, SafeExternalHttpPolicy.AllowPrivateLanNoLoopback)
+            .GetAwaiter()
+            .GetResult();
+        var connectHost = resolvedAddresses[0].ToString();
+
         var username = ResolveCredential(config.Username);
         var password = ResolveCredential(config.Password);
         var authMethod = new PasswordAuthenticationMethod(username, password);
-        var connectionInfo = new Renci.SshNet.ConnectionInfo(config.Host, config.Port > 0 ? config.Port : 22, username, authMethod)
+        var connectionInfo = new Renci.SshNet.ConnectionInfo(connectHost, config.Port > 0 ? config.Port : 22, username, authMethod)
         {
             Timeout = TimeSpan.FromSeconds(30)
         };

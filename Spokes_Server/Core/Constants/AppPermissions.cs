@@ -12,7 +12,9 @@ public enum ServerFeature
     Calendar,
     Albums,
     Meetings,
-    ChatInviteLinks
+    ChatInviteLinks,
+    BotsAndIntegrations,
+    ArrivalCheckIns
 }
 
 public static class AppPermissions
@@ -30,10 +32,10 @@ public static class AppPermissions
         public const string Use = "Chat.Use";
         public const string CreateChannels = "Chat.CreateChannels";
         public const string ViewArchive = "Chat.ViewArchive";
-        public const string EditAllPublicChannels = "Chat.EditAllPublicChannels";
         public const string Moderator = "Chat.Moderator";
         public const string ViewInviteLinks = "Chat.ViewInviteLinks";
         public const string CreateInviteLinks = "Chat.CreateInviteLinks";
+        public const string ManageWebhooks = "Chat.ManageWebhooks";
     }
 
     public static class Albums
@@ -53,6 +55,13 @@ public static class AppPermissions
         public const string View = "Calendar.View";
     }
 
+    public static class Silos
+    {
+        public const string Create = "Silos.Create";
+        public const string Request = "Silos.Request";
+        public const string ManageAll = "Silos.ManageAll";
+    }
+
     /// <summary>
     /// Returns all base (Family Edition) permissions grouped by UI category.
     /// Module-specific permissions are contributed via IPermissionCatalogProvider / IPermissionCatalogService.
@@ -60,7 +69,8 @@ public static class AppPermissions
     public static Dictionary<string, List<string>> GetAll() => new()
     {
         ["Admin"] = [Admin.ManageUsers, Admin.ManageSettings],
-        ["Chat"] = [Chat.Use, Chat.CreateChannels, Chat.ViewArchive, Chat.EditAllPublicChannels, Chat.Moderator, Chat.ViewInviteLinks, Chat.CreateInviteLinks],
+        ["Silos"] = [Silos.Request, Silos.Create, Silos.ManageAll],
+        ["Chat"] = [Chat.Use, Chat.CreateChannels, Chat.ViewArchive, Chat.Moderator, Chat.ViewInviteLinks, Chat.CreateInviteLinks, Chat.ManageWebhooks],
         ["Albums"] = [Albums.View],
         ["Meetings"] = [Meetings.View, Meetings.Create, Meetings.Manage],
         ["Calendar"] = [Calendar.View]
@@ -74,17 +84,20 @@ public static class AppPermissions
         Admin.ManageUsers => "Full admin access to manage user access permissions, roles, and account activation.",
         Admin.ManageSettings => "Access to system-wide settings and configurations.",
         Chat.Use => "Allows using the team chat.",
-        Chat.CreateChannels => "Allows creating new chat channels.",
-        Chat.ViewArchive => "Allows viewing archived chat channels.",
-        Chat.EditAllPublicChannels => "Allows editing all public channels, even if not the creator.",
-        Chat.Moderator => "Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links).",
-        Chat.ViewInviteLinks => "Allows viewing and copying active guest invite links on accessible voice channels.",
-        Chat.CreateInviteLinks => "Allows creating and revoking your own guest invite links on accessible voice channels.",
+        Chat.CreateChannels => "Allows creating new chat channels in any silo you belong to. Silo managers always have this in silos they manage.",
+        Chat.ViewArchive => "Allows viewing archived chat channels in silos you belong to. Silo managers always have this in silos they manage.",
+        Chat.Moderator => "Allows moderating chat channels across all accessible silos (deleting reported messages, moderating polls and voice rooms, and suspending accounts).",
+        Chat.ViewInviteLinks => "Allows viewing and copying active guest invite links on accessible voice channels. Silo managers always have this in silos they manage.",
+        Chat.CreateInviteLinks => "Allows creating and revoking your own guest invite links on accessible voice channels. Silo managers always have this in silos they manage.",
+        Chat.ManageWebhooks => "Allows creating and managing incoming webhooks and inviting enabled bots on channels you manage. Silo managers always have this in silos they manage.",
         Albums.View => "Allows viewing and interacting with albums.",
         Meetings.View => "Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links.",
         Meetings.Create => "Allows creating temporary standalone meetings and managing meetings you host.",
         Meetings.Manage => "Allows managing, locking, ending, and revoking links for any standalone meeting on the server.",
         Calendar.View => "Allows accessing the calendar.",
+        Silos.Request => "Allows requesting new silos for administrator approval.",
+        Silos.Create => "Allows creating new silos directly and becoming their manager.",
+        Silos.ManageAll => "Allows managing, editing, deleting, approving requests, and managing channels for all silos on the server.",
         _ => "Unknown permission."
     };
 
@@ -109,6 +122,7 @@ public static class AppPermissions
         Albums.View => ServerFeature.Albums,
         Meetings.View or Meetings.Create or Meetings.Manage => ServerFeature.Meetings,
         Chat.ViewInviteLinks or Chat.CreateInviteLinks => ServerFeature.ChatInviteLinks,
+        Chat.ManageWebhooks => ServerFeature.BotsAndIntegrations,
         _ => null
     };
 

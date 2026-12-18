@@ -1,4 +1,3 @@
-@inject Database Db
 @inject NavigationManager Nav
 @inject ISpokesModuleRegistry ModuleRegistry
 @inject IEnumerable<IHomePageOverride> HomePageOverrides
@@ -33,33 +32,60 @@
             var relativePath = "/" + Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].TrimStart('/');
             bool isExternalShareAppPath = Spokes_Server.Core.Extensions.SpokesRequestClassifier.IsExternalShareAppRoute(relativePath);
         }
-        <AuthorizeRouteView RouteData="@effectiveRouteData" DefaultLayout="@(isExternalShareAppPath ? typeof(Layout.ExternalShareLayout) : typeof(Layout.MainLayout))">
-            <Authorizing>
-                <LayoutView Layout="@(isExternalShareAppPath ? typeof(Layout.ExternalShareLayout) : typeof(Layout.MainLayout))">
-                    <div class="d-flex justify-center align-center" style="height: 60vh;">
-                        <MudProgressCircular Color="Color.Primary" Indeterminate="true" />
-                    </div>
-                </LayoutView>
-            </Authorizing>
+        <AuthorizeView Context="rootAuth">
+            <Authorized>
+                <AuthorizeRouteView RouteData="@effectiveRouteData" DefaultLayout="@(isExternalShareAppPath ? typeof(Layout.ExternalShareLayout) : typeof(Layout.MainLayout))">
+                    <Authorizing>
+                        <LayoutView Layout="@(isExternalShareAppPath ? typeof(Layout.ExternalShareLayout) : typeof(Layout.MainLayout))">
+                            <div class="d-flex justify-center align-center" style="height: 60vh;">
+                                <MudProgressCircular Color="Color.Primary" Indeterminate="true" />
+                            </div>
+                        </LayoutView>
+                    </Authorizing>
+                    <NotAuthorized>
+                        @if (isExternalShareAppPath || string.Equals(context.User?.Identity?.AuthenticationType, Spokes_Server.Core.Security.ExternalShareAuthConstants.SchemeName, StringComparison.Ordinal))
+                        {
+                            <LayoutView Layout="@typeof(Layout.ExternalShareLayout)">
+                                <div class="d-flex flex-column align-center justify-center pa-6" style="min-height: 80vh; text-align: center;">
+                                    <MudIcon Icon="@Icons.Material.Filled.LinkOff" Size="Size.Large" Color="Color.Warning" Class="mb-3" />
+                                    <MudText Typo="Typo.h5" Class="mb-2">@Loc["This link is no longer active"]</MudText>
+                                    <MudText Typo="Typo.body2" Color="Color.Secondary">
+                                        @Loc["This shared link has expired, been revoked, or you do not have access to this page."]
+                                    </MudText>
+                                </div>
+                            </LayoutView>
+                        }
+                        else
+                        {
+                            <RedirectToLogin />
+                        }
+                    </NotAuthorized>
+                </AuthorizeRouteView>
+            </Authorized>
             <NotAuthorized>
-                @if (isExternalShareAppPath || string.Equals(context.User?.Identity?.AuthenticationType, Spokes_Server.Core.Security.ExternalShareAuthConstants.SchemeName, StringComparison.Ordinal))
-                {
-                    <LayoutView Layout="@typeof(Layout.ExternalShareLayout)">
-                        <div class="d-flex flex-column align-center justify-center pa-6" style="min-height: 80vh; text-align: center;">
-                            <MudIcon Icon="@Icons.Material.Filled.LinkOff" Size="Size.Large" Color="Color.Warning" Class="mb-3" />
-                            <MudText Typo="Typo.h5" Class="mb-2">@Loc["This link is no longer active"]</MudText>
-                            <MudText Typo="Typo.body2" Color="Color.Secondary">
-                                @Loc["This shared link has expired, been revoked, or you do not have access to this page."]
-                            </MudText>
-                        </div>
-                    </LayoutView>
-                }
-                else
-                {
-                    <RedirectToLogin />
-                }
+                <AuthorizeRouteView RouteData="@effectiveRouteData" DefaultLayout="@(isExternalShareAppPath ? typeof(Layout.ExternalShareLayout) : typeof(Layout.LoginLayout))">
+                    <Authorizing>
+                        <div data-spokes-auth-redirect="true" style="position: fixed; inset: 0; background-color: #1e1e2d;"></div>
+                    </Authorizing>
+                    <NotAuthorized>
+                        @if (isExternalShareAppPath)
+                        {
+                            <div class="d-flex flex-column align-center justify-center pa-6" style="min-height: 80vh; text-align: center;">
+                                <MudIcon Icon="@Icons.Material.Filled.LinkOff" Size="Size.Large" Color="Color.Warning" Class="mb-3" />
+                                <MudText Typo="Typo.h5" Class="mb-2">@Loc["This link is no longer active"]</MudText>
+                                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                                    @Loc["This shared link has expired, been revoked, or you do not have access to this page."]
+                                </MudText>
+                            </div>
+                        }
+                        else
+                        {
+                            <RedirectToLogin />
+                        }
+                    </NotAuthorized>
+                </AuthorizeRouteView>
             </NotAuthorized>
-        </AuthorizeRouteView>
+        </AuthorizeView>
     </Found>
     <NotFound>
         <PageTitle>Not found</PageTitle>

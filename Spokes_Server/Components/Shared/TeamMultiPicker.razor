@@ -64,9 +64,6 @@
     [Parameter] public string Class { get; set; } = "";
     [Parameter] public string Style { get; set; } = "";
 
-    [Parameter] public EventCallback<Team> OnTeamAdded { get; set; }
-    [Parameter] public EventCallback<string> OnTeamRemoved { get; set; }
-
     private string EffectiveLabel => string.IsNullOrWhiteSpace(Label)
         ? string.Format(Loc["Add {0}"].Value, AppLabels.Team)
         : Label;
@@ -100,11 +97,6 @@
         {
             SelectedTeamIds.Add(team.Id);
             await NotifySelectionChangedAsync();
-
-            if (OnTeamAdded.HasDelegate)
-            {
-                await OnTeamAdded.InvokeAsync(team);
-            }
         }
     }
 
@@ -116,11 +108,6 @@
         if (removed)
         {
             await NotifySelectionChangedAsync();
-
-            if (OnTeamRemoved.HasDelegate)
-            {
-                await OnTeamRemoved.InvokeAsync(teamId);
-            }
         }
     }
 

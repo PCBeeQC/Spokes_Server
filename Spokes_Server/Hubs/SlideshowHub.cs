@@ -53,6 +53,11 @@ public class SlideshowHub : Hub
     [AllowAnonymous]
     public async Task<SlideshowSession> RequestPairingCode()
     {
+        if (_db.CompanyProfile?.Get()?.IsAlbumsEnabled == false)
+        {
+            throw new HubException("Albums are disabled by the server administrator.");
+        }
+
         string? creatorIp = Context.Features?
             .Get<Microsoft.AspNetCore.Http.Connections.Features.IHttpContextFeature>()?
             .HttpContext?.Connection.RemoteIpAddress?.ToString();
@@ -83,6 +88,11 @@ public class SlideshowHub : Hub
     [AllowAnonymous]
     public async Task<bool> RebindTvConnection(string sessionId, string tvSecret)
     {
+        if (_db.CompanyProfile?.Get()?.IsAlbumsEnabled == false)
+        {
+            return false;
+        }
+
         if (!_sessionService.RebindTvConnection(sessionId, Context.ConnectionId, tvSecret))
         {
             return false;
@@ -99,6 +109,11 @@ public class SlideshowHub : Hub
     [Authorize(Policy = AppPermissions.Albums.View)]
     public async Task<SpokesResult<string>> PairWithTv(string pin, string albumId, int initialIndex = 0)
     {
+        if (_db.CompanyProfile?.Get()?.IsAlbumsEnabled == false)
+        {
+            return SpokesResult<string>.Failure("Albums are disabled by the server administrator.", "ALBUMS_DISABLED");
+        }
+
         var employee = Context.User == null ? null : _userService.GetEmployee(Context.User);
         if (employee == null)
         {
@@ -192,12 +207,6 @@ public class SlideshowHub : Hub
     public Task NavigateSlide(string sessionId, int targetIndex) =>
         BroadcastSlideChangeAsync(sessionId, targetIndex, "Unauthorized to navigate this session.");
 
-    /// <summary>
-    /// Skips an unwanted or sensitive upcoming photo directly from the phone.
-    /// </summary>
-    public Task SkipNext(string sessionId, int nextIndex) =>
-        BroadcastSlideChangeAsync(sessionId, nextIndex, "Unauthorized to skip slides in this session.");
-
     private async Task<SlideshowSession?> ValidateLiveHostCommandAsync(string sessionId)
     {
         if (!_sessionService.ValidateHostCommand(sessionId, Context.ConnectionId, out var session) || session == null)
@@ -219,7 +228,8 @@ public class SlideshowHub : Hub
                 employeeRepo: _db.Employees,
                 deviceSessionRepo: _db.DeviceSessions,
                 albumRepo: _db.Albums,
-                albumService: _albumService))
+                albumService: _albumService,
+                companyProfileRepo: _db.CompanyProfile))
         {
             if (!string.IsNullOrEmpty(session.TvConnectionId))
             {
@@ -274,37 +284,46 @@ public class SlideshowHub : Hub
         await Clients.Client(session.TvConnectionId).SendAsync("VideoControlUpdated", isPlaying, currentTime, isMuted, isLooping);
     }
 
-    /// <summary>
-    /// Toggles whether photo captions are displayed on the TV stage.
-    /// </summary>
-    public async Task SyncCaptionVisibility(string sessionId, bool showCaptions)
-    {
-        var session = await ValidateLiveHostCommandAsync(sessionId);
-        if (session == null)
-        {
-            return;
-        }
-
-        _sessionService.NotifyCaptionVisibilityChanged(sessionId, showCaptions);
-        if (!string.IsNullOrEmpty(session.TvConnectionId))
-        {
-            await Clients.Client(session.TvConnectionId).SendAsync("CaptionVisibilityChanged", showCaptions);
-        }
-    }
-
     private bool TryValidateActiveTvTelemetrySender(string sessionId, string tvSecret)
     {
+        if (_db.CompanyProfile?.Get()?.IsAlbumsEnabled == false)
+        {
+            return false;
+        }
+
         if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrEmpty(tvSecret) || string.IsNullOrEmpty(Context.ConnectionId))
         {
             return false;
         }
 
         var session = _sessionService.GetSessionById(sessionId);
-        return session != null &&
-               session.IsPaired &&
-               session.DisplayKind == SlideshowDisplayKind.SignalRCastReceiver &&
-               string.Equals(session.TvConnectionId, Context.ConnectionId, StringComparison.Ordinal) &&
-               SlideshowSessionService.SecretsMatch(session.TvSecret, tvSecret);
+        if (session == null ||
+            !session.IsPaired ||
+            session.DisplayKind != SlideshowDisplayKind.SignalRCastReceiver ||
+            !string.Equals(session.TvConnectionId, Context.ConnectionId, StringComparison.Ordinal) ||
+            !SlideshowSessionService.SecretsMatch(session.TvSecret, tvSecret))
+        {
+            return false;
+        }
+
+        if (!SlideshowSessionService.ValidateLiveHostSessionAccess(
+                _serviceProvider,
+                session.HostUserId,
+                session.AlbumId,
+                session.HostDeviceSessionId,
+                requiresUnlockedVault: session.RequiresUnlockedVault,
+                out _,
+                employeeRepo: _db.Employees,
+                deviceSessionRepo: _db.DeviceSessions,
+                albumRepo: _db.Albums,
+                albumService: _albumService,
+                companyProfileRepo: _db.CompanyProfile))
+        {
+            _sessionService.EndSession(sessionId);
+            return false;
+        }
+
+        return true;
     }
 
     /// <summary>

@@ -1,0 +1,1000 @@
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Components.Dialogs
+@using Spokes_Server.Components.Dialogs.Common
+@using Spokes_Server.Components.Shared
+@using Spokes_Server.Components.UI
+@using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Helpers
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@using Spokes_Server.Core.Services.UI
+@inherits SpokesComponentBase
+@inject Database Db
+@inject ExternalShareService ShareService
+@inject AlbumExternalShareProvider AlbumShareProvider
+@inject AlbumService AlbumService
+@inject IUserPrivacyService PrivacyService
+@inject AppLabelService AppLabels
+@inject NavigationManager Nav
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<PageTitle>@PageTitleText</PageTitle>
+
+<div class="event-album-shell @(IsMemberMode ? "event-album-shell-member" : "event-album-shell-guest")">
+    @if (_endedMessage != null)
+    {
+        <div class="d-flex flex-column align-center justify-center pa-6" style="min-height: @(IsMemberMode ? "100%" : "100dvh"); text-align: center;">
+            <MudPaper Class="pa-8 rounded-xl" Elevation="2" Style="max-width: 460px; width: 100%;">
+                @if (_profile?.HasCustomLogo == true)
+                {
+                    <img src="@($"/spokesapi/Media/Logo?v={_profile.LogoVersion}&h=96")" alt="@_profile.CompanyName" style="max-height: 44px; max-width: 180px; object-fit: contain; margin-bottom: 12px;" />
+                }
+                else if (_profile?.HasCustomIcon == true)
+                {
+                    <img src="@($"/spokesapi/Media/Icon?v={_profile.IconVersion}&h=96")" alt="@_profile.CompanyName" style="height: 44px; width: 44px; border-radius: 10px; object-fit: contain; margin-bottom: 12px;" />
+                }
+                <div>
+                    <MudIcon Icon="@Icons.Material.Filled.LinkOff" Size="Size.Large" Color="Color.Warning" Class="mb-3" />
+                </div>
+                <MudText Typo="Typo.h5" Class="mb-2" Style="font-weight: 700;">@_endedMessage</MudText>
+                <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                    @Loc["This link may have expired or been revoked by the host."]
+                </MudText>
+                @if (IsMemberMode && !string.IsNullOrWhiteSpace(BackUrl))
+                {
+                    <MudButton Variant="Variant.Outlined"
+                               Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.ArrowBack"
+                               OnClick="NavigateBack"
+                               Class="mt-5 rounded-lg">
+                        @Loc["Back"]
+                    </MudButton>
+                }
+            </MudPaper>
+        </div>
+    }
+    else if (_album == null || _grant == null)
+    {
+        <div class="d-flex justify-center align-center" style="min-height: @(IsMemberMode ? "100%" : "100dvh");">
+            <MudProgressCircular Color="Color.Primary" Indeterminate="true" />
+        </div>
+    }
+    else
+    {
+        @* --- BRANDED EVENT TOP BAR --- *@
+        <div class="event-album-header">
+            <MudContainer MaxWidth="MaxWidth.Large" Class="py-3">
+                <div class="d-flex align-center justify-space-between flex-wrap gap-3">
+                    <div class="d-flex align-center gap-2 gap-sm-3" style="min-width: 0; flex: 1 1 auto;">
+                        @if (IsMemberMode && !string.IsNullOrWhiteSpace(BackUrl))
+                        {
+                            <MudIconButton Icon="@Icons.Material.Filled.ArrowBack"
+                                           Color="Color.Inherit"
+                                           Size="Size.Medium"
+                                           OnClick="NavigateBack"
+                                           title="@Loc["Back"]"
+                                           aria-label="@Loc["Back"]"
+                                           Class="flex-shrink-0 ml-n2" />
+                        }
+                        @if (_profile?.HasCustomLogo == true)
+                        {
+                            <img src="@($"/spokesapi/Media/Logo?v={_profile.LogoVersion}&h=80")"
+                                 alt="@ServerDisplayName"
+                                 class="d-none d-sm-block flex-shrink-0"
+                                 style="max-height: 34px; max-width: 130px; object-fit: contain;" />
+                        }
+                        else if (_profile?.HasCustomIcon == true)
+                        {
+                            <img src="@($"/spokesapi/Media/Icon?v={_profile.IconVersion}&h=80")"
+                                 alt="@ServerDisplayName"
+                                 class="d-none d-sm-block flex-shrink-0"
+                                 style="height: 34px; width: 34px; border-radius: 9px; object-fit: contain;" />
+                        }
+                        <div style="min-width: 0;">
+                            <div class="d-flex align-center gap-2 flex-wrap">
+                                <MudText Typo="Typo.h6" Style="font-weight: 700; line-height: 1.2; word-break: break-word;">
+                                    @_album.Title
+                                </MudText>
+                                <MudChip T="string"
+                                         Size="Size.Small"
+                                         Color="@(_settings.IsPublished ? Color.Success : Color.Warning)"
+                                         Variant="Variant.Filled"
+                                         Icon="@(_settings.IsPublished ? Icons.Material.Filled.Visibility : Icons.Material.Filled.PhotoCamera)"
+                                         Class="ma-0">
+                                    @(_settings.IsPublished ? Loc["Published Gallery"].Value : Loc["Event Photo Drop"].Value)
+                                </MudChip>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(_hostDisplayName))
+                            {
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @string.Format(Loc["Hosted by {0}"].Value, _hostDisplayName)
+                                </MudText>
+                            }
+                        </div>
+                    </div>
+
+                    @* --- TOP-RIGHT IDENTITY / ACTIONS --- *@
+                    <div class="d-flex align-center gap-2 flex-shrink-0">
+                        @if (IsMemberMode && CurrentMember != null)
+                        {
+                            @if (IsAlbumOwner)
+                            {
+                                <MudButton Variant="Variant.Outlined"
+                                           Color="Color.Primary"
+                                           Size="Size.Small"
+                                           StartIcon="@Icons.Material.Filled.Tune"
+                                           OnClick="NavigateToManageAlbum"
+                                           Class="rounded-pill">
+                                    @Loc["Manage Album"]
+                                </MudButton>
+                            }
+                            <div class="event-album-member-badge" title="@CurrentMember.FullName">
+                                <EmployeeAvatar Employee="@CurrentMember" Size="Size.Small" ShowPresence="false" Class="event-album-member-avatar" />
+                                <span class="event-album-member-name">@CurrentMember.FullName</span>
+                            </div>
+                        }
+                        else if (!IsMemberMode && GuestSession != null && _settings.AllowsGuestUploads)
+                        {
+                            @if (_isEditingGuestName)
+                            {
+                                <MudTextField T="string"
+                                              @bind-Value="_editingGuestName"
+                                              Placeholder="@Loc["Your Name (optional)"]"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense"
+                                              MaxLength="48"
+                                              Style="max-width: 180px;"
+                                              OnKeyDown="HandleGuestNameKeyDown" />
+                                <MudIconButton Icon="@Icons.Material.Filled.Check" Size="Size.Small" Color="Color.Success" OnClick="SaveGuestNameAsync" title="@Loc["Save"]" />
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="@(() => _isEditingGuestName = false)" title="@Loc["Cancel"]" />
+                            }
+                            else
+                            {
+                                <MudButton Variant="Variant.Outlined"
+                                           Size="Size.Small"
+                                           Color="Color.Default"
+                                           StartIcon="@Icons.Material.Filled.Person"
+                                           OnClick="BeginEditGuestName"
+                                           Class="rounded-pill">
+                                    @(string.IsNullOrWhiteSpace(GuestSession.DisplayName)
+                                        ? Loc["Add your name"].Value
+                                        : GuestSession.DisplayName)
+                                </MudButton>
+                            }
+                        }
+                    </div>
+                </div>
+            </MudContainer>
+        </div>
+
+        <MudContainer MaxWidth="MaxWidth.Large" Class="py-5 pb-10">
+            @if (!string.IsNullOrWhiteSpace(_settings.WelcomeMessage))
+            {
+                <MudText Typo="Typo.body1" Class="mb-4 event-album-welcome">
+                    @_settings.WelcomeMessage
+                </MudText>
+            }
+
+            @* --- UPLOAD ZONE (COLLECTING MODE OR PUBLISHED WITH LATE UPLOADS ENABLED) --- *@
+            @if (_settings.AllowsGuestUploads && _grant.Capabilities.Contains(ExternalShareCapabilities.Album.Upload))
+            {
+                <div class="event-album-dropzone pa-6 mb-6 text-center d-flex flex-column align-center gap-3">
+                    <MudIcon Icon="@Icons.Material.Filled.CloudUpload" Color="Color.Primary" Style="font-size: 3rem;" />
+                    <div>
+                        <MudText Typo="Typo.h6" Style="font-weight: 700;">
+                            @(_settings.IsPublished ? Loc["Add more photos & videos"].Value : Loc["Drop your photos & videos here"].Value)
+                        </MudText>
+                        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary); margin-top: 4px;">
+                            @(_settings.IsPublished
+                                ? Loc["New uploads are shared straight into the album."].Value
+                                : Loc["Photos stay hidden until the host publishes the album. You can preview and delete your own uploads below."].Value)
+                        </MudText>
+                    </div>
+
+                    <ApiFileUpload Category="albums"
+                                   ContextId="@ShareId"
+                                   UploadUrl="@UploadEndpointUrl"
+                                   ThumbnailUrlTemplate="@ThumbnailEndpointTemplate"
+                                   ExtractExif="true"
+                                   SkipMemberVerification="true"
+                                   MaximumFileCount="50"
+                                   Accept="image/*,video/*"
+                                   CompressionMaxDim="@_effectiveQuality.DesktopPhotoMaxDimension"
+                                   CompressionQuality="@_effectiveQuality.DesktopPhotoQuality"
+                                   VideoMaxDim="@_effectiveQuality.MobileVideoMaxDimension"
+                                   VideoBitrate="@_effectiveQuality.MobileVideoBitrate"
+                                   OnUploadStartedWithCount="HandleUploadStarted"
+                                   OnDetailedProgressUpdate="HandleUploadProgress"
+                                   OnUploadCompleted="HandleUploadCompleted"
+                                   OnUploadError="HandleUploadError">
+                        <CustomContent>
+                            <MudButton Variant="Variant.Filled"
+                                       Color="Color.Primary"
+                                       Size="Size.Large"
+                                       StartIcon="@Icons.Material.Filled.AddPhotoAlternate"
+                                       Disabled="@_isUploading"
+                                       Class="rounded-xl px-6 py-2">
+                                @Loc["Choose Photos & Videos"]
+                            </MudButton>
+                        </CustomContent>
+                    </ApiFileUpload>
+
+                    @if (_isUploading)
+                    {
+                        <div class="w-100 mt-2" style="max-width: 420px;">
+                            <div class="d-flex justify-space-between align-center mb-1">
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@_uploadStatusText</MudText>
+                                @if (_uploadPercent >= 0)
+                                {
+                                    <MudText Typo="Typo.caption" Style="font-weight: 600;">@($"{Math.Round(_uploadPercent)}%")</MudText>
+                                }
+                            </div>
+                            <MudProgressLinear Color="Color.Primary"
+                                               Indeterminate="@(_uploadPercent < 0)"
+                                               Value="@(_uploadPercent < 0 ? 0 : _uploadPercent)"
+                                               Rounded="true"
+                                               Size="Size.Medium" />
+                        </div>
+                    }
+                </div>
+            }
+
+            @* --- MAIN CONTENT: COLLECTING vs PUBLISHED GALLERY --- *@
+            @if (!_settings.IsPublished)
+            {
+                var myUploads = GetOwnUploads();
+                <div class="d-flex align-center justify-space-between mb-3 flex-wrap gap-2">
+                    <div class="d-flex align-center gap-2">
+                        <MudText Typo="Typo.h6" Style="font-weight: 700;">
+                            @string.Format(Loc["Your Uploads ({0})"].Value, myUploads.Count)
+                        </MudText>
+                    </div>
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                        @(IsMemberMode
+                            ? Loc["Only you can see your uploads right now. Once the host publishes, the full album appears here."].Value
+                            : Loc["Only you can see your uploads right now. Save this link — once published, the full album appears here."].Value)
+                    </MudText>
+                </div>
+
+                @if (myUploads.Count == 0)
+                {
+                    <MudPaper Elevation="0" Outlined="true" Class="pa-8 rounded-xl text-center d-flex flex-column align-center justify-center event-album-empty-card">
+                        <MudIcon Icon="@Icons.Material.Filled.CameraRoll" Style="font-size: 3rem; opacity: 0.5;" Class="mb-2" />
+                        <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">
+                            @(IsMemberMode ? Loc["No photos uploaded yet"].Value : Loc["No photos uploaded from this device yet"].Value)
+                        </MudText>
+                        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary); margin-top: 4px;">
+                            @Loc["Snap away! Any photos or videos you upload will appear here so you can review or remove mistakes."]
+                        </MudText>
+                    </MudPaper>
+                }
+                else
+                {
+                    <div class="event-album-grid">
+                        @for (int i = 0; i < myUploads.Count; i++)
+                        {
+                            var idx = i;
+                            var media = myUploads[i];
+                            var isVideo = media.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase);
+                            <div @key="media.Id" class="event-album-tile" @onclick="@(() => OpenLightboxAsync(myUploads, idx))">
+                                @if (!isVideo || media.HasServerThumbnail)
+                                {
+                                    <img src="@BuildMediaThumbUrl(media.Id, small: true)" alt="@media.FileName" loading="lazy" />
+                                }
+                                else
+                                {
+                                    <div class="d-flex flex-column align-center justify-center w-100 h-100 event-album-video-placeholder">
+                                        <MudIcon Icon="@Icons.Material.Filled.Videocam" Size="Size.Large" Style="opacity: 0.7;" />
+                                    </div>
+                                }
+
+                                @if (isVideo)
+                                {
+                                    <span class="event-album-tile-video-badge">
+                                        <MudIcon Icon="@Icons.Material.Filled.PlayArrow" Style="font-size: 0.9rem;" />
+                                        @FormatDuration(media.DurationSeconds)
+                                    </span>
+                                }
+
+                                <div class="event-album-tile-delete-wrap" @onclick:stopPropagation="true">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                                   Size="Size.Small"
+                                                   Class="event-album-tile-delete"
+                                                   title="@Loc["Delete Upload"]"
+                                                   aria-label="@Loc["Delete Upload"]"
+                                                   OnClick="@(() => ConfirmDeleteOwnMediaAsync(media))" />
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            }
+            else
+            {
+                var allMedia = GetPublishedMedia();
+                <div class="d-flex align-center justify-space-between mb-3 flex-wrap gap-2">
+                    <div>
+                        <MudText Typo="Typo.h6" Style="font-weight: 700;">
+                            @string.Format(Loc["Album Gallery ({0})"].Value, allMedia.Count)
+                        </MudText>
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                            @Loc["Tap any photo or video to view full-screen or download."]
+                        </MudText>
+                    </div>
+                    @if (allMedia.Count > 0)
+                    {
+                        <MudButton Variant="Variant.Outlined"
+                                   Color="Color.Primary"
+                                   Size="Size.Small"
+                                   StartIcon="@(_isStartingZipDownload ? null : Icons.Material.Filled.FolderZip)"
+                                   Disabled="@_isStartingZipDownload"
+                                   OnClick="DownloadPublishedAlbumZipAsync"
+                                   Class="rounded-pill">
+                            @if (_isStartingZipDownload)
+                            {
+                                <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" Style="width: 14px; height: 14px;" />
+                                @Loc["Preparing ZIP..."]
+                            }
+                            else
+                            {
+                                @Loc["Download All (.zip)"]
+                            }
+                        </MudButton>
+                    }
+                </div>
+
+                @if (allMedia.Count == 0)
+                {
+                    <MudPaper Elevation="0" Outlined="true" Class="pa-8 rounded-xl text-center event-album-empty-card">
+                        <MudIcon Icon="@Icons.Material.Filled.PhotoLibrary" Style="font-size: 3rem; opacity: 0.5;" Class="mb-2" />
+                        <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">@Loc["This album has no photos yet"]</MudText>
+                    </MudPaper>
+                }
+                else
+                {
+                    <div class="event-album-grid">
+                        @for (int i = 0; i < allMedia.Count; i++)
+                        {
+                            var idx = i;
+                            var media = allMedia[i];
+                            var isVideo = media.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase);
+                            var isMine = IsOwnEventUpload(media);
+                            var uploader = ResolveUploaderInfo(media);
+                            <div @key="media.Id" class="event-album-tile" @onclick="@(() => OpenLightboxAsync(allMedia, idx))">
+                                @if (!isVideo || media.HasServerThumbnail)
+                                {
+                                    <img src="@BuildMediaThumbUrl(media.Id, small: true)" alt="@media.FileName" loading="lazy" />
+                                }
+                                else
+                                {
+                                    <div class="d-flex flex-column align-center justify-center w-100 h-100 event-album-video-placeholder">
+                                        <MudIcon Icon="@Icons.Material.Filled.Videocam" Size="Size.Large" Style="opacity: 0.7;" />
+                                    </div>
+                                }
+
+                                @if (isVideo)
+                                {
+                                    <span class="event-album-tile-video-badge">
+                                        <MudIcon Icon="@Icons.Material.Filled.PlayArrow" Style="font-size: 0.9rem;" />
+                                        @FormatDuration(media.DurationSeconds)
+                                    </span>
+                                }
+
+                                @if (uploader != null)
+                                {
+                                    <div class="album-uploader-pill @(uploader.IsCurrentUser ? "album-uploader-pill-self" : "")" title="@uploader.DisplayName">
+                                        <span class="album-uploader-avatar" style="background-color: @uploader.ColorHex;">
+                                            @if (!string.IsNullOrWhiteSpace(uploader.AvatarUrl))
+                                            {
+                                                <img src="@uploader.AvatarUrl" alt="" loading="lazy" decoding="async" />
+                                            }
+                                            else
+                                            {
+                                                <span>@uploader.Initials</span>
+                                            }
+                                        </span>
+                                        <span class="album-uploader-name">@uploader.DisplayName</span>
+                                    </div>
+                                }
+
+                                @if (isMine && _settings.AllowsGuestUploads)
+                                {
+                                    <div class="event-album-tile-delete-wrap" @onclick:stopPropagation="true">
+                                        <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                                       Size="Size.Small"
+                                                       Class="event-album-tile-delete"
+                                                       title="@Loc["Delete Upload"]"
+                                                       aria-label="@Loc["Delete Upload"]"
+                                                       OnClick="@(() => ConfirmDeleteOwnMediaAsync(media))" />
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            }
+        </MudContainer>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string ShareId { get; set; } = string.Empty;
+    [Parameter] public Employee? CurrentMember { get; set; }
+    [Parameter] public ExternalShareLink? GuestGrant { get; set; }
+    [Parameter] public ExternalGuestSession? GuestSession { get; set; }
+    [Parameter] public string? BackUrl { get; set; }
+
+    private CompanyProfile? _profile;
+    private ExternalShareLink? _grant;
+    private Album? _album;
+    private AlbumShareSettings _settings = new();
+    private AlbumConfig _effectiveQuality = new();
+    private string _hostDisplayName = string.Empty;
+    private string? _endedMessage;
+    private string _loadedKey = string.Empty;
+
+    private bool _isEditingGuestName;
+    private string _editingGuestName = string.Empty;
+
+    private bool _isUploading;
+    private double _uploadPercent;
+    private string _uploadStatusText = string.Empty;
+    private bool _isStartingZipDownload;
+
+    private bool IsMemberMode => CurrentMember != null;
+    private bool IsAlbumOwner => IsMemberMode && _album != null && string.Equals(_album.OwnerId, CurrentMember!.Id, StringComparison.Ordinal);
+    private string ServerDisplayName => _profile?.CompanyName?.Trim() ?? string.Empty;
+
+    private string ApiPrefix => IsMemberMode
+        ? $"/spokesapi/albums/event/{Uri.EscapeDataString(ShareId)}"
+        : $"/spokesapi/public/albums/{Uri.EscapeDataString(ShareId)}";
+
+    private string UploadEndpointUrl => $"{ApiPrefix}/upload";
+    private string ThumbnailEndpointTemplate => $"{ApiPrefix}/thumbnail/{{id}}";
+    private string DownloadZipEndpointUrl => $"{ApiPrefix}/download";
+
+    private string PageTitleText
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(_album?.Title) && !string.IsNullOrWhiteSpace(ServerDisplayName))
+                return $"{_album.Title} — {ServerDisplayName}";
+            if (!string.IsNullOrWhiteSpace(_album?.Title))
+                return _album.Title;
+            return !string.IsNullOrWhiteSpace(ServerDisplayName) ? ServerDisplayName : Loc["Event Album"].Value;
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        ShareService.OnGrantUpdated += HandleGrantUpdated;
+        ShareService.OnGrantRevoked += HandleGrantRevoked;
+        ShareService.OnGuestSessionRevoked += HandleGuestSessionRevoked;
+        AlbumService.OnAlbumUpdated += HandleAlbumUpdated;
+    }
+
+    protected override void OnParametersSet()
+    {
+        var key = $"{ShareId}|{CurrentMember?.Id}|{GuestGrant?.Id}|{GuestSession?.Id}";
+        if (!string.Equals(_loadedKey, key, StringComparison.Ordinal))
+        {
+            _loadedKey = key;
+            LoadState();
+        }
+    }
+
+    private void LoadState()
+    {
+        _profile = Db.CompanyProfile.Get();
+
+        ExternalShareLink? grant;
+        if (IsMemberMode)
+        {
+            if (CurrentMember is not { IsActiveUnsuspended: true })
+            {
+                _endedMessage = Loc["This link is no longer active"].Value;
+                return;
+            }
+            grant = ShareService.GetValidShareLinkById(ShareId);
+        }
+        else
+        {
+            grant = GuestGrant;
+            if (grant == null || GuestSession == null)
+            {
+                _endedMessage = Loc["This link is no longer active"].Value;
+                return;
+            }
+        }
+
+        if (grant == null ||
+            !string.Equals(grant.Id, ShareId, StringComparison.Ordinal) ||
+            !string.Equals(grant.ResourceType, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase))
+        {
+            _endedMessage = Loc["This link is no longer active"].Value;
+            return;
+        }
+
+        var album = Db.Albums.GetById(grant.ResourceId);
+        if (album == null)
+        {
+            _endedMessage = Loc["This album is no longer available"].Value;
+            return;
+        }
+
+        _grant = grant;
+        _album = album;
+        _settings = grant.GetSettings<AlbumShareSettings>();
+        var serverDefaults = _profile?.Albums ?? new AlbumConfig();
+        _effectiveQuality = album.QualityOverrides?.ResolveEffective(serverDefaults) ?? serverDefaults;
+
+        var host = Db.Employees.GetById(album.OwnerId) ?? Db.Employees.GetById(grant.CreatedByEmployeeId);
+        if (host != null && IsMemberMode && CurrentMember != null &&
+            !string.Equals(host.Id, CurrentMember.Id, StringComparison.Ordinal) &&
+            !PrivacyService.CanDiscoverUser(CurrentMember, host))
+        {
+            _hostDisplayName = AppLabels.Employee;
+        }
+        else
+        {
+            _hostDisplayName = host?.FullName ?? string.Empty;
+        }
+        _endedMessage = null;
+    }
+
+    private void RefreshLiveData()
+    {
+        if (_grant == null) return;
+
+        var liveGrant = ShareService.GetValidShareLinkById(_grant.Id);
+        if (liveGrant == null)
+        {
+            _endedMessage = Loc["This link is no longer active"].Value;
+            return;
+        }
+
+        var liveAlbum = Db.Albums.GetById(liveGrant.ResourceId);
+        if (liveAlbum == null)
+        {
+            _endedMessage = Loc["This album is no longer available"].Value;
+            return;
+        }
+
+        _grant = liveGrant;
+        _album = liveAlbum;
+        _settings = liveGrant.GetSettings<AlbumShareSettings>();
+        var serverDefaults = Db.CompanyProfile.Get()?.Albums ?? new AlbumConfig();
+        _effectiveQuality = liveAlbum.QualityOverrides?.ResolveEffective(serverDefaults) ?? serverDefaults;
+    }
+
+    private void HandleGrantUpdated(string shareLinkId)
+    {
+        if (_grant == null || !string.Equals(shareLinkId, _grant.Id, StringComparison.Ordinal)) return;
+        _ = SafeInvokeAsync(RefreshLiveData);
+    }
+
+    private void HandleGrantRevoked(string shareLinkId)
+    {
+        if (_grant == null || !string.Equals(shareLinkId, _grant.Id, StringComparison.Ordinal)) return;
+        _ = SafeInvokeAsync(() => _endedMessage = Loc["This link has been revoked by the host"].Value);
+    }
+
+    private void HandleGuestSessionRevoked(string sessionId)
+    {
+        if (IsMemberMode || GuestSession == null || !string.Equals(sessionId, GuestSession.Id, StringComparison.Ordinal)) return;
+        _ = SafeInvokeAsync(() => _endedMessage = Loc["Your guest session has ended"].Value);
+    }
+
+    private void HandleAlbumUpdated(string albumId)
+    {
+        if (_album == null || !string.Equals(albumId, _album.Id, StringComparison.Ordinal)) return;
+        _ = SafeInvokeAsync(RefreshLiveData);
+    }
+
+    private bool IsOwnEventUpload(AlbumMedia media)
+    {
+        if (IsMemberMode && CurrentMember != null && _grant != null)
+        {
+            return !media.IsGuestUpload &&
+                   string.Equals(media.AddedByUserId, CurrentMember.Id, StringComparison.Ordinal) &&
+                   string.Equals(media.AddedByShareLinkId, _grant.Id, StringComparison.Ordinal);
+        }
+
+        return GuestSession != null &&
+               string.Equals(media.AddedByGuestSessionId, GuestSession.Id, StringComparison.Ordinal);
+    }
+
+    private List<AlbumMedia> GetOwnUploads()
+    {
+        if (_album == null || _grant == null) return [];
+        return _album.Media
+            .Where(IsOwnEventUpload)
+            .OrderByDescending(m => m.AddedAt)
+            .ToList();
+    }
+
+    private List<AlbumMedia> GetPublishedMedia()
+    {
+        if (_album == null || !_settings.IsPublished) return [];
+        return _album.Media.OrderByDescending(m => m.AddedAt).ToList();
+    }
+
+    private string BuildMediaUrl(string mediaId) =>
+        $"{ApiPrefix}/media/{Uri.EscapeDataString(mediaId)}";
+
+    private string BuildMediaThumbUrl(string mediaId, bool small) =>
+        small
+            ? $"{ApiPrefix}/media/{Uri.EscapeDataString(mediaId)}/thumb?s=sm"
+            : $"{ApiPrefix}/media/{Uri.EscapeDataString(mediaId)}/thumb";
+
+    private AlbumUploaderInfo? ResolveUploaderInfo(AlbumMedia media) =>
+        AlbumUploaderDisplayHelper.Resolve(
+            media,
+            currentMember: CurrentMember,
+            currentGuestSessionId: IsMemberMode ? null : GuestSession?.Id,
+            resolveDiscoverableEmployee: userId =>
+            {
+                var emp = Db.Employees.GetById(userId);
+                if (emp == null) return null;
+                if (IsMemberMode && CurrentMember != null &&
+                    !string.Equals(emp.Id, CurrentMember.Id, StringComparison.Ordinal) &&
+                    !PrivacyService.CanDiscoverUser(CurrentMember, emp))
+                {
+                    return null;
+                }
+                return emp;
+            },
+            includeMemberAvatarUrl: IsMemberMode,
+            youLabel: Loc["You"].Value,
+            guestLabel: Loc["Guest"].Value,
+            hiddenMemberFallbackLabel: IsMemberMode ? AppLabels.Employee : null,
+            employeeExists: id => Db.Employees.GetById(id) != null);
+
+    private void NavigateBack()
+    {
+        if (!string.IsNullOrWhiteSpace(BackUrl))
+        {
+            Nav.NavigateTo(BackUrl);
+        }
+    }
+
+    private void NavigateToManageAlbum()
+    {
+        if (_album != null)
+        {
+            Nav.NavigateTo($"/albums/{_album.Id}");
+        }
+    }
+
+    private void BeginEditGuestName()
+    {
+        _editingGuestName = GuestSession?.DisplayName ?? string.Empty;
+        _isEditingGuestName = true;
+    }
+
+    private async Task HandleGuestNameKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" || e.Key == "NumpadEnter")
+        {
+            await SaveGuestNameAsync();
+        }
+        else if (e.Key == "Escape")
+        {
+            _isEditingGuestName = false;
+        }
+    }
+
+    private async Task SaveGuestNameAsync()
+    {
+        if (GuestSession == null) return;
+        var res = ShareService.UpdateGuestDisplayName(GuestSession.Id, _editingGuestName);
+        if (res.IsSuccess)
+        {
+            GuestSession.DisplayName = res.Value ?? string.Empty;
+            _isEditingGuestName = false;
+            Snackbar.Add(Loc["Name updated."].Value, Severity.Success);
+        }
+        await Task.CompletedTask;
+    }
+
+    private void HandleUploadStarted(int count)
+    {
+        _isUploading = true;
+        _uploadPercent = -1;
+        _uploadStatusText = count > 1
+            ? string.Format(Loc["Preparing {0} files..."].Value, count)
+            : Loc["Preparing upload..."].Value;
+        StateHasChanged();
+    }
+
+    private void HandleUploadProgress((string State, double Progress) info)
+    {
+        _isUploading = true;
+        _uploadStatusText = info.State;
+        _uploadPercent = info.Progress;
+        StateHasChanged();
+    }
+
+    private void HandleUploadCompleted(List<ApiFileUpload.UploadResult> results)
+    {
+        _isUploading = false;
+        _uploadPercent = 0;
+        _uploadStatusText = string.Empty;
+        RefreshLiveData();
+        Snackbar.Add(string.Format(Loc["Uploaded {0} item(s)!"].Value, results.Count), Severity.Success);
+        StateHasChanged();
+    }
+
+    private void HandleUploadError(string errorMessage)
+    {
+        _isUploading = false;
+        _uploadPercent = 0;
+        _uploadStatusText = string.Empty;
+        Snackbar.Add(string.IsNullOrWhiteSpace(errorMessage) ? Loc["Upload failed."].Value : errorMessage, Severity.Error);
+        StateHasChanged();
+    }
+
+    private bool TryResolveLiveAccess(out ExternalShareLink? liveGrant, out ExternalGuestSession? liveGuestSession)
+    {
+        liveGrant = null;
+        liveGuestSession = null;
+        if (_grant == null) return false;
+
+        var grant = ShareService.GetValidShareLinkById(_grant.Id);
+        if (grant == null)
+        {
+            _endedMessage = Loc["This link is no longer active"].Value;
+            return false;
+        }
+
+        if (IsMemberMode)
+        {
+            var freshMember = CurrentMember != null ? Db.Employees.GetById(CurrentMember.Id) : null;
+            if (freshMember is not { IsActiveUnsuspended: true })
+            {
+                _endedMessage = Loc["This link is no longer active"].Value;
+                return false;
+            }
+            liveGrant = grant;
+            return true;
+        }
+
+        if (GuestSession == null) return false;
+        var session = Db.ExternalGuestSessions.GetById(GuestSession.Id);
+        if (session == null ||
+            !session.IsActiveAt(DateTime.UtcNow) ||
+            !string.Equals(session.ShareLinkId, grant.Id, StringComparison.Ordinal))
+        {
+            _endedMessage = Loc["This link is no longer active"].Value;
+            return false;
+        }
+
+        liveGrant = grant;
+        liveGuestSession = session;
+        return true;
+    }
+
+    private async Task ConfirmDeleteOwnMediaAsync(AlbumMedia media)
+    {
+        if (_album == null || _grant == null || !_settings.AllowsGuestUploads) return;
+
+        if (!TryResolveLiveAccess(out var preGrant, out _) ||
+            preGrant == null ||
+            !preGrant.GetSettings<AlbumShareSettings>().AllowsGuestUploads)
+        {
+            RefreshLiveData();
+            Snackbar.Add(Loc["Uploads are currently closed for this album link."].Value, Severity.Warning);
+            return;
+        }
+
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { x => x.ContentText, Loc["Remove this upload from the album? This cannot be undone."].Value },
+            { x => x.ButtonText, Loc["Delete"].Value },
+            { x => x.Color, Color.Error }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(Loc["Delete Upload"].Value, parameters);
+        var result = await dialog.Result;
+        if (result == null || result.Canceled) return;
+
+        if (!TryResolveLiveAccess(out var liveGrant, out var liveSession) ||
+            liveGrant == null ||
+            !liveGrant.GetSettings<AlbumShareSettings>().AllowsGuestUploads)
+        {
+            RefreshLiveData();
+            Snackbar.Add(Loc["Uploads are currently closed for this album link."].Value, Severity.Warning);
+            return;
+        }
+
+        var del = IsMemberMode && CurrentMember != null
+            ? await AlbumService.RemoveMemberEventMediaAsync(_album.Id, CurrentMember.Id, liveGrant.Id, media.Id)
+            : await AlbumService.RemoveGuestMediaAsync(_album.Id, liveSession!.Id, media.Id);
+
+        if (del.IsSuccess)
+        {
+            RefreshLiveData();
+            Snackbar.Add(Loc["Upload removed."].Value, Severity.Info);
+        }
+        else
+        {
+            Snackbar.Add(del.ErrorMessage ?? Loc["Unable to remove upload."].Value, Severity.Error);
+        }
+    }
+
+    private async Task DownloadPublishedAlbumZipAsync()
+    {
+        if (_isStartingZipDownload || _album == null || _grant == null) return;
+
+        if (!TryResolveLiveAccess(out var liveGrant, out var liveSession) || liveGrant == null)
+        {
+            StateHasChanged();
+            return;
+        }
+
+        var liveAlbum = Db.Albums.GetById(liveGrant.ResourceId);
+        if (liveAlbum == null)
+        {
+            _endedMessage = Loc["This album is no longer available"].Value;
+            StateHasChanged();
+            return;
+        }
+
+        _grant = liveGrant;
+        _album = liveAlbum;
+        _settings = liveGrant.GetSettings<AlbumShareSettings>();
+
+        if (!_settings.IsPublished || liveAlbum.Media.Count == 0)
+        {
+            StateHasChanged();
+            return;
+        }
+
+        var clientRateKey = IsMemberMode && CurrentMember != null
+            ? $"member:{CurrentMember.Id}"
+            : liveSession != null
+                ? $"guest:{liveSession.Id}"
+                : string.Empty;
+
+        var rateStatus = EventAlbumMediaService.GetZipDownloadRateStatus(clientRateKey);
+        if (!rateStatus.Allowed)
+        {
+            var warning = rateStatus.AlreadyInProgress
+                ? Loc["An album download is already in progress. Please wait for it to finish."].Value
+                : string.Format(
+                    Loc["Download limit reached ({0} per minute). Please wait {1}s and try again."].Value,
+                    EventAlbumMediaService.MaxZipDownloadsPerMinutePerClient,
+                    Math.Max(1, rateStatus.RetryAfterSeconds));
+            Snackbar.Add(warning, Severity.Warning);
+            return;
+        }
+
+        _isStartingZipDownload = true;
+        StateHasChanged();
+        try
+        {
+            var zipFileName = EventAlbumMediaService.BuildZipDownloadFileName(liveAlbum.Title);
+            var attemptId = Guid.NewGuid().ToString("N")[..16];
+            var downloadUrl = $"{DownloadZipEndpointUrl}?dl={attemptId}";
+            await JS.InvokeVoidSafeAsync("ensureUploadScriptsLoaded");
+            await JS.InvokeVoidSafeAsync("downloadOrOpenDocument", zipFileName, downloadUrl, false);
+            Snackbar.Add(Loc["Starting album download..."].Value, Severity.Info);
+            await Task.Delay(1200, DisposalToken);
+        }
+        catch (OperationCanceledException)
+        {
+            // Circuit disposed while waiting for brief button debounce.
+        }
+        finally
+        {
+            _isStartingZipDownload = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task OpenLightboxAsync(List<AlbumMedia> items, int index)
+    {
+        if (_album == null || _grant == null || items.Count == 0) return;
+
+        if (!TryResolveLiveAccess(out var liveGrant, out var liveSession) || liveGrant == null)
+        {
+            StateHasChanged();
+            return;
+        }
+
+        var liveAlbum = Db.Albums.GetById(liveGrant.ResourceId);
+        if (liveAlbum == null)
+        {
+            _endedMessage = Loc["This album is no longer available"].Value;
+            StateHasChanged();
+            return;
+        }
+
+        _grant = liveGrant;
+        _album = liveAlbum;
+        _settings = liveGrant.GetSettings<AlbumShareSettings>();
+
+        var authorizedItems = _settings.IsPublished
+            ? items
+            : items.Where(m => IsMemberMode && CurrentMember != null
+                ? string.Equals(m.AddedByUserId, CurrentMember.Id, StringComparison.Ordinal)
+                : liveSession != null && string.Equals(m.AddedByGuestSessionId, liveSession.Id, StringComparison.Ordinal)).ToList();
+        if (authorizedItems.Count == 0) return;
+
+        var safeIndex = Math.Clamp(index, 0, authorizedItems.Count - 1);
+        string? plainKey = liveAlbum.IsEncrypted
+            ? AlbumShareProvider.TryResolvePlainAlbumKey(liveAlbum, liveGrant)
+            : null;
+
+        var lightboxItems = authorizedItems.Select(m =>
+        {
+            var meta = AlbumService.GetMediaMetadata(_album, m, plainKey);
+            var uploader = ResolveUploaderInfo(m);
+
+            return new LightboxMediaItem
+            {
+                Id = m.Id,
+                FileName = m.FileName,
+                FilePath = BuildMediaUrl(m.Id),
+                ThumbnailUrlOverride = BuildMediaThumbUrl(m.Id, small: false),
+                ContentType = m.ContentType,
+                AddedAt = m.AddedAt,
+                FileSizeBytes = m.FileSizeBytes,
+                HasServerThumbnail = m.HasServerThumbnail,
+                IsEncrypted = false, // Decrypted on-the-fly by PublicAlbumController / MemberEventAlbumController
+                Title = meta?.Title,
+                Caption = meta?.Caption,
+                CanEditCaption = false,
+                AddedByName = uploader?.DisplayName,
+                AddedByAvatarUrl = uploader?.AvatarUrl,
+                AddedByInitials = uploader?.Initials,
+                AddedByColor = uploader?.ColorHex,
+                IsAddedByGuest = uploader?.IsGuest ?? false,
+                IsAddedByCurrentUser = uploader?.IsCurrentUser ?? false,
+                ImageWidth = m.ImageWidth,
+                ImageHeight = m.ImageHeight,
+                DurationSeconds = m.DurationSeconds,
+                CameraSummary = meta?.FormatCameraSummary(),
+                LensModel = meta?.LensModel,
+                ExposureSummary = meta?.FormatExposureSummary(),
+                DateTakenUtc = meta?.DateTakenUtc
+            };
+        }).ToList();
+
+        var parameters = new DialogParameters
+        {
+            { nameof(MediaViewerDialog.MediaList), lightboxItems },
+            { nameof(MediaViewerDialog.InitialIndex), safeIndex },
+            { nameof(MediaViewerDialog.EnableCaptions), true }
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.False,
+            FullWidth = true,
+            NoHeader = true,
+            CloseButton = false
+        };
+        await DialogService.ShowAsync<MediaViewerDialog>(Loc["Media Lightbox"].Value, parameters, options);
+    }
+
+    private static string FormatDuration(double? seconds)
+    {
+        if (!seconds.HasValue || seconds.Value <= 0) return "Video";
+        var ts = TimeSpan.FromSeconds(seconds.Value);
+        return ts.TotalHours >= 1 ? ts.ToString(@"h\:mm\:ss") : ts.ToString(@"m\:ss");
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        ShareService.OnGrantUpdated -= HandleGrantUpdated;
+        ShareService.OnGrantRevoked -= HandleGrantRevoked;
+        ShareService.OnGuestSessionRevoked -= HandleGuestSessionRevoked;
+        AlbumService.OnAlbumUpdated -= HandleAlbumUpdated;
+        return base.DisposeAsync();
+    }
+}

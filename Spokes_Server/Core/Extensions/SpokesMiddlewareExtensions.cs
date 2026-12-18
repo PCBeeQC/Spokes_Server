@@ -104,9 +104,13 @@ public static class SpokesMiddlewareExtensions
                 bool isExternalShareSurface =
                     SpokesRequestClassifier.IsExternalShareRoute(context.Request.Path) ||
                     context.Request.Path.StartsWithSegments("/spokesapi/public", StringComparison.OrdinalIgnoreCase);
-                if (isExternalShareSurface)
+                bool isSiloInviteSurface = SpokesRequestClassifier.IsSiloInviteRoute(context.Request.Path);
+                if (isExternalShareSurface || isSiloInviteSurface)
                 {
-                    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+                    // External share links use no-referrer; /join/* invite pages use same-origin so third-party
+                    // links (App Store / Google Play / IdPs) never receive the invite URL while same-origin
+                    // browser form POSTs still transmit a valid Origin header instead of "Origin: null".
+                    context.Response.Headers["Referrer-Policy"] = isSiloInviteSurface ? "same-origin" : "no-referrer";
                     context.Response.Headers["X-Robots-Tag"] = "noindex, nofollow, noarchive";
                     context.Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate, no-transform";
                     context.Response.Headers["Pragma"] = "no-cache";
@@ -236,9 +240,20 @@ public static class SpokesMiddlewareExtensions
                     return;
                 }
             }
-            else if (requestPath == "/" || string.IsNullOrEmpty(requestPath.Value))
+            else if (HttpMethods.IsGet(context.Request.Method) &&
+                     SpokesRequestClassifier.IsHtmlPageNavigation(context) &&
+                     !SpokesRequestClassifier.IsStaticSsrRoute(requestPath) &&
+                     !SpokesRequestClassifier.IsExternalShareRoute(requestPath) &&
+                     !requestPath.StartsWithSegments("/sso", StringComparison.OrdinalIgnoreCase) &&
+                     !requestPath.StartsWithSegments("/signin-oidc", StringComparison.OrdinalIgnoreCase) &&
+                     !requestPath.StartsWithSegments("/logout", StringComparison.OrdinalIgnoreCase) &&
+                     AuthRecoveryDiagnostics.IsHttpsTransportMismatch(context, sysConfig))
             {
-                context.Response.Cookies.Delete("Spokes_SSO_Attempt");
+                var requestedPath = context.Request.PathBase + context.Request.Path + context.Request.QueryString;
+                var safeReturnUrl = RedirectHelper.GetSafeRedirectUrl(requestedPath, context, "/");
+                var recoveryUrl = AuthRecoveryDiagnostics.BuildSessionExpiredUrl(AuthRecoveryDiagnostics.ReasonHttpRequired, safeReturnUrl);
+                context.Response.Redirect(recoveryUrl);
+                return;
             }
 
             await next(context);
@@ -284,7 +299,21 @@ public static class SpokesMiddlewareExtensions
 
                 if (SpokesRequestClassifier.IsHtmlPageNavigation(context) && HttpMethods.IsGet(context.Request.Method))
                 {
+                    var sessionId = authResult?.Principal?.FindFirst("SessionId")?.Value;
+                    var revokedSession = !string.IsNullOrEmpty(sessionId)
+                        ? context.RequestServices.GetService<DeviceSessionRepository>()?.GetById(sessionId)
+                        : null;
+                    bool isNonOidcSession = revokedSession != null &&
+                        !string.IsNullOrWhiteSpace(revokedSession.AuthProvider) &&
+                        !string.Equals(revokedSession.AuthProvider, "oidc", StringComparison.OrdinalIgnoreCase);
+
                     await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                    if (isNonOidcSession)
+                    {
+                        context.Response.Redirect("/authentication/login");
+                        return;
+                    }
+
                     var redirectUrl = context.Request.PathBase + context.Request.Path + context.Request.QueryString;
                     try
                     {
@@ -294,7 +323,7 @@ public static class SpokesMiddlewareExtensions
                     {
                         var logger = context.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("SpokesSessionRevocation");
                         logger?.LogWarning(ex, "OIDC signout fallback during session revocation");
-                        context.Response.Redirect("/sso/login");
+                        context.Response.Redirect("/authentication/login");
                     }
                     return;
                 }

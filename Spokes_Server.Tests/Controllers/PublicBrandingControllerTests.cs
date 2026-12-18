@@ -210,63 +210,22 @@ public class PublicBrandingControllerTests : TestDataTestBase
         Assert.Equal("image/png", physicalResult.ContentType);
     }
 
-    [Fact]
-    public void GetLogo_ValidPngDataUri_ReturnsFileContentResultWithPngAndCspHeader()
+    [Theory]
+    [InlineData("image/png")]
+    [InlineData("image/jpeg")]
+    [InlineData("image/webp")]
+    public void GetLogo_ValidRasterDataUri_ReturnsFileContentResultWithMimeAndCspHeader(string mimeType)
     {
-        // Arrange
-        var imageBytes = Encoding.UTF8.GetBytes("fake-png-image-content");
+        var imageBytes = Encoding.UTF8.GetBytes($"fake-{mimeType}-content");
         var base64Data = Convert.ToBase64String(imageBytes);
         var profile = _db.CompanyProfile.Get();
-        profile.LogoBase64 = $"data:image/png;base64,{base64Data}";
+        profile.LogoBase64 = $"data:{mimeType};base64,{base64Data}";
         _db.CompanyProfile.Save(profile);
 
-        // Act
         var result = _controller.GetLogo("default");
 
-        // Assert
         var fileResult = Assert.IsType<FileContentResult>(result);
-        Assert.Equal("image/png", fileResult.ContentType);
-        Assert.Equal(imageBytes, fileResult.FileContents);
-        Assert.True(_controller.Response.Headers.ContainsKey("Content-Security-Policy"));
-        Assert.Equal("default-src 'none'; img-src 'self' data:;", _controller.Response.Headers["Content-Security-Policy"].ToString());
-    }
-
-    [Fact]
-    public void GetLogo_ValidJpegDataUri_ReturnsFileContentResultWithJpeg()
-    {
-        // Arrange
-        var imageBytes = Encoding.UTF8.GetBytes("fake-jpeg-image-content");
-        var base64Data = Convert.ToBase64String(imageBytes);
-        var profile = _db.CompanyProfile.Get();
-        profile.LogoBase64 = $"data:image/jpeg;base64,{base64Data}";
-        _db.CompanyProfile.Save(profile);
-
-        // Act
-        var result = _controller.GetLogo("default");
-
-        // Assert
-        var fileResult = Assert.IsType<FileContentResult>(result);
-        Assert.Equal("image/jpeg", fileResult.ContentType);
-        Assert.Equal(imageBytes, fileResult.FileContents);
-        Assert.Equal("default-src 'none'; img-src 'self' data:;", _controller.Response.Headers["Content-Security-Policy"].ToString());
-    }
-
-    [Fact]
-    public void GetLogo_ValidWebpDataUri_ReturnsFileContentResultWithWebp()
-    {
-        // Arrange
-        var imageBytes = Encoding.UTF8.GetBytes("fake-webp-image-content");
-        var base64Data = Convert.ToBase64String(imageBytes);
-        var profile = _db.CompanyProfile.Get();
-        profile.LogoBase64 = $"data:image/webp;base64,{base64Data}";
-        _db.CompanyProfile.Save(profile);
-
-        // Act
-        var result = _controller.GetLogo("default");
-
-        // Assert
-        var fileResult = Assert.IsType<FileContentResult>(result);
-        Assert.Equal("image/webp", fileResult.ContentType);
+        Assert.Equal(mimeType, fileResult.ContentType);
         Assert.Equal(imageBytes, fileResult.FileContents);
         Assert.Equal("default-src 'none'; img-src 'self' data:;", _controller.Response.Headers["Content-Security-Policy"].ToString());
     }
@@ -295,50 +254,18 @@ public class PublicBrandingControllerTests : TestDataTestBase
         Assert.Equal("default-src 'none'; img-src 'self' data:;", _controller.Response.Headers["Content-Security-Policy"].ToString());
     }
 
-    [Fact]
-    public void GetLogo_DataUriWithoutComma_ReturnsDefaultIcon()
+    [Theory]
+    [InlineData("data:image/png;base64;invalid-no-comma")]
+    [InlineData("data:image/png;base64,part1,part2")]
+    [InlineData("data:image/png;base64,!!!invalid-base64-bytes!!!")]
+    public void GetLogo_MalformedOrCorruptedDataUri_ReturnsDefaultIcon(string dataUri)
     {
-        // Arrange
         var profile = _db.CompanyProfile.Get();
-        profile.LogoBase64 = "data:image/png;base64;invalid-no-comma";
+        profile.LogoBase64 = dataUri;
         _db.CompanyProfile.Save(profile);
 
-        // Act
         var result = _controller.GetLogo("default");
 
-        // Assert
-        var physicalResult = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal(Path.Combine(_webRootPath, "default-icon-192.png"), physicalResult.FileName);
-    }
-
-    [Fact]
-    public void GetLogo_DataUriWithMultipleCommas_ReturnsDefaultIcon()
-    {
-        // Arrange
-        var profile = _db.CompanyProfile.Get();
-        profile.LogoBase64 = "data:image/png;base64,part1,part2";
-        _db.CompanyProfile.Save(profile);
-
-        // Act
-        var result = _controller.GetLogo("default");
-
-        // Assert
-        var physicalResult = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal(Path.Combine(_webRootPath, "default-icon-192.png"), physicalResult.FileName);
-    }
-
-    [Fact]
-    public void GetLogo_CorruptedBase64Data_ReturnsDefaultIcon()
-    {
-        // Arrange
-        var profile = _db.CompanyProfile.Get();
-        profile.LogoBase64 = "data:image/png;base64,!!!invalid-base64-bytes!!!";
-        _db.CompanyProfile.Save(profile);
-
-        // Act
-        var result = _controller.GetLogo("default");
-
-        // Assert
         var physicalResult = Assert.IsType<PhysicalFileResult>(result);
         Assert.Equal(Path.Combine(_webRootPath, "default-icon-192.png"), physicalResult.FileName);
     }
@@ -367,63 +294,22 @@ public class PublicBrandingControllerTests : TestDataTestBase
         Assert.Equal("image/png", physicalResult.ContentType);
     }
 
-    [Fact]
-    public void GetIcon_ValidPngDataUri_ReturnsFileContentResultWithPngAndCspHeader()
+    [Theory]
+    [InlineData("image/png")]
+    [InlineData("image/jpeg")]
+    [InlineData("image/webp")]
+    public void GetIcon_ValidRasterDataUri_ReturnsFileContentResultWithMimeAndCspHeader(string mimeType)
     {
-        // Arrange
-        var imageBytes = Encoding.UTF8.GetBytes("fake-icon-png-content");
+        var imageBytes = Encoding.UTF8.GetBytes($"fake-icon-{mimeType}-content");
         var base64Data = Convert.ToBase64String(imageBytes);
         var profile = _db.CompanyProfile.Get();
-        profile.IconBase64 = $"data:image/png;base64,{base64Data}";
+        profile.IconBase64 = $"data:{mimeType};base64,{base64Data}";
         _db.CompanyProfile.Save(profile);
 
-        // Act
         var result = _controller.GetIcon("default");
 
-        // Assert
         var fileResult = Assert.IsType<FileContentResult>(result);
-        Assert.Equal("image/png", fileResult.ContentType);
-        Assert.Equal(imageBytes, fileResult.FileContents);
-        Assert.True(_controller.Response.Headers.ContainsKey("Content-Security-Policy"));
-        Assert.Equal("default-src 'none'; img-src 'self' data:;", _controller.Response.Headers["Content-Security-Policy"].ToString());
-    }
-
-    [Fact]
-    public void GetIcon_ValidJpegDataUri_ReturnsFileContentResultWithJpeg()
-    {
-        // Arrange
-        var imageBytes = Encoding.UTF8.GetBytes("fake-icon-jpeg-content");
-        var base64Data = Convert.ToBase64String(imageBytes);
-        var profile = _db.CompanyProfile.Get();
-        profile.IconBase64 = $"data:image/jpeg;base64,{base64Data}";
-        _db.CompanyProfile.Save(profile);
-
-        // Act
-        var result = _controller.GetIcon("default");
-
-        // Assert
-        var fileResult = Assert.IsType<FileContentResult>(result);
-        Assert.Equal("image/jpeg", fileResult.ContentType);
-        Assert.Equal(imageBytes, fileResult.FileContents);
-        Assert.Equal("default-src 'none'; img-src 'self' data:;", _controller.Response.Headers["Content-Security-Policy"].ToString());
-    }
-
-    [Fact]
-    public void GetIcon_ValidWebpDataUri_ReturnsFileContentResultWithWebp()
-    {
-        // Arrange
-        var imageBytes = Encoding.UTF8.GetBytes("fake-icon-webp-content");
-        var base64Data = Convert.ToBase64String(imageBytes);
-        var profile = _db.CompanyProfile.Get();
-        profile.IconBase64 = $"data:image/webp;base64,{base64Data}";
-        _db.CompanyProfile.Save(profile);
-
-        // Act
-        var result = _controller.GetIcon("default");
-
-        // Assert
-        var fileResult = Assert.IsType<FileContentResult>(result);
-        Assert.Equal("image/webp", fileResult.ContentType);
+        Assert.Equal(mimeType, fileResult.ContentType);
         Assert.Equal(imageBytes, fileResult.FileContents);
         Assert.Equal("default-src 'none'; img-src 'self' data:;", _controller.Response.Headers["Content-Security-Policy"].ToString());
     }
@@ -451,50 +337,18 @@ public class PublicBrandingControllerTests : TestDataTestBase
         Assert.Equal("default-src 'none'; img-src 'self' data:;", _controller.Response.Headers["Content-Security-Policy"].ToString());
     }
 
-    [Fact]
-    public void GetIcon_DataUriWithoutComma_ReturnsDefaultIcon()
+    [Theory]
+    [InlineData("data:image/png;base64;no-comma")]
+    [InlineData("data:image/png;base64,part1,part2")]
+    [InlineData("data:image/png;base64,***corrupted-base64***")]
+    public void GetIcon_MalformedOrCorruptedDataUri_ReturnsDefaultIcon(string dataUri)
     {
-        // Arrange
         var profile = _db.CompanyProfile.Get();
-        profile.IconBase64 = "data:image/png;base64;no-comma";
+        profile.IconBase64 = dataUri;
         _db.CompanyProfile.Save(profile);
 
-        // Act
         var result = _controller.GetIcon("default");
 
-        // Assert
-        var physicalResult = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal(Path.Combine(_webRootPath, "default-icon-192.png"), physicalResult.FileName);
-    }
-
-    [Fact]
-    public void GetIcon_DataUriWithMultipleCommas_ReturnsDefaultIcon()
-    {
-        // Arrange
-        var profile = _db.CompanyProfile.Get();
-        profile.IconBase64 = "data:image/png;base64,part1,part2";
-        _db.CompanyProfile.Save(profile);
-
-        // Act
-        var result = _controller.GetIcon("default");
-
-        // Assert
-        var physicalResult = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal(Path.Combine(_webRootPath, "default-icon-192.png"), physicalResult.FileName);
-    }
-
-    [Fact]
-    public void GetIcon_CorruptedBase64Data_ReturnsDefaultIcon()
-    {
-        // Arrange
-        var profile = _db.CompanyProfile.Get();
-        profile.IconBase64 = "data:image/png;base64,***corrupted-base64***";
-        _db.CompanyProfile.Save(profile);
-
-        // Act
-        var result = _controller.GetIcon("default");
-
-        // Assert
         var physicalResult = Assert.IsType<PhysicalFileResult>(result);
         Assert.Equal(Path.Combine(_webRootPath, "default-icon-192.png"), physicalResult.FileName);
     }

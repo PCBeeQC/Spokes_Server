@@ -133,6 +133,7 @@ public class LinkLifetimeDuration
 public static class ExternalShareCapabilities
 {
     public const string ResourceTypeMeeting = "meeting";
+    public const string ResourceTypeAlbum = "album";
 
     public static class Meeting
     {
@@ -142,6 +143,53 @@ public static class ExternalShareCapabilities
         public const string ShareScreen = "meeting:share_screen";
         public const string Chat = "meeting:chat";
     }
+
+    public static class Album
+    {
+        public const string Upload = "album:upload";
+        public const string View = "album:view";
+    }
+}
+
+/// <summary>
+/// Domain-specific settings persisted inside <see cref="ExternalShareLink.Settings"/> for
+/// <c>ResourceType == "album"</c> (Disposable Camera / Event Albums &amp; Published Galleries).
+/// </summary>
+public sealed class AlbumShareSettings
+{
+    /// <summary>
+    /// False while collecting event uploads (guests only see their own uploads to delete mistakes).
+    /// True once the album owner clicks Publish (same link reveals the curated album gallery).
+    /// </summary>
+    public bool IsPublished { get; set; }
+
+    /// <summary>
+    /// Controls whether guests may continue uploading (and deleting their own uploads) after
+    /// <see cref="IsPublished"/> becomes true. Defaults to false (lock uploads on publish).
+    /// </summary>
+    public bool AllowUploadsAfterPublish { get; set; }
+
+    /// <summary>
+    /// Optional custom welcome note displayed on the guest landing gate, event page, and printable QR card.
+    /// </summary>
+    public string? WelcomeMessage { get; set; }
+
+    /// <summary>
+    /// Optional maximum total guest uploads allowed through this link to protect server storage.
+    /// </summary>
+    public int? MaxGuestUploads { get; set; }
+
+    /// <summary>
+    /// AES-256-GCM ciphertext (via <c>EncryptionService</c>) of the album's symmetric key, allowing
+    /// unattended guest upload encryption and published viewing while this link is active.
+    /// Never exposed in public DTOs.
+    /// </summary>
+    public string? EncryptedAlbumKey { get; set; }
+
+    public DateTime? PublishedAtUtc { get; set; }
+
+    [JsonIgnore]
+    public bool AllowsGuestUploads => !IsPublished || AllowUploadsAfterPublish;
 }
 
 /// <summary>
@@ -156,7 +204,8 @@ public class ExternalShareConfig
 
     private Dictionary<string, bool> _enabledResourceTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        [ExternalShareCapabilities.ResourceTypeMeeting] = true
+        [ExternalShareCapabilities.ResourceTypeMeeting] = true,
+        [ExternalShareCapabilities.ResourceTypeAlbum] = true
     };
 
     /// <summary>
@@ -305,6 +354,7 @@ public class ExternalShareLink : IDataEntity
     public DateTime? ExpiresAtUtc { get; set; }
     public DateTime? RevokedAtUtc { get; set; }
     public string? RevokedByEmployeeId { get; set; }
+    public DateTime? ExpiredScrubbedAtUtc { get; set; }
 
     /// <summary>
     /// Optional PBKDF2-SHA256 passcode hash (<c>v1.&lt;salt&gt;.&lt;hash&gt;</c>) required before redemption.
@@ -446,4 +496,7 @@ public sealed class PublicShareLandingDto
     public string DestinationPath { get; set; } = string.Empty;
     public string? MemberFastPathUrl { get; set; }
     public string? AuthenticatedMemberName { get; set; }
+    public bool AllowGuestDisplayNameInput { get; set; }
+    public string? PrimaryActionLabel { get; set; }
+    public string? EventStatusBadge { get; set; }
 }

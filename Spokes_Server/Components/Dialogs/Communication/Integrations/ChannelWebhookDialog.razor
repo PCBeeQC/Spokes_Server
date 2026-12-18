@@ -1,0 +1,245 @@
+@using Spokes_Server.Core.Models.Communication.Integrations
+@using Spokes_Server.Core.Services.Communication.Integrations
+@inject IntegrationManagementService Integrations
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">
+            <MudIcon Icon="@Icons.Material.Filled.Webhook" Class="mr-2" />
+            @(string.IsNullOrEmpty(_createdToken)
+                ? (ExistingWebhook == null ? Loc["Create Incoming Webhook"].Value : Loc["Edit Incoming Webhook"].Value)
+                : Loc["Webhook Credentials"].Value)
+        </MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (!string.IsNullOrEmpty(_createdToken) && _savedWebhook != null)
+        {
+            var baseUrl = Integrations.ResolveServerBaseUrl(Nav.BaseUri);
+            var discordUrl = $"{baseUrl}/api/webhooks/{_savedWebhook.Id}/{_createdToken}";
+            var slackUrl = $"{discordUrl}/slack";
+            var githubUrl = $"{discordUrl}/github";
+
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                @Loc["Copy this webhook URL now. For security, the full token is only shown once."]
+            </MudAlert>
+
+            <MudStack Spacing="3">
+                <div>
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);"><b>@Loc["Discord-Compatible Webhook URL"]</b> (Grafana, Uptime Kuma, Arr stack, Komodo, Apprise)</MudText>
+                    <MudTextField Value="@discordUrl" ReadOnly="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                  OnAdornmentClick="@(() => CopyAsync(discordUrl, Loc["Discord webhook URL copied."].Value))" />
+                </div>
+                <div>
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);"><b>@Loc["Slack-Compatible Webhook URL"]</b></MudText>
+                    <MudTextField Value="@slackUrl" ReadOnly="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                  OnAdornmentClick="@(() => CopyAsync(slackUrl, Loc["Slack webhook URL copied."].Value))" />
+                </div>
+                <div>
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);"><b>@Loc["GitHub / Gitea Webhook URL"]</b></MudText>
+                    <MudTextField Value="@githubUrl" ReadOnly="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                  OnAdornmentClick="@(() => CopyAsync(githubUrl, Loc["GitHub/Gitea webhook URL copied."].Value))" />
+                </div>
+            </MudStack>
+        }
+        else
+        {
+            <MudStack Spacing="3">
+                <AvatarUploadEditor UploadContextId="@CurrentUserId"
+                                    @bind-CurrentImageSrc="_avatarSrc"
+                                    PreviewSizePx="80"
+                                    ButtonSize="Size.Small"
+                                    FallbackBackgroundColor="@HexColorHelper.NormalizeOrDefault(_profileColor, IntegrationIdentityHelper.DefaultWebhookColor)">
+                    <FallbackContent>
+                        <MudIcon Icon="@Icons.Material.Filled.SmartToy" Size="Size.Large" />
+                    </FallbackContent>
+                </AvatarUploadEditor>
+                <MudTextField @bind-Value="_name" Label="@Loc["Webhook Name"]" Placeholder="@Loc["e.g. Grafana Alerts, Radarr, GitHub CI"]"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Required="true" MaxLength="64" Immediate="true" />
+                <MudTextField @bind-Value="_description" Label="@Loc["Description (Optional)"]"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="200" />
+                <ColorPalettePicker @bind-Value="_profileColor"
+                                    DefaultColor="@IntegrationIdentityHelper.DefaultWebhookColor"
+                                    Label="@Loc["Accent Color"].Value" />
+                <MudSwitch @bind-Value="_allowUsernameOverride" Color="Color.Primary" Label="@Loc["Allow payloads to override display name"]" />
+                <MudSwitch @bind-Value="_allowAvatarOverride" Color="Color.Primary" Label="@Loc["Allow payloads to override avatar URL"]" />
+                <MudDivider />
+                <div>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Default"
+                               EndIcon="@(_showAdvanced ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                               OnClick="@(() => _showAdvanced = !_showAdvanced)"
+                               Class="px-0" Style="text-transform: none;">
+                        @Loc["Advanced (Rate Limit)"]
+                    </MudButton>
+                    <MudCollapse Expanded="_showAdvanced">
+                        <div class="pt-2">
+                            <MudNumericField T="int?" @bind-Value="_rateLimitPerMinute"
+                                             Label="@Loc["Custom Rate Limit (requests/min)"]"
+                                             HelperText="@Loc["Leave blank to use server default."]"
+                                             Min="1" Max="10000" Clearable="true"
+                                             Variant="Variant.Outlined" Margin="Margin.Dense" />
+                        </div>
+                    </MudCollapse>
+                </div>
+            </MudStack>
+        }
+    </DialogContent>
+    <DialogActions>
+        @if (!string.IsNullOrEmpty(_createdToken))
+        {
+            <MudSpacer />
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@(() => MudDialog.Close(DialogResult.Ok(_savedWebhook)))">@Loc["Done"]</MudButton>
+        }
+        else
+        {
+            <MudSpacer />
+            <MudButton OnClick="@(() => MudDialog.Cancel())">@Loc["Cancel"]</MudButton>
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@string.IsNullOrWhiteSpace(_name)" OnClick="SaveAsync">
+                @(ExistingWebhook == null ? Loc["Create Webhook"] : Loc["Save"])
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+    [Inject] NavigationManager Nav { get; set; } = default!;
+
+    [Parameter] public string ChannelId { get; set; } = string.Empty;
+    [Parameter] public string CurrentUserId { get; set; } = string.Empty;
+    [Parameter] public ChannelWebhook? ExistingWebhook { get; set; }
+    [Parameter] public string? InitialPlaintextToken { get; set; }
+
+    private string _name = string.Empty;
+    private string _description = string.Empty;
+    private string? _avatarSrc;
+    private string? _legacyAvatarUrl;
+    private bool _hadInitialAvatar;
+    private string _profileColor = IntegrationIdentityHelper.DefaultWebhookColor;
+    private bool _allowUsernameOverride = true;
+    private bool _allowAvatarOverride = true;
+    private int? _rateLimitPerMinute;
+    private bool _showAdvanced;
+    private string? _createdToken;
+    private ChannelWebhook? _savedWebhook;
+
+    protected override void OnInitialized()
+    {
+        if (ExistingWebhook != null)
+        {
+            _name = ExistingWebhook.Name;
+            _description = ExistingWebhook.Description;
+            _legacyAvatarUrl = ExistingWebhook.AvatarUrl;
+            if (ExistingWebhook.HasCustomAvatar)
+            {
+                _avatarSrc = $"/spokesapi/Media/Avatar/{IntegrationIdentityHelper.ToWebhookSenderId(ExistingWebhook.Id)}?v={ExistingWebhook.AvatarVersion}";
+                _hadInitialAvatar = true;
+            }
+            else if (!string.IsNullOrWhiteSpace(ExistingWebhook.AvatarUrl))
+            {
+                _avatarSrc = ExistingWebhook.AvatarUrl;
+                _hadInitialAvatar = true;
+            }
+            _profileColor = HexColorHelper.NormalizeOrDefault(ExistingWebhook.ProfileColor, IntegrationIdentityHelper.DefaultWebhookColor);
+            _allowUsernameOverride = ExistingWebhook.AllowUsernameOverride;
+            _allowAvatarOverride = ExistingWebhook.AllowAvatarOverride;
+            _rateLimitPerMinute = ExistingWebhook.RateLimitPerMinute;
+            _savedWebhook = ExistingWebhook;
+        }
+        if (!string.IsNullOrWhiteSpace(InitialPlaintextToken))
+        {
+            _createdToken = InitialPlaintextToken;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (ExistingWebhook == null)
+        {
+            var res = Integrations.CreateChannelWebhook(
+                ChannelId,
+                _name,
+                CurrentUserId,
+                _description,
+                avatarUrl: null,
+                profileColor: HexColorHelper.NormalizeOrDefault(_profileColor, IntegrationIdentityHelper.DefaultWebhookColor),
+                allowUsernameOverride: _allowUsernameOverride,
+                allowAvatarOverride: _allowAvatarOverride,
+                rateLimitPerMinute: _rateLimitPerMinute);
+            if (!res.IsSuccess || res.Value == null)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to create webhook."].Value, Severity.Error);
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(_avatarSrc) && _avatarSrc.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
+            {
+                var avatarRes = await Integrations.SaveWebhookAvatarAsync(res.Value.Webhook.Id, _avatarSrc, CurrentUserId);
+                if (!avatarRes.IsSuccess)
+                {
+                    Snackbar.Add(avatarRes.ErrorMessage ?? Loc["Failed to save avatar."].Value, Severity.Warning);
+                }
+            }
+
+            _savedWebhook = res.Value.Webhook;
+            _createdToken = res.Value.PlaintextToken;
+            await MudDialog.SetTitleAsync(Loc["Webhook Credentials"].Value);
+            StateHasChanged();
+        }
+        else
+        {
+            var draft = new ChannelWebhook
+            {
+                Id = ExistingWebhook.Id,
+                ChannelId = ExistingWebhook.ChannelId,
+                Name = _name.Trim(),
+                Description = _description.Trim(),
+                AvatarUrl = string.IsNullOrWhiteSpace(_avatarSrc) ? null : _legacyAvatarUrl,
+                ProfileColor = HexColorHelper.NormalizeOrDefault(_profileColor, IntegrationIdentityHelper.DefaultWebhookColor),
+                AllowUsernameOverride = _allowUsernameOverride,
+                AllowAvatarOverride = _allowAvatarOverride,
+                RateLimitPerMinute = _rateLimitPerMinute
+            };
+            var res = Integrations.UpdateChannelWebhook(draft, CurrentUserId);
+            if (!res.IsSuccess || res.Value == null)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update webhook."].Value, Severity.Error);
+                return;
+            }
+
+            var finalWebhook = res.Value;
+            if (!string.IsNullOrWhiteSpace(_avatarSrc) && _avatarSrc.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
+            {
+                var avatarRes = await Integrations.SaveWebhookAvatarAsync(finalWebhook.Id, _avatarSrc, CurrentUserId);
+                if (!avatarRes.IsSuccess)
+                {
+                    Snackbar.Add(avatarRes.ErrorMessage ?? Loc["Failed to save avatar."].Value, Severity.Error);
+                    return;
+                }
+                finalWebhook = avatarRes.Value ?? finalWebhook;
+            }
+            else if (_hadInitialAvatar && string.IsNullOrWhiteSpace(_avatarSrc))
+            {
+                var removeRes = await Integrations.RemoveWebhookAvatarAsync(finalWebhook.Id, CurrentUserId);
+                if (!removeRes.IsSuccess)
+                {
+                    Snackbar.Add(removeRes.ErrorMessage ?? Loc["Failed to remove avatar."].Value, Severity.Error);
+                    return;
+                }
+                finalWebhook = removeRes.Value ?? finalWebhook;
+            }
+
+            MudDialog.Close(DialogResult.Ok(finalWebhook));
+        }
+    }
+
+    private async Task CopyAsync(string text, string toast)
+    {
+        await JS.InvokeVoidSafeAsync("navigator.clipboard.writeText", text);
+        Snackbar.Add(toast, Severity.Success);
+    }
+}

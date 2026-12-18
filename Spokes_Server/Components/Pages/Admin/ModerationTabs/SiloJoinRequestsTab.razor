@@ -1,0 +1,697 @@
+@using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Core.Services.UI
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject ISiloJoinService SiloJoinService
+@inject ISiloService SiloService
+@inject AppLabelService AppLabels
+@inject Database Db
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject IStringLocalizer<AppResources> Loc
+
+@if (_subTab == "silo_requests" && CanManageSiloRequests)
+{
+    @if (_visibleSiloRequests.Count == 0)
+    {
+        <div class="d-flex flex-column align-center justify-center pa-8 text-center" style="background: var(--mud-palette-background-grey); border-radius: 16px;">
+            <MudIcon Icon="@Icons.Material.Filled.CheckCircleOutline"
+                     Size="Size.Large"
+                     Color="Color.Success"
+                     Style="font-size: 56px; opacity: 0.75;"
+                     Class="mb-3" />
+            <MudText Typo="Typo.h6" Class="mb-1">@Loc["No Pending Silo Requests"]</MudText>
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                @Loc["When a member requests a new silo, it will appear here for approval."]
+            </MudText>
+        </div>
+    }
+    else
+    {
+        <MudGrid Spacing="3">
+            @foreach (var sreq in _visibleSiloRequests)
+            {
+                var requester = Db.Employees.GetById(sreq.RequesterEmployeeId);
+                var previewSilo = new Silo { Name = sreq.RequestedName, Color = sreq.Color, Icon = sreq.Icon };
+
+                <MudItem @key="sreq.Id" xs="12" md="6">
+                    <MudCard Elevation="0" Outlined="true" Class="h-100 d-flex flex-column rounded-lg">
+                        <MudCardContent Class="pa-4 flex-grow-1">
+                            <div class="d-flex justify-space-between align-center flex-wrap gap-2 mb-3">
+                                <div class="d-flex align-center gap-2 flex-wrap">
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Warning" Class="ma-0">@Loc["Pending"]</MudChip>
+                                    <SiloChip Silo="@previewSilo" Style="margin-left: 0;" />
+                                </div>
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @sreq.CreatedAtUtc.ToLocalTime().ToString("MMM dd, h:mm tt")
+                                </MudText>
+                            </div>
+
+                            <div class="d-flex align-center gap-3 mb-2">
+                                <MudAvatar Size="Size.Medium" Style="@($"background-color: {SiloConstants.ResolveColor(sreq.Color)}; color: #FFFFFF;")">
+                                    <MudIcon Icon="@SiloConstants.ResolveIcon(sreq.Icon)" Size="Size.Small" />
+                                </MudAvatar>
+                                <div style="min-width: 0;">
+                                    <MudText Typo="Typo.subtitle1" Style="font-weight: 600;" Class="text-truncate">@sreq.RequestedName</MudText>
+                                    @if (!string.IsNullOrWhiteSpace(sreq.Description))
+                                    {
+                                        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@sreq.Description</MudText>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="d-flex align-center gap-2 mt-3">
+                                <EmployeeAvatar Employee="@requester" Size="Size.Small" ShowPresence="false" />
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @string.Format(Loc["Requested by {0}"].Value, string.IsNullOrWhiteSpace(sreq.RequesterDisplayName) ? Loc["Unknown User"].Value : sreq.RequesterDisplayName)
+                                </MudText>
+                            </div>
+                        </MudCardContent>
+
+                        <MudCardActions Class="px-4 pb-4 pt-0 justify-end gap-2 flex-wrap">
+                            <MudButton Variant="Variant.Outlined"
+                                       Color="Color.Error"
+                                       Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Close"
+                                       OnClick="@(() => DeclineSiloRequestAsync(sreq))">
+                                @Loc["Decline"]
+                            </MudButton>
+                            <MudButton Variant="Variant.Filled"
+                                       Color="Color.Success"
+                                       Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Check"
+                                       OnClick="@(() => ApproveSiloRequestAsync(sreq))">
+                                @Loc["Approve & Create Silo"]
+                            </MudButton>
+                        </MudCardActions>
+                    </MudCard>
+                </MudItem>
+            }
+        </MudGrid>
+    }
+}
+else if (_visibleRequests.Count == 0 && (_subTab != "history" || _historySiloRequests.Count == 0))
+{
+    <div class="d-flex flex-column align-center justify-center pa-8 text-center" style="background: var(--mud-palette-background-grey); border-radius: 16px;">
+        <MudIcon Icon="@(_subTab == "pending" ? Icons.Material.Filled.CheckCircleOutline : Icons.Material.Filled.History)"
+                 Size="Size.Large"
+                 Color="@(_subTab == "pending" ? Color.Success : Color.Default)"
+                 Style="font-size: 56px; opacity: 0.75;"
+                 Class="mb-3" />
+        <MudText Typo="Typo.h6" Class="mb-1">
+            @(_subTab == "pending" ? Loc["No Pending Join Requests"] : Loc["No Request History"])
+        </MudText>
+        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+            @(_subTab == "pending"
+                ? Loc["When someone opens one of your silo invite links and requests access, it will appear here."]
+                : Loc["Approved and declined join or silo requests will appear here."])
+        </MudText>
+    </div>
+}
+else
+{
+    <MudGrid Spacing="3">
+        @foreach (var req in _visibleRequests)
+        {
+            var isPending = string.Equals(req.Status, SiloJoinRequestStatus.Pending, StringComparison.OrdinalIgnoreCase);
+            var isApproved = string.Equals(req.Status, SiloJoinRequestStatus.Approved, StringComparison.OrdinalIgnoreCase);
+            var silo = !string.IsNullOrWhiteSpace(req.SiloId) ? SiloService.GetSilo(req.SiloId) : null;
+            var grantedSilos = isApproved
+                ? ResolveGrantedSilos(req)
+                : (silo != null ? [silo] : new List<Silo>());
+            var existingEmp = !string.IsNullOrWhiteSpace(req.EmployeeId) ? Db.Employees.GetById(req.EmployeeId) : null;
+            var isUnlinkedIdp = string.IsNullOrWhiteSpace(req.EmployeeId) && !string.IsNullOrWhiteSpace(req.OpenIdAccountId);
+            var emailMatch = isPending && isUnlinkedIdp && _emailMatches.TryGetValue(req.Id, out var foundMatch) && foundMatch.HasMatch
+                ? foundMatch
+                : null;
+            var accountMode = GetAccountResolutionMode(req.Id);
+            var isLinkMode = isPending && isUnlinkedIdp && CurrentUser?.IsEffectiveAdmin == true && accountMode == JoinAccountResolutionMode.LinkExistingAccount;
+            var selectedLinkEmpId = isLinkMode && _linkExistingTargets.TryGetValue(req.Id, out var targetId) ? targetId : string.Empty;
+            var selectedLinkedEmp = !string.IsNullOrWhiteSpace(selectedLinkEmpId)
+                ? _allActiveEmployees.FirstOrDefault(e => string.Equals(e.Id, selectedLinkEmpId, StringComparison.Ordinal))
+                : null;
+            var isBlockedByEmailMatch = emailMatch != null && CurrentUser?.IsEffectiveAdmin != true;
+            var statusColor = isPending
+                ? Color.Warning
+                : (isApproved ? Color.Success : Color.Error);
+
+            <MudItem @key="req.Id" xs="12" md="6">
+                <MudCard Elevation="0" Outlined="true" Class="h-100 d-flex flex-column rounded-lg">
+                    <MudCardContent Class="pa-4 flex-grow-1">
+                        <div class="d-flex justify-space-between align-center flex-wrap gap-2 mb-3">
+                            <div class="d-flex align-center gap-2 flex-wrap">
+                                <MudChip T="string" Size="Size.Small" Color="@statusColor" Class="ma-0">@Loc[req.Status]</MudChip>
+                                @if (isApproved)
+                                {
+                                    @if (grantedSilos.Count > 0)
+                                    {
+                                        @foreach (var gs in grantedSilos)
+                                        {
+                                            <SiloChip @key="gs.Id" Silo="@gs" Style="margin-left: 0;" />
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ma-0">@Loc["No Silos Assigned"]</MudChip>
+                                    }
+                                }
+                                else if (silo != null)
+                                {
+                                    <SiloChip Silo="@silo" Style="margin-left: 0;" />
+                                }
+                                else
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined" Class="ma-0">@Loc["Server Access"]</MudChip>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(req.IdentityProvider))
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ma-0">@SocialAuthProviders.GetDisplayName(req.IdentityProvider)</MudChip>
+                                }
+                            </div>
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                @req.CreatedAtUtc.ToLocalTime().ToString("MMM dd, h:mm tt")
+                            </MudText>
+                        </div>
+
+                        <div class="d-flex align-center gap-3 mb-3">
+                            <EmployeeAvatar Employee="@existingEmp" Size="Size.Medium" ShowPresence="false" />
+                            <div style="min-width: 0;">
+                                <MudText Typo="Typo.subtitle1" Style="font-weight: 600;" Class="text-truncate">
+                                    @(string.IsNullOrWhiteSpace(req.DisplayName) ? Loc["Unknown User"].Value : req.DisplayName)
+                                </MudText>
+                                @if (!string.IsNullOrWhiteSpace(req.Email))
+                                {
+                                    <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);" Class="text-truncate">@req.Email</MudText>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(req.InviteLinkLabel))
+                                {
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                        @string.Format(Loc["Via invite: {0}"].Value, req.InviteLinkLabel)
+                                    </MudText>
+                                }
+                            </div>
+                        </div>
+
+                        @if (emailMatch != null)
+                        {
+                            @if (CurrentUser?.IsEffectiveAdmin == true)
+                            {
+                                @if (selectedLinkedEmp != null)
+                                {
+                                    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3 email-match-alert">
+                                        @string.Format(Loc["This sign-in will be linked to existing account {0} ({1})."].Value, selectedLinkedEmp.FullName, selectedLinkedEmp.Email)
+                                    </MudAlert>
+                                }
+                                else
+                                {
+                                    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-3 email-match-alert">
+                                        <div class="d-flex flex-column gap-2">
+                                            @foreach (var candidate in emailMatch.VisibleMatches)
+                                            {
+                                                <div @key="candidate.EmployeeId" class="d-flex flex-column gap-1">
+                                                    @if (candidate.CanLink)
+                                                    {
+                                                        <span>
+                                                            @string.Format(Loc["Matches existing account: {0} ({1}). Consider linking this sign-in instead of creating a duplicate account."].Value, candidate.DisplayName, candidate.Email)
+                                                        </span>
+                                                        <div>
+                                                            <MudButton Variant="Variant.Outlined"
+                                                                       Color="Color.Warning"
+                                                                       Size="Size.Small"
+                                                                       StartIcon="@Icons.Material.Filled.Link"
+                                                                       OnClick="@(() => SelectMatchToLink(req.Id, candidate.EmployeeId))">
+                                                                @string.Format(Loc["Select {0} to link"].Value, candidate.DisplayName)
+                                                            </MudButton>
+                                                        </div>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span>
+                                                            @string.Format(Loc["Matches an existing {0} account: {1} ({2}). Review carefully before approving."].Value, GetAccountStatusLabel(candidate), candidate.DisplayName, candidate.Email)
+                                                        </span>
+                                                    }
+                                                </div>
+                                            }
+                                        </div>
+                                    </MudAlert>
+                                }
+                            }
+                            else
+                            {
+                                <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-3 email-match-alert">
+                                    @if (emailMatch.VisibleMatches.Count > 0)
+                                    {
+                                        @string.Format(Loc["This email matches an existing account ({0}). Ask a {1} administrator to review and link this account (or have the user link it in User Settings) to avoid creating a duplicate."].Value, FormatVisibleMatchNames(emailMatch.VisibleMatches), AppLabels.Company.ToLowerInvariant())
+                                    }
+                                    else
+                                    {
+                                        @string.Format(Loc["An existing account on this {0} already uses this email. Ask a {0} administrator to review and link this account (or have the user link it in User Settings) to avoid creating a duplicate."].Value, AppLabels.Company.ToLowerInvariant())
+                                    }
+                                </MudAlert>
+                            }
+                        }
+
+                        @if (isPending && _assignableSilos.Count > 0)
+                        {
+                            var selectedSilos = GetOrInitSelectedSilos(req);
+                            var siloHelperText = string.IsNullOrWhiteSpace(req.SiloId)
+                                ? Loc["Assign one or more silos, or clear to grant server access only (governed by server privacy settings)."].Value
+                                : Loc["Pre-selected with the requested silo. Add or remove any silos you manage."].Value;
+                            <SiloMultiSelect AvailableSilos="@_assignableSilos"
+                                             SelectedSiloIds="@selectedSilos"
+                                             SelectedSiloIdsChanged="@(vals => _selectedSiloTargets[req.Id] = vals)"
+                                             Label="@Loc["Assign Silos"]"
+                                             Placeholder="@Loc["None (Privacy Settings Only)"]"
+                                             HelperText="@siloHelperText"
+                                             Class="mt-2" />
+                        }
+
+                        @if (isPending && isUnlinkedIdp && CurrentUser?.IsEffectiveAdmin == true)
+                        {
+                            <div class="mt-3 pt-2" style="border-top: 1px solid var(--mud-palette-divider);">
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600;" Class="d-block mb-1">
+                                    @Loc["Account Resolution"]
+                                </MudText>
+                                <MudRadioGroup T="JoinAccountResolutionMode"
+                                               Value="@accountMode"
+                                               ValueChanged="@(mode => SetAccountResolutionMode(req.Id, mode))"
+                                               Class="d-flex flex-wrap gap-2">
+                                    <MudRadio T="JoinAccountResolutionMode"
+                                              Value="JoinAccountResolutionMode.CreateNewAccount"
+                                              Color="Color.Primary"
+                                              Dense="true">
+                                        @Loc["Create new account"]
+                                    </MudRadio>
+                                    <MudRadio T="JoinAccountResolutionMode"
+                                              Value="JoinAccountResolutionMode.LinkExistingAccount"
+                                              Color="Color.Primary"
+                                              Dense="true">
+                                        @Loc["Link to existing account"]
+                                    </MudRadio>
+                                </MudRadioGroup>
+
+                                @if (isLinkMode)
+                                {
+                                    <UserSelect Employees="@_allActiveEmployees"
+                                                CurrentUserId="@CurrentUser?.Id"
+                                                IncludeSuspended="true"
+                                                DisplayMode="UserSelectDisplayMode.NameAndEmail"
+                                                ShowAvatar="true"
+                                                ValueId="@selectedLinkEmpId"
+                                                ValueIdChanged="@(val => _linkExistingTargets[req.Id] = val ?? string.Empty)"
+                                                Label="@Loc["Existing Account"]"
+                                                Placeholder="@Loc["Search by name or email..."]"
+                                                HelperText="@(string.IsNullOrWhiteSpace(selectedLinkEmpId) ? Loc["Select an existing account to link this sign-in."].Value : null)"
+                                                Class="mt-2" />
+                                }
+                            </div>
+                        }
+
+                        @if (!isPending)
+                        {
+                            <MudDivider Class="my-2" />
+                            <div class="d-flex justify-space-between align-center flex-wrap gap-2">
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @string.Format(Loc["Reviewed by {0}"].Value, string.IsNullOrWhiteSpace(req.ReviewedByName) ? Loc["Manager"].Value : req.ReviewedByName)
+                                </MudText>
+                                @if (req.ReviewedAtUtc.HasValue)
+                                {
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                        @req.ReviewedAtUtc.Value.ToLocalTime().ToString("MMM dd, h:mm tt")
+                                    </MudText>
+                                }
+                            </div>
+                        }
+                    </MudCardContent>
+
+                    @if (isPending)
+                    {
+                        <MudCardActions Class="px-4 pb-4 pt-0 justify-end gap-2 flex-wrap">
+                            <MudButton Variant="Variant.Outlined"
+                                       Color="Color.Error"
+                                       Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Close"
+                                       OnClick="@(() => RejectAsync(req))">
+                                @Loc["Reject"]
+                            </MudButton>
+                            @{
+                                var linkTargetId = isLinkMode && !string.IsNullOrWhiteSpace(selectedLinkEmpId) ? selectedLinkEmpId : null;
+                                var approveLabel = isUnlinkedIdp
+                                    ? (isLinkMode ? Loc["Approve & Link"].Value : Loc["Approve & Create User"].Value)
+                                    : Loc["Approve"].Value;
+                                var isApproveDisabled = isBlockedByEmailMatch || (isLinkMode && string.IsNullOrWhiteSpace(linkTargetId));
+                            }
+                            <MudButton Variant="Variant.Filled"
+                                       Color="Color.Success"
+                                       Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Check"
+                                       Disabled="@isApproveDisabled"
+                                       OnClick="@(() => ApproveAsync(req, linkTargetId))">
+                                @approveLabel
+                            </MudButton>
+                        </MudCardActions>
+                    }
+                </MudCard>
+            </MudItem>
+        }
+
+        @if (_subTab == "history" && CanManageSiloRequests)
+        {
+            @foreach (var sreq in _historySiloRequests)
+            {
+                var statusColor = string.Equals(sreq.Status, SiloCreationRequestStatus.Approved, StringComparison.OrdinalIgnoreCase)
+                    ? Color.Success
+                    : Color.Error;
+                var previewSilo = new Silo { Name = sreq.RequestedName, Color = sreq.Color, Icon = sreq.Icon };
+
+                <MudItem @key="sreq.Id" xs="12" md="6">
+                    <MudCard Elevation="0" Outlined="true" Class="h-100 d-flex flex-column rounded-lg">
+                        <MudCardContent Class="pa-4 flex-grow-1">
+                            <div class="d-flex justify-space-between align-center flex-wrap gap-2 mb-3">
+                                <div class="d-flex align-center gap-2 flex-wrap">
+                                    <MudChip T="string" Size="Size.Small" Color="@statusColor" Class="ma-0">@Loc[sreq.Status]</MudChip>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ma-0">@Loc["New Silo Request"]</MudChip>
+                                    <SiloChip Silo="@previewSilo" Style="margin-left: 0;" />
+                                </div>
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @sreq.CreatedAtUtc.ToLocalTime().ToString("MMM dd, h:mm tt")
+                                </MudText>
+                            </div>
+
+                            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                                @string.Format(Loc["Requested by {0}"].Value, sreq.RequesterDisplayName)
+                            </MudText>
+
+                            <MudDivider Class="my-2" />
+                            <div class="d-flex justify-space-between align-center flex-wrap gap-2">
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @string.Format(Loc["Reviewed by {0}"].Value, string.IsNullOrWhiteSpace(sreq.ReviewedByName) ? Loc["Admin"].Value : sreq.ReviewedByName)
+                                </MudText>
+                                @if (sreq.ReviewedAtUtc.HasValue)
+                                {
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                        @sreq.ReviewedAtUtc.Value.ToLocalTime().ToString("MMM dd, h:mm tt")
+                                    </MudText>
+                                }
+                            </div>
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+            }
+        }
+    </MudGrid>
+}
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public string? SelectedSiloId { get; set; }
+    [Parameter] public bool IncludeServerWide { get; set; }
+    [Parameter] public string SearchQuery { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public string? ForcedSubTab { get; set; }
+
+    private string _subTab = "pending";
+    private bool _autoSwitchedInitial;
+    private List<SiloJoinRequest> _allRequests = [];
+    private List<SiloJoinRequest> _visibleRequests = [];
+    private List<SiloCreationRequest> _allSiloRequests = [];
+    private List<SiloCreationRequest> _visibleSiloRequests = [];
+    private List<SiloCreationRequest> _historySiloRequests = [];
+    private List<Employee> _allActiveEmployees = [];
+    private List<Silo> _assignableSilos = [];
+    private enum JoinAccountResolutionMode
+    {
+        CreateNewAccount = 0,
+        LinkExistingAccount = 1
+    }
+
+    private readonly Dictionary<string, JoinAccountResolutionMode> _accountResolutionModes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _linkExistingTargets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyCollection<string>> _selectedSiloTargets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, JoinRequestEmailMatchInfo> _emailMatches = new(StringComparer.Ordinal);
+
+    private bool CanManageSiloRequests => SiloService.CanManageAllSilos(CurrentUser);
+    private int PendingJoinCount => _allRequests.Count(r => string.Equals(r.Status, SiloJoinRequestStatus.Pending, StringComparison.OrdinalIgnoreCase));
+    private int PendingSiloRequestCount => _allSiloRequests.Count(r => string.Equals(r.Status, SiloCreationRequestStatus.Pending, StringComparison.OrdinalIgnoreCase));
+
+    protected override void OnParametersSet()
+    {
+        if (!string.IsNullOrWhiteSpace(ForcedSubTab))
+        {
+            _subTab = ForcedSubTab;
+            _autoSwitchedInitial = true;
+        }
+        LoadRequests();
+        if (!_autoSwitchedInitial)
+        {
+            _autoSwitchedInitial = true;
+            if (PendingJoinCount == 0 && PendingSiloRequestCount > 0 && CanManageSiloRequests)
+            {
+                _subTab = "silo_requests";
+                FilterVisible();
+            }
+        }
+    }
+
+    private void LoadRequests()
+    {
+        _allRequests = SiloJoinService.GetRequestsForManager(CurrentUser, SelectedSiloId, pendingOnly: false, includeServerWide: IncludeServerWide);
+        _allSiloRequests = CanManageSiloRequests
+            ? SiloJoinService.GetSiloCreationRequestsForAdmin(CurrentUser, pendingOnly: false)
+            : [];
+        _assignableSilos = SiloService.GetAssignableSilos(CurrentUser);
+
+        if (CurrentUser?.IsEffectiveAdmin == true)
+        {
+            _allActiveEmployees = Db.Employees.GetAll()
+                .Where(e => !e.IsSystem && e.IsActive && !e.IsBanned)
+                .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        _emailMatches.Clear();
+        foreach (var req in _allRequests)
+        {
+            if (string.Equals(req.Status, SiloJoinRequestStatus.Pending, StringComparison.OrdinalIgnoreCase) &&
+                string.IsNullOrWhiteSpace(req.EmployeeId) &&
+                !string.IsNullOrWhiteSpace(req.OpenIdAccountId))
+            {
+                var match = SiloJoinService.GetEmailMatchForRequest(req, CurrentUser);
+                if (match.HasMatch)
+                {
+                    _emailMatches[req.Id] = match;
+                }
+            }
+        }
+        FilterVisible();
+    }
+
+    private IReadOnlyCollection<string> GetOrInitSelectedSilos(SiloJoinRequest req)
+    {
+        if (_selectedSiloTargets.TryGetValue(req.Id, out var existing))
+        {
+            return existing;
+        }
+
+        List<string> initial = [];
+        if (!string.IsNullOrWhiteSpace(req.SiloId))
+        {
+            if (_assignableSilos.Any(s => string.Equals(s.Id, req.SiloId, StringComparison.Ordinal)))
+            {
+                initial.Add(req.SiloId);
+            }
+        }
+        else
+        {
+            var defaultSilo = SiloService.GetDefaultNewUserSilo();
+            if (defaultSilo != null && _assignableSilos.Any(s => string.Equals(s.Id, defaultSilo.Id, StringComparison.Ordinal)))
+            {
+                initial.Add(defaultSilo.Id);
+            }
+        }
+
+        _selectedSiloTargets[req.Id] = initial;
+        return initial;
+    }
+
+    private List<Silo> ResolveGrantedSilos(SiloJoinRequest req)
+    {
+        IEnumerable<string> ids = req.AssignedSiloIds != null
+            ? req.AssignedSiloIds
+            : (!string.IsNullOrWhiteSpace(req.SiloId) ? [req.SiloId] : []);
+
+        var resolved = new List<Silo>();
+        foreach (var id in ids)
+        {
+            var s = SiloService.GetSilo(id);
+            if (s != null)
+            {
+                resolved.Add(s);
+            }
+        }
+        return resolved;
+    }
+
+    private void FilterVisible()
+    {
+        var query = _subTab == "pending"
+            ? _allRequests.Where(r => string.Equals(r.Status, SiloJoinRequestStatus.Pending, StringComparison.OrdinalIgnoreCase))
+            : _allRequests.Where(r => !string.Equals(r.Status, SiloJoinRequestStatus.Pending, StringComparison.OrdinalIgnoreCase));
+
+        var pendingSiloQuery = _allSiloRequests.Where(r => string.Equals(r.Status, SiloCreationRequestStatus.Pending, StringComparison.OrdinalIgnoreCase));
+        var historySiloQuery = _allSiloRequests.Where(r => !string.Equals(r.Status, SiloCreationRequestStatus.Pending, StringComparison.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrWhiteSpace(SearchQuery))
+        {
+            var q = SearchQuery.Trim();
+            query = query.Where(r =>
+                r.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                r.Email.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                r.InviteLinkLabel.Contains(q, StringComparison.OrdinalIgnoreCase));
+
+            pendingSiloQuery = pendingSiloQuery.Where(r =>
+                r.RequestedName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                r.RequesterDisplayName.Contains(q, StringComparison.OrdinalIgnoreCase));
+
+            historySiloQuery = historySiloQuery.Where(r =>
+                r.RequestedName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                r.RequesterDisplayName.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+
+        _visibleRequests = query.ToList();
+        _visibleSiloRequests = pendingSiloQuery.ToList();
+        _historySiloRequests = historySiloQuery.ToList();
+    }
+
+    private JoinAccountResolutionMode GetAccountResolutionMode(string requestId) =>
+        _accountResolutionModes.TryGetValue(requestId, out var mode)
+            ? mode
+            : JoinAccountResolutionMode.CreateNewAccount;
+
+    private void SetAccountResolutionMode(string requestId, JoinAccountResolutionMode mode)
+    {
+        _accountResolutionModes[requestId] = mode;
+        if (mode == JoinAccountResolutionMode.CreateNewAccount)
+        {
+            _linkExistingTargets.Remove(requestId);
+        }
+    }
+
+    private void SelectMatchToLink(string requestId, string employeeId)
+    {
+        _accountResolutionModes[requestId] = JoinAccountResolutionMode.LinkExistingAccount;
+        _linkExistingTargets[requestId] = employeeId;
+    }
+
+    private string GetAccountStatusLabel(JoinRequestEmailMatchCandidate candidate)
+    {
+        if (candidate.IsBanned) return Loc["Banned"].Value.ToLowerInvariant();
+        if (!candidate.IsActive) return Loc["Inactive"].Value.ToLowerInvariant();
+        if (candidate.IsSuspended) return Loc["Suspended"].Value.ToLowerInvariant();
+        return Loc["Existing"].Value.ToLowerInvariant();
+    }
+
+    private string FormatVisibleMatchNames(IReadOnlyList<JoinRequestEmailMatchCandidate> matches)
+    {
+        return string.Join(", ", matches.Select(m => m.CanLink
+            ? m.DisplayName
+            : $"{m.DisplayName} ({GetAccountStatusLabel(m)})"));
+    }
+
+    private async Task ApproveAsync(SiloJoinRequest req, string? linkToExistingEmployeeId)
+    {
+        if (CurrentUser == null) return;
+
+        if (CurrentUser.IsEffectiveAdmin &&
+            string.IsNullOrWhiteSpace(linkToExistingEmployeeId) &&
+            string.IsNullOrWhiteSpace(req.EmployeeId) &&
+            !string.IsNullOrWhiteSpace(req.OpenIdAccountId) &&
+            _emailMatches.TryGetValue(req.Id, out var matchInfo) &&
+            matchInfo.HasMatch)
+        {
+            var matchedSummary = matchInfo.VisibleMatches.Count > 0
+                ? FormatVisibleMatchNames(matchInfo.VisibleMatches)
+                : req.Email;
+            var confirmed = await DialogService.ShowMessageBoxAsync(
+                Loc["Existing Account With Same Email"].Value,
+                string.Format(
+                    Loc["This email ({0}) already belongs to {1}. Are you sure you want to create a separate duplicate account instead of linking this sign-in to the existing account?"].Value,
+                    req.Email,
+                    matchedSummary),
+                yesText: Loc["Create Duplicate Account"].Value,
+                cancelText: Loc["Cancel"].Value);
+
+            if (confirmed != true)
+            {
+                return;
+            }
+        }
+
+        var assignedSilos = _assignableSilos.Count > 0 ? GetOrInitSelectedSilos(req) : null;
+        var res = await SiloJoinService.ApproveRequestAsync(
+            req.Id,
+            CurrentUser.Id,
+            linkToExistingEmployeeId,
+            assignedSiloIds: assignedSilos);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to approve join request."].Value, Severity.Error);
+            return;
+        }
+
+        _accountResolutionModes.Remove(req.Id);
+        _linkExistingTargets.Remove(req.Id);
+        _selectedSiloTargets.Remove(req.Id);
+        Snackbar.Add(Loc["Join request approved."].Value, Severity.Success);
+        LoadRequests();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task RejectAsync(SiloJoinRequest req)
+    {
+        if (CurrentUser == null) return;
+        var res = await SiloJoinService.RejectRequestAsync(req.Id, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to reject join request."].Value, Severity.Error);
+            return;
+        }
+
+        Snackbar.Add(Loc["Join request rejected."].Value, Severity.Info);
+        LoadRequests();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task ApproveSiloRequestAsync(SiloCreationRequest sreq)
+    {
+        if (CurrentUser == null) return;
+        var res = await SiloJoinService.ApproveSiloCreationRequestAsync(sreq.Id, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to approve silo request."].Value, Severity.Error);
+            return;
+        }
+
+        Snackbar.Add(string.Format(Loc["Approved and created silo '{0}'."].Value, res.Value.CreatedSilo.Name), Severity.Success);
+        LoadRequests();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task DeclineSiloRequestAsync(SiloCreationRequest sreq)
+    {
+        if (CurrentUser == null) return;
+        var res = SiloJoinService.DeclineSiloCreationRequest(sreq.Id, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to decline silo request."].Value, Severity.Error);
+            return;
+        }
+
+        Snackbar.Add(Loc["Silo request declined."].Value, Severity.Info);
+        LoadRequests();
+        await OnChanged.InvokeAsync();
+    }
+}

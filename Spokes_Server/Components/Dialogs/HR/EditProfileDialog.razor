@@ -4,10 +4,7 @@
 @inject DiskPersistenceService Persistence
 @inject ISnackbar Snackbar
 @inject AppLabelService AppLabels
-@inject IDialogService DialogService
-@inject IConfiguration Config
 @inject IFileService FileService
-@inject FileUrlSigner FileUrls
 @inject ISpokesModuleRegistry ModuleRegistry
 @inject IEnumerable<IEmployeeUiContributionProvider> EmployeeUiProviders
 @inject IServiceProvider Services
@@ -21,39 +18,16 @@
         else
         {
         <MudGrid>
-            <!-- Preview -->
-            <MudItem xs="12" Class="d-flex justify-center my-4">
-                @if (!string.IsNullOrEmpty(_avatarBase64))
-                {
-                        <MudAvatar Style="height:100px; width:100px;">
-                            <MudImage Src="@_avatarBase64" ObjectFit="ObjectFit.Cover" />
-                        </MudAvatar>
-                }
-                else
-                {
-                        <MudAvatar
-                            Style="@($"height:100px; width:100px; background-color: {(_profileColor ?? Colors.DeepPurple.Default)}; color: {Colors.Shades.White}; font-size: 2rem;")">
+            <!-- Avatar Preview & Upload -->
+            <MudItem xs="12" Class="my-4">
+                <AvatarUploadEditor UploadContextId="@_workingEmployee.Id"
+                                    @bind-CurrentImageSrc="_avatarBase64"
+                                    PreviewSizePx="100"
+                                    FallbackBackgroundColor="@HexColorHelper.NormalizeOrDefault(_profileColor, Colors.DeepPurple.Default)">
+                    <FallbackContent>
                         @_workingEmployee.FirstName.FirstOrDefault()@_workingEmployee.LastName.FirstOrDefault()
-                        </MudAvatar>
-                }
-            </MudItem>
-
-            <!-- Upload -->
-            <MudItem xs="12" Class="d-flex justify-center align-center gap-2">
-                <ApiFileUpload Category="avatars" ContextId="@_workingEmployee.Id" MaximumFileCount="1"
-                               Accept="image/*"
-                               OnUploadCompleted="HandleAvatarApiUploaded"
-                               OnUploadError='(e) => Snackbar.Add(string.Format(Loc["Error: {0}"].Value, e), Severity.Error)'>
-                    <CustomContent>
-                        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudUpload" Disabled="@(Config.GetValue<bool>("Spokes_DemoMode"))">
-                            @Loc["UploadAvatar"]
-                        </MudButton>
-                    </CustomContent>
-                </ApiFileUpload>
-                @if (!string.IsNullOrEmpty(_avatarBase64))
-                {
-                        <MudButton Variant="Variant.Outlined" Color="Color.Error" OnClick="RemoveAvatar" Disabled="@(Config.GetValue<bool>("Spokes_DemoMode"))">@Loc["Remove"]</MudButton>
-                }
+                    </FallbackContent>
+                </AvatarUploadEditor>
             </MudItem>
 
             @if (ActiveEmployeeUi?.EditProfileSignatureComponent != null)
@@ -67,7 +41,8 @@
                 <!-- Color Picker -->
                 <MudItem xs="12">
                     <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["ProfileColorUsedIfNoAvatar"]</MudText>
-                    <MudColorPicker Variant="Variant.Outlined" @bind-Text="_profileColor" Style="@($"color: {_profileColor};")"
+                    <MudColorPicker Variant="Variant.Outlined" @bind-Text="_profileColor" ShowAlpha="false"
+                                    Style="@($"color: {HexColorHelper.NormalizeOrDefault(_profileColor, Colors.DeepPurple.Default)};")"
                                     Placeholder="@Loc["Select Color"]" ColorPickerMode="ColorPickerMode.HEX" />
                 </MudItem>
             }
@@ -167,7 +142,7 @@
             _avatarBase64 = _workingEmployee.AvatarBase64;
         }
 
-        _profileColor = _workingEmployee.ProfileColor;
+        _profileColor = HexColorHelper.NormalizeOrNull(_workingEmployee.ProfileColor);
 
         if (!string.IsNullOrEmpty(_workingEmployee.TeamId))
         {
@@ -177,39 +152,6 @@
                 TeamName = team.Name;
             }
         }
-    }
-
-    private async Task HandleAvatarApiUploaded(List<ApiFileUpload.UploadResult> results)
-    {
-        var result = results.FirstOrDefault();
-        if (result == null) return;
-
-        try
-        {
-            var parameters = new DialogParameters<ImageCropDialog>
-            {
-                { x => x.ImageBase64, FileUrls.SignUrl(result.FilePath) },
-                { x => x.TargetWidth, 400 }
-            };
-
-            var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Medium, FullWidth = true };
-            var dialog = await DialogService.ShowAsync<ImageCropDialog>(Loc["Crop Avatar"].Value, parameters, options);
-            var dialogResult = await dialog.Result;
-
-            if (dialogResult is { Canceled: false, Data: string croppedBase64 })
-            {
-                _avatarBase64 = croppedBase64;
-            }
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add(string.Format(Loc["Error processing image: {0}"].Value, ex.Message), Severity.Error);
-        }
-    }
-
-    private void RemoveAvatar()
-    {
-        _avatarBase64 = null;
     }
 
     private async Task Submit()
@@ -247,7 +189,7 @@
         }
 
         ApplyProfileChanges(target);
-        target.ProfileColor = _profileColor;
+        target.ProfileColor = HexColorHelper.NormalizeOrNull(_profileColor);
 
         Db.Employees.Save(target);
         await _moduleSaveContext.ExecuteSaveHandlersAsync();

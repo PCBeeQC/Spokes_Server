@@ -57,6 +57,12 @@
         else
         {
             <div style="text-align: center; margin-bottom: 24px;">
+                @if (!string.IsNullOrWhiteSpace(_landing.EventStatusBadge))
+                {
+                    <div style="display: inline-block; padding: 4px 12px; border-radius: 999px; background: rgba(126,111,255,0.18); border: 1px solid rgba(126,111,255,0.4); color: #c7bfff; font-size: 0.78rem; font-weight: 600; letter-spacing: 0.03em; margin-bottom: 12px;">
+                        @_landing.EventStatusBadge
+                    </div>
+                }
                 <h2 style="margin: 0 0 8px 0; font-size: 1.5rem; font-weight: 700; word-break: break-word;">@_landing.Title</h2>
                 @if (!string.IsNullOrWhiteSpace(_landing.HostDisplayName))
                 {
@@ -91,6 +97,22 @@
             }
 
             <form method="post" action="/s/@Uri.EscapeDataString(Token ?? string.Empty)/redeem" data-enhance-nav="false">
+                @if (_landing.AllowGuestDisplayNameInput)
+                {
+                    <div style="margin-bottom: 16px;">
+                        <label for="spokes-share-displayname" style="display: block; font-size: 0.85rem; color: rgba(255,255,255,0.8); margin-bottom: 6px; font-weight: 500;">
+                            @Loc["Your Name (optional)"]
+                        </label>
+                        <input id="spokes-share-displayname"
+                               name="displayName"
+                               type="text"
+                               maxlength="48"
+                               value="@_prefilledDisplayName"
+                               autocomplete="name"
+                               placeholder="@Loc["e.g. Alex"]"
+                               style="width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.28); color: #fff; font-size: 1rem;" />
+                    </div>
+                }
                 @if (_landing.RequiresPasscode)
                 {
                     <div style="margin-bottom: 16px;">
@@ -109,7 +131,18 @@
 
                 <button type="submit"
                         style="width: 100%; padding: 12px 16px; border: none; border-radius: 10px; background: @(string.IsNullOrWhiteSpace(_landing.MemberFastPathUrl) ? AccentColor : "rgba(255,255,255,0.12)"); color: #fff; font-size: 1rem; font-weight: 600; cursor: pointer;">
-                    @(_landing.RequiresPasscode ? Loc["Unlock & Continue"].Value : Loc["Continue as Guest"].Value)
+                    @if (_landing.RequiresPasscode)
+                    {
+                        @Loc["Unlock & Continue"]
+                    }
+                    else if (!string.IsNullOrWhiteSpace(_landing.PrimaryActionLabel))
+                    {
+                        @_landing.PrimaryActionLabel
+                    }
+                    else
+                    {
+                        @Loc["Continue as Guest"]
+                    }
                 </button>
             </form>
 
@@ -118,6 +151,19 @@
                 <p style="margin: 16px 0 0 0; text-align: center; color: rgba(255,255,255,0.55); font-size: 0.82rem;">
                     @Loc["Waiting room is enabled — the host will admit you once you connect."]
                 </p>
+            }
+
+            @if (_showMemberSignInLink && !string.IsNullOrWhiteSpace(Token))
+            {
+                var signInReturnUrl = $"/s/{Uri.EscapeDataString(Token)}";
+                <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.08); text-align: center; font-size: 0.84rem; color: rgba(255,255,255,0.58);">
+                    @Loc["Server member?"]
+                    <a href="@($"/authentication/login?returnUrl={Uri.EscapeDataString(signInReturnUrl)}")"
+                       data-enhance-nav="false"
+                       style="color: #b7adff; text-decoration: none; font-weight: 600; margin-left: 4px;">
+                        @Loc["Sign In"]
+                    </a>
+                </div>
             }
         }
     </div>
@@ -130,6 +176,8 @@
     private CompanyProfile? _profile;
     private PublicShareLandingDto? _landing;
     private string? _errorMessage;
+    private string _prefilledDisplayName = string.Empty;
+    private bool _showMemberSignInLink;
 
     private string ServerDisplayName => _profile?.CompanyName?.Trim() ?? string.Empty;
     private string AccentColor =>
@@ -167,6 +215,58 @@
         }
 
         _landing = await ShareService.ResolveLandingAsync(Token, authenticatedMember);
+
+        // Authenticated Spokes members automatically bypass the guest passcode & display-name gate
+        // for Event Albums and land straight on the member Event Album workspace with their profile.
+        if (_landing != null &&
+            HttpContext != null &&
+            authenticatedMember is { IsActiveUnsuspended: true } &&
+            string.Equals(_landing.ResourceType, Spokes_Server.Core.Models.Core.ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(_landing.MemberFastPathUrl))
+        {
+            HttpContext.Response.Redirect(_landing.MemberFastPathUrl);
+            return;
+        }
+
+        _showMemberSignInLink = _landing != null &&
+            authenticatedMember == null &&
+            string.Equals(_landing.ResourceType, Spokes_Server.Core.Models.Core.ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase);
+
+        // Seamlessly resume an existing valid guest session bound to this exact link
+        // so returning guests keep their session identity (e.g., their uploaded photos).
+        if (_landing != null &&
+            HttpContext != null &&
+            HttpContext.Request.Cookies.TryGetValue(ExternalShareAuthConstants.CookieName, out var existingGuestCookie) &&
+            !string.IsNullOrWhiteSpace(existingGuestCookie))
+        {
+            var activeLink = ShareService.ResolveActiveLinkByRawToken(Token);
+            if (activeLink != null &&
+                ShareService.TryResumeGuestSessionForLink(existingGuestCookie, activeLink) != null &&
+                !string.IsNullOrWhiteSpace(_landing.DestinationPath))
+            {
+                HttpContext.Response.Redirect(_landing.DestinationPath);
+                return;
+            }
+        }
+
+        if (HttpContext != null &&
+            HttpContext.Request.Cookies.TryGetValue(ExternalShareAuthConstants.GuestPrefsCookieName, out var rawPrefs) &&
+            !string.IsNullOrWhiteSpace(rawPrefs))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(Uri.UnescapeDataString(rawPrefs));
+                if (doc.RootElement.TryGetProperty("displayName", out var nameProp) &&
+                    nameProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    _prefilledDisplayName = ExternalShareService.SanitizeDisplayName(nameProp.GetString());
+                }
+            }
+            catch
+            {
+                // Ignore malformed preference cookie
+            }
+        }
 
         var err = HttpContext?.Request.Query["err"].ToString();
         _errorMessage = err switch

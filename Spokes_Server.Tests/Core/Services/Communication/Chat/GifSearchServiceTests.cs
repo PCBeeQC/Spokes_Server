@@ -594,4 +594,62 @@ public class GifSearchServiceTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             service.SearchGifsAsync("cancelled", cancellationToken: cts.Token));
     }
+
+    [Fact]
+    public void ParseKlipyJson_CompactedRelayPayload_MatchesRawKlipyResultIdentically()
+    {
+        const string rawKlipyJson = """
+        {
+          "result": true,
+          "data": {
+            "current_page": 2,
+            "per_page": 20,
+            "has_next": true,
+            "data": [
+              {
+                "id": 1,
+                "type": "ad",
+                "file": { "hd": { "webp": { "url": "https://cdn.example.test/ad.webp", "width": 480, "height": 270 } } }
+              },
+              {
+                "id": 2,
+                "slug": "celebrate-dog",
+                "tags": ["dog", "party"],
+                "blur_preview": "data:image/jpeg;base64,AAAA",
+                "file": {
+                  "hd": {
+                    "webp": { "url": "https://cdn.example.test/dog-hd.webp", "width": 480, "height": 270, "size": 500000 },
+                    "gif":  { "url": "https://cdn.example.test/dog-hd.gif",  "width": 480, "height": 270, "size": 900000 }
+                  },
+                  "md": {
+                    "webp": { "url": "https://cdn.example.test/dog-md.webp", "width": 320, "height": 180 }
+                  },
+                  "sm": {
+                    "webp": { "url": "https://cdn.example.test/dog-sm.webp", "width": 220, "height": 110 },
+                    "gif":  { "url": "https://cdn.example.test/dog-sm.gif",  "width": 220, "height": 110 }
+                  }
+                }
+              }
+            ]
+          }
+        }
+        """;
+
+        const string compactedRelayJson = """
+        {"data":{"current_page":2,"has_next":true,"data":[{"file":{"hd":{"webp":{"url":"https://cdn.example.test/dog-hd.webp","width":480,"height":270},"gif":{"url":"https://cdn.example.test/dog-hd.gif","width":480,"height":270}},"sm":{"webp":{"url":"https://cdn.example.test/dog-sm.webp","width":220,"height":110}}}}]}}
+        """;
+
+        var fromRaw = GifSearchService.ParseKlipyJson(rawKlipyJson, currentOffset: 20, currentPage: 2);
+        var fromCompacted = GifSearchService.ParseKlipyJson(compactedRelayJson, currentOffset: 20, currentPage: 2);
+
+        Assert.Equal(fromRaw.HasMore, fromCompacted.HasMore);
+        Assert.Equal(fromRaw.NextCursor, fromCompacted.NextCursor);
+        Assert.Equal(fromRaw.Results.Count, fromCompacted.Results.Count);
+
+        var rawItem = Assert.Single(fromRaw.Results);
+        var compactedItem = Assert.Single(fromCompacted.Results);
+        Assert.Equal(rawItem.Url, compactedItem.Url);
+        Assert.Equal(rawItem.PreviewUrl, compactedItem.PreviewUrl);
+        Assert.Equal(rawItem.AspectRatio, compactedItem.AspectRatio);
+    }
 }

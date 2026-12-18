@@ -1,0 +1,217 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Communication.Integrations
+@using Spokes_Server.Core.Services.Communication.Integrations
+@inject IntegrationManagementService Integrations
+@inject Database Db
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">
+            <MudIcon Icon="@Icons.Material.Filled.Outbound" Class="mr-2" />
+            @(string.IsNullOrEmpty(_plaintextSecret)
+                ? (ExistingWebhook == null ? Loc["Create Outgoing Webhook"].Value : Loc["Edit Outgoing Webhook"].Value)
+                : Loc["Signing Secret"].Value)
+        </MudText>
+    </TitleContent>
+    <DialogContent>
+        <div style="max-height: 70vh; overflow-y: auto;" class="pr-1">
+            @if (!string.IsNullOrEmpty(_plaintextSecret))
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                    @Loc["Copy this HMAC-SHA256 signing secret now. Spokes sends X-Spokes-Signature-256: sha256=<hex> on every request."]
+                </MudAlert>
+                <MudTextField Value="@_plaintextSecret" Label="@Loc["Signing Secret"]" ReadOnly="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                              OnAdornmentClick="@(() => CopyAsync(_plaintextSecret, Loc["Signing secret copied."].Value))" />
+            }
+            else
+            {
+                var assessment = IntegrationNetworkTargetValidator.Assess(_targetUrl, Db.CompanyProfile.Get().Integrations);
+                <MudStack Spacing="3">
+                    <MudTextField @bind-Value="_name" Label="@Loc["Webhook Name"]" Placeholder="@Loc["e.g. n8n Workflow, Home Assistant"]"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" Required="true" MaxLength="64" Immediate="true" />
+                    <MudTextField @bind-Value="_targetUrl" Label="@Loc["Target URL"]" Placeholder="https://n8n.example.com/webhook/... or http://192.168.1.50:5678/webhook/..."
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" Required="true" Immediate="true" />
+
+                    @if (!string.IsNullOrWhiteSpace(_targetUrl))
+                    {
+                        var severity = assessment.Classification switch
+                        {
+                            OutgoingTargetClassification.PublicHttps => Severity.Success,
+                            OutgoingTargetClassification.PublicHttp => Severity.Info,
+                            OutgoingTargetClassification.LocalNetwork or OutgoingTargetClassification.Loopback => assessment.IsAllowedByCurrentPolicy ? Severity.Success : Severity.Warning,
+                            _ => Severity.Error
+                        };
+                        <MudAlert Severity="@severity" Dense="true">
+                            <MudText Typo="Typo.caption">@assessment.GuidanceMessage</MudText>
+                        </MudAlert>
+                    }
+
+                    <MudSelect T="string" MultiSelection="true" @bind-SelectedValues="_selectedChannelIds"
+                               Variant="Variant.Outlined" Margin="Margin.Dense" Label="@Loc["Watched Unencrypted Channels"]"
+                               ToStringFunc="@(id => _availableChannels.FirstOrDefault(c => c.Id == id)?.Name ?? id)">
+                        @foreach (var ch in _availableChannels)
+                        {
+                            <MudSelectItem T="string" Value="@ch.Id"># @ch.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+
+                    <MudSelect T="string" MultiSelection="true" @bind-SelectedValues="_selectedEvents"
+                               Variant="Variant.Outlined" Margin="Margin.Dense" Label="@Loc["Events"]">
+                        @foreach (var ev in IntegrationEventTypes.All)
+                        {
+                            <MudSelectItem T="string" Value="@ev">@ev</MudSelectItem>
+                        }
+                    </MudSelect>
+
+                    <MudTextField @bind-Value="_triggerPrefix" Label="@Loc["Optional Trigger Prefix"]" Placeholder="@Loc["e.g. !request (leave blank for all messages)"]"
+                                  HelperText="@Loc["When set, only matching message events are delivered; non-message events (reactions, deletes) are skipped."]"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="32" />
+                    <MudSwitch @bind-Value="_includeBotMessages" Color="Color.Primary" Label="@Loc["Include messages sent by bots & webhooks"]" />
+
+                    @if (ExistingWebhook != null)
+                    {
+                        <MudDivider />
+                        <div class="d-flex align-center justify-space-between gap-2">
+                            <MudButton Variant="Variant.Outlined" Color="Color.Info" Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Send" Disabled="@_isTesting" OnClick="SendTestAsync">
+                                @(_isTesting ? Loc["Sending Test..."] : Loc["Send Test Event"])
+                            </MudButton>
+                            @if (_testResult != null)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="@(_testResult.Success ? Color.Success : Color.Error)" Variant="Variant.Outlined">
+                                    @(_testResult.Success ? $"HTTP {_testResult.StatusCode} ({_testResult.ElapsedMs}ms)" : _testResult.ErrorMessage)
+                                </MudChip>
+                            }
+                        </div>
+                    }
+                </MudStack>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        @if (!string.IsNullOrEmpty(_plaintextSecret))
+        {
+            <MudSpacer />
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@(() => MudDialog.Close(DialogResult.Ok(_savedWebhook)))">@Loc["Done"]</MudButton>
+        }
+        else
+        {
+            <MudSpacer />
+            <MudButton OnClick="@(() => MudDialog.Cancel())">@Loc["Cancel"]</MudButton>
+            <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                       Disabled="@(string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_targetUrl))"
+                       OnClick="SaveAsync">
+                @(ExistingWebhook == null ? Loc["Create Outgoing Webhook"] : Loc["Save Changes"])
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public string CurrentUserId { get; set; } = string.Empty;
+    [Parameter] public OutgoingWebhook? ExistingWebhook { get; set; }
+    [Parameter] public string? InitialPlaintextSecret { get; set; }
+
+    private string _name = string.Empty;
+    private string _targetUrl = string.Empty;
+    private string _triggerPrefix = string.Empty;
+    private bool _includeBotMessages;
+    private IReadOnlyCollection<string> _selectedChannelIds = [];
+    private IReadOnlyCollection<string> _selectedEvents = [IntegrationEventTypes.MessageCreated];
+    private List<ChatChannel> _availableChannels = [];
+    private string? _plaintextSecret;
+    private OutgoingWebhook? _savedWebhook;
+    private bool _isTesting;
+    private OutgoingWebhookDeliveryResult? _testResult;
+
+    protected override void OnInitialized()
+    {
+        _availableChannels = Db.ChatChannels.GetAll()
+            .Where(c => !c.IsArchived && !c.IsEncrypted && c.ChannelType != ChatChannelType.Direct && c.ChannelType != ChatChannelType.Group)
+            .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (ExistingWebhook != null)
+        {
+            _name = ExistingWebhook.Name;
+            _targetUrl = ExistingWebhook.TargetUrl;
+            _triggerPrefix = ExistingWebhook.TriggerPrefix;
+            _includeBotMessages = ExistingWebhook.IncludeBotMessages;
+            _selectedChannelIds = ExistingWebhook.ChannelIds.ToList();
+            _selectedEvents = ExistingWebhook.SubscribedEvents.ToList();
+            _savedWebhook = ExistingWebhook;
+        }
+        if (!string.IsNullOrWhiteSpace(InitialPlaintextSecret))
+        {
+            _plaintextSecret = InitialPlaintextSecret;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (ExistingWebhook == null)
+        {
+            var res = Integrations.CreateOutgoingWebhook(
+                _name,
+                _targetUrl,
+                _selectedChannelIds,
+                _selectedEvents,
+                CurrentUserId,
+                _triggerPrefix,
+                _includeBotMessages);
+
+            if (!res.IsSuccess || res.Value == null)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to create outgoing webhook."].Value, Severity.Error);
+                return;
+            }
+            _savedWebhook = res.Value.Webhook;
+            _plaintextSecret = res.Value.PlaintextSecret;
+            await MudDialog.SetTitleAsync(Loc["Signing Secret"].Value);
+            StateHasChanged();
+        }
+        else
+        {
+            ExistingWebhook.Name = _name.Trim();
+            ExistingWebhook.TargetUrl = _targetUrl.Trim();
+            ExistingWebhook.ChannelIds = _selectedChannelIds.ToList();
+            ExistingWebhook.SubscribedEvents = _selectedEvents.ToList();
+            ExistingWebhook.TriggerPrefix = _triggerPrefix.Trim();
+            ExistingWebhook.IncludeBotMessages = _includeBotMessages;
+
+            var res = Integrations.UpdateOutgoingWebhook(ExistingWebhook, CurrentUserId);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update outgoing webhook."].Value, Severity.Error);
+                return;
+            }
+            MudDialog.Close(DialogResult.Ok(res.Value));
+        }
+    }
+
+    private async Task SendTestAsync()
+    {
+        if (ExistingWebhook == null) return;
+        _isTesting = true;
+        _testResult = null;
+        try
+        {
+            _testResult = await Integrations.SendTestOutgoingWebhookAsync(ExistingWebhook.Id, CurrentUserId);
+        }
+        finally
+        {
+            _isTesting = false;
+        }
+    }
+
+    private async Task CopyAsync(string text, string toast)
+    {
+        await JS.InvokeVoidSafeAsync("navigator.clipboard.writeText", text);
+        Snackbar.Add(toast, Severity.Success);
+    }
+}

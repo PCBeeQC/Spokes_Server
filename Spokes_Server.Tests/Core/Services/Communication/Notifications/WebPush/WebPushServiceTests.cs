@@ -164,30 +164,12 @@ public class WebPushServiceTests : IDisposable
         }
 
         [Fact]
-        public void GetVapidPublicKey_WhenNotConfigured_ReturnsEmptyString()
-        {
-            var key = _sut.GetVapidPublicKey();
-            Assert.Equal(string.Empty, key);
-        }
-
-        [Fact]
-        public void GetVapidPublicKey_WhenConfigured_ReturnsPublicKey()
-        {
-            SetupValidVapidConfig();
-            var key = _sut.GetVapidPublicKey();
-            Assert.NotEmpty(key);
-        }
-
-        [Fact]
-        public void IsConfigured_WhenNoKeys_ReturnsFalse()
+        public void VapidConfiguration_ReflectsConfiguredKeys()
         {
             Assert.False(_sut.IsConfigured);
-        }
 
-        [Fact]
-        public void IsConfigured_WhenBothKeys_ReturnsTrue()
-        {
             SetupValidVapidConfig();
+
             Assert.True(_sut.IsConfigured);
         }
 
@@ -239,33 +221,6 @@ public class WebPushServiceTests : IDisposable
             });
 
             await _sut.SendNotificationAsync(new PushNotificationRequest { UserId = "user1", Title = "Test", Body = "Body" });
-
-            _mockHttpMessageHandler.Protected().Verify(
-                "SendAsync",
-                Times.Once(),
-                ItExpr.Is<HttpRequestMessage>(req => req.Method == HttpMethod.Post),
-                ItExpr.IsAny<CancellationToken>()
-            );
-        }
-
-        [Fact]
-        public async Task SendClearNotificationAsync_WhenValid_SendsSilentPush()
-        {
-            SetupValidVapidConfig();
-            var emp = new Employee { Id = "user1", PushNotificationsEnabled = true };
-            _employees.Save(emp);
-            
-            _sessions.Save(new DeviceSession 
-            {
-                Id = "sub1",
-                EmployeeId = "user1",
-                PushEnabled = true,
-                PushEndpoint = "https://example.com/push",
-                PushSubscriptionType = PushSubscriptionType.NativeRelay,
-                DeviceType = DeviceType.Mobile
-            });
-
-            await _sut.SendClearNotificationAsync("user1", "thread1");
 
             _mockHttpMessageHandler.Protected().Verify(
                 "SendAsync",

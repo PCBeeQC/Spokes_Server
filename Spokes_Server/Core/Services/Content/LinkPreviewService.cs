@@ -4,7 +4,6 @@ using System.Text.RegularExpressions;
 using AngleSharp.Html.Dom;
 using AngleSharp.Html.Parser;
 using Microsoft.Extensions.DependencyInjection;
-using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Security;
 
 namespace Spokes_Server.Core.Services.Content;

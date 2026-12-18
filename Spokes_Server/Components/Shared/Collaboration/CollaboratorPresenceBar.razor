@@ -1,0 +1,169 @@
+@inherits SpokesComponentBase
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Collaboration
+@inject Database Db
+
+@if (EffectiveContext != null)
+{
+    var localCircuit = EffectiveContext.LocalCircuitId;
+    var localParticipant = EffectiveContext.Participants
+        .FirstOrDefault(p => string.Equals(p.CircuitId, localCircuit, StringComparison.Ordinal));
+
+    var orderedParticipants = EffectiveContext.Participants
+        .GroupBy(p => p.EmployeeId, StringComparer.Ordinal)
+        .Select(g =>
+        {
+            var isLocalGroup = localParticipant != null && string.Equals(g.Key, localParticipant.EmployeeId, StringComparison.Ordinal);
+            var chosen = isLocalGroup
+                ? localParticipant!
+                : (g.FirstOrDefault(p => !p.IsReadOnly) ?? g.First());
+            return (Collaborator: chosen, IsLocal: isLocalGroup);
+        })
+        .OrderByDescending(x => x.IsLocal)
+        .ThenBy(x => x.Collaborator.JoinedAtUtc)
+        .ToList();
+
+    <div class="spokes-collab-bar">
+        @if (orderedParticipants.Count > 0)
+        {
+            <div class="spokes-collab-avatars" title="@string.Join(", ", orderedParticipants.Select(o => o.Collaborator.DisplayName))">
+                @foreach (var entry in orderedParticipants.Take(MaxAvatars))
+                {
+                    var collaborator = entry.Collaborator;
+                    var emp = Db.Employees.GetById(collaborator.EmployeeId);
+                    var tooltip = entry.IsLocal
+                        ? string.Format(Loc["{0} (You)"].Value, collaborator.DisplayName)
+                        : collaborator.IsReadOnly
+                            ? string.Format(Loc["{0} (Viewing)"].Value, collaborator.DisplayName)
+                            : string.Format(Loc["{0} (Editing)"].Value, collaborator.DisplayName);
+                    <MudTooltip Text="@tooltip">
+                        <div class="spokes-collab-avatar-ring @(entry.IsLocal ? "is-self" : "")" style="--collab-color: @collaborator.AccentColor;">
+                            <EmployeeAvatar Employee="@emp" Size="Size.Small" ShowPresence="false" Title="@tooltip" />
+                        </div>
+                    </MudTooltip>
+                }
+                @if (orderedParticipants.Count > MaxAvatars)
+                {
+                    <span class="spokes-collab-avatar-overflow">+@(orderedParticipants.Count - MaxAvatars)</span>
+                }
+            </div>
+        }
+
+        @if (ShowUndoRedo && !EffectiveContext.IsReadOnly)
+        {
+            var canUndo = EffectiveContext.CanUndo?.Invoke() == true;
+            var canRedo = EffectiveContext.CanRedo?.Invoke() == true;
+            var undoTip = !string.IsNullOrWhiteSpace(EffectiveContext.NextUndoLabel?.Invoke())
+                ? $"{Loc["Undo"].Value}: {EffectiveContext.NextUndoLabel?.Invoke()} (Ctrl+Z)"
+                : $"{Loc["Undo"].Value} (Ctrl+Z)";
+            var redoTip = !string.IsNullOrWhiteSpace(EffectiveContext.NextRedoLabel?.Invoke())
+                ? $"{Loc["Redo"].Value}: {EffectiveContext.NextRedoLabel?.Invoke()} (Ctrl+Shift+Z)"
+                : $"{Loc["Redo"].Value} (Ctrl+Shift+Z)";
+
+            <div class="d-flex align-center">
+                <MudIconButton Icon="@Icons.Material.Filled.Undo"
+                               Size="Size.Small"
+                               Disabled="@(!canUndo)"
+                               aria-label="@Loc["Undo"]"
+                               title="@undoTip"
+                               OnClick="HandleUndoClickAsync" />
+                <MudIconButton Icon="@Icons.Material.Filled.Redo"
+                               Size="Size.Small"
+                               Disabled="@(!canRedo)"
+                               aria-label="@Loc["Redo"]"
+                               title="@redoTip"
+                               OnClick="HandleRedoClickAsync" />
+            </div>
+        }
+
+        @if (ShowSaveStatus)
+        {
+            @switch (EffectiveContext.SaveState)
+            {
+                case CollaborativeSaveState.Saving:
+                    <span class="spokes-collab-status-pill is-saving">
+                        <MudProgressCircular Indeterminate="true" Size="Size.Small" Class="spokes-collab-status-spinner" />
+                        <span>@Loc["Saving..."]</span>
+                    </span>
+                    break;
+                case CollaborativeSaveState.Saved:
+                    <span class="spokes-collab-status-pill is-saved">
+                        <MudIcon Icon="@Icons.Material.Filled.CloudDone" Size="Size.Small" />
+                        <span>@Loc["Saved"]</span>
+                    </span>
+                    break;
+                case CollaborativeSaveState.Unsaved:
+                    <span class="spokes-collab-status-pill is-unsaved">
+                        <MudIcon Icon="@Icons.Material.Filled.EditNote" Size="Size.Small" />
+                        <span>@Loc["Unsaved changes"]</span>
+                    </span>
+                    break;
+                case CollaborativeSaveState.Error:
+                    <span class="spokes-collab-status-pill is-error">
+                        <MudIcon Icon="@Icons.Material.Filled.CloudOff" Size="Size.Small" />
+                        <span>@Loc["Save failed"]</span>
+                    </span>
+                    break;
+            }
+        }
+    </div>
+}
+
+@code {
+    [CascadingParameter] private CollaborativeEditorContext? CascadedContext { get; set; }
+    [Parameter] public CollaborativeEditorContext? Context { get; set; }
+    [Parameter] public bool ShowUndoRedo { get; set; } = true;
+    [Parameter] public bool ShowSaveStatus { get; set; } = true;
+    [Parameter] public int MaxAvatars { get; set; } = 4;
+
+    private CollaborativeEditorContext? _subscribedContext;
+    private CollaborativeEditorContext? EffectiveContext => Context ?? CascadedContext;
+
+    protected override void OnParametersSet()
+    {
+        var current = EffectiveContext;
+        if (!ReferenceEquals(_subscribedContext, current))
+        {
+            if (_subscribedContext != null)
+            {
+                _subscribedContext.OnChanged -= HandleContextChanged;
+            }
+            _subscribedContext = current;
+            if (_subscribedContext != null)
+            {
+                _subscribedContext.OnChanged += HandleContextChanged;
+            }
+        }
+    }
+
+    private async Task HandleUndoClickAsync()
+    {
+        if (EffectiveContext?.UndoAsync != null)
+        {
+            await EffectiveContext.UndoAsync();
+        }
+    }
+
+    private async Task HandleRedoClickAsync()
+    {
+        if (EffectiveContext?.RedoAsync != null)
+        {
+            await EffectiveContext.RedoAsync();
+        }
+    }
+
+    private void HandleContextChanged()
+    {
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        if (_subscribedContext != null)
+        {
+            _subscribedContext.OnChanged -= HandleContextChanged;
+            _subscribedContext = null;
+        }
+        return base.DisposeAsync();
+    }
+}

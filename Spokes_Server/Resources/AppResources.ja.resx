@@ -398,19 +398,9 @@
     <value>{0} / {1}</value>
 
   </data>
-  <data name="{0} people" xml:space="preserve">
-
-    <value>{0}人</value>
-
-  </data>
   <data name="{0} permission(s)" xml:space="preserve">
 
     <value>{0}件の権限</value>
-
-  </data>
-  <data name="{0} person" xml:space="preserve">
-
-    <value>{0}人</value>
 
   </data>
   <data name="{0} Profile" xml:space="preserve">
@@ -761,11 +751,6 @@
   <data name="Album deleted" xml:space="preserve">
 
     <value>アルバムを削除しました</value>
-
-  </data>
-  <data name="Album Shared With" xml:space="preserve">
-
-    <value>アルバムの共有先</value>
 
   </data>
   <data name="Albums shared with you by other members will appear here." xml:space="preserve">
@@ -1238,16 +1223,6 @@
     <value>プロバイダーを変更</value>
 
   </data>
-  <data name="Channel" xml:space="preserve">
-
-    <value>チャンネル</value>
-
-  </data>
-  <data name="Channel access removed." xml:space="preserve">
-
-    <value>チャンネルのアクセス権を削除しました。</value>
-
-  </data>
   <data name="Channel archived" xml:space="preserve">
 
     <value>チャンネルをアーカイブしました</value>
@@ -1288,11 +1263,6 @@
     <value>チャンネルがすべてのメンバーに公開されました</value>
 
   </data>
-  <data name="Channel is now restricted. You can add specific teams and members." xml:space="preserve">
-
-    <value>チャンネルが制限付きになりました。特定のチームやメンバーを追加できます。</value>
-
-  </data>
   <data name="Channel Name" xml:space="preserve">
 
     <value>チャンネル名</value>
@@ -1316,11 +1286,6 @@
   <data name="Chat Reactions" xml:space="preserve">
 
     <value>チャットリアクション</value>
-
-  </data>
-  <data name="Chat Settings" xml:space="preserve">
-
-    <value>チャット設定</value>
 
   </data>
   <data name="Checking for locally stored credentials" xml:space="preserve">
@@ -1466,11 +1431,6 @@
   <data name="Contributors updated" xml:space="preserve">
 
     <value>共同編集者を更新しました</value>
-
-  </data>
-  <data name="Control how {0} can discover and contact one another on this {1}." xml:space="preserve">
-
-    <value>この{1}上で{0}が互いを検索・連絡する方法を管理します。</value>
 
   </data>
   <data name="Copied to clipboard" xml:space="preserve">
@@ -2238,11 +2198,6 @@
     <value>プッシュ通知の購読に失敗しました。</value>
 
   </data>
-  <data name="Failed to unshare channel." xml:space="preserve">
-
-    <value>チャンネルの共有解除に失敗しました。</value>
-
-  </data>
   <data name="Failed to update calendar categories." xml:space="preserve">
 
     <value>カレンダーカテゴリーの更新に失敗しました。</value>
@@ -2426,11 +2381,6 @@
   <data name="Identity" xml:space="preserve">
 
     <value>アイデンティティ</value>
-
-  </data>
-  <data name="Identity Provider" xml:space="preserve">
-
-    <value>ID プロバイダー</value>
 
   </data>
   <data name="Identity Provider settings saved. A server restart is required for changes to take effect." xml:space="preserve">
@@ -2683,11 +2633,6 @@
     <value>ログ日付</value>
 
   </data>
-  <data name="Log In" xml:space="preserve">
-
-    <value>ログイン</value>
-
-  </data>
   <data name="Log Out" xml:space="preserve">
 
     <value>ログアウト</value>
@@ -2788,11 +2733,6 @@
     <value>メディアを削除しました</value>
 
   </data>
-  <data name="Members with Access" xml:space="preserve">
-
-    <value>アクセス権のあるメンバー</value>
-
-  </data>
   <data name="Memo" xml:space="preserve">
 
     <value>音声メモ</value>
@@ -2806,11 +2746,6 @@
   <data name="Message" xml:space="preserve">
 
     <value>メッセージ</value>
-
-  </data>
-  <data name="Message deleted globally." xml:space="preserve">
-
-    <value>メッセージをグローバルに削除しました。</value>
 
   </data>
   <data name="Message reported successfully." xml:space="preserve">
@@ -2853,11 +2788,6 @@
     <value>モバイル</value>
 
   </data>
-  <data name="Mobile Login" xml:space="preserve">
-
-    <value>モバイルログイン</value>
-
-  </data>
   <data name="Mobile Notifications Paused" xml:space="preserve">
 
     <value>モバイル通知が一時停止されています</value>
@@ -2881,11 +2811,6 @@
   <data name="Moderation Dashboard" xml:space="preserve">
 
     <value>モデレーションダッシュボード</value>
-
-  </data>
-  <data name="Modify Default Order" xml:space="preserve">
-
-    <value>デフォルトの並び順を変更</value>
 
   </data>
   <data name="Mon" xml:space="preserve">
@@ -3243,11 +3168,6 @@
     <value>古いバックアップは自動的に削除されます</value>
 
   </data>
-  <data name="Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes." xml:space="preserve">
-
-    <value>管理者がOpenIDアカウントを{0}プロフィールに連携すると、Spokesのすべての機能をご利用いただけるようになります。</value>
-
-  </data>
   <data name="Online" xml:space="preserve">
 
     <value>オンライン</value>
@@ -3286,11 +3206,6 @@
   <data name="Only when you're @mentioned" xml:space="preserve">
 
     <value>@メンションされたときのみ</value>
-
-  </data>
-  <data name="Only you will see this event unless shared with {0} or other people." xml:space="preserve">
-
-    <value>{0}または他のユーザーと共有しない限り、この予定は自分にのみ表示されます。</value>
 
   </data>
   <data name="Open" xml:space="preserve">
@@ -3378,11 +3293,6 @@
     <value>権限</value>
 
   </data>
-  <data name="Permissions Count" xml:space="preserve">
-
-    <value>権限数</value>
-
-  </data>
   <data name="person" xml:space="preserve">
 
     <value>人</value>
@@ -3441,11 +3351,6 @@
   <data name="Please select a reason for reporting this message." xml:space="preserve">
 
     <value>このメッセージを報告する理由を選択してください。</value>
-
-  </data>
-  <data name="Please sign in to access the management portal." xml:space="preserve">
-
-    <value>管理ポータルにアクセスするにはログインしてください。</value>
 
   </data>
   <data name="Preview" xml:space="preserve">
@@ -3628,16 +3533,6 @@
     <value>理由：{0}</value>
 
   </data>
-  <data name="Reattach to Default" xml:space="preserve">
-
-    <value>デフォルトの並び順に戻す</value>
-
-  </data>
-  <data name="Receive notifications when a user reports a message." xml:space="preserve">
-
-    <value>ユーザーがメッセージを報告したときに通知を受け取ります。</value>
-
-  </data>
   <data name="Receive notifications when another user reacts to your messages." xml:space="preserve">
 
     <value>他のユーザーがあなたのメッセージにリアクションしたときに通知を受け取ります。</value>
@@ -3751,11 +3646,6 @@
   <data name="Rename" xml:space="preserve">
 
     <value>名前を変更</value>
-
-  </data>
-  <data name="Reorder Channels" xml:space="preserve">
-
-    <value>チャンネルを並び替え</value>
 
   </data>
   <data name="Reply" xml:space="preserve">
@@ -3923,11 +3813,6 @@
     <value>設定を保存</value>
 
   </data>
-  <data name="Save Order" xml:space="preserve">
-
-    <value>並び順を保存</value>
-
-  </data>
   <data name="Save Settings" xml:space="preserve">
 
     <value>設定を保存</value>
@@ -4001,11 +3886,6 @@
   <data name="Search messages" xml:space="preserve">
 
     <value>メッセージを検索</value>
-
-  </data>
-  <data name="Search Reports..." xml:space="preserve">
-
-    <value>報告を検索...</value>
 
   </data>
   <data name="Search..." xml:space="preserve">
@@ -4181,11 +4061,6 @@
   <data name="Shared Calendar Alerts" xml:space="preserve">
 
     <value>共有カレンダーアラート</value>
-
-  </data>
-  <data name="Shared Channels" xml:space="preserve">
-
-    <value>共有チャンネル</value>
 
   </data>
   <data name="Shared event reminders updated" xml:space="preserve">
@@ -4506,11 +4381,6 @@
   <data name="This album is no longer available." xml:space="preserve">
 
     <value>このアルバムは利用できなくなりました。</value>
-
-  </data>
-  <data name="This album is not shared with any channels." xml:space="preserve">
-
-    <value>このアルバムはどのチャンネルとも共有されていません。</value>
 
   </data>
   <data name="this category" xml:space="preserve">
@@ -4863,11 +4733,6 @@
     <value>ユーザーをブロックしました。このユーザーのメッセージは非表示になりました。</value>
 
   </data>
-  <data name="User Privacy &amp; Discovery" xml:space="preserve">
-
-    <value>ユーザーのプライバシーと検索</value>
-
-  </data>
   <data name="User suspended." xml:space="preserve">
 
     <value>ユーザーを一時停止しました。</value>
@@ -5048,11 +4913,6 @@
     <value>週間前</value>
 
   </data>
-  <data name="Welcome back. Please log in to continue." xml:space="preserve">
-
-    <value>おかえりなさい。続行するにはログインしてください。</value>
-
-  </data>
   <data name="Welcome to Spokes! Before we begin, please review and accept our End User License Agreement." xml:space="preserve">
 
     <value>Spokes へようこそ！開始する前に、エンドユーザー使用許諾契約書をご確認のうえ同意してください。</value>
@@ -5218,11 +5078,6 @@
     <value>{0}全体</value>
 
   </data>
-  <data name="{0}-wide events are restricted to administrators by server privacy policy." xml:space="preserve">
-
-    <value>{0}全体の予定は、サーバーのプライバシーポリシーにより管理者のみに制限されています。</value>
-
-  </data>
   <data name="A restricted channel must have at least one {0} or {1}. Switch access type to Public if you want everyone to access." xml:space="preserve">
 
     <value>制限付きチャンネルには、{0}または{1}を少なくとも1つ以上指定する必要があります。全員にアクセスを許可する場合は、アクセス種別を「公開」に切り替えてください。</value>
@@ -5236,21 +5091,6 @@
   <data name="Add Contact" xml:space="preserve">
 
     <value>連絡先を追加</value>
-
-  </data>
-  <data name="Admin Visibility" xml:space="preserve">
-
-    <value>管理者の公開範囲</value>
-
-  </data>
-  <data name="All (Everyone visible)" xml:space="preserve">
-
-    <value>すべて（全員表示）</value>
-
-  </data>
-  <data name="All Admins Discoverable" xml:space="preserve">
-
-    <value>すべての管理者を検索可能</value>
 
   </data>
   <data name="Are you sure you want to delete the {0} '{1}'? This action cannot be undone. Any OpenID accounts linked to this {0} will be unlinked." xml:space="preserve">
@@ -5268,11 +5108,6 @@
     <value>{0}を連絡先から削除してもよろしいですか？再度追加するまで、お互いにメッセージの送信や表示ができなくなります。</value>
 
   </data>
-  <data name="Base Network Scope" xml:space="preserve">
-
-    <value>基本ネットワーク範囲</value>
-
-  </data>
   <data name="Contact added successfully!" xml:space="preserve">
 
     <value>連絡先を追加しました。</value>
@@ -5286,21 +5121,6 @@
   <data name="Contacts Only" xml:space="preserve">
 
     <value>連絡先のみ</value>
-
-  </data>
-  <data name="Custom Configuration" xml:space="preserve">
-
-    <value>カスタム設定</value>
-
-  </data>
-  <data name="Designated Admins Only" xml:space="preserve">
-
-    <value>指定された管理者のみ</value>
-
-  </data>
-  <data name="Designated Support Admins" xml:space="preserve">
-
-    <value>指定されたサポート管理者</value>
 
   </data>
   <data name="Disabled" xml:space="preserve">
@@ -5321,11 +5141,6 @@
   <data name="Exact Email Only" xml:space="preserve">
 
     <value>メールアドレスの完全一致のみ</value>
-
-  </data>
-  <data name="Hidden (Follows base scope)" xml:space="preserve">
-
-    <value>非表示（基本範囲に従う）</value>
 
   </data>
   <data name="Link to this {0}" xml:space="preserve">
@@ -5363,34 +5178,14 @@
     <value>この{0}にリンクされている OpenID アカウントはありません。</value>
 
   </data>
-  <data name="None (Isolated)" xml:space="preserve">
-
-    <value>なし（分離）</value>
-
-  </data>
   <data name="Open Partial Search" xml:space="preserve">
 
     <value>部分一致検索を許可</value>
 
   </data>
-  <data name="Out-of-Band Discovery Method" xml:space="preserve">
-
-    <value>ネットワーク外の検索方法</value>
-
-  </data>
   <data name="Phone Number" xml:space="preserve">
 
     <value>電話番号</value>
-
-  </data>
-  <data name="Privacy Preset" xml:space="preserve">
-
-    <value>プライバシープリセット</value>
-
-  </data>
-  <data name="Private Contacts Only (No directory; connect via exact credentials)" xml:space="preserve">
-
-    <value>プライベート連絡先のみ（ディレクトリなし、正確な情報で接続）</value>
 
   </data>
   <data name="Remove Contact" xml:space="preserve">
@@ -5403,19 +5198,9 @@
     <value>{0}を連絡先から削除しました。</value>
 
   </data>
-  <data name="Same {0} Only" xml:space="preserve">
-
-    <value>同じ{0}のみ</value>
-
-  </data>
   <data name="Search Contacts..." xml:space="preserve">
 
     <value>連絡先を検索...</value>
-
-  </data>
-  <data name="This event is marked &lt;strong&gt;{0}-Wide&lt;/strong&gt; and will appear on all {0} calendars. You can still tag specific attendees or {1} below." xml:space="preserve">
-
-    <value>この予定は&lt;strong&gt;{0}全体&lt;/strong&gt;として設定されており、すべての{0}カレンダーに表示されます。下から特定の参加者や{1}をタグ付けすることもできます。</value>
 
   </data>
   <data name="User is already in your contacts." xml:space="preserve">
@@ -5523,16 +5308,6 @@
     <value>無効（公開チャンネルなし）</value>
 
   </data>
-  <data name="Public channels on this server are restricted to announcements only. Only authorized users or teams can post." xml:space="preserve">
-
-    <value>このサーバーの公開チャンネルはお知らせ専用に制限されています。許可されたユーザーまたはチームのみが投稿できます。</value>
-
-  </data>
-  <data name="Public Channels Policy" xml:space="preserve">
-
-    <value>公開チャンネルポリシー</value>
-
-  </data>
   <data name="User identities are hidden in this channel." xml:space="preserve">
 
     <value>このチャンネルではユーザーの身元が非表示になっています。</value>
@@ -5543,139 +5318,9 @@
     <value>サーバーポリシーにより、公開チャンネルはお知らせ専用に設定されている必要があります。</value>
 
   </data>
-  <data name="Channel Audience" xml:space="preserve">
-
-    <value>チャンネルの対象者</value>
-
-  </data>
   <data name="Public Audience" xml:space="preserve">
 
     <value>全体公開</value>
-
-  </data>
-  <data name="Public Channel" xml:space="preserve">
-
-    <value>公開チャンネル</value>
-
-  </data>
-  <data name="This album is shared with an announcement or public channel and is accessible to all members with channel access." xml:space="preserve">
-
-    <value>このアルバムはお知らせチャンネルまたは公開チャンネルと共有されており、チャンネルへのアクセス権を持つすべてのメンバーが閲覧できます。</value>
-
-  </data>
-  <data name="Active Preset:" xml:space="preserve">
-
-    <value>現在のプリセット：</value>
-
-  </data>
-  <data name="Calendar &amp; Media Sharing" xml:space="preserve">
-
-    <value>カレンダーとメディア共有</value>
-
-  </data>
-  <data name="Control event creation permissions and photo album audience visibility." xml:space="preserve">
-
-    <value>予定の作成権限とフォトアルバムの公開範囲を管理します。</value>
-
-  </data>
-  <data name="Custom Configuration Active" xml:space="preserve">
-
-    <value>カスタム設定が有効です</value>
-
-  </data>
-  <data name="Customize Settings" xml:space="preserve">
-
-    <value>設定をカスタマイズ</value>
-
-  </data>
-  <data name="Individual privacy, channel, and discovery policies can be customized below." xml:space="preserve">
-
-    <value>プライバシー、チャンネル、検索の各ポリシーを以下で個別にカスタマイズできます。</value>
-
-  </data>
-  <data name="Manage public channel posting, member roster privacy, and broadcast announcement reactions." xml:space="preserve">
-
-    <value>公開チャンネルへの投稿、メンバー一覧のプライバシー、全体アナウンスへのリアクションを管理します。</value>
-
-  </data>
-  <data name="Private Contacts Only" xml:space="preserve">
-
-    <value>プライベート連絡先のみ</value>
-
-  </data>
-  <data name="Public Channels &amp; Chat" xml:space="preserve">
-
-    <value>公開チャンネルとチャット</value>
-
-  </data>
-  <data name="Select administrators who will appear in the directory as reachable support contacts." xml:space="preserve">
-
-    <value>連絡可能なサポート窓口としてディレクトリに表示する管理者を選択してください。</value>
-
-  </data>
-  <data name="Staff &amp; Support Access" xml:space="preserve">
-
-    <value>スタッフとサポートへのアクセス</value>
-
-  </data>
-  <data name="Stealth / Support Only" xml:space="preserve">
-
-    <value>ステルス / サポートのみ</value>
-
-  </data>
-  <data name="{0} + Exact Discovery" xml:space="preserve">
-
-    <value>{0} + 完全一致検索</value>
-
-  </data>
-  <data name="{0} + Exact Discovery ({1} silo with exact email or full name lookup)" xml:space="preserve">
-
-    <value>{0} + 完全一致検索（{1}サイロ＋メールアドレス完全一致またはフルネーム検索）</value>
-
-  </data>
-  <data name="{0} are isolated from each other and can only discover and contact designated administrators for support." xml:space="preserve">
-
-    <value>{0}同士は互いに隔離され、サポート用に指定された管理者のみを検索して連絡できます。</value>
-
-  </data>
-  <data name="{0} are scoped to shared {1}, but can connect across {2} by searching exact emails or full names." xml:space="preserve">
-
-    <value>{0}は共有する{1}内に限定されますが、メールアドレスの完全一致またはフルネームで検索することで{2}を越えてつながることができます。</value>
-
-  </data>
-  <data name="{0} are strictly scoped to shared {1}. Directory browsing and out-of-band discovery are disabled." xml:space="preserve">
-
-    <value>{0}は共有する{1}内に厳格に限定されます。ディレクトリの閲覧および範囲外の検索は無効です。</value>
-
-  </data>
-  <data name="{0} directory and public channels are disabled. {1} only see and reach explicit private contacts." xml:space="preserve">
-
-    <value>{0}のディレクトリと公開チャンネルは無効です。{1}は明示的なプライベート連絡先のみを表示し、連絡できます。</value>
-
-  </data>
-  <data name="{0} Silo" xml:space="preserve">
-
-    <value>{0}サイロ</value>
-
-  </data>
-  <data name="{0} Silo (Isolated to members within shared {1})" xml:space="preserve">
-
-    <value>{0}サイロ（同じ{1}内のメンバーに限定）</value>
-
-  </data>
-  <data name="All {0} are discoverable across the {1} with open search and directory browsing." xml:space="preserve">
-
-    <value>すべての{0}が{1}全体で検索可能になり、オープン検索とディレクトリ閲覧を利用できます。</value>
-
-  </data>
-  <data name="Allow {0} Directory Browsing" xml:space="preserve">
-
-    <value>{0}ディレクトリの閲覧を許可</value>
-
-  </data>
-  <data name="Allow Regular {0} to Create {1}-Wide Calendar Events" xml:space="preserve">
-
-    <value>一般の{0}による{1}全体のカレンダー予定作成を許可</value>
 
   </data>
   <data name="Allowed (All {0} can post &amp; chat)" xml:space="preserve">
@@ -5683,54 +5328,9 @@
     <value>許可（すべての{0}が投稿・チャット可能）</value>
 
   </data>
-  <data name="Allowed (Standard with {0} names)" xml:space="preserve">
-
-    <value>許可（標準：{0}名を表示）</value>
-
-  </data>
-  <data name="Announcement Only (Staff post, {0} read)" xml:space="preserve">
-
-    <value>アナウンスのみ（スタッフが投稿、{0}は閲覧のみ）</value>
-
-  </data>
-  <data name="Configure default {0} visibility and how {1} find and connect with one another." xml:space="preserve">
-
-    <value>デフォルトの{0}の公開範囲と、{1}同士が互いを見つけてつながる方法を設定します。</value>
-
-  </data>
   <data name="Control whether announcement reactions display {0} names or anonymous counts." xml:space="preserve">
 
     <value>アナウンスへのリアクションに{0}名を表示するか、匿名カウントのみを表示するかを設定します。</value>
-
-  </data>
-  <data name="Controls whether staff can be discovered even when {0} discovery is restricted." xml:space="preserve">
-
-    <value>{0}の検索が制限されている場合でもスタッフを検索可能にするかどうかを制御します。</value>
-
-  </data>
-  <data name="Default visibility boundary for {0}." xml:space="preserve">
-
-    <value>{0}のデフォルトの公開範囲です。</value>
-
-  </data>
-  <data name="Define who can participate in public {0} channels." xml:space="preserve">
-
-    <value>公開の{0}チャンネルに参加できる対象を定義します。</value>
-
-  </data>
-  <data name="Determine if {0} can find administrators and contact support when discovery is limited." xml:space="preserve">
-
-    <value>検索が制限されている場合に、{0}が管理者を見つけてサポートに連絡できるかどうかを設定します。</value>
-
-  </data>
-  <data name="Directory &amp; {0} Discovery" xml:space="preserve">
-
-    <value>ディレクトリと{0}検索</value>
-
-  </data>
-  <data name="Enable {0} to browse the {1} directory." xml:space="preserve">
-
-    <value>{0}が{1}ディレクトリを閲覧できるようにします。</value>
 
   </data>
   <data name="Hide Public Channel {0} List" xml:space="preserve">
@@ -5738,39 +5338,9 @@
     <value>公開チャンネルの{0}一覧を非表示</value>
 
   </data>
-  <data name="Hides viewer and shared {0} lists on photo albums linked to public channels." xml:space="preserve">
-
-    <value>公開チャンネルにリンクされたフォトアルバムの閲覧者および共有{0}一覧を非表示にします。</value>
-
-  </data>
-  <data name="How {0} find people outside their base network." xml:space="preserve">
-
-    <value>{0}が基本ネットワーク外のユーザーを見つける方法です。</value>
-
-  </data>
-  <data name="Open (Standard {0} directory and search)" xml:space="preserve">
-
-    <value>オープン（標準の{0}ディレクトリと検索）</value>
-
-  </data>
-  <data name="Prevents non-admin {0} from viewing the complete roster in public channels." xml:space="preserve">
-
-    <value>管理者以外の{0}が公開チャンネルの全員一覧を閲覧できないようにします。</value>
-
-  </data>
   <data name="Restrict Album {0} List on Public Channels" xml:space="preserve">
 
     <value>公開チャンネルのアルバム{0}一覧を制限</value>
-
-  </data>
-  <data name="Stealth / Support Only ({0} can only see and reach staff)" xml:space="preserve">
-
-    <value>ステルス / サポートのみ（{0}はスタッフのみを表示・連絡可能）</value>
-
-  </data>
-  <data name="When enabled, standard {0} can schedule events visible on the {1} calendar." xml:space="preserve">
-
-    <value>有効にすると、一般の{0}も{1}カレンダーに表示される予定を作成できるようになります。</value>
 
   </data>
   <data name="Detecting device status..." xml:space="preserve">
@@ -5996,11 +5566,6 @@
   <data name="Configure real-time exception transmission and debugging options." xml:space="preserve">
 
     <value>リアルタイムの例外送信とデバッグオプションを構成します。</value>
-
-  </data>
-  <data name="Configure the system's global identity provider (Built-in Casdoor or External OIDC)." xml:space="preserve">
-
-    <value>システムのグローバルIDプロバイダー（組み込みCasdoorまたは外部OIDC）を構成します。</value>
 
   </data>
   <data name="File Storage &amp; Uploads" xml:space="preserve">
@@ -7158,11 +6723,6 @@
     <value>保護されたコンテンツ</value>
 
   </data>
-  <data name="Some selected contributors have not yet set up their Secure Vault. They will be prompted to set up their vault before they can view or contribute media." xml:space="preserve">
-
-    <value>選択した共同編集者の一部は、まだセキュアボールトを設定していません。メディアを閲覧または追加する前に、ボールトの設定を求められます。</value>
-
-  </data>
   <data name="This album is end-to-end encrypted. Enter your vault password to unlock your vault and view photos." xml:space="preserve">
 
     <value>このアルバムはエンドツーエンドで暗号化されています。写真を表示するには、保管庫のパスワードを入力してロックを解除してください。</value>
@@ -8238,11 +7798,6 @@
     <value>すべて（{0}）</value>
 
   </data>
-  <data name="Are you sure you want to permanently remove all resolved and dismissed reports?" xml:space="preserve">
-
-    <value>解決済みおよび無視済みのすべての報告を完全に削除してもよろしいですか？</value>
-
-  </data>
   <data name="Clear History" xml:space="preserve">
 
     <value>履歴を消去</value>
@@ -8283,11 +7838,6 @@
     <value>ユーザーステータスの更新に失敗しました。</value>
 
   </data>
-  <data name="History ({0})" xml:space="preserve">
-
-    <value>履歴（{0}）</value>
-
-  </data>
   <data name="Moderation history cleared." xml:space="preserve">
 
     <value>モデレーション履歴を消去しました。</value>
@@ -8301,11 +7851,6 @@
   <data name="No Moderation History" xml:space="preserve">
 
     <value>モデレーション履歴はありません</value>
-
-  </data>
-  <data name="Open ({0})" xml:space="preserve">
-
-    <value>未対応（{0}）</value>
 
   </data>
   <data name="Report removed from history." xml:space="preserve">
@@ -8928,11 +8473,6 @@
     <value>他 {0} 名</value>
 
   </data>
-  <data name="No users to display." xml:space="preserve">
-
-    <value>表示するユーザーがいません。</value>
-
-  </data>
   <data name="People" xml:space="preserve">
 
     <value>ユーザー</value>
@@ -8956,11 +8496,6 @@
   <data name="Channel Configuration" xml:space="preserve">
 
     <value>チャンネル設定</value>
-
-  </data>
-  <data name="Channel Details" xml:space="preserve">
-
-    <value>チャンネルの詳細</value>
 
   </data>
   <data name="Only affects you" xml:space="preserve">
@@ -9793,11 +9328,6 @@
     <value>ミーティングのロック状態を更新できませんでした。</value>
 
   </data>
-  <data name="Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room." xml:space="preserve">
-
-    <value>短いコード（例：abcd-efgh）を使用します（パスコードまたは待機室が必要です）。</value>
-
-  </data>
   <data name="Waiting Room (Lobby)" xml:space="preserve">
 
     <value>待機室（ロビー）</value>
@@ -9908,19 +9438,9 @@
     <value>暗号化されたボイスチャンネルでは利用できません。</value>
 
   </data>
-  <data name="Apps &amp; Features" xml:space="preserve">
-
-    <value>アプリと機能</value>
-
-  </data>
   <data name="Collapse" xml:space="preserve">
 
     <value>折りたたむ</value>
-
-  </data>
-  <data name="Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests." xml:space="preserve">
-
-    <value>アカウントを持たないユーザー向けに、メンバーが公開共有リンク（ゲスト用ミーティングや音声チャンネル招待など）を生成できるかどうかを制御します。無効にすると、既存のすべての共有リンクが即座にブロックされ、参加中のゲストは切断されます。</value>
 
   </data>
   <data name="Disabled in Features" xml:space="preserve">
@@ -9951,11 +9471,6 @@
   <data name="Meetings are currently disabled" xml:space="preserve">
 
     <value>ミーティングは現在無効になっています</value>
-
-  </data>
-  <data name="Server Administration" xml:space="preserve">
-
-    <value>サーバー管理</value>
 
   </data>
   <data name="{0} - Shared by {1}" xml:space="preserve">
@@ -10063,16 +9578,6 @@
     <value>カレンダーへのアクセスを許可します。</value>
 
   </data>
-  <data name="Allows creating new chat channels." xml:space="preserve">
-
-    <value>新しいチャットチャンネルの作成を許可します。</value>
-
-  </data>
-  <data name="Allows editing all public channels, even if not the creator." xml:space="preserve">
-
-    <value>作成者でなくても、すべての公開チャンネルの編集を許可します。</value>
-
-  </data>
   <data name="Allows using the {0} chat." xml:space="preserve">
 
     <value>{0}チャットの使用を許可します。</value>
@@ -10081,11 +9586,6 @@
   <data name="Allows viewing and interacting with albums." xml:space="preserve">
 
     <value>アルバムの閲覧および操作を許可します。</value>
-
-  </data>
-  <data name="Allows viewing archived chat channels." xml:space="preserve">
-
-    <value>アーカイブ済みのチャットチャンネルの閲覧を許可します。</value>
 
   </data>
   <data name="Auto-Login User Pool" xml:space="preserve">
@@ -10533,16 +10033,6 @@
     <value>フォルダー名</value>
 
   </data>
-  <data name="Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}." xml:space="preserve">
-
-    <value>最新バージョンに更新すると、サーバーがロックされます。現在のライセンスでは、{0}以降のバージョンへの更新が許可されていません。{0}のまま引き続きご利用いただくか、{1}で新しいライセンスをご購入いただけます。</value>
-
-  </data>
-  <data name="Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}." xml:space="preserve">
-
-    <value>最新バージョンに更新すると、サーバーがロックされます。このデモサーバーでは、{0}以降のバージョンへの更新が許可されていません。{0}のまま引き続きご利用いただくか、{1}でライセンスをご購入いただけます。</value>
-
-  </data>
   <data name="Change Landing Page" xml:space="preserve">
 
     <value>ランディングページを変更</value>
@@ -10708,11 +10198,6 @@
     <value>スタンドアロンのビデオ・音声ミーティングを有効にします。無効にすると、ボイスチャンネルに影響を与えることなく、ナビゲーションから「ミーティング」を非表示にし、進行中のミーティングを終了し、ミーティング権限を無効にします。</value>
 
   </data>
-  <data name="Enable the Meetings feature below to allow guest meeting links." xml:space="preserve">
-
-    <value>ゲストミーティングリンクを許可するには、下の「ミーティング」機能を有効にしてください。</value>
-
-  </data>
   <data name="End the meeting automatically {0} minutes after everyone leaves." xml:space="preserve">
 
     <value>全員が退出してから{0}分後にミーティングを自動的に終了します。</value>
@@ -10798,11 +10283,6 @@
     <value>年</value>
 
   </data>
-  <data name="Allows creating and revoking your own guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>アクセス可能な音声チャンネルで、自身のゲスト招待リンクの作成と無効化を許可します。</value>
-
-  </data>
   <data name="Allows creating temporary standalone meetings and managing meetings you host." xml:space="preserve">
 
     <value>一時的なスタンドアロンミーティングの作成と、自分が主催するミーティングの管理を許可します。</value>
@@ -10811,16 +10291,6 @@
   <data name="Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}." xml:space="preserve">
 
     <value>{0}上のすべてのスタンドアロンミーティングの管理、ロック、終了、およびリンクの無効化を許可します。</value>
-
-  </data>
-  <data name="Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links)." xml:space="preserve">
-
-    <value>チャットチャンネルのモデレーション（報告されたメッセージの削除や音声チャンネルの招待リンクの管理など）を許可します。</value>
-
-  </data>
-  <data name="Allows viewing and copying active guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>アクセス可能な音声チャンネルで、有効なゲスト招待リンクの閲覧およびコピーを許可します。</value>
 
   </data>
   <data name="Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links." xml:space="preserve">

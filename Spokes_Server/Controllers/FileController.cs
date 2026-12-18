@@ -33,6 +33,7 @@ public class FileController : SpokesControllerBase
     private readonly IFileAuthorizationService _fileAuthService;
     private readonly CompanyProfileRepository _companyProfiles;
     private readonly ChatChannelRepository _channels;
+    private readonly AlbumRepository? _albums;
     private readonly ILogger<FileController> _logger;
     private readonly UserService _userService;
     private readonly ImageProcessingService _imageService;
@@ -68,7 +69,8 @@ public class FileController : SpokesControllerBase
             fileTokenService,
             config,
             fastStartService,
-            thumbnailCache)
+            thumbnailCache,
+            communicationContext.Albums)
     {
     }
 
@@ -84,7 +86,8 @@ public class FileController : SpokesControllerBase
         FileTokenService? fileTokenService = null,
         IConfiguration? config = null,
         IMp4FastStartService? fastStartService = null,
-        ThumbnailCacheService? thumbnailCache = null)
+        ThumbnailCacheService? thumbnailCache = null,
+        AlbumRepository? albums = null)
     {
         _fileService = fileService;
         _fileAuthService = fileAuthService;
@@ -93,6 +96,7 @@ public class FileController : SpokesControllerBase
         _userService = userService;
         _imageService = imageService;
         _channels = channels;
+        _albums = albums;
         _storageHealth = storageHealth;
         _fileTokenService = fileTokenService;
         _config = config;
@@ -111,13 +115,12 @@ public class FileController : SpokesControllerBase
         "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "application/pdf"
     };
 
-    private static readonly HashSet<string> SafeThumbnailFallbackExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"
-    };
+    private const long MaxSelfHealSourceBytes = 50L * 1024 * 1024;
+    private static readonly TimeSpan FailedThumbRegenTtl = TimeSpan.FromMinutes(10);
 
     private static readonly SemaphoreSlim _globalThumbRegenSemaphore = new(Math.Clamp(Environment.ProcessorCount, 2, 4));
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _thumbRegenLocks = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _failedThumbRegenCache = new(StringComparer.OrdinalIgnoreCase);
 
     private record UploadContext(
         Employee User,
@@ -133,7 +136,7 @@ public class FileController : SpokesControllerBase
     {
         context = null;
 
-        if (!IsValidPathSegment(category) || !IsValidPathSegment(contextId))
+        if (!FileHelper.IsValidPathSegment(category) || !FileHelper.IsValidPathSegment(contextId))
         {
             return BadRequestError("Invalid path parameters");
         }
@@ -219,7 +222,7 @@ public class FileController : SpokesControllerBase
         bool isMobileUpload = Request.Headers.TryGetValue("X-Upload-Platform", out var platformVal)
             && string.Equals(platformVal, "mobile", StringComparison.OrdinalIgnoreCase);
 
-        var (serverMaxDim, serverQuality) = ResolveUploadImageSettings(category, bypassDownscaling: isMobileUpload, profile);
+        var (serverMaxDim, serverQuality) = ResolveUploadImageSettings(category, bypassDownscaling: isMobileUpload, profile, contextId);
 
         long totalBatchBytes = 0;
         foreach (var file in files)
@@ -302,7 +305,7 @@ public class FileController : SpokesControllerBase
     {
         fileName = Path.GetFileName(fileName);
         
-        if (!IsValidPathSegment(fileName))
+        if (!FileHelper.IsValidPathSegment(fileName))
         {
             return BadRequestError("Invalid path parameters");
         }
@@ -345,7 +348,11 @@ public class FileController : SpokesControllerBase
 
             using (thumbData)
             {
-                await _fileService.UploadThumbnailAsync(category, contextId, thumbData, fileName, encryptionKey);
+                bool created = await _fileService.TryCreateThumbnailNewAsync(category, contextId, thumbData, fileName, encryptionKey);
+                if (!created)
+                {
+                    return BadRequestError("Thumbnail already exists for this file. Overwriting is not permitted.");
+                }
             }
         }
         catch (IOException ex)
@@ -479,7 +486,12 @@ public class FileController : SpokesControllerBase
         return Ok(new List<FileUploadResult> { result });
     }
 
-    private (int MaxDim, int Quality) ResolveUploadImageSettings(string category, bool bypassDownscaling, CompanyProfile? profile = null)
+    [NonAction]
+    internal (int MaxDim, int Quality) ResolveUploadImageSettings(
+        string category,
+        bool bypassDownscaling,
+        CompanyProfile? profile = null,
+        string? contextId = null)
     {
         if (bypassDownscaling)
         {
@@ -491,7 +503,12 @@ public class FileController : SpokesControllerBase
         profile ??= _companyProfiles.Get();
         if (category.Equals("albums", StringComparison.OrdinalIgnoreCase))
         {
-            return (profile?.Albums?.DesktopPhotoMaxDimension ?? 3840, profile?.Albums?.DesktopPhotoQuality ?? 90);
+            var serverAlbums = profile?.Albums ?? new Spokes_Server.Core.Configuration.AlbumConfig();
+            var album = !string.IsNullOrWhiteSpace(contextId) ? _albums?.GetById(contextId) : null;
+            var effective = album?.QualityOverrides != null
+                ? album.QualityOverrides.ResolveEffective(serverAlbums)
+                : serverAlbums;
+            return (effective.DesktopPhotoMaxDimension, effective.DesktopPhotoQuality);
         }
 
         if (category.Equals("chat", StringComparison.OrdinalIgnoreCase))
@@ -502,7 +519,8 @@ public class FileController : SpokesControllerBase
         return (3840, 90);
     }
 
-    private async Task<FileUploadResult> ProcessAndUploadMediaFileAsync(
+    [NonAction]
+    internal async Task<FileUploadResult> ProcessAndUploadMediaFileAsync(
         string category,
         string contextId,
         Stream sourceStream,
@@ -610,7 +628,7 @@ public class FileController : SpokesControllerBase
         CancellationToken cancellationToken = default)
     {
         // 0. Validate route parameters - prevent path traversal
-        if (!IsValidPathSegment(category) || !IsValidPathSegment(contextId) || !IsValidPathSegment(fileName))
+        if (!FileHelper.IsValidPathSegment(category) || !FileHelper.IsValidPathSegment(contextId) || !FileHelper.IsValidPathSegment(fileName))
         {
             return Task.FromResult<IActionResult>(BadRequestError("Invalid path parameters"));
         }
@@ -675,13 +693,12 @@ public class FileController : SpokesControllerBase
     {
         var totalSw = Stopwatch.StartNew();
 
-        if (!IsValidPathSegment(category) || !IsValidPathSegment(contextId) || !IsValidPathSegment(fileName))
+        if (!FileHelper.IsValidPathSegment(category) || !FileHelper.IsValidPathSegment(contextId) || !FileHelper.IsValidPathSegment(fileName))
         {
             return BadRequestError("Invalid path parameters");
         }
 
         fileName = Path.GetFileName(fileName);
-        var extension = Path.GetExtension(fileName);
 
         if (user == null || !user.IsActive || user.IsBanned)
         {
@@ -720,6 +737,94 @@ public class FileController : SpokesControllerBase
         }
 
         double authMs = totalSw.Elapsed.TotalMilliseconds;
+
+        return await ServeResolvedFileCoreAsync(
+            category: category,
+            contextId: contextId,
+            fileName: fileName,
+            thumb: thumb,
+            smallThumb: smallThumb,
+            displayFileName: displayFileName,
+            allowSelfHealThumb: !user.IsSuspended,
+            allowOriginalFallbackForAlbumThumb: FileAccessPermissionHelper.HasAssignedPermission(user, AppPermissions.Albums.View),
+            forcePrivateNoStore: false,
+            resolveKey: (targetFileName, httpContext) =>
+            {
+                if (!category.Equals("chat", StringComparison.OrdinalIgnoreCase) &&
+                    !category.Equals("albums", StringComparison.OrdinalIgnoreCase))
+                {
+                    return FileKeyResolutionResult.NotEncrypted();
+                }
+
+                return category.Equals("chat", StringComparison.OrdinalIgnoreCase)
+                    ? _fileAuthService.ResolveDownloadKey(category, contextId, user, tokenEncryptionKey, httpContext, targetFileName)
+                    : _fileAuthService.ResolveDownloadKey(category, contextId, user, tokenEncryptionKey, httpContext);
+            },
+            totalSw: totalSw,
+            authMs: authMs,
+            cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    /// Serves a pre-authorized file or thumbnail (used by fail-closed external share controllers such as
+    /// <c>PublicAlbumController</c>) reusing the canonical thumbnail RAM cache, self-heal, encryption,
+    /// HTTP range streaming, and security header pipeline.
+    /// </summary>
+    [NonAction]
+    internal Task<IActionResult> ServePreAuthorizedFileAsync(
+        string category,
+        string contextId,
+        string fileName,
+        bool thumb,
+        string? plainEncryptionKey,
+        string? displayFileName = null,
+        bool smallThumb = false,
+        bool forcePrivateNoStore = true,
+        bool forceDownloadOverride = false,
+        CancellationToken cancellationToken = default)
+    {
+        var totalSw = Stopwatch.StartNew();
+        if (!FileHelper.IsValidPathSegment(category) || !FileHelper.IsValidPathSegment(contextId) || !FileHelper.IsValidPathSegment(fileName))
+        {
+            return Task.FromResult<IActionResult>(BadRequestError("Invalid path parameters"));
+        }
+
+        return ServeResolvedFileCoreAsync(
+            category: category,
+            contextId: contextId,
+            fileName: Path.GetFileName(fileName),
+            thumb: thumb,
+            smallThumb: smallThumb,
+            displayFileName: displayFileName,
+            allowSelfHealThumb: true,
+            allowOriginalFallbackForAlbumThumb: true,
+            forcePrivateNoStore: forcePrivateNoStore,
+            resolveKey: (_, _) => !string.IsNullOrEmpty(plainEncryptionKey)
+                ? FileKeyResolutionResult.Success(plainEncryptionKey)
+                : FileKeyResolutionResult.NotEncrypted(),
+            totalSw: totalSw,
+            authMs: 0,
+            cancellationToken: cancellationToken,
+            forceDownloadOverride: forceDownloadOverride);
+    }
+
+    private async Task<IActionResult> ServeResolvedFileCoreAsync(
+        string category,
+        string contextId,
+        string fileName,
+        bool thumb,
+        bool smallThumb,
+        string? displayFileName,
+        bool allowSelfHealThumb,
+        bool allowOriginalFallbackForAlbumThumb,
+        bool forcePrivateNoStore,
+        Func<string, HttpContext?, FileKeyResolutionResult> resolveKey,
+        Stopwatch totalSw,
+        double authMs,
+        CancellationToken cancellationToken,
+        bool forceDownloadOverride = false)
+    {
+        var extension = Path.GetExtension(fileName);
 
         // 4. Serve File Securely
         bool effectiveSmallThumb = thumb && smallThumb;
@@ -796,7 +901,7 @@ public class FileController : SpokesControllerBase
                 {
                     // Only allow falling back to original file if the original file itself is a safe image format.
                     // Videos, archives, audio, and documents must never stream as thumbnail responses.
-                    if (SafeThumbnailFallbackExtensions.Contains(extension))
+                    if (FileHelper.IsImageFile(fileName))
                     {
                         fellBackToOriginalForThumb = true;
                         needsSelfHealThumb = true;
@@ -853,20 +958,15 @@ public class FileController : SpokesControllerBase
 
         // 5. Resolve encryption key if needed
         double keyStartMs = totalSw.Elapsed.TotalMilliseconds;
-        if (category.Equals("chat", StringComparison.OrdinalIgnoreCase) || category.Equals("albums", StringComparison.OrdinalIgnoreCase))
+        var keyResult = resolveKey(targetFileName, httpContext);
+        if (!keyResult.IsSuccess)
         {
-            var keyResult = category.Equals("chat", StringComparison.OrdinalIgnoreCase)
-                ? _fileAuthService.ResolveDownloadKey(category, contextId, user, tokenEncryptionKey, httpContext, targetFileName)
-                : _fileAuthService.ResolveDownloadKey(category, contextId, user, tokenEncryptionKey, httpContext);
-            if (!keyResult.IsSuccess)
-            {
-                return BadRequestError(keyResult.ErrorMessage ?? "Access denied.");
-            }
+            return BadRequestError(keyResult.ErrorMessage ?? "Access denied.");
+        }
 
-            if (keyResult.IsEncrypted && !string.IsNullOrEmpty(keyResult.EncryptionKey))
-            {
-                activeEncryptionKey = keyResult.EncryptionKey;
-            }
+        if (keyResult.IsEncrypted && !string.IsNullOrEmpty(keyResult.EncryptionKey))
+        {
+            activeEncryptionKey = keyResult.EncryptionKey;
         }
         double keyMs = Math.Max(0, totalSw.Elapsed.TotalMilliseconds - keyStartMs);
 
@@ -874,7 +974,7 @@ public class FileController : SpokesControllerBase
         byte[]? regeneratedThumbBytes = null;
         bool hasSelfHealedThumbnail = false;
         double selfHealMs = 0;
-        if (needsSelfHealThumb && !user.IsSuspended)
+        if (needsSelfHealThumb && allowSelfHealThumb)
         {
             double healStartMs = totalSw.Elapsed.TotalMilliseconds;
             var (healed, healedThumbPath, healedBytes, healedCachedEntry) = await TrySelfHealMissingThumbnailAsync(
@@ -912,16 +1012,23 @@ public class FileController : SpokesControllerBase
         if (fellBackToOriginalForThumb &&
             !hasSelfHealedThumbnail &&
             category.Equals("albums", StringComparison.OrdinalIgnoreCase) &&
-            !FileAccessPermissionHelper.HasAssignedPermission(user, AppPermissions.Albums.View))
+            !allowOriginalFallbackForAlbumThumb)
         {
             return NotFoundError("Thumbnail not found.", "NOT_FOUND");
         }
 
         var contentType = _fileService.GetContentType(targetFileName);
 
-        bool forceDownload = (httpContext?.Request?.Query?.ContainsKey("download") == true) || 
-                             ForceDownloadExtensions.Contains(extension) || 
-                             !SafeInlineContentTypes.Contains(contentType);
+        bool isSafeMediaInline =
+            (contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) &&
+             !contentType.Contains("svg", StringComparison.OrdinalIgnoreCase)) ||
+            contentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase);
+
+        bool forceDownload = forceDownloadOverride ||
+                             (httpContext?.Request?.Query?.ContainsKey("download") == true) ||
+                             ForceDownloadExtensions.Contains(extension) ||
+                             !SafeInlineContentTypes.Contains(contentType) ||
+                             (forcePrivateNoStore && !isSafeMediaInline);
 
         var responseDisplayFileName = ResolveSafeDisplayFileName(displayFileName, targetFileName);
         var safeFileName = new string(responseDisplayFileName.Select(c => c > 127 ? '_' : c).ToArray());
@@ -934,6 +1041,7 @@ public class FileController : SpokesControllerBase
             if (forceDownload)
             {
                 httpContext.Response.Headers.Append("Content-Disposition", $"attachment; filename=\"{safeFileName}\"; filename*=UTF-8''{encodedFileName}");
+                httpContext.Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
             }
             else
             {
@@ -949,7 +1057,7 @@ public class FileController : SpokesControllerBase
             // "private, no-store" so browser HTTP caches never keep unpurgable copies—encrypted media caching
             // is owned exclusively by Spokes' client cache (mediaLoader.js) and purged when the vault password
             // is removed from the device.
-            httpContext.Response.Headers["Cache-Control"] = isEncryptedFile ? "private, no-store" : "private, max-age=1209600";
+            httpContext.Response.Headers["Cache-Control"] = (isEncryptedFile || forcePrivateNoStore) ? "private, no-store" : "private, max-age=1209600";
             httpContext.Response.Headers["X-Spokes-Media-Scope"] = isEncryptedFile ? "encrypted" : "standard";
 
             // RFC 9218 Non-Incremental HTTP/2 & HTTP/3 stream priority ("u=3, i=?0").
@@ -1278,6 +1386,11 @@ public class FileController : SpokesControllerBase
         CancellationToken cancellationToken)
     {
         var lockKey = $"{sourcePath}|{(smallThumb ? "sm" : "std")}";
+        if (_failedThumbRegenCache.TryGetValue(lockKey, out var failedUntilUtc) && failedUntilUtc > DateTime.UtcNow)
+        {
+            return (false, null, null, null);
+        }
+
         var pathLock = _thumbRegenLocks.GetOrAdd(lockKey, static _ => new SemaphoreSlim(1, 1));
         bool pathLockAcquired = false;
         bool globalLockAcquired = false;
@@ -1286,6 +1399,11 @@ public class FileController : SpokesControllerBase
         {
             await pathLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             pathLockAcquired = true;
+
+            if (_failedThumbRegenCache.TryGetValue(lockKey, out failedUntilUtc) && failedUntilUtc > DateTime.UtcNow)
+            {
+                return (false, null, null, null);
+            }
 
             var canonicalThumbName = FileService.GetThumbnailFileName(fileName, smallThumb);
             var candidatePath = _fileService.GetPhysicalPath(category, contextId, canonicalThumbName);
@@ -1298,6 +1416,29 @@ public class FileController : SpokesControllerBase
                 if (System.IO.File.Exists(candidatePath))
                 {
                     return (true, candidatePath, null, null);
+                }
+            }
+
+            // Cap source size before acquiring decode slot or streaming
+            const long encryptedOverheadBytes = 1024 * 1024;
+            if (cachedSourceThumb != null)
+            {
+                if (cachedSourceThumb.RawBytes.Length > MaxSelfHealSourceBytes + encryptedOverheadBytes)
+                {
+                    RecordFailedThumbRegen(lockKey);
+                    return (false, null, null, null);
+                }
+            }
+            else
+            {
+                var sourceInfo = new FileInfo(sourcePath);
+                long maxAllowedDiskBytes = string.IsNullOrEmpty(encryptionKey)
+                    ? MaxSelfHealSourceBytes
+                    : MaxSelfHealSourceBytes + encryptedOverheadBytes;
+                if (!sourceInfo.Exists || sourceInfo.Length <= 0 || sourceInfo.Length > maxAllowedDiskBytes)
+                {
+                    RecordFailedThumbRegen(lockKey);
+                    return (false, null, null, null);
                 }
             }
 
@@ -1317,6 +1458,9 @@ public class FileController : SpokesControllerBase
                 }
             }
 
+            int maxDim = smallThumb ? ImageProcessingService.SmallThumbMaxDim : ImageProcessingService.StandardThumbMaxDim;
+            int quality = smallThumb ? ImageProcessingService.SmallThumbQuality : ImageProcessingService.StandardThumbQuality;
+
             using var memoryBuffer = new MemoryStream();
             if (cachedSourceThumb != null)
             {
@@ -1327,42 +1471,21 @@ public class FileController : SpokesControllerBase
             }
             else
             {
-                await using (Stream? sourceStream = !string.IsNullOrEmpty(encryptionKey)
+                await using Stream? sourceStream = !string.IsNullOrEmpty(encryptionKey)
                     ? _fileService.OpenDecryptedStream(sourcePath, encryptionKey)
-                    : new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536, useAsync: true))
-                {
-                    if (sourceStream == null) return (false, null, null, null);
-                    await sourceStream.CopyToAsync(memoryBuffer, cancellationToken).ConfigureAwait(false);
-                }
+                    : new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536, useAsync: true);
+                if (sourceStream == null) return (false, null, null, null);
+                await sourceStream.CopyToAsync(memoryBuffer, cancellationToken).ConfigureAwait(false);
             }
 
             memoryBuffer.Position = 0;
-
-            int maxDim = smallThumb ? ImageProcessingService.SmallThumbMaxDim : ImageProcessingService.StandardThumbMaxDim;
-            int quality = smallThumb ? ImageProcessingService.SmallThumbQuality : ImageProcessingService.StandardThumbQuality;
-
-            byte[]? thumbBytes = await Task.Run(() =>
-            {
-                if (!_imageService.TryGenerateThumbnail(memoryBuffer, out var thumbData, maxDim, quality) || thumbData == null)
-                {
-                    return null;
-                }
-
-                using (thumbData)
-                {
-                    if (thumbData is MemoryStream ms)
-                    {
-                        return ms.ToArray();
-                    }
-
-                    using var copyMs = new MemoryStream();
-                    thumbData.CopyTo(copyMs);
-                    return copyMs.ToArray();
-                }
-            }, cancellationToken).ConfigureAwait(false);
+            byte[]? thumbBytes = await Task.Run(
+                () => GenerateThumbBytesFromStream(memoryBuffer, maxDim, quality),
+                cancellationToken).ConfigureAwait(false);
 
             if (thumbBytes == null || thumbBytes.Length == 0)
             {
+                RecordFailedThumbRegen(lockKey);
                 return (false, null, null, null);
             }
 
@@ -1386,6 +1509,7 @@ public class FileController : SpokesControllerBase
         }
         catch (Exception ex)
         {
+            RecordFailedThumbRegen(lockKey);
             _logger.LogDebug(ex, "Could not self-heal thumbnail ({Size}) for {Category}/{ContextId}/{FileName}; falling back.", smallThumb ? "sm" : "std", category, contextId, fileName);
             return (false, null, null, null);
         }
@@ -1394,6 +1518,42 @@ public class FileController : SpokesControllerBase
             if (globalLockAcquired) _globalThumbRegenSemaphore.Release();
             if (pathLockAcquired) pathLock.Release();
         }
+    }
+
+    private byte[]? GenerateThumbBytesFromStream(Stream sourceStream, int maxDim, int quality)
+    {
+        if (!_imageService.TryGenerateThumbnail(sourceStream, out var thumbData, maxDim, quality) || thumbData == null)
+        {
+            return null;
+        }
+
+        using (thumbData)
+        {
+            if (thumbData is MemoryStream ms)
+            {
+                return ms.ToArray();
+            }
+
+            using var copyMs = new MemoryStream();
+            thumbData.CopyTo(copyMs);
+            return copyMs.ToArray();
+        }
+    }
+
+    private static void RecordFailedThumbRegen(string lockKey)
+    {
+        var now = DateTime.UtcNow;
+        if (_failedThumbRegenCache.Count > 2048)
+        {
+            foreach (var kvp in _failedThumbRegenCache)
+            {
+                if (kvp.Value <= now)
+                {
+                    _failedThumbRegenCache.TryRemove(kvp.Key, out _);
+                }
+            }
+        }
+        _failedThumbRegenCache[lockKey] = now.Add(FailedThumbRegenTtl);
     }
 
     private static bool TryResolveSafeDemoMediaFile(
@@ -1406,7 +1566,7 @@ public class FileController : SpokesControllerBase
         contentType = string.Empty;
 
         if (string.IsNullOrWhiteSpace(fileName) ||
-            !IsValidPathSegment(fileName) ||
+            !FileHelper.IsValidPathSegment(fileName) ||
             !string.Equals(fileName, Path.GetFileName(fileName), StringComparison.Ordinal))
         {
             return false;
@@ -1438,11 +1598,6 @@ public class FileController : SpokesControllerBase
         contentType = mappedType;
         return true;
     }
-
-    /// <summary>
-    /// Validates that a path segment doesn't contain traversal attempts or invalid characters
-    /// </summary>
-    internal static bool IsValidPathSegment(string segment) => FileHelper.IsValidPathSegment(segment);
 
     private static bool IsMp4Video(string fileName)
     {

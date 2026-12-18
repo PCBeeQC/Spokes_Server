@@ -11,7 +11,7 @@
             <MudIcon Icon="@Icon" Size="Size.Small" Color="@IconColor" Class="flex-shrink-0" />
             @if (!Duration.IsNever)
             {
-                <MudNumericField T="int"
+                <SpokesNumericField T="int"
                                  Value="@Duration.Value"
                                  ValueChanged="@HandleValueChanged"
                                  Min="1"

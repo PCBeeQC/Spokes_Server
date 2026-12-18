@@ -88,9 +88,6 @@ public class WebPushService : IWebPushService
             systemLog);
     }
 
-    public string GetVapidPublicKey()
-        => _companyProfile.Get()?.VapidPublicKey ?? string.Empty;
-
     public bool IsConfigured
     {
         get
@@ -394,25 +391,6 @@ public class WebPushService : IWebPushService
             bool isPayloadEncrypted = relayPayload.IsEncrypted;
             return TestNotificationResult.Success(isPayloadEncrypted);
         }
-        else if (sub.PushSubscriptionType == PushSubscriptionType.UnifiedPush)
-        {
-            if (!SafeExternalHttpHandler.IsSafeExternalUrl(sub.PushEndpoint, requireHttps: true))
-            {
-                throw new DomainException("Invalid push endpoint URL. Only public HTTPS push endpoints are allowed.", "INVALID_ENDPOINT");
-            }
-
-            var serverConfig = _serverConfigs.GetOrCreateGlobalConfig();
-            var relayContext = new PushRelayContext(profile, serverConfig, defaultIcon, originUrl);
-            var payloadJson = _payloadBuilder.BuildUnifiedPushPayloadJson(testRequest, relayContext);
-            var pushClient = new PushServiceClient(_httpClientFactory.CreateClient("WebPush"));
-            var vapidAuth = new VapidAuthentication(profile.VapidPublicKey, profile.VapidPrivateKey)
-            {
-                Subject = profile.VapidSubject
-            };
-
-            await SendWebPushDeliveryAsync(pushClient, vapidAuth, sub, payloadJson, testRequest, cancellationToken);
-            return TestNotificationResult.Success(isPayloadEncrypted: true);
-        }
         else
         {
             if (!SafeExternalHttpHandler.IsSafeExternalUrl(sub.PushEndpoint, requireHttps: true))
@@ -420,7 +398,19 @@ public class WebPushService : IWebPushService
                 throw new DomainException("Invalid push endpoint URL. Only public HTTPS push endpoints are allowed.", "INVALID_ENDPOINT");
             }
 
-            var payloadJson = _payloadBuilder.BuildWebPushPayloadJson(testRequest, profile, defaultIcon);
+            bool isUnifiedPush = sub.PushSubscriptionType == PushSubscriptionType.UnifiedPush;
+            string payloadJson;
+            if (isUnifiedPush)
+            {
+                var serverConfig = _serverConfigs.GetOrCreateGlobalConfig();
+                var relayContext = new PushRelayContext(profile, serverConfig, defaultIcon, originUrl);
+                payloadJson = _payloadBuilder.BuildUnifiedPushPayloadJson(testRequest, relayContext);
+            }
+            else
+            {
+                payloadJson = _payloadBuilder.BuildWebPushPayloadJson(testRequest, profile, defaultIcon);
+            }
+
             var pushClient = new PushServiceClient(_httpClientFactory.CreateClient("WebPush"));
             var vapidAuth = new VapidAuthentication(profile.VapidPublicKey, profile.VapidPrivateKey)
             {
@@ -428,7 +418,7 @@ public class WebPushService : IWebPushService
             };
 
             await SendWebPushDeliveryAsync(pushClient, vapidAuth, sub, payloadJson, testRequest, cancellationToken);
-            return TestNotificationResult.Success(isPayloadEncrypted: false);
+            return TestNotificationResult.Success(isPayloadEncrypted: isUnifiedPush);
         }
     }
 

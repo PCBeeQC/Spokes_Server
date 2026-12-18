@@ -109,9 +109,9 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
 
         // Act
         var robotsResponse = await client.GetAsync("/robots.txt");
-        var unauthenticatedOfflineBeacon = await client.PostAsync("/spokesapi/push/offline?subscriptionId=test-sub-123", null);
+        var unauthenticatedOfflineBeacon = await client.PostAsync("/spokesapi/presence/offline?subscriptionId=test-sub-123", null);
 
-        // Assert: /robots.txt is public, while unsigned /spokesapi/push/offline rejects unauthenticated spoofing with 403
+        // Assert: /robots.txt is public, while unsigned /spokesapi/presence/offline rejects unauthenticated spoofing with 403
         Assert.Equal(HttpStatusCode.OK, robotsResponse.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, unauthenticatedOfflineBeacon.StatusCode);
     }
@@ -153,30 +153,6 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
     }
 
     [Fact]
-    public async Task MobileBootstrap_WithInvalidToken_RedirectsToMobileLogin()
-    {
-        // Arrange
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            AllowAutoRedirect = false
-        });
-
-        var content = new FormUrlEncodedContent(new[]
-        {
-            new KeyValuePair<string, string>("refreshToken", "invalid_token"),
-            new KeyValuePair<string, string>("deviceId", "test_device"),
-            new KeyValuePair<string, string>("returnUrl", "/target-page")
-        });
-
-        // Act
-        var response = await client.PostAsync("/sso/login/mobile-bootstrap", content);
-
-        // Assert
-        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-        Assert.Equal("/mobile-login?returnUrl=%2Ftarget-page", response.Headers.Location?.OriginalString);
-    }
-
-    [Fact]
     public async Task CurrentSession_StrictWithoutAuth_ReturnsNotFound()
     {
         var client = _factory.CreateClient();
@@ -193,11 +169,13 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
-    [Fact]
-    public async Task AuthRefresh_WithEmptyBody_ReturnsBadRequest()
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"refreshToken\":\"some_valid_or_dummy_token\"}")]
+    public async Task AuthRefresh_WithMissingRequiredFields_ReturnsBadRequest(string jsonBody)
     {
         var client = _factory.CreateClient();
-        var content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
+        var content = new StringContent(jsonBody, System.Text.Encoding.UTF8, "application/json");
         var response = await client.PostAsync("/spokesapi/auth/refresh", content);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
@@ -216,7 +194,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
     }
 
     [Fact]
-    public async Task SsoLoginAuto_WhenLoopCookiePresentOnWeb_RedirectsToSessionExpired()
+    public async Task SsoLoginAuto_WhenLoopCookiePresentOnWeb_RedirectsToSessionExpiredWithCookieLoopReason()
     {
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
         var request = new HttpRequestMessage(HttpMethod.Get, "/sso/login/auto?returnUrl=%2Fdashboard");
@@ -224,21 +202,46 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
 
         var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-        Assert.Equal("/session-expired?returnUrl=%2Fdashboard", response.Headers.Location?.OriginalString);
+        Assert.Equal("/session-expired?reason=cookie_loop&returnUrl=%2Fdashboard", response.Headers.Location?.OriginalString);
     }
 
     [Fact]
-    public async Task SessionExpired_WhenUnauthenticated_ReturnsOkWithAppHtml()
+    public async Task RootPage_WhenUnauthenticated_DoesNotDeleteSsoAttemptLoopBreakerCookie()
     {
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        var response = await client.GetAsync("/session-expired");
+        var request = new HttpRequestMessage(HttpMethod.Get, "/");
+        request.Headers.Add("Cookie", "Spokes_SSO_Attempt=1");
+
+        var response = await client.SendAsync(request);
+        Assert.True(
+            response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Redirect,
+            $"Expected OK or Redirect for GET /, got {response.StatusCode}");
+
+        var setCookies = response.Headers.TryGetValues("Set-Cookie", out var values)
+            ? string.Join("\n", values)
+            : string.Empty;
+        Assert.DoesNotContain("Spokes_SSO_Attempt=", setCookies, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("/session-expired", "Session Expired")]
+    [InlineData("/session-expired?reason=http_required", "HTTPS Connection Required")]
+    [InlineData("/session-expired?reason=ws_auth_missing", "Real-Time Session Rejected")]
+    [InlineData("/session-expired?reason=cookie_loop", "Sign-In Redirect Loop Detected")]
+    [InlineData("/session-expired?reason=sso_error", "Sign-In Failed")]
+    public async Task SessionExpired_WhenUnauthenticated_ReturnsStaticSsrDiagnosticHtml(string url, string expectedHeading)
+    {
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var response = await client.GetAsync(url);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.NotNull(response.Content.Headers.ContentType);
         Assert.Contains("text/html", response.Content.Headers.ContentType.MediaType);
 
         var body = await response.Content.ReadAsStringAsync();
-        Assert.Contains("startup-splash", body);
+        Assert.Contains("spokes-recovery-root", body);
+        Assert.Contains("\"isStaticLoginRoute\":true", body);
+        Assert.Contains(expectedHeading, body);
         Assert.Contains("blazor.web.js", body);
     }
 
@@ -259,21 +262,8 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
-    [Fact]
-    public async Task CasdoorRoutes_WhenUnauthenticated_DoesNotTriggerSpokesAuthChallenge()
-    {
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        var response = await client.GetAsync("/login/oauth/authorize?client_id=test&redirect_uri=https%3A%2F%2Flocalhost%2Fsignin-oidc");
-
-        // Casdoor reverse proxy route must never be challenged by Spokes cookie auth
-        if (response.StatusCode == HttpStatusCode.Redirect)
-        {
-            Assert.DoesNotContain("/sso/login/auto", response.Headers.Location?.OriginalString ?? "");
-        }
-        Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
-    }
-
     [Theory]
+    [InlineData("/login/oauth/authorize?client_id=test&redirect_uri=https%3A%2F%2Flocalhost%2Fsignin-oidc")]
     [InlineData("/assets/index.js")]
     [InlineData("/assets/index.css")]
     [InlineData("/groups")]
@@ -449,19 +439,6 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var html = await response.Content.ReadAsStringAsync();
         Assert.Contains("/js/spokes-mobile-sso.js", html);
-    }
-
-    [Fact]
-    public async Task AuthRefresh_WithMissingDeviceId_ReturnsBadRequest()
-    {
-        var client = _factory.CreateClient();
-        var content = new StringContent(
-            System.Text.Json.JsonSerializer.Serialize(new { refreshToken = "some_valid_or_dummy_token" }),
-            System.Text.Encoding.UTF8,
-            "application/json");
-
-        var response = await client.PostAsync("/spokesapi/auth/refresh", content);
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]
@@ -826,58 +803,6 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         var currentSession = db.DeviceSessions.GetById(session.Id);
         Assert.NotNull(currentSession);
         Assert.Null(currentSession.RevokedAt);
-    }
-
-    [Fact]
-    public async Task RevocationMiddleware_WithRevokedCookieSessionOnInternalApi_RejectsWith401()
-    {
-        using var scope = _factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
-
-        var employee = new Spokes_Server.Core.Models.HR.Employee
-        {
-            Id = "emp_internal_" + Guid.NewGuid(),
-            FirstName = "Internal",
-            LastName = "Api",
-            IsActive = true
-        };
-        db.Employees.Save(employee);
-
-        var rawToken = "tok_internal_" + Guid.NewGuid();
-        using var sha256 = System.Security.Cryptography.SHA256.Create();
-        var hash = Convert.ToBase64String(sha256.ComputeHash(System.Text.Encoding.UTF8.GetBytes(rawToken)));
-
-        var session = new Spokes_Server.Core.Models.Core.DeviceSession
-        {
-            Id = "sess_internal_" + Guid.NewGuid(),
-            EmployeeId = employee.Id,
-            TokenHash = hash,
-            DeviceId = "dev_internal_1",
-            ExpiresAt = DateTime.UtcNow.AddDays(30)
-        };
-        db.DeviceSessions.Save(session);
-
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        var bootstrapContent = new FormUrlEncodedContent(new[]
-        {
-            new KeyValuePair<string, string>("refreshToken", rawToken),
-            new KeyValuePair<string, string>("deviceId", "dev_internal_1"),
-            new KeyValuePair<string, string>("returnUrl", "/")
-        });
-        var bootstrapRes = await client.PostAsync("/sso/login/mobile-bootstrap", bootstrapContent);
-        var cookie = ExtractCookieValue(bootstrapRes, "Spokes_Session_v3");
-        Assert.NotEmpty(cookie);
-
-        // Mark revoked in DB
-        session.RevokedAt = DateTime.UtcNow;
-        db.DeviceSessions.Save(session);
-
-        // Calling /spokesapi endpoint with revoked cookie session must return 401 Unauthorized
-        var request = new HttpRequestMessage(HttpMethod.Get, "/spokesapi/files/chat/c1/dummy.png");
-        request.Headers.Add("Cookie", $"Spokes_Session_v3={cookie}");
-
-        var response = await client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [Fact]
@@ -1251,7 +1176,7 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
 
         var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-        Assert.Contains("/sso/login", response.Headers.Location?.OriginalString);
+        Assert.Contains("/authentication/login", response.Headers.Location?.OriginalString);
     }
 
     [Fact]
@@ -1483,8 +1408,8 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         db.DeviceSessions.Save(session);
 
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        var request = new HttpRequestMessage(HttpMethod.Get, "/sso/login/auto?deviceId=dev_sso_match_1&returnUrl=%2Fdashboard");
-        request.Headers.Add("Cookie", $"Spokes_Refresh={rawToken}");
+        var request = new HttpRequestMessage(HttpMethod.Get, "/sso/login/auto?returnUrl=%2Fdashboard");
+        request.Headers.Add("Cookie", $"Spokes_Refresh={rawToken}; Spokes_Device=dev_sso_match_1");
 
         var response = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
@@ -1543,8 +1468,10 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         Assert.Equal(nativeIosId, updatedSession.DeviceId);
     }
 
-    [Fact]
-    public async Task AuthRefresh_WithLegacyDevSession_MigratesToIosDeviceId()
+    [Theory]
+    [InlineData("ios_keychain_uuid_8888")]
+    [InlineData("android_secure_uuid_5678")]
+    public async Task AuthRefresh_WithLegacyDevSession_MigratesToModernDeviceId(string targetDeviceId)
     {
         using var scope = _factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
@@ -1572,26 +1499,21 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         db.DeviceSessions.Save(session);
 
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        var nativeIosId = "ios_keychain_uuid_8888";
         var requestJson = System.Text.Json.JsonSerializer.Serialize(new
         {
             refreshToken = rawToken,
-            deviceId = nativeIosId
+            deviceId = targetDeviceId
         });
         var content = new StringContent(requestJson, System.Text.Encoding.UTF8, "application/json");
 
         var response = await client.PostAsync("/spokesapi/auth/refresh", content);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.NotEmpty(ExtractCookieValue(response, "Spokes_Session_v3"));
 
-        // Verify session cookie was issued
-        var sessionCookie = ExtractCookieValue(response, "Spokes_Session_v3");
-        Assert.NotEmpty(sessionCookie);
-
-        // Verify database record was migrated to native iOS ID
         var updatedSession = db.DeviceSessions.GetById(session.Id);
         Assert.NotNull(updatedSession);
-        Assert.Equal(nativeIosId, updatedSession.DeviceId);
+        Assert.Equal(targetDeviceId, updatedSession.DeviceId);
     }
 
     [Fact]
@@ -1640,35 +1562,6 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         var persistedSession = db.DeviceSessions.GetById(session.Id);
         Assert.NotNull(persistedSession);
         Assert.Equal("ios_original_bound_id", persistedSession.DeviceId);
-    }
-
-    [Fact]
-    public async Task AuthRefresh_WithLegacyDevSession_MigratesToAndroidDeviceId()
-    {
-        using var scope = _factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
-        var emp = new Spokes_Server.Core.Models.HR.Employee { Id = "emp_and_mig_" + Guid.NewGuid(), FirstName = "And", IsActive = true };
-        db.Employees.Save(emp);
-        var rawToken = "tok_and_mig_" + Guid.NewGuid();
-        using var sha256 = System.Security.Cryptography.SHA256.Create();
-        var hash = Convert.ToBase64String(sha256.ComputeHash(System.Text.Encoding.UTF8.GetBytes(rawToken)));
-        var session = new Spokes_Server.Core.Models.Core.DeviceSession
-        {
-            Id = "sess_and_mig_" + Guid.NewGuid(),
-            EmployeeId = emp.Id,
-            TokenHash = hash,
-            DeviceId = "dev_legacy_phone",
-            ExpiresAt = DateTime.UtcNow.AddDays(30)
-        };
-        db.DeviceSessions.Save(session);
-
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        var payload = System.Text.Json.JsonSerializer.Serialize(new { refreshToken = rawToken, deviceId = "android_secure_uuid_5678" });
-        var response = await client.PostAsync("/spokesapi/auth/refresh", new StringContent(payload, System.Text.Encoding.UTF8, "application/json"));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.NotEmpty(ExtractCookieValue(response, "Spokes_Session_v3"));
-        Assert.Equal("android_secure_uuid_5678", db.DeviceSessions.GetById(session.Id)?.DeviceId);
     }
 
     [Theory]
@@ -1986,29 +1879,18 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         Assert.Equal(HttpStatusCode.OK, apiRes.StatusCode);
     }
 
-    [Fact]
-    public async Task AuthenticationLogin_WithoutSsoAttemptCookie_RedirectsImmediatelyToSsoLoginAuto()
+    [Theory]
+    [InlineData("/authentication/login", "/sso/login/auto?returnUrl=%2F")]
+    [InlineData("/authentication/login?returnUrl=%2Fplanning%2Fcalendar", "/sso/login/auto?returnUrl=%2Fplanning%2Fcalendar")]
+    [InlineData("/authentication/login?returnUrl=https%3A%2F%2Fevil.example%2Fphish", "/sso/login/auto?returnUrl=%2F")]
+    public async Task AuthenticationLogin_WithoutSsoAttemptCookie_RedirectsToSsoLoginAutoWithSanitizedReturnUrl(string requestUrl, string expectedLocation)
     {
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
-        var response = await client.GetAsync("/authentication/login");
+        var response = await client.GetAsync(requestUrl);
 
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-        Assert.Equal("/sso/login/auto?returnUrl=%2F", response.Headers.Location?.PathAndQuery);
-    }
-
-    [Fact]
-    public async Task AuthenticationLogin_WithoutSsoAttemptCookie_PreservesSafeReturnUrlAndSanitizesOpenRedirect()
-    {
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-
-        var safeResp = await client.GetAsync("/authentication/login?returnUrl=%2Fplanning%2Fcalendar");
-        Assert.Equal(HttpStatusCode.Redirect, safeResp.StatusCode);
-        Assert.Equal("/sso/login/auto?returnUrl=%2Fplanning%2Fcalendar", safeResp.Headers.Location?.PathAndQuery);
-
-        var openRedirectResp = await client.GetAsync("/authentication/login?returnUrl=https%3A%2F%2Fevil.example%2Fphish");
-        Assert.Equal(HttpStatusCode.Redirect, openRedirectResp.StatusCode);
-        Assert.Equal("/sso/login/auto?returnUrl=%2F", openRedirectResp.Headers.Location?.PathAndQuery);
+        Assert.Equal(expectedLocation, response.Headers.Location?.PathAndQuery);
     }
 
     [Fact]
@@ -2080,6 +1962,341 @@ public class BasicRoutingTests : IClassFixture<SpokesTestWebApplicationFactory>
         var loginRes = await client.SendAsync(loginReq);
         Assert.Equal(HttpStatusCode.Redirect, loginRes.StatusCode);
         Assert.Equal("/planning/calendar", loginRes.Headers.Location?.PathAndQuery);
+    }
+
+    [Fact]
+    public async Task AccessPending_WithPendingApprovalPrincipalWithoutEmployeeId_Renders200WithoutRedirectLoopAndBlocksProtectedRoutes()
+    {
+        string sessionCookie;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
+            var ticketStore = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Authentication.Cookies.ITicketStore>();
+            var cookieOpts = scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>()
+                .Get(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+
+            var sub = "google:pending_sub_" + Guid.NewGuid().ToString("N");
+            var session = new Spokes_Server.Core.Models.Core.DeviceSession
+            {
+                Id = "sess_pending_" + Guid.NewGuid().ToString("N"),
+                EmployeeId = sub,
+                AuthProvider = "google",
+                ExpiresAt = DateTime.UtcNow.AddHours(12)
+            };
+            db.DeviceSessions.Save(session);
+
+            var identity = new System.Security.Claims.ClaimsIdentity(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+            identity.AddClaim(new System.Security.Claims.Claim("sub", sub));
+            identity.AddClaim(new System.Security.Claims.Claim("name", "Alex Pending"));
+            identity.AddClaim(new System.Security.Claims.Claim("email", "alex@example.test"));
+            identity.AddClaim(new System.Security.Claims.Claim("AuthProvider", "google"));
+            identity.AddClaim(new System.Security.Claims.Claim("PendingApproval", "true"));
+            identity.AddClaim(new System.Security.Claims.Claim("SessionId", session.Id));
+
+            var ticket = new Microsoft.AspNetCore.Authentication.AuthenticationTicket(
+                new System.Security.Claims.ClaimsPrincipal(identity),
+                new Microsoft.AspNetCore.Authentication.AuthenticationProperties
+                {
+                    IsPersistent = true,
+                    ExpiresUtc = DateTimeOffset.UtcNow.AddHours(12)
+                },
+                Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+
+            var storeKey = await ticketStore.StoreAsync(ticket);
+            var keyIdentity = new System.Security.Claims.ClaimsIdentity(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+            keyIdentity.AddClaim(new System.Security.Claims.Claim("Microsoft.AspNetCore.Authentication.Cookies-SessionId", storeKey));
+            var cookieTicket = new Microsoft.AspNetCore.Authentication.AuthenticationTicket(
+                new System.Security.Claims.ClaimsPrincipal(keyIdentity),
+                ticket.Properties,
+                Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+            sessionCookie = cookieOpts.TicketDataFormat.Protect(cookieTicket);
+        }
+
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        // 1. /access-pending MUST render 200 OK (no redirect loop to /access-denied)
+        var pendingReq = new HttpRequestMessage(HttpMethod.Get, "/access-pending");
+        pendingReq.Headers.Add("Cookie", $"Spokes_Session_v3={sessionCookie}");
+        var pendingRes = await client.SendAsync(pendingReq);
+        Assert.Equal(HttpStatusCode.OK, pendingRes.StatusCode);
+
+        var html = await pendingRes.Content.ReadAsStringAsync();
+        Assert.Contains("Alex Pending", html);
+        Assert.Contains("alex@example.test", html);
+        Assert.Contains("Google", html);
+        Assert.Contains("href=\"/access-pending\"", html);
+        Assert.Contains("action=\"/logout\"", html);
+
+        // 2. Protected app routes (/) MUST redirect back to /access-pending (zero server access)
+        var homeReq = new HttpRequestMessage(HttpMethod.Get, "/");
+        homeReq.Headers.Add("Cookie", $"Spokes_Session_v3={sessionCookie}");
+        var homeRes = await client.SendAsync(homeReq);
+        Assert.Equal(HttpStatusCode.Redirect, homeRes.StatusCode);
+        Assert.Equal("/access-pending", homeRes.Headers.Location?.OriginalString);
+
+        // 3. Mobile /access-pending?client=mobile preserves ?client=mobile on Check Status link
+        var mobilePendingReq = new HttpRequestMessage(HttpMethod.Get, "/access-pending?client=mobile");
+        mobilePendingReq.Headers.Add("Cookie", $"Spokes_Session_v3={sessionCookie}");
+        var mobilePendingRes = await client.SendAsync(mobilePendingReq);
+        Assert.Equal(HttpStatusCode.OK, mobilePendingRes.StatusCode);
+        var mobileHtml = await mobilePendingRes.Content.ReadAsStringAsync();
+        Assert.Contains("href=\"/access-pending?client=mobile\"", mobileHtml);
+    }
+
+    [Fact]
+    public async Task PendingStatus_ThroughFullAuthMiddleware_HandlesPendingApprovedAndBannedWithout401Loop()
+    {
+        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = false
+        });
+        var origin = client.BaseAddress!.GetLeftPart(UriPartial.Authority);
+
+        async Task<(string Cookie, string Sub, string OpenIdAccountId)> CreatePendingSessionCookieAsync(string deviceId)
+        {
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
+            var ticketStore = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Authentication.Cookies.ITicketStore>();
+            var cookieOpts = scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>()
+                .Get(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+
+            var sub = "relay:apple:pending_sub_" + Guid.NewGuid().ToString("N");
+            var oidcAccount = new Spokes_Server.Core.Models.Core.OpenIdAccount
+            {
+                Id = "oidc_" + Guid.NewGuid().ToString("N"),
+                Sub = sub,
+                Provider = "apple",
+                Name = "Sophie Pending",
+                Email = "sophie.pending@example.test"
+            };
+            db.OpenIdAccounts.Save(oidcAccount);
+
+            var session = new Spokes_Server.Core.Models.Core.DeviceSession
+            {
+                Id = "sess_pending_status_" + Guid.NewGuid().ToString("N"),
+                EmployeeId = sub,
+                DeviceId = deviceId,
+                AuthProvider = "apple",
+                ExpiresAt = DateTime.UtcNow.AddHours(12)
+            };
+            db.DeviceSessions.Save(session);
+
+            var identity = new System.Security.Claims.ClaimsIdentity(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+            identity.AddClaim(new System.Security.Claims.Claim("sub", sub));
+            identity.AddClaim(new System.Security.Claims.Claim("name", oidcAccount.Name));
+            identity.AddClaim(new System.Security.Claims.Claim("email", oidcAccount.Email));
+            identity.AddClaim(new System.Security.Claims.Claim("AuthProvider", "apple"));
+            identity.AddClaim(new System.Security.Claims.Claim("PendingApproval", "true"));
+            identity.AddClaim(new System.Security.Claims.Claim("SessionId", session.Id));
+
+            var ticket = new Microsoft.AspNetCore.Authentication.AuthenticationTicket(
+                new System.Security.Claims.ClaimsPrincipal(identity),
+                new Microsoft.AspNetCore.Authentication.AuthenticationProperties
+                {
+                    IsPersistent = true,
+                    ExpiresUtc = DateTimeOffset.UtcNow.AddHours(12)
+                },
+                Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+
+            var storeKey = await ticketStore.StoreAsync(ticket);
+            var keyIdentity = new System.Security.Claims.ClaimsIdentity(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+            keyIdentity.AddClaim(new System.Security.Claims.Claim("Microsoft.AspNetCore.Authentication.Cookies-SessionId", storeKey));
+            var cookieTicket = new Microsoft.AspNetCore.Authentication.AuthenticationTicket(
+                new System.Security.Claims.ClaimsPrincipal(keyIdentity),
+                ticket.Properties,
+                Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationDefaults.AuthenticationScheme);
+
+            return (cookieOpts.TicketDataFormat.Protect(cookieTicket), sub, oidcAccount.Id);
+        }
+
+        HttpRequestMessage BuildPendingStatusPost(string cookie, bool isMobile, string deviceId)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, "/spokesapi/auth/pending-status")
+            {
+                Content = new StringContent(
+                    System.Text.Json.JsonSerializer.Serialize(new { isMobile, deviceId }),
+                    System.Text.Encoding.UTF8,
+                    "application/json")
+            };
+            req.Headers.Add("Cookie", $"Spokes_Session_v3={cookie}");
+            req.Headers.Add("Origin", origin);
+            return req;
+        }
+
+        const string iosDeviceId = "ios_device_pending_01";
+        var (pendingCookie, _, pendingOidcId) = await CreatePendingSessionCookieAsync(iosDeviceId);
+
+        // 1. While pending, POST /spokesapi/auth/pending-status MUST return 200 {"status":"pending"} (never 401 or 302)
+        var pendingStatusRes = await client.SendAsync(BuildPendingStatusPost(pendingCookie, isMobile: true, iosDeviceId));
+        Assert.Equal(HttpStatusCode.OK, pendingStatusRes.StatusCode);
+        using (var doc = System.Text.Json.JsonDocument.Parse(await pendingStatusRes.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("pending", doc.RootElement.GetProperty("status").GetString());
+        }
+
+        // 2. Other /spokesapi/* routes MUST still be rejected with 401 for pending principals
+        var blockedApiReq = new HttpRequestMessage(HttpMethod.Get, "/spokesapi/projects");
+        blockedApiReq.Headers.Add("Cookie", $"Spokes_Session_v3={pendingCookie}");
+        var blockedApiRes = await client.SendAsync(blockedApiReq);
+        Assert.Equal(HttpStatusCode.Unauthorized, blockedApiRes.StatusCode);
+
+        // 3. After approval (OpenIdAccount linked to an active Employee), POST /spokesapi/auth/pending-status returns approved + mobile refresh token
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
+            var approvedEmp = new Spokes_Server.Core.Models.HR.Employee
+            {
+                Id = "emp_approved_" + Guid.NewGuid().ToString("N"),
+                FirstName = "Sophie",
+                LastName = "Approved",
+                Email = "sophie.pending@example.test",
+                IsActive = true
+            };
+            db.Employees.Save(approvedEmp);
+            var account = db.OpenIdAccounts.GetById(pendingOidcId)!;
+            account.LinkedEmployeeId = approvedEmp.Id;
+            db.OpenIdAccounts.Save(account);
+        }
+
+        var approvedRes = await client.SendAsync(BuildPendingStatusPost(pendingCookie, isMobile: true, iosDeviceId));
+        Assert.Equal(HttpStatusCode.OK, approvedRes.StatusCode);
+        using (var doc = System.Text.Json.JsonDocument.Parse(await approvedRes.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("approved", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("/chat?client=mobile", doc.RootElement.GetProperty("redirectUrl").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("refreshToken").GetString()));
+        }
+
+        // 4. If a pending account transitions to a banned Employee, POST /spokesapi/auth/pending-status returns 200 {"status":"banned"}
+        const string bannedDeviceId = "ios_device_banned_02";
+        var (bannedPendingCookie, _, bannedOidcId) = await CreatePendingSessionCookieAsync(bannedDeviceId);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
+            var bannedEmp = new Spokes_Server.Core.Models.HR.Employee
+            {
+                Id = "emp_banned_" + Guid.NewGuid().ToString("N"),
+                FirstName = "Alex",
+                LastName = "Banned",
+                Email = "alex.banned@example.test",
+                IsActive = true,
+                IsBanned = true
+            };
+            db.Employees.Save(bannedEmp);
+            var account = db.OpenIdAccounts.GetById(bannedOidcId)!;
+            account.LinkedEmployeeId = bannedEmp.Id;
+            db.OpenIdAccounts.Save(account);
+        }
+
+        var bannedRes = await client.SendAsync(BuildPendingStatusPost(bannedPendingCookie, isMobile: true, bannedDeviceId));
+        Assert.Equal(HttpStatusCode.OK, bannedRes.StatusCode);
+        using (var doc = System.Text.Json.JsonDocument.Parse(await bannedRes.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal("banned", doc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("/banned", doc.RootElement.GetProperty("redirectUrl").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task JoinRoute_IosSafariUserAgent_PreservesAuthStylesheetAlongsideSmartAppBanner()
+    {
+        var rawToken = "ios-head-regression-" + Guid.NewGuid().ToString("N");
+        var linkId = "link-ios-head-" + Guid.NewGuid().ToString("N");
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
+            db.SiloInviteLinks.Save(new Spokes_Server.Core.Models.Core.SiloInviteLink
+            {
+                Id = linkId,
+                TokenHash = Spokes_Server.Core.Services.Silos.SiloJoinService.ComputeTokenHash(rawToken),
+                RelayShortCode = "TEST-1234",
+                IsRevoked = false,
+                CreatedAtUtc = DateTime.UtcNow
+            });
+        }
+
+        try
+        {
+            var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"/join/{rawToken}");
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1");
+
+            var res = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+            var html = await res.Content.ReadAsStringAsync();
+            var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
+            Assert.True(headEnd > 0, "Expected full HTML <head> document.");
+            var head = html[..headEnd];
+
+            Assert.Contains("name=\"apple-itunes-app\"", head, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("spokes-auth-pages", head, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("media=\"print\" onload=\"this.media='all'\"", ExtractStylesheetTag(head, "spokes-auth-pages"), StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
+            db.SiloInviteLinks.Delete(linkId);
+        }
+    }
+
+    [Fact]
+    public async Task LoginRoute_LocalTurnstileEnabled_PreservesAuthStylesheetAlongsideTurnstileScript()
+    {
+        bool? prevEnabled;
+        string? prevSiteKey;
+        string? prevEncryptedSecretKey;
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
+            var profile = db.CompanyProfile.Get();
+            prevEnabled = profile.Auth.SocialAuth.LocalTurnstileEnabled;
+            prevSiteKey = profile.Auth.SocialAuth.LocalTurnstileSiteKey;
+            prevEncryptedSecretKey = profile.Auth.SocialAuth.EncryptedLocalTurnstileSecretKey;
+
+            profile.Auth.SocialAuth.LocalTurnstileEnabled = true;
+            profile.Auth.SocialAuth.LocalTurnstileSiteKey = "0x4AAAAAAA_synthetic_site_key";
+            profile.Auth.SocialAuth.EncryptedLocalTurnstileSecretKey = "synthetic_encrypted_secret_key";
+            db.CompanyProfile.Save(profile);
+        }
+
+        try
+        {
+            var client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+            var res = await client.GetAsync("/authentication/login");
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+            var html = await res.Content.ReadAsStringAsync();
+            var headEnd = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
+            Assert.True(headEnd > 0, "Expected full HTML <head> document.");
+            var head = html[..headEnd];
+
+            Assert.Contains("challenges.cloudflare.com/turnstile/v0/api.js", head, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("spokes-auth-pages", head, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("media=\"print\" onload=\"this.media='all'\"", ExtractStylesheetTag(head, "spokes-auth-pages"), StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<Spokes_Server.Aggregate.Database>();
+            var profile = db.CompanyProfile.Get();
+            profile.Auth.SocialAuth.LocalTurnstileEnabled = prevEnabled;
+            profile.Auth.SocialAuth.LocalTurnstileSiteKey = prevSiteKey;
+            profile.Auth.SocialAuth.EncryptedLocalTurnstileSecretKey = prevEncryptedSecretKey;
+            db.CompanyProfile.Save(profile);
+        }
+    }
+
+    private static string ExtractStylesheetTag(string headHtml, string hrefFragment)
+    {
+        var idx = headHtml.IndexOf(hrefFragment, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return string.Empty;
+        var start = headHtml.LastIndexOf('<', idx);
+        var end = headHtml.IndexOf('>', idx);
+        return start >= 0 && end > start ? headHtml[start..(end + 1)] : string.Empty;
     }
 
     private static string ExtractCookieValue(HttpResponseMessage response, string cookieName)

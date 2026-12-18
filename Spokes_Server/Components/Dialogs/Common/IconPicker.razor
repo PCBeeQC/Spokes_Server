@@ -1,110 +1,146 @@
-@using System.Reflection
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+@inject Spokes_Server.Core.Services.UI.MaterialIconCatalogService IconCatalog
 
 <MudDialog>
     <DialogContent>
-        <MudTextField @bind-Value="SearchText" Placeholder="@Loc["Search icons..."]" Adornment="Adornment.Start"
-            AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Class="mb-4" />
-
-        @if (IsLoading)
-        {
-            <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
-        }
-        else
-        {
-            <!-- Virtualized Grid Container -->
-            <div style="height: 400px; overflow-y: auto;">
-                <MudVirtualize Items="@BatchedIcons" Context="row" OverscanCount="5">
-                    <div class="d-flex gap-2 mb-2 justify-center">
-                        @foreach (var icon in row)
-                        {
-                            <MudIconButton Icon="@icon.Value" OnClick="@(() => SelectIcon(icon.Value))" Color="Color.Default"
-                                title="@icon.Key" />
-                        }
-                        @* Spacer for alignment if row is not full? Not strictly needed if centered or left aligned *@
-                    </div>
-                </MudVirtualize>
+        <div id="@_rootId" class="spokes-ip-root">
+            <div class="spokes-ip-search-wrap">
+                <svg class="spokes-ip-search-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
+                </svg>
+                <input type="search"
+                       data-ip-search
+                       class="spokes-ip-search-input"
+                       placeholder="@Loc["Search icons..."]"
+                       autocomplete="off"
+                       spellcheck="false" />
+                <button type="button"
+                        data-ip-clear-search
+                        class="spokes-ip-clear-btn"
+                        style="display: none;"
+                        aria-label="@Loc["Clear"]">
+                    ✕
+                </button>
             </div>
-        }
+
+            <div class="spokes-ip-tabs" role="tablist">
+                <button type="button" role="tab" data-ip-tab="suggested" class="spokes-ip-tab is-active" aria-selected="true">
+                    @Loc["Suggested"]
+                </button>
+                <button type="button" role="tab" data-ip-tab="filled" class="spokes-ip-tab" aria-selected="false">
+                    @Loc["Filled"]
+                </button>
+                <button type="button" role="tab" data-ip-tab="outlined" class="spokes-ip-tab" aria-selected="false">
+                    @Loc["Outlined"]
+                </button>
+            </div>
+
+            <div class="spokes-ip-viewport">
+                <div data-ip-loading class="spokes-ip-loading">
+                    <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Small" />
+                </div>
+                <div data-ip-empty class="spokes-ip-empty" style="display: none;">
+                    @Loc["No icons match your search."]
+                </div>
+                <div data-ip-grid class="spokes-ip-grid" role="listbox" aria-label="@Loc["icons"]"></div>
+            </div>
+
+            <div class="spokes-ip-footer-bar">
+                <span data-ip-status class="spokes-ip-status"></span>
+            </div>
+        </div>
     </DialogContent>
     <DialogActions>
+        @if (AllowClear && !string.IsNullOrWhiteSpace(SelectedIcon))
+        {
+            <MudButton Color="Color.Default" Variant="Variant.Text" OnClick="ClearSelection">@Loc["Reset"]</MudButton>
+        }
         <MudButton OnClick="Close">@Loc["Close"]</MudButton>
     </DialogActions>
 </MudDialog>
 
 @code {
-    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
 
-    private string _searchText = "";
-    private string SearchText
+    [Parameter] public string? SelectedIcon { get; set; }
+    [Parameter] public string? AccentColor { get; set; }
+    [Parameter] public IReadOnlyDictionary<string, string>? DisabledIcons { get; set; }
+    [Parameter] public bool AllowClear { get; set; }
+
+    private readonly string _rootId = $"spokes-ip-{Guid.NewGuid():N}";
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<IconPicker>? _dotNetRef;
+    private bool _disposed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        get => _searchText;
-        set
+        if (!firstRender || _disposed) return;
+
+        try
         {
-            var newVal = value ?? "";
-            if (_searchText != newVal)
+            _dotNetRef = DotNetObjectReference.Create(this);
+            _module = await JS.InvokeAsync<IJSObjectReference>(
+                "import",
+                $"./{Assets.Bypassed("Components/Dialogs/Common/IconPicker.razor.js")}");
+
+            if (_disposed) return;
+
+            await _module.InvokeVoidAsync("initIconPicker", _rootId, _dotNetRef, new
             {
-                _searchText = newVal;
-                UpdateList();
-            }
-        }
-    }
-
-    private bool IsLoading = true;
-    private List<KeyValuePair<string, string>> AllIcons = new();
-    private List<List<KeyValuePair<string, string>>> BatchedIcons = new();
-
-    protected override async Task OnInitializedAsync()
-    {
-        // Load icons off-thread to not block UI
-        await Task.Run(() => LoadIcons());
-        IsLoading = false;
-    }
-
-    private void LoadIcons()
-    {
-        var icons = new Dictionary<string, string>();
-
-        // Reflection to get icons from MudBlazor.Icons.Material.Filled/Outlined/Sharp/Rounded/TwoTone
-        // We focus on Filled and Outlined for now to avoid massive list
-
-        AddIconsFromType(typeof(Icons.Material.Filled), icons, "Filled");
-        AddIconsFromType(typeof(Icons.Material.Outlined), icons, "Outlined");
-
-        AllIcons = icons.ToList();
-
-        // Initial List
-        InvokeAsync(UpdateList);
-    }
-
-    private void AddIconsFromType(Type type, Dictionary<string, string> dict, string suffix)
-    {
-        foreach (var field in type.GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy))
-        {
-            if (field.IsLiteral && !field.IsInitOnly && field.FieldType == typeof(string))
-            {
-                var val = field.GetValue(null) as string;
-                var key = $"{field.Name} {suffix}";
-                if (!string.IsNullOrEmpty(val))
+                selectedIcon = SelectedIcon ?? string.Empty,
+                accentColor = AccentColor ?? string.Empty,
+                disabledIcons = DisabledIcons ?? new Dictionary<string, string>(),
+                labels = new
                 {
-                    dict.TryAdd(key, val);
+                    noMatches = Loc["No icons match your search."].Value,
+                    loadFailed = Loc["Could not load icons."].Value,
+                    iconSingular = Loc["Icon"].Value.ToLowerInvariant(),
+                    iconPlural = Loc["icons"].Value
                 }
-            }
+            });
         }
+        catch (JSDisconnectedException) { }
+        catch (TaskCanceledException) { }
+        catch (ObjectDisposedException) { }
     }
 
-    private void UpdateList()
+    [JSInvokable]
+    public void OnIconPicked(string iconSvg)
     {
-        var query = string.IsNullOrWhiteSpace(_searchText)
-        ? (IEnumerable<KeyValuePair<string, string>>)AllIcons
-        : AllIcons.Where(i => i.Key.Contains(_searchText, StringComparison.OrdinalIgnoreCase));
-
-        // Chunk into rows of 6 for mobile friendliness, or 8?
-        // Let's go with 8.
-        BatchedIcons = query.Chunk(8).Select(c => c.ToList()).ToList();
-        StateHasChanged();
+        if (string.IsNullOrWhiteSpace(iconSvg)) return;
+        var trimmed = iconSvg.Trim();
+        if (!Spokes_Server.Core.Helpers.SvgIconValidator.IsValidIconSvg(trimmed, IconCatalog))
+        {
+            return;
+        }
+        if (DisabledIcons != null &&
+            DisabledIcons.ContainsKey(trimmed) &&
+            !string.Equals(SelectedIcon, trimmed, StringComparison.Ordinal))
+        {
+            return;
+        }
+        MudDialog.Close(DialogResult.Ok(trimmed));
     }
+
+    private void ClearSelection() => MudDialog.Close(DialogResult.Ok(string.Empty));
 
     private void Close() => MudDialog.Cancel();
 
-    private void SelectIcon(string icon) => MudDialog.Close(DialogResult.Ok(icon));
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (_module != null)
+        {
+            try
+            {
+                await _module.InvokeVoidAsync("disposeIconPicker", _rootId);
+                await _module.DisposeAsync();
+            }
+            catch (JSDisconnectedException) { }
+            catch (TaskCanceledException) { }
+            catch (ObjectDisposedException) { }
+        }
+        _dotNetRef?.Dispose();
+    }
 }

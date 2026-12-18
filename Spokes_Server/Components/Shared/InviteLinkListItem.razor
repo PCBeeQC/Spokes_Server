@@ -1,0 +1,191 @@
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Components.Shared
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject Database Db
+@inject ISiloJoinService SiloJoinService
+@inject RelayInviteService RelayInviteService
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject IStringLocalizer<AppResources> Loc
+
+@{
+    var isUsable = Link.IsUsableAt(DateTime.UtcNow);
+    var rawToken = SiloJoinService.TryDecryptRawToken(Link);
+    var rawAccessCode = SiloJoinService.TryDecryptAccessCode(Link);
+    var directUrl = !string.IsNullOrWhiteSpace(rawToken) ? $"{Nav.BaseUri.TrimEnd('/')}/join/{rawToken}" : null;
+    var shortCode = !string.IsNullOrWhiteSpace(Link.RelayShortCode) ? Link.RelayShortCode.Trim() : null;
+    var shortUrl = !string.IsNullOrWhiteSpace(shortCode) ? RelayInviteService.BuildJoinUrl(shortCode) : null;
+    var primaryUrl = shortUrl ?? directUrl;
+    var defaultTitle = string.IsNullOrWhiteSpace(Link.SiloId) ? Loc["Server Invite Link"].Value : Loc["Silo Invite Link"].Value;
+}
+
+<MudPaper Outlined="true" Class="pa-3 rounded-lg">
+    <div class="d-flex flex-wrap align-center justify-space-between gap-2">
+        <div style="min-width: 0; max-width: 100%;">
+            <div class="d-flex align-center gap-2 flex-wrap">
+                <MudText Typo="Typo.subtitle2" Style="font-weight: 600; overflow-wrap: anywhere;">
+                    @(string.IsNullOrWhiteSpace(Link.Label) ? defaultTitle : Link.Label)
+                </MudText>
+                <MudChip T="string" Size="Size.Small" Color="@(isUsable ? Color.Success : Color.Default)" Class="ma-0">
+                    @(Link.IsRevoked ? Loc["Revoked"] : (isUsable ? Loc["Active"] : Loc["Expired"]))
+                </MudChip>
+                @if (ShowApprovalChip)
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ma-0">
+                        @(Link.RequireApproval ? Loc["Approval Required"] : Loc["Instant Join"])
+                    </MudChip>
+                }
+                @if (!string.IsNullOrWhiteSpace(shortCode))
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Secondary" Class="ma-0">
+                        @($"{Loc["App Join Code"].Value}: {shortCode}")
+                    </MudChip>
+                }
+                @if (!string.IsNullOrWhiteSpace(rawAccessCode))
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Class="ma-0">
+                        @($"{Loc["Passcode"].Value}: {rawAccessCode}")
+                    </MudChip>
+                }
+            </div>
+            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                @string.Format(Loc["Uses: {0}{1}"].Value, Link.UseCount, Link.MaxUses.HasValue ? $" / {Link.MaxUses.Value}" : "")
+                @if (Link.ExpiresAtUtc.HasValue)
+                {
+                    <span> · @string.Format(Loc["Expires {0}"].Value, Link.ExpiresAtUtc.Value.ToLocalTime().ToString("MMM dd, yyyy"))</span>
+                }
+                else
+                {
+                    <span> · @Loc["Never expires"]</span>
+                }
+            </MudText>
+        </div>
+
+        @{
+            var canDeleteForever = OnDelete.HasDelegate && (Link.IsRevoked || !isUsable);
+        }
+        @if ((isUsable && !string.IsNullOrWhiteSpace(primaryUrl)) || !Link.IsRevoked || canDeleteForever)
+        {
+            <div class="d-flex align-center gap-1 flex-wrap" style="min-width: 0; max-width: 100%;">
+                @if (isUsable && !string.IsNullOrWhiteSpace(primaryUrl))
+                {
+                    <MudButton Variant="Variant.Outlined"
+                               Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.ContentCopy"
+                               OnClick="@(() => CopyTextAsync(primaryUrl, Loc["Invite link copied to clipboard."].Value))">
+                        @Loc["Copy Link"]
+                    </MudButton>
+
+                    @if (!string.IsNullOrWhiteSpace(shortCode))
+                    {
+                        <MudButton Variant="Variant.Outlined"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.Smartphone"
+                                   OnClick="@(() => CopyTextAsync(shortCode, Loc["App join code copied to clipboard."].Value))">
+                            @Loc["Copy App Code"]
+                        </MudButton>
+                    }
+
+                    @if (!string.IsNullOrWhiteSpace(rawAccessCode))
+                    {
+                        <MudButton Variant="Variant.Outlined"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.Key"
+                                   OnClick="@(() => CopyTextAsync(rawAccessCode, Loc["Passcode copied to clipboard."].Value))">
+                            @Loc["Copy Passcode"]
+                        </MudButton>
+                    }
+                }
+
+                <div class="d-flex align-center gap-1 flex-shrink-0">
+                    @if (isUsable && !string.IsNullOrWhiteSpace(primaryUrl))
+                    {
+                        @if (!string.IsNullOrWhiteSpace(shortUrl) && !string.IsNullOrWhiteSpace(directUrl))
+                        {
+                            <MudIconButton Icon="@Icons.Material.Filled.Link"
+                                           Size="Size.Small"
+                                           title="@Loc["Copy Direct Server URL"]"
+                                           OnClick="@(() => CopyTextAsync(directUrl, Loc["Direct server link copied to clipboard."].Value))" />
+                        }
+
+                        <MudIconButton Icon="@Icons.Material.Filled.QrCode2"
+                                       Size="Size.Small"
+                                       title="@Loc["Show QR Code"]"
+                                       OnClick="@(() => OnToggleQr.InvokeAsync(Link.Id))" />
+                    }
+                    @if (!Link.IsRevoked)
+                    {
+                        <MudIconButton Icon="@Icons.Material.Filled.Block"
+                                       Size="Size.Small"
+                                       Color="Color.Error"
+                                       title="@Loc["Revoke Link"]"
+                                       OnClick="@(() => OnRevoke.InvokeAsync(Link))" />
+                    }
+                    @if (canDeleteForever)
+                    {
+                        <MudTooltip Text="@Loc["Delete Forever"]">
+                            <MudIconButton Icon="@Icons.Material.Filled.DeleteForever"
+                                           Size="Size.Small"
+                                           Color="Color.Error"
+                                           aria-label="@Loc["Delete Forever"]"
+                                           title="@Loc["Delete Forever"]"
+                                           OnClick="@(() => OnDelete.InvokeAsync(Link))" />
+                        </MudTooltip>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+
+    @if (ShowQr && isUsable && !string.IsNullOrWhiteSpace(primaryUrl))
+    {
+        var qrProfile = Db.CompanyProfile.Get();
+        var serverHost = QrCodeDisplay.FormatDisplayHost(Db.SystemConfigs.Get()?.ServerPublicUrl, Nav.BaseUri);
+        <MudDivider Class="my-3" />
+        <div class="d-flex flex-column align-center gap-2 w-100">
+            <QrCodeDisplay Url="@primaryUrl"
+                           DisplayUrl="@serverHost"
+                           EventTitle="@QrTitle"
+                           EventSubtitle="@QrSubtitle"
+                           JoinCode="@shortCode"
+                           ServerProfile="@qrProfile"
+                           ShareCardMode="true"
+                           ShowPrintCard="false"
+                           SizePx="180" />
+            @if (!string.IsNullOrWhiteSpace(shortCode))
+            {
+                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                    @string.Format(Loc["Or enter app join code {0} in the Spokes mobile app."].Value, shortCode)
+                </MudText>
+            }
+        </div>
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public SiloInviteLink Link { get; set; } = default!;
+    [Parameter] public string? QrTitle { get; set; }
+    [Parameter] public string? QrSubtitle { get; set; }
+    [Parameter] public bool ShowApprovalChip { get; set; } = true;
+    [Parameter] public bool ShowQr { get; set; }
+    [Parameter] public EventCallback<string> OnToggleQr { get; set; }
+    [Parameter] public EventCallback<SiloInviteLink> OnRevoke { get; set; }
+    [Parameter] public EventCallback<SiloInviteLink> OnDelete { get; set; }
+
+    private async Task CopyTextAsync(string text, string successMessage)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            Snackbar.Add(successMessage, Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add(text, Severity.Info);
+        }
+    }
+}

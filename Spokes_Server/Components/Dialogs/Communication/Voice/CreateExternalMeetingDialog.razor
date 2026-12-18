@@ -4,9 +4,11 @@
 @using Spokes_Server.Core.Models.Communication
 @using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Core.Services.Communication.Voice
 @using Spokes_Server.Core.Services.Security.ExternalShare
 @inject Database Db
+@inject IChatAuthorizationService ChatAuth
 @inject MeetingService MeetingService
 @inject ExternalShareService ShareService
 @inject NavigationManager Nav
@@ -242,7 +244,7 @@
                                 <div>
                                     <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Short Code Link"]</MudText>
                                     <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                        @Loc["Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room."]
+                                        @string.Format(Loc["Use a short code (e.g. {0}) — requires Passcode or Waiting Room."].Value, ExampleShortCodeUrl)
                                     </MudText>
                                 </div>
                                 <MudSwitch @bind-Value="_useShortCode" Color="Color.Info" Disabled="@(!CanUseShortCode)" Class="ma-0" />
@@ -462,6 +464,8 @@
     private LinkLifetimeDuration _expiryDuration = new() { Value = 24, Unit = LinkLifetimeUnit.Hours };
     private string _passcode = string.Empty;
     private bool _requireLobby = true;
+    private string ExampleShortCodeUrl => $"{Nav.BaseUri.TrimEnd('/')}/s/abcd-1234";
+
     private bool _useShortCode;
     private bool _autoCloseWhenEmpty = true;
     private int _autoCloseMinutes = 30;
@@ -483,11 +487,15 @@
         Db.CompanyProfile.Get().IsMeetingsEnabled &&
         ShareService.GetConfig().IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting) &&
         CurrentUser.HasEffectivePermission(AppPermissions.Meetings.Create, allowSuspended: false);
+    private ChatChannel? TargetVoiceChannel =>
+        TargetKind == MeetingTargetKind.VoiceChannel && !string.IsNullOrWhiteSpace(ChannelId)
+            ? Db.ChatChannels.GetById(ChannelId)
+            : null;
     private bool CanCreateVoiceChannelLink =>
-        TargetKind == MeetingTargetKind.VoiceChannel &&
+        TargetVoiceChannel != null &&
         CurrentUser is { IsActiveUnsuspended: true } &&
         Db.CompanyProfile.Get().IsVoiceChannelGuestInvitesEnabled &&
-        CurrentUser.HasEffectivePermission(AppPermissions.Chat.CreateInviteLinks, allowSuspended: false);
+        ChatAuth.CanUserCreateVoiceInviteLinks(TargetVoiceChannel, CurrentUser);
     private bool CanCreateNewLink =>
         TargetKind == MeetingTargetKind.StandaloneMeeting
             ? CurrentUser is { IsActiveUnsuspended: true } &&
@@ -504,9 +512,11 @@
     private bool CanViewAllChannelLinks =>
         CurrentUser is { IsActiveUnsuspended: true } &&
         (CurrentUser.IsEffectiveAdmin ||
-         CurrentUser.HasEffectivePermission(AppPermissions.Chat.ViewInviteLinks, allowSuspended: false) ||
-         CurrentUser.HasEffectivePermission(AppPermissions.Chat.Moderator, allowSuspended: false) ||
-         CurrentUser.HasEffectivePermission(AppPermissions.Admin.ManageSettings, allowSuspended: false));
+         CurrentUser.HasEffectivePermission(AppPermissions.Admin.ManageSettings, allowSuspended: false) ||
+         (TargetVoiceChannel != null
+             ? ChatAuth.CanUserViewVoiceInviteLinks(TargetVoiceChannel, CurrentUser)
+             : (CurrentUser.HasEffectivePermission(AppPermissions.Chat.ViewInviteLinks, allowSuspended: false) ||
+                CurrentUser.HasEffectivePermission(AppPermissions.Chat.Moderator, allowSuspended: false))));
     private bool IsVoiceChannelEncrypted =>
         TargetKind == MeetingTargetKind.VoiceChannel &&
         !string.IsNullOrWhiteSpace(ChannelId) &&

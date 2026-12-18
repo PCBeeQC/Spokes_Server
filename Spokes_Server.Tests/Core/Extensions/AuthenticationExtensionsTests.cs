@@ -298,11 +298,17 @@ public class AuthenticationExtensionsTests : IDisposable
         Assert.Equal("/access-pending", homeHttp.Response.Headers.Location.ToString());
         Assert.Equal("/access-pending", homeHttp.Items["Spokes.AuthRedirect"]);
 
-        // 3. Allowed without redirect loop on /access-pending, /logout, and branding logo
+        // 3. Allowed without redirect loop on /access-pending, /logout, /spokesapi/auth/pending-status, and branding logo
         var (pendingPageCtx, pendingHttp) = await ValidateCookiePrincipalAsync(pendingClaims, "/access-pending");
         Assert.NotNull(pendingPageCtx.Principal);
         Assert.Equal(StatusCodes.Status200OK, pendingHttp.Response.StatusCode);
         Assert.False(pendingHttp.Items.ContainsKey("Spokes.AuthRedirect"));
+
+        var (pendingStatusCtx, pendingStatusHttp) = await ValidateCookiePrincipalAsync(pendingClaims, "/spokesapi/auth/pending-status");
+        Assert.NotNull(pendingStatusCtx.Principal);
+        Assert.Equal(StatusCodes.Status200OK, pendingStatusHttp.Response.StatusCode);
+        Assert.False(pendingStatusHttp.Items.ContainsKey("Spokes.SessionRejected"));
+        Assert.False(pendingStatusHttp.Items.ContainsKey("Spokes.AuthRedirect"));
 
         var (logoCtx, _) = await ValidateCookiePrincipalAsync(pendingClaims, "/spokesapi/system/logo");
         Assert.NotNull(logoCtx.Principal);
@@ -462,6 +468,7 @@ public class AuthenticationExtensionsTests : IDisposable
     [InlineData("/banned", false, false)]
     [InlineData("/logout", false, false)]
     [InlineData("/spokesapi/system/logo", false, false)]
+    [InlineData("/spokesapi/auth/pending-status", false, false)]
     public async Task OnValidatePrincipal_BannedEmployee_EnforcesStrictContainment(
         string path,
         bool expectRejectedPrincipal,
@@ -711,13 +718,16 @@ public class AuthenticationExtensionsTests : IDisposable
         Assert.Contains(IPAddress.IPv6Loopback, options.KnownProxies);
         Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("127.0.0.42")));
 
-        // Docker / LAN private reverse proxy networks are trusted by default with ForwardLimit = 1
+        // Docker / LAN / RFC 6598 mesh-VPN (Tailscale, Headscale, NetBird) private reverse proxy networks are trusted by default with ForwardLimit = 1
         Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("10.0.0.5")));
+        Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("100.64.0.10")));
+        Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("100.127.255.254")));
         Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("172.18.0.5")));
         Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("192.168.1.50")));
         Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("fc00::1")));
 
-        // Public internet IPs must never be trusted by default
+        // Public internet IPs (including adjacent to 100.64.0.0/10) must never be trusted by default
+        Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("100.128.0.1")));
         Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("198.51.100.10")));
     }
 
@@ -744,6 +754,7 @@ public class AuthenticationExtensionsTests : IDisposable
         Assert.Contains(IPAddress.Loopback, options.KnownProxies);
         Assert.Contains(options.KnownNetworks, n => n.Contains(IPAddress.Parse("127.0.0.42")));
         Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("10.0.0.5")));
+        Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("100.64.0.10")));
         Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("172.18.0.5")));
         Assert.DoesNotContain(options.KnownNetworks, n => n.Contains(IPAddress.Parse("192.168.1.50")));
     }

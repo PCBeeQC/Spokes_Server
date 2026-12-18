@@ -1,0 +1,72 @@
+@page "/albums/event/{ShareId}"
+@attribute [Authorize]
+@using Spokes_Server.Components.Shared.Albums
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Identity
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@inherits SpokesComponentBase
+@inject UserService UserService
+@inject ExternalShareService ShareService
+
+@if (_isLoading)
+{
+    <div class="d-flex justify-center align-center" style="min-height: 100%;">
+        <MudProgressCircular Color="Color.Primary" Indeterminate="true" />
+    </div>
+}
+else
+{
+    <EventAlbumWorkspace ShareId="@ShareId"
+                         CurrentMember="@_currentUser"
+                         BackUrl="@ResolveBackUrl()" />
+}
+
+@code {
+    [Parameter] public string ShareId { get; set; } = string.Empty;
+
+    [SupplyParameterFromQuery(Name = "fromChannel")]
+    public string? FromChannel { get; set; }
+
+    [SupplyParameterFromQuery(Name = "from")]
+    public string? FromSource { get; set; }
+
+    private Employee? _currentUser;
+    private bool _isLoading = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _currentUser = await UserService.GetEmployeeAsync();
+        _isLoading = false;
+    }
+
+    private string ResolveBackUrl()
+    {
+        if (!string.IsNullOrWhiteSpace(FromChannel))
+        {
+            return $"/chat/{Uri.EscapeDataString(FromChannel.Trim())}";
+        }
+
+        if (string.Equals(FromSource, "albums", StringComparison.OrdinalIgnoreCase))
+        {
+            var grant = ShareService.GetValidShareLinkById(ShareId);
+            if (grant != null && !string.IsNullOrWhiteSpace(grant.ResourceId))
+            {
+                return $"/albums/{Uri.EscapeDataString(grant.ResourceId)}";
+            }
+            return "/albums";
+        }
+
+        if (_currentUser?.HasEffectivePermission(AppPermissions.Chat.Use, allowSuspended: true) == true)
+        {
+            return "/chat";
+        }
+
+        if (_currentUser?.HasEffectivePermission(AppPermissions.Albums.View, allowSuspended: true) == true)
+        {
+            return "/albums";
+        }
+
+        return "/";
+    }
+}

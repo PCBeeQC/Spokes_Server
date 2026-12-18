@@ -178,22 +178,6 @@
         }
     };
 
-    window.spokesPushAppShortcut = async (serverUrl, id, shortLabel, longLabel, iconBase64) => {
-        if (window.Capacitor?.Plugins?.ShortcutManager) {
-            try {
-                await window.Capacitor.Plugins.ShortcutManager.pushAppShortcut({
-                    serverUrl: serverUrl,
-                    id: id,
-                    shortLabel: shortLabel,
-                    longLabel: longLabel,
-                    icon: iconBase64 || ''
-                });
-            } catch (e) {
-                console.error('[Shortcuts] Failed to push app shortcut', e);
-            }
-        }
-    };
-
     window.spokesRemoveShortcut = async (serverUrl, id) => {
         if (window.Capacitor?.Plugins?.ShortcutManager) {
             try {

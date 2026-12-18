@@ -10,6 +10,7 @@ using Amazon.S3.Transfer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Security;
 
 namespace Spokes_Server.Core.Services.Maintenance.Destinations;
@@ -46,7 +47,17 @@ public class S3BackupProvider : IBackupDestinationProvider
 
         if (!string.IsNullOrWhiteSpace(config.Endpoint))
         {
-            s3Config.ServiceURL = config.Endpoint;
+            if (!IsSafeEndpointUrl(config.Endpoint, out var endpointUri))
+            {
+                throw new InvalidOperationException("S3 Endpoint URL is blocked or invalid (loopback and cloud metadata addresses are not permitted).");
+            }
+
+            SafeExternalHttpHandler
+                .ResolveSafeExternalAddressesAsync(endpointUri.DnsSafeHost, SafeExternalHttpPolicy.AllowPrivateLanNoLoopback)
+                .GetAwaiter()
+                .GetResult();
+
+            s3Config.ServiceURL = endpointUri.ToString();
             s3Config.AuthenticationRegion = string.IsNullOrWhiteSpace(config.Region) ? "auto" : config.Region;
         }
         else if (!string.IsNullOrWhiteSpace(config.Region) && config.Region != "auto")
@@ -55,6 +66,19 @@ public class S3BackupProvider : IBackupDestinationProvider
         }
 
         return new AmazonS3Client(ResolveCredential(config.AccessKey), ResolveCredential(config.SecretKey), s3Config);
+    }
+
+    internal static bool IsSafeEndpointUrl(string? rawEndpoint, out Uri endpointUri)
+    {
+        endpointUri = null!;
+        if (string.IsNullOrWhiteSpace(rawEndpoint)) return false;
+        if (!Uri.TryCreate(rawEndpoint.Trim(), UriKind.Absolute, out var parsed) || !parsed.IsAbsoluteUri) return false;
+        if (!SafeExternalHttpHandler.IsSafeUriForPolicy(parsed, requireHttps: false, SafeExternalHttpPolicy.AllowPrivateLanNoLoopback))
+        {
+            return false;
+        }
+        endpointUri = parsed;
+        return true;
     }
 
     internal static string NormalizePrefix(string? prefix)
@@ -216,7 +240,7 @@ public class S3BackupProvider : IBackupDestinationProvider
 
             // 1. Verify read / list access
             var prefix = NormalizePrefix(config.Prefix);
-            var response = await client.ListObjectsV2Async(new ListObjectsV2Request
+            await client.ListObjectsV2Async(new ListObjectsV2Request
             {
                 BucketName = config.BucketName,
                 Prefix = prefix,

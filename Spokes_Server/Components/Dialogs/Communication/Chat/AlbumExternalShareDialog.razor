@@ -1,0 +1,598 @@
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Components.Shared
+@using Spokes_Server.Components.Shared.ExternalShare
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@inherits SpokesComponentBase
+@inject Database Db
+@inject ExternalShareService ShareService
+@inject AlbumExternalShareProvider AlbumShareProvider
+@inject IChatService ChatService
+@inject ScopedKeystoreService ScopedKeystore
+@inject IDialogService DialogService
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.QrCode2" Color="Color.Primary" />
+            <MudText Typo="Typo.h6" Style="font-weight: 700;">
+                @(string.IsNullOrWhiteSpace(_album?.Title) ? Loc["Event Album Link"].Value : $"{Loc["Event Link"].Value} — {_album.Title}")
+            </MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div style="max-height: 76vh; overflow-y: auto;">
+        <div class="d-flex flex-column gap-4 py-1 pb-2">
+            @if (!string.IsNullOrWhiteSpace(_errorMessage))
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="rounded-lg">@_errorMessage</MudAlert>
+            }
+
+            @if (_activeLinks.Count > 0 && !_showCreateForm)
+            {
+                @foreach (var link in _activeLinks)
+                {
+                    var settings = link.GetSettings<AlbumShareSettings>();
+                    var fullUrl = GetFullUrl(link);
+                    var guestUploadCount = _album?.Media.Count(m => string.Equals(m.AddedByShareLinkId, link.Id, StringComparison.Ordinal)) ?? 0;
+
+                    <MudPaper @key="link.Id" Elevation="0" Outlined="true" Class="pa-4 rounded-xl d-flex flex-column gap-3">
+                        @* --- Status & Meta Header --- *@
+                        <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                            <div class="d-flex align-center gap-2 flex-wrap">
+                                @if (settings.IsPublished)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Filled" Icon="@Icons.Material.Filled.Visibility">
+                                        @Loc["Published Gallery"]
+                                    </MudChip>
+                                }
+                                else
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled" Icon="@Icons.Material.Filled.PhotoCamera">
+                                        @Loc["Collecting Uploads (Hidden)"]
+                                    </MudChip>
+                                }
+
+                                @if (link.HasPasscode)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Lock">
+                                        @Loc["Passcode"]
+                                    </MudChip>
+                                }
+
+                                <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.CloudUpload">
+                                    @string.Format(Loc["{0} event upload(s)"].Value, guestUploadCount)
+                                </MudChip>
+                            </div>
+
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                @(link.ExpiresAtUtc.HasValue
+                                    ? string.Format(Loc["Expires {0}"].Value, link.ExpiresAtUtc.Value.ToLocalTime().ToString("g"))
+                                    : Loc["Never expires"].Value)
+                            </MudText>
+                        </div>
+
+                        @if (!string.IsNullOrWhiteSpace(fullUrl))
+                        {
+                            <QrCodeDisplay Url="@fullUrl"
+                                           SizePx="190"
+                                           EventTitle="@(_album?.Title ?? link.Label)"
+                                           EventSubtitle="@(settings.WelcomeMessage ?? (settings.IsPublished ? Loc["Scan to view and download event photos"].Value : Loc["Scan to drop your photos & videos — revealed once published!"].Value))"
+                                           PrintCtaLabel="@(settings.IsPublished ? Loc["Scan to view the album"].Value : Loc["Scan to upload your photos & videos"].Value)"
+                                           PasscodeHint="@(link.HasPasscode ? Loc["Passcode required — ask the host"].Value : null)"
+                                           ServerProfile="@_profile" />
+
+                            <MudPaper Class="pa-2 px-3 d-flex align-center justify-space-between rounded-lg gap-2"
+                                      Elevation="0" Outlined="true"
+                                      Style="background: var(--mud-palette-background-grey); overflow: hidden; width: 100%;">
+                                <MudText Typo="Typo.body2"
+                                         Style="font-family: monospace; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0;">
+                                    @fullUrl
+                                </MudText>
+                                <MudTooltip Text="@Loc["Copy Link"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" OnClick="@(() => CopyTextAsync(fullUrl))" />
+                                </MudTooltip>
+                            </MudPaper>
+                        }
+
+                        @if (CanPostToChat && _album != null)
+                        {
+                            <MudButton Variant="Variant.Outlined"
+                                       Color="Color.Primary"
+                                       StartIcon="@Icons.Material.Filled.Forum"
+                                       OnClick="@(() => PostToChatAsync(link))"
+                                       FullWidth="true"
+                                       Class="rounded-lg">
+                                @Loc["Post to Chat Channel"]
+                            </MudButton>
+                        }
+
+                        <MudDivider />
+
+                        @* --- Publish / Unpublish & Post-Publish Uploads Controls --- *@
+                        @if (CanManageLink(link))
+                        {
+                            @if (!settings.IsPublished)
+                            {
+                                <div class="d-flex flex-column gap-2">
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                        @Loc["Guests can currently upload photos & videos and delete their own mistakes, but cannot see other photos in the album. When ready, publish the album to reveal it on this exact same link."]
+                                    </MudText>
+                                    <MudButton Variant="Variant.Filled"
+                                               Color="Color.Success"
+                                               StartIcon="@Icons.Material.Filled.Publish"
+                                               OnClick="@(() => SetPublishedAsync(link, true))"
+                                               FullWidth="true"
+                                               Class="rounded-lg py-2">
+                                        @{
+                                            var mediaCount = _album?.Media.Count ?? 0;
+                                        }
+                                        @(mediaCount == 1
+                                            ? Loc["Publish Album (1 item)"].Value
+                                            : string.Format(Loc["Publish Album ({0} items)"].Value, mediaCount))
+                                    </MudButton>
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="d-flex flex-column gap-2">
+                                    <div class="d-flex align-center justify-space-between gap-2">
+                                        <div>
+                                            <MudText Typo="Typo.body2" Style="font-weight: 600;">@Loc["Allow late guest uploads"]</MudText>
+                                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                                @Loc["When off, the published link is view and download only."]
+                                            </MudText>
+                                        </div>
+                                        <MudSwitch T="bool"
+                                                   Color="Color.Primary"
+                                                   Value="@settings.AllowUploadsAfterPublish"
+                                                   ValueChanged="@(v => SetAllowLateUploadsAsync(link, v))" />
+                                    </div>
+                                    <MudButton Variant="Variant.Outlined"
+                                               Color="Color.Warning"
+                                               Size="Size.Small"
+                                               StartIcon="@Icons.Material.Filled.VisibilityOff"
+                                               OnClick="@(() => SetPublishedAsync(link, false))"
+                                               Class="rounded-lg align-self-start">
+                                        @Loc["Unpublish (Return to Upload-Only)"]
+                                    </MudButton>
+                                </div>
+                            }
+
+                            <MudDivider />
+
+                            <ShareLinkPasscodeControl Link="@link"
+                                                      CurrentUser="@CurrentUser"
+                                                      OnChanged="RefreshLinks" />
+
+                            <div class="d-flex justify-end pt-1">
+                                <MudButton Variant="Variant.Text"
+                                           Color="Color.Error"
+                                           Size="Size.Small"
+                                           StartIcon="@Icons.Material.Filled.LinkOff"
+                                           OnClick="@(() => RevokeLinkAsync(link))">
+                                    @Loc["Revoke Link"]
+                                </MudButton>
+                            </div>
+                        }
+                    </MudPaper>
+                }
+
+                @if (CanCreateNewLink)
+                {
+                    <MudButton Variant="Variant.Text"
+                               Color="Color.Primary"
+                               Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.AddLink"
+                               OnClick="@(() => _showCreateForm = true)"
+                               Class="align-self-start">
+                        @Loc["Create another link"]
+                    </MudButton>
+                }
+            }
+            else if (CanCreateNewLink)
+            {
+                @if (_activeLinks.Count > 0)
+                {
+                    <MudButton Variant="Variant.Text"
+                               Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.ArrowBack"
+                               OnClick="@(() => _showCreateForm = false)"
+                               Class="align-self-start">
+                        @Loc["Back to active links"]
+                    </MudButton>
+                }
+
+                @if (_album?.IsEncrypted == true && IsVaultLocked)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="rounded-lg">
+                        @Loc["Unlock your Secure Vault before creating an external link for this encrypted album."]
+                    </MudAlert>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                        @Loc["Share a QR code or link so guests without a Spokes account can drop photos and videos straight into this album."]
+                    </MudText>
+
+                    @* Mode selector *@
+                    <MudRadioGroup T="bool" @bind-Value="_startPublished">
+                        <MudStack Spacing="2">
+                            <MudPaper Elevation="0" Outlined="true" Class="pa-3 rounded-lg">
+                                <MudRadio T="bool" Value="false" Color="Color.Primary" Dense="true">
+                                    <div>
+                                        <MudText Typo="Typo.body2" Style="font-weight: 600;">@Loc["Event Upload Mode (Hidden until published)"]</MudText>
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); display: block;">
+                                            @Loc["Guests can upload and delete their own uploads, but cannot see other photos until you curate and click Publish."]
+                                        </MudText>
+                                    </div>
+                                </MudRadio>
+                            </MudPaper>
+                            <MudPaper Elevation="0" Outlined="true" Class="pa-3 rounded-lg">
+                                <MudRadio T="bool" Value="true" Color="Color.Primary" Dense="true">
+                                    <div>
+                                        <MudText Typo="Typo.body2" Style="font-weight: 600;">@Loc["Published Gallery (Visible immediately)"]</MudText>
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); display: block;">
+                                            @Loc["Guests can immediately browse and download the album."]
+                                        </MudText>
+                                    </div>
+                                </MudRadio>
+                            </MudPaper>
+                        </MudStack>
+                    </MudRadioGroup>
+
+                    @if (_startPublished)
+                    {
+                        <div class="d-flex align-center justify-space-between px-1">
+                            <MudText Typo="Typo.body2">@Loc["Also allow guest uploads"]</MudText>
+                            <MudSwitch T="bool" Color="Color.Primary" @bind-Value="_allowUploadsWhenPublished" />
+                        </div>
+                    }
+
+                    <MudTextField T="string"
+                                  @bind-Value="_welcomeMessage"
+                                  Label="@Loc["Event Welcome Message (optional)"]"
+                                  Placeholder="@Loc["e.g. Drop your favorite photos from Saturday night!"]"
+                                  Variant="Variant.Outlined"
+                                  Margin="Margin.Dense"
+                                  MaxLength="240" />
+
+                    <LinkLifetimePicker Duration="@_lifetime"
+                                        Label="@Loc["Link Expiration"]"
+                                        AllowNever="@_serverAllowsNever"
+                                        HelperText="@ExpirationHelperText" />
+
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="6">
+                            <MudTextField T="string"
+                                          @bind-Value="_passcode"
+                                          Label="@Loc["Passcode (Optional)"]"
+                                          Placeholder="@Loc["4–64 characters"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          MaxLength="64" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6">
+                            <SpokesNumericField T="int?"
+                                             @bind-Value="_maxGuestUploads"
+                                             Label="@Loc["Max Guest Uploads (optional)"]"
+                                             Placeholder="@Loc["Unlimited"]"
+                                             Variant="Variant.Outlined"
+                                             Margin="Margin.Dense"
+                                             Min="1"
+                                             Max="5000" />
+                        </MudItem>
+                    </MudGrid>
+
+                    <div class="d-flex align-center justify-space-between px-1">
+                        <div>
+                            <MudText Typo="Typo.body2">@string.Format(Loc["Use short code link (e.g. {0})"].Value, ExampleShortCodeUrl)</MudText>
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                @Loc["Requires a passcode for security."]
+                            </MudText>
+                        </div>
+                        <MudSwitch T="bool" Color="Color.Primary" @bind-Value="_useShortCode" Disabled="@string.IsNullOrWhiteSpace(_passcode)" />
+                    </div>
+                }
+            }
+            else
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="rounded-lg">
+                    @Loc["External sharing for albums is disabled by the server administrator."]
+                </MudAlert>
+            }
+        </div>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Close">@Loc["Close"]</MudButton>
+        @if ((_activeLinks.Count == 0 || _showCreateForm) && CanCreateNewLink && !(_album?.IsEncrypted == true && IsVaultLocked))
+        {
+            <MudButton Variant="Variant.Filled"
+                       Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.QrCode2"
+                       OnClick="CreateLinkAsync"
+                       Disabled="@_isSubmitting"
+                       Class="rounded-lg px-5">
+                @Loc["Create Event Link"]
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public Album? Album { get; set; }
+    [Parameter] public ExternalShareLink? ExistingShareLink { get; set; }
+    [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = default!;
+    [Parameter] public string? PlainAlbumKey { get; set; }
+    [Parameter] public bool IsVaultLocked { get; set; }
+
+    private CompanyProfile? _profile;
+    private Album? _album;
+    private List<ExternalShareLink> _activeLinks = [];
+    private readonly Dictionary<string, string> _revealedUrls = new(StringComparer.Ordinal);
+    private bool _showCreateForm;
+    private bool _isSubmitting;
+    private string? _errorMessage;
+
+    // Create form state
+    private bool _startPublished;
+    private bool _allowUploadsWhenPublished;
+    private string _welcomeMessage = string.Empty;
+    private LinkLifetimeDuration _lifetime = new() { Value = 7, Unit = LinkLifetimeUnit.Days };
+    private string _passcode = string.Empty;
+    private bool _useShortCode;
+    private int? _maxGuestUploads;
+    private bool _serverAllowsNever;
+
+    private bool IsAlbumExternalShareEnabled =>
+        _profile != null && AlbumShareProvider.IsShareEnabled(_profile, null);
+
+    private bool CanCreateNewLink =>
+        IsAlbumExternalShareEnabled &&
+        _album != null &&
+        string.Equals(_album.OwnerId, CurrentUser.Id, StringComparison.Ordinal);
+
+    private bool CanPostToChat =>
+        CurrentUser.IsActiveUnsuspended &&
+        CurrentUser.HasEffectivePermission(AppPermissions.Chat.Use, allowSuspended: false);
+
+    private string ExampleShortCodeUrl => $"{Nav.BaseUri.TrimEnd('/')}/s/abcd-1234";
+
+    private string ExpirationHelperText =>
+        _serverAllowsNever
+            ? Loc["Choose how long the link stays active, or Never to keep it open indefinitely."].Value
+            : string.Format(Loc["Server policy limits links to a maximum of {0}."].Value, _profile?.ExternalShare.MaxLinkLifetime.ToDisplayString(Loc) ?? "7 days");
+
+    protected override void OnInitialized()
+    {
+        _profile = Db.CompanyProfile.Get();
+        _serverAllowsNever = _profile?.ExternalShare.MaxLinkLifetime.IsNever == true;
+
+        var targetAlbumId = Album?.Id ?? ExistingShareLink?.ResourceId;
+        _album = !string.IsNullOrWhiteSpace(targetAlbumId) ? Db.Albums.GetById(targetAlbumId) ?? Album : Album;
+
+        if (_serverAllowsNever)
+        {
+            _lifetime = new LinkLifetimeDuration { Value = 14, Unit = LinkLifetimeUnit.Days };
+        }
+        else if (_profile?.ExternalShare.MaxLinkLifetime != null)
+        {
+            _lifetime = _profile.ExternalShare.MaxLinkLifetime.Clone();
+        }
+
+        RefreshLinks();
+    }
+
+    private void RefreshLinks()
+    {
+        _revealedUrls.Clear();
+        if (ExistingShareLink != null && Album == null)
+        {
+            var live = ShareService.GetValidShareLinkById(ExistingShareLink.Id);
+            _activeLinks = live != null ? [live] : [];
+        }
+        else if (_album != null)
+        {
+            _activeLinks = ShareService.GetActiveLinksForResource(
+                ExternalShareCapabilities.ResourceTypeAlbum,
+                _album.Id,
+                CurrentUser);
+        }
+        else
+        {
+            _activeLinks = [];
+        }
+
+        foreach (var link in _activeLinks)
+        {
+            var revealed = ShareService.RevealShareRelativeUrl(link.Id, CurrentUser);
+            if (revealed.IsSuccess && !string.IsNullOrWhiteSpace(revealed.Value))
+            {
+                _revealedUrls[link.Id] = Nav.BaseUri.TrimEnd('/') + revealed.Value;
+            }
+        }
+    }
+
+    private string GetFullUrl(ExternalShareLink link) =>
+        _revealedUrls.TryGetValue(link.Id, out var url) ? url : string.Empty;
+
+    private bool CanManageLink(ExternalShareLink link) =>
+        ShareService.CanRevokeGrant(link, CurrentUser);
+
+    private async Task CreateLinkAsync()
+    {
+        if (_album == null || _isSubmitting) return;
+        _errorMessage = null;
+        _isSubmitting = true;
+
+        try
+        {
+            var trimmedPass = string.IsNullOrWhiteSpace(_passcode) ? null : _passcode.Trim();
+            if (trimmedPass != null && (trimmedPass.Length < 4 || trimmedPass.Length > 64))
+            {
+                _errorMessage = Loc["Passcode must be between 4 and 64 characters."].Value;
+                return;
+            }
+
+            bool shortCode = _useShortCode && trimmedPass != null;
+            var settings = new AlbumShareSettings
+            {
+                IsPublished = _startPublished,
+                AllowUploadsAfterPublish = _startPublished && _allowUploadsWhenPublished,
+                WelcomeMessage = string.IsNullOrWhiteSpace(_welcomeMessage) ? null : _welcomeMessage.Trim(),
+                MaxGuestUploads = _maxGuestUploads is > 0 ? _maxGuestUploads : null,
+                PublishedAtUtc = _startPublished ? DateTime.UtcNow : null,
+                EncryptedAlbumKey = _album.IsEncrypted && !string.IsNullOrWhiteSpace(PlainAlbumKey)
+                    ? AlbumShareProvider.WrapAlbumKeyForShare(PlainAlbumKey)
+                    : null
+            };
+
+            var tempLink = new ExternalShareLink();
+            tempLink.SetSettings(settings);
+
+            var now = DateTime.UtcNow;
+            var request = new ExternalShareCreateRequest(
+                ResourceType: ExternalShareCapabilities.ResourceTypeAlbum,
+                ResourceId: _album.Id,
+                Capabilities: [ExternalShareCapabilities.Album.Upload, ExternalShareCapabilities.Album.View],
+                Label: _album.Title,
+                ExpiresAtUtc: _lifetime.IsNever ? null : _lifetime.ComputeExpiryUtc(now),
+                Passcode: trimmedPass,
+                UseShortCode: shortCode,
+                Settings: tempLink.Settings,
+                NeverExpires: _lifetime.IsNever);
+
+            var result = ShareService.CreateGrant(CurrentUser, request);
+            if (!result.IsSuccess || result.Value == null)
+            {
+                _errorMessage = result.ErrorMessage ?? Loc["Unable to create event album link."].Value;
+                return;
+            }
+
+            _showCreateForm = false;
+            _passcode = string.Empty;
+            _useShortCode = false;
+            RefreshLinks();
+            Snackbar.Add(Loc["Event album link created!"].Value, Severity.Success);
+        }
+        finally
+        {
+            _isSubmitting = false;
+            await Task.CompletedTask;
+        }
+    }
+
+    private Task SetPublishedAsync(ExternalShareLink link, bool publish)
+    {
+        var result = ShareService.UpdateGrantSettings(link.Id, CurrentUser, l =>
+        {
+            var s = l.GetSettings<AlbumShareSettings>();
+            s.IsPublished = publish;
+            if (publish)
+            {
+                s.PublishedAtUtc = DateTime.UtcNow;
+                // Default to locking uploads when transitioning from Collecting -> Published
+                s.AllowUploadsAfterPublish = false;
+            }
+            l.SetSettings(s);
+        });
+
+        if (result.IsSuccess)
+        {
+            RefreshLinks();
+            Snackbar.Add(
+                publish
+                    ? Loc["Album published! Guests with the link can now view all photos."].Value
+                    : Loc["Album returned to upload-only mode."].Value,
+                Severity.Success);
+        }
+        else
+        {
+            Snackbar.Add(result.ErrorMessage ?? Loc["Unable to update link."].Value, Severity.Error);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private Task SetAllowLateUploadsAsync(ExternalShareLink link, bool allow)
+    {
+        var result = ShareService.UpdateGrantSettings(link.Id, CurrentUser, l =>
+        {
+            var s = l.GetSettings<AlbumShareSettings>();
+            s.AllowUploadsAfterPublish = allow;
+            l.SetSettings(s);
+        });
+
+        if (result.IsSuccess)
+        {
+            RefreshLinks();
+            Snackbar.Add(
+                allow
+                    ? Loc["Late guest uploads enabled."].Value
+                    : Loc["Published link locked to view & download only."].Value,
+                Severity.Info);
+        }
+        else
+        {
+            Snackbar.Add(result.ErrorMessage ?? Loc["Unable to update link."].Value, Severity.Error);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task RevokeLinkAsync(ExternalShareLink link)
+    {
+        var res = await ShareService.RevokeGrantAsync(link.Id, CurrentUser);
+        if (res.IsSuccess)
+        {
+            Snackbar.Add(Loc["Share link revoked."].Value, Severity.Success);
+            RefreshLinks();
+        }
+        else
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to revoke share link."].Value, Severity.Error);
+        }
+    }
+
+    private async Task CopyTextAsync(string text)
+    {
+        var copied = await JS.InvokeSafeAsync<bool>("SpokesBridge.copyText", false, text);
+        if (copied)
+        {
+            Snackbar.Add(Loc["Link copied to clipboard."].Value, Severity.Success);
+        }
+        else
+        {
+            Snackbar.Add(Loc["Unable to copy link automatically."].Value, Severity.Warning);
+        }
+    }
+
+    private async Task PostToChatAsync(ExternalShareLink link)
+    {
+        if (_album == null) return;
+        await EventAlbumChatPostHelper.PostEventLinkToChatAsync(
+            link,
+            _album,
+            CurrentUser,
+            DialogService,
+            ChatService,
+            Db,
+            ScopedKeystore,
+            Snackbar,
+            Nav,
+            Loc);
+    }
+
+    private void Close() => MudDialog.Close(DialogResult.Ok(_activeLinks.Count > 0));
+}

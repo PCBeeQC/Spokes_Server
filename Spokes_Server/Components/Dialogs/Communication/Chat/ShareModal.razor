@@ -4,11 +4,25 @@
 
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">@Loc["Share to Spokes"]</MudText>
+        <MudText Typo="Typo.h6">@(!string.IsNullOrWhiteSpace(DialogTitle) ? DialogTitle : Loc["Share to Spokes"].Value)</MudText>
     </TitleContent>
     <DialogContent>
+        @if (!string.IsNullOrWhiteSpace(PreviewTitle))
+        {
+            <MudPaper Elevation="0" Outlined="true" Class="pa-3 mb-3 rounded-lg d-flex align-center gap-3" Style="background: var(--mud-palette-background-grey);">
+                <MudIcon Icon="@Icons.Material.Filled.PhotoCamera" Color="Color.Primary" />
+                <div style="min-width: 0;">
+                    <MudText Typo="Typo.subtitle2" Style="font-weight: 700;" Class="text-truncate">@PreviewTitle</MudText>
+                    @if (!string.IsNullOrWhiteSpace(PreviewSubtitle))
+                    {
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); display: block;" Class="text-truncate">@PreviewSubtitle</MudText>
+                    }
+                </div>
+            </MudPaper>
+        }
+
         <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Destination Channel"]</MudText>
-        <div style="height: 450px; border: 1px solid var(--mud-palette-lines-default); border-radius: 4px; overflow: hidden; margin-bottom: 8px;">
+        <div style="height: @(ShowOptionalNote ? "340px" : "450px"); border: 1px solid var(--mud-palette-lines-default); border-radius: 4px; overflow: hidden; margin-bottom: 8px;">
             <ChatSidebar 
                 Channels="Channels" 
                 SelectedChannelId="@SelectedChannelId" 
@@ -22,18 +36,30 @@
             var selectedChannel = Channels.FirstOrDefault(c => c.Id == SelectedChannelId);
             if (selectedChannel != null)
             {
-                <div class="d-flex align-center gap-2 mb-4 pa-2" style="background: var(--mud-palette-background); border-radius: 4px; border: 1px solid var(--mud-palette-lines-default);">
+                <div class="d-flex align-center gap-2 mb-3 pa-2" style="background: var(--mud-palette-background); border-radius: 4px; border: 1px solid var(--mud-palette-lines-default);">
                     <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Size="Size.Small" />
                     <MudText Typo="Typo.body2">@Loc["Sharing to:"] <strong>@GetChannelDisplayName(selectedChannel)</strong></MudText>
                 </div>
             }
         }
 
+        @if (ShowOptionalNote)
+        {
+            <MudTextField T="string"
+                          @bind-Value="_optionalNote"
+                          Label="@Loc["Add a message (optional)"]"
+                          Placeholder="@(!string.IsNullOrWhiteSpace(OptionalNotePlaceholder) ? OptionalNotePlaceholder : Loc["e.g. Drop your photos from tonight here!"].Value)"
+                          Variant="Variant.Outlined"
+                          Margin="Margin.Dense"
+                          MaxLength="500"
+                          Lines="2" />
+        }
+
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="Close">@Loc["Close"]</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="ProceedToChannel" Disabled="@(string.IsNullOrEmpty(SelectedChannelId))">
-            <span>@Loc["Go to channel"]</span>
+            <span>@(!string.IsNullOrWhiteSpace(ConfirmButtonText) ? ConfirmButtonText : Loc["Go to channel"].Value)</span>
         </MudButton>
     </DialogActions>
 </MudDialog>
@@ -46,7 +72,15 @@
     [Inject] private IChatChannelAccessService ChatAccess { get; set; } = default!;
     [Inject] private IUserPrivacyService PrivacyService { get; set; } = default!;
 
+    [Parameter] public string? DialogTitle { get; set; }
+    [Parameter] public string? ConfirmButtonText { get; set; }
+    [Parameter] public bool ShowOptionalNote { get; set; }
+    [Parameter] public string? OptionalNotePlaceholder { get; set; }
+    [Parameter] public string? PreviewTitle { get; set; }
+    [Parameter] public string? PreviewSubtitle { get; set; }
+
     private string? SelectedChannelId { get; set; }
+    private string _optionalNote = string.Empty;
     private List<ChatChannel> Channels { get; set; } = new();
     private List<Employee> _employees = new();
     private string? _currentUserId;
@@ -93,7 +127,11 @@
     private void ProceedToChannel()
     {
         if (string.IsNullOrEmpty(SelectedChannelId)) return;
-        MudDialog.Close(DialogResult.Ok(new ShareResult { ChannelId = SelectedChannelId }));
+        MudDialog.Close(DialogResult.Ok(new ShareResult
+        {
+            ChannelId = SelectedChannelId,
+            OptionalNote = string.IsNullOrWhiteSpace(_optionalNote) ? null : _optionalNote.Trim()
+        }));
     }
 
     private string GetChannelDisplayName(ChatChannel channel) => ChatChannelFormatter.GetDisplayName(channel, _currentUserId, _employees, loc: Loc);
@@ -101,5 +139,6 @@
     public class ShareResult
     {
         public string? ChannelId { get; set; }
+        public string? OptionalNote { get; set; }
     }
 }

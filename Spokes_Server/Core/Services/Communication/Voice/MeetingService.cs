@@ -15,6 +15,7 @@ using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Security;
 using Spokes_Server.Core.Services.Security.ExternalShare;
@@ -130,10 +131,12 @@ public class MeetingService
             return SpokesResult<MeetingCreateResult>.Failure("Meetings are disabled by the server administrator.", "MEETINGS_DISABLED");
         }
 
-        if (creator == null || !creator.IsActiveUnsuspended || !creator.HasEffectivePermission(AppPermissions.Meetings.Create, allowSuspended: false))
+        var liveCreator = DomainActorGuard.ResolveLiveActor(_employees, creator);
+        if (liveCreator == null || !liveCreator.IsActiveUnsuspended || !liveCreator.HasEffectivePermission(AppPermissions.Meetings.Create, allowSuspended: false))
         {
             return SpokesResult<MeetingCreateResult>.Failure("Unauthorized.", "FORBIDDEN");
         }
+        creator = liveCreator;
 
         var title = string.IsNullOrWhiteSpace(request.Title)
             ? $"{creator.FullName}'s Meeting"
@@ -158,32 +161,24 @@ public class MeetingService
             return SpokesResult<MeetingCreateResult>.Success(new MeetingCreateResult(meeting, null));
         }
 
-        var settings = new MeetingShareSettings
-        {
-            TargetKind = MeetingTargetKind.StandaloneMeeting,
-            RequireLobby = request.RequireLobby,
-            AllowGuestCamera = request.AllowGuestCamera,
-            AllowGuestScreenShare = request.AllowGuestScreenShare,
-            AllowGuestChat = request.AllowGuestChat,
-            AllowAnyMemberToAdmit = request.AllowAnyMemberToAdmit,
-            AutoCloseWhenEmptyMinutes = meeting.AutoCloseWhenEmptyMinutes
-        };
-
-        var capabilities = BuildCapabilities(settings);
-        var shareNode = System.Text.Json.JsonSerializer.SerializeToNode(settings)?.AsObject();
-        var effectiveDuration = request.Expiry ?? new LinkLifetimeDuration { Value = 24, Unit = LinkLifetimeUnit.Hours };
-        var expiryUtc = effectiveDuration.ComputeExpiryUtc(DateTime.UtcNow);
-
-        var grantResult = _shareService.CreateGrant(creator, new ExternalShareCreateRequest(
-            ResourceType: ExternalShareCapabilities.ResourceTypeMeeting,
-            ResourceId: meeting.Id,
-            Capabilities: capabilities,
-            Label: meeting.Title,
-            ExpiresAtUtc: expiryUtc,
-            Passcode: request.Passcode,
-            UseShortCode: request.UseShortCode,
-            Settings: shareNode,
-            NeverExpires: effectiveDuration.IsNever));
+        var grantResult = CreateMeetingShareGrant(
+            creator,
+            resourceId: meeting.Id,
+            label: meeting.Title,
+            settings: new MeetingShareSettings
+            {
+                TargetKind = MeetingTargetKind.StandaloneMeeting,
+                RequireLobby = request.RequireLobby,
+                AllowGuestCamera = request.AllowGuestCamera,
+                AllowGuestScreenShare = request.AllowGuestScreenShare,
+                AllowGuestChat = request.AllowGuestChat,
+                AllowAnyMemberToAdmit = request.AllowAnyMemberToAdmit,
+                AutoCloseWhenEmptyMinutes = meeting.AutoCloseWhenEmptyMinutes
+            },
+            expiry: request.Expiry,
+            defaultExpiry: new LinkLifetimeDuration { Value = 24, Unit = LinkLifetimeUnit.Hours },
+            passcode: request.Passcode,
+            useShortCode: request.UseShortCode);
 
         if (!grantResult.IsSuccess || grantResult.Value == null)
         {
@@ -207,10 +202,12 @@ public class MeetingService
             return SpokesResult<MeetingCreateResult>.Failure("Voice channel ID is required.", "INVALID_REQUEST");
         }
 
-        if (creator == null || !creator.IsActiveUnsuspended || !creator.HasEffectivePermission(AppPermissions.Chat.CreateInviteLinks, allowSuspended: false))
+        var liveCreator = DomainActorGuard.ResolveLiveActor(_employees, creator);
+        if (liveCreator == null || !liveCreator.IsActiveUnsuspended)
         {
             return SpokesResult<MeetingCreateResult>.Failure("Unauthorized.", "FORBIDDEN");
         }
+        creator = liveCreator;
 
         if (!_shareService.GetConfig().AllowGuestVoiceChannelInvites)
         {
@@ -228,32 +225,29 @@ public class MeetingService
             return SpokesResult<MeetingCreateResult>.Failure("You do not have access to this voice channel.", "FORBIDDEN");
         }
 
-        var settings = new MeetingShareSettings
+        if (!_chatAuth.CanUserCreateVoiceInviteLinks(channel, creator))
         {
-            TargetKind = MeetingTargetKind.VoiceChannel,
-            RequireLobby = request.RequireLobby,
-            AllowGuestCamera = request.AllowGuestCamera,
-            AllowGuestScreenShare = request.AllowGuestScreenShare,
-            AllowGuestChat = request.AllowGuestChat,
-            AllowAnyMemberToAdmit = request.AllowAnyMemberToAdmit,
-            AutoCloseWhenEmptyMinutes = request.AutoCloseWhenEmptyMinutes is > 0 ? request.AutoCloseWhenEmptyMinutes : null
-        };
+            return SpokesResult<MeetingCreateResult>.Failure("Unauthorized.", "FORBIDDEN");
+        }
 
-        var capabilities = BuildCapabilities(settings);
-        var shareNode = System.Text.Json.JsonSerializer.SerializeToNode(settings)?.AsObject();
-        var effectiveDuration = request.Expiry ?? new LinkLifetimeDuration { Value = 6, Unit = LinkLifetimeUnit.Hours };
-        var expiryUtc = effectiveDuration.ComputeExpiryUtc(DateTime.UtcNow);
-
-        var grantResult = _shareService.CreateGrant(creator, new ExternalShareCreateRequest(
-            ResourceType: ExternalShareCapabilities.ResourceTypeMeeting,
-            ResourceId: channel.Id,
-            Capabilities: capabilities,
-            Label: $"Voice Invite: {channel.Name}",
-            ExpiresAtUtc: expiryUtc,
-            Passcode: request.Passcode,
-            UseShortCode: request.UseShortCode,
-            Settings: shareNode,
-            NeverExpires: effectiveDuration.IsNever));
+        var grantResult = CreateMeetingShareGrant(
+            creator,
+            resourceId: channel.Id,
+            label: $"Voice Invite: {channel.Name}",
+            settings: new MeetingShareSettings
+            {
+                TargetKind = MeetingTargetKind.VoiceChannel,
+                RequireLobby = request.RequireLobby,
+                AllowGuestCamera = request.AllowGuestCamera,
+                AllowGuestScreenShare = request.AllowGuestScreenShare,
+                AllowGuestChat = request.AllowGuestChat,
+                AllowAnyMemberToAdmit = request.AllowAnyMemberToAdmit,
+                AutoCloseWhenEmptyMinutes = request.AutoCloseWhenEmptyMinutes is > 0 ? request.AutoCloseWhenEmptyMinutes : null
+            },
+            expiry: request.Expiry,
+            defaultExpiry: new LinkLifetimeDuration { Value = 6, Unit = LinkLifetimeUnit.Hours },
+            passcode: request.Passcode,
+            useShortCode: request.UseShortCode);
 
         if (!grantResult.IsSuccess || grantResult.Value == null)
         {
@@ -263,6 +257,33 @@ public class MeetingService
         }
 
         return SpokesResult<MeetingCreateResult>.Success(new MeetingCreateResult(null, grantResult.Value));
+    }
+
+    private SpokesResult<ExternalShareCreateResult> CreateMeetingShareGrant(
+        Employee creator,
+        string resourceId,
+        string label,
+        MeetingShareSettings settings,
+        LinkLifetimeDuration? expiry,
+        LinkLifetimeDuration defaultExpiry,
+        string? passcode,
+        bool useShortCode)
+    {
+        var capabilities = BuildCapabilities(settings);
+        var shareNode = System.Text.Json.JsonSerializer.SerializeToNode(settings)?.AsObject();
+        var effectiveDuration = expiry ?? defaultExpiry;
+        var expiryUtc = effectiveDuration.ComputeExpiryUtc(DateTime.UtcNow);
+
+        return _shareService.CreateGrant(creator, new ExternalShareCreateRequest(
+            ResourceType: ExternalShareCapabilities.ResourceTypeMeeting,
+            ResourceId: resourceId,
+            Capabilities: capabilities,
+            Label: label,
+            ExpiresAtUtc: expiryUtc,
+            Passcode: passcode,
+            UseShortCode: useShortCode,
+            Settings: shareNode,
+            NeverExpires: effectiveDuration.IsNever));
     }
 
     public PublicMeetingStateDto? BuildGuestMeetingState(ExternalShareLink grant, ExternalGuestSession session, string? fallbackBaseUri = null)
@@ -561,27 +582,28 @@ public class MeetingService
             VoiceSessionId = voiceSessionId
         });
 
-        var token = new AccessToken(apiKey, apiSecret)
-            .WithIdentity(guestIdentity)
-            .WithName(displayName)
-            .WithMetadata(metadataJson)
-            .WithTtl(tokenTtl.Value);
-
-        token.WithGrants(new VideoGrants
-        {
-            RoomJoin = true,
-            Room = roomName,
-            CanPublish = true,
-            CanPublishSources = publishSources,
-            CanPublishData = settings.AllowGuestChat && liveGrant.Capabilities.Contains(ExternalShareCapabilities.Meeting.Chat),
-            CanSubscribe = true
-        });
+        var jwt = LiveKitService.MintAccessTokenJwt(
+            apiKey,
+            apiSecret,
+            guestIdentity,
+            displayName,
+            new VideoGrants
+            {
+                RoomJoin = true,
+                Room = roomName,
+                CanPublish = true,
+                CanPublishSources = publishSources,
+                CanPublishData = settings.AllowGuestChat && liveGrant.Capabilities.Contains(ExternalShareCapabilities.Meeting.Chat),
+                CanSubscribe = true
+            },
+            metadataJson,
+            tokenTtl.Value);
 
         var liveKitUrl = LiveKitService.ResolveClientWebSocketUrl(_configuration, sysConfig, fallbackBaseUri);
 
         return SpokesResult<PublicMeetingJoinTokenDto>.Success(new PublicMeetingJoinTokenDto
         {
-            Token = token.ToJwt(),
+            Token = jwt,
             LiveKitUrl = liveKitUrl,
             RoomName = roomName,
             GuestIdentity = guestIdentity,
@@ -640,23 +662,24 @@ public class MeetingService
             VoiceSessionId = voiceSessionId?.Trim() ?? string.Empty
         }.ToJson();
 
-        var token = new AccessToken(apiKey, apiSecret)
-            .WithIdentity(liveMember.Id)
-            .WithName(liveMember.FullName)
-            .WithMetadata(metadataJson);
-
-        token.WithGrants(new VideoGrants
-        {
-            RoomJoin = true,
-            Room = roomName,
-            CanPublish = true,
-            CanPublishData = true,
-            CanSubscribe = true
-        });
+        var jwt = LiveKitService.MintAccessTokenJwt(
+            apiKey,
+            apiSecret,
+            liveMember.Id,
+            liveMember.FullName,
+            new VideoGrants
+            {
+                RoomJoin = true,
+                Room = roomName,
+                CanPublish = true,
+                CanPublishData = true,
+                CanSubscribe = true
+            },
+            metadataJson);
 
         return SpokesResult<PublicMeetingJoinTokenDto>.Success(new PublicMeetingJoinTokenDto
         {
-            Token = token.ToJwt(),
+            Token = jwt,
             LiveKitUrl = LiveKitService.ResolveClientWebSocketUrl(_configuration, sysConfig, fallbackBaseUri),
             RoomName = roomName,
             GuestIdentity = liveMember.Id,
@@ -741,6 +764,40 @@ public class MeetingService
         return SpokesResult.Success();
     }
 
+    /// <summary>
+    /// Resolves the canonical reason why a guest's meeting session ended based on
+    /// persisted lobby status and revocation reason.
+    /// </summary>
+    public static MeetingGuestEndedReason ResolveGuestEndedReason(
+        ExternalGuestSession? session,
+        MeetingGuestEndedReason defaultReason = MeetingGuestEndedReason.Disconnected)
+    {
+        if (session == null)
+        {
+            return defaultReason;
+        }
+
+        var lobbyStatus = session.GetState<MeetingGuestSessionState>().LobbyStatus;
+        if (lobbyStatus == MeetingLobbyStatus.Kicked ||
+            string.Equals(session.RevocationReason, ExternalShareRevocationReasons.KickedByHost, StringComparison.Ordinal))
+        {
+            return MeetingGuestEndedReason.Kicked;
+        }
+
+        if (lobbyStatus == MeetingLobbyStatus.Denied ||
+            string.Equals(session.RevocationReason, ExternalShareRevocationReasons.LobbyDenied, StringComparison.Ordinal))
+        {
+            return MeetingGuestEndedReason.Declined;
+        }
+
+        if (string.Equals(session.RevocationReason, ExternalShareRevocationReasons.GrantRevoked, StringComparison.Ordinal))
+        {
+            return MeetingGuestEndedReason.LinkRevoked;
+        }
+
+        return defaultReason;
+    }
+
     public async Task<SpokesResult> DenyGuestAsync(string guestSessionId, Employee? moderator, CancellationToken cancellationToken = default)
     {
         var session = _guestSessions.GetById(guestSessionId);
@@ -761,17 +818,19 @@ public class MeetingService
         session.SetState(st);
         _guestSessions.Save(session);
 
-        await _shareService.RevokeGuestSessionAsync(session.Id, "LobbyDenied", cancellationToken);
+        await _shareService.RevokeGuestSessionAsync(session.Id, ExternalShareRevocationReasons.LobbyDenied, cancellationToken);
         OnLobbyUpdated?.Invoke(roomKey);
         return SpokesResult.Success();
     }
 
     public async Task<SpokesResult> KickGuestAsync(string roomKey, string guestIdentity, Employee? moderator, CancellationToken cancellationToken = default)
     {
-        if (moderator is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(roomKey))
+        var liveModerator = DomainActorGuard.ResolveLiveActor(_employees, moderator);
+        if (liveModerator is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(roomKey))
         {
             return SpokesResult.Failure("Forbidden.", "FORBIDDEN");
         }
+        moderator = liveModerator;
 
         if (!LiveKitService.TryExtractGuestSessionId(guestIdentity, out var guestSessionId))
         {
@@ -801,7 +860,7 @@ public class MeetingService
             st.LobbyStatus = MeetingLobbyStatus.Kicked;
             session.SetState(st);
             _guestSessions.Save(session);
-            await _shareService.RevokeGuestSessionAsync(session.Id, "KickedByHost", cancellationToken);
+            await _shareService.RevokeGuestSessionAsync(session.Id, ExternalShareRevocationReasons.KickedByHost, cancellationToken);
         }
         else
         {
@@ -948,6 +1007,7 @@ public class MeetingService
             }
         }
 
+        await _shareService.ScrubExpiredGrantsAsync(cancellationToken);
         _shareService.PurgeExpiredSessions();
         return closed;
     }

@@ -15,8 +15,10 @@ using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services;
+using Spokes_Server.Core.Services.Collaboration;
 using Spokes_Server.Core.Services.Communication;
 using Spokes_Server.Core.Services.Communication.Chat;
+using Spokes_Server.Core.Services.Communication.Integrations;
 using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Notifications.InApp;
 using Spokes_Server.Core.Services.Communication.Notifications.Presentation;
@@ -36,6 +38,7 @@ using Spokes_Server.Core.Services.Maintenance.Destinations;
 using Spokes_Server.Core.Services.Maintenance.Time;
 using Spokes_Server.Core.Services.Migrations;
 using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Silos;
 using Spokes_Server.Core.Services.Security.ExternalShare;
 using Spokes_Server.Core.Services.Storage;
 using Spokes_Server.Core.Services.UI;
@@ -76,10 +79,22 @@ public static class ServiceCollectionExtensions
 
     public static IServiceCollection AddSpokesDatabase(this IServiceCollection services)
     {
-        // 1. Persistence Engine
-        services.AddSingleton<DiskPersistenceService>();
+        // 1. Persistence Engine & Live Entity Change Bus
+        services.AddSingleton<EntityChangeBus>();
+        services.AddSingleton<DiskPersistenceService>(sp =>
+        {
+            var service = new DiskPersistenceService(
+                sp.GetRequiredService<ILogger<DiskPersistenceService>>(),
+                sp.GetService<IStorageHealthNotifier>(),
+                sp.GetService<IStoragePersistenceLogger>());
+            service.AttachEntityChangeBus(sp.GetRequiredService<EntityChangeBus>());
+            return service;
+        });
         services.AddHostedService(sp => sp.GetRequiredService<DiskPersistenceService>());
         services.TryAddSingleton<EncryptionService>();
+        services.AddSingleton<CollaborativeSessionService>();
+        services.AddScoped<SpokesUndoService>();
+        services.TryAddScoped<UserCircuitContext>();
 
         // 2. Base Repositories (Family & Shared Core)
         services.AddSingleton<SystemConfigRepository>();
@@ -93,6 +108,10 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<DemoConfigRepository>();
         services.AddSingleton<ExternalShareLinkRepository>();
         services.AddSingleton<ExternalGuestSessionRepository>();
+        services.AddSingleton<SiloRepository>();
+        services.AddSingleton<SiloInviteLinkRepository>();
+        services.AddSingleton<SiloJoinRequestRepository>();
+        services.AddSingleton<SiloCreationRequestRepository>();
 
         // Chat, Albums, Voice & Meetings
         services.AddSingleton<ChatChannelRepository>();
@@ -103,8 +122,12 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ReportedMessageRepository>();
         services.AddSingleton<AlbumRepository>();
         services.AddSingleton<ChatPollRepository>();
+        services.AddSingleton<ArrivalCheckInRepository>();
         services.AddSingleton<PhysicalVoiceRoomRepository>();
         services.AddSingleton<MeetingRoomRepository>();
+        services.AddSingleton<ChannelWebhookRepository>();
+        services.AddSingleton<BotIntegrationRepository>();
+        services.AddSingleton<OutgoingWebhookRepository>();
 
         // 3. Domain Aggregate Contexts & Master Database Facade
         services.AddSingleton<HrContext>();
@@ -129,18 +152,23 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<ISpokesModuleRegistry>(_ => new SpokesModuleRegistry([]));
         services.TryAddSingleton<IPermissionCatalogService, PermissionCatalogService>();
 
-        // 0. Identity, Privacy & Labels
+        // 0. Identity, Privacy, Silos & Labels
         services.AddScoped<UserService>();
+        services.AddSingleton<SiloStateService>();
         services.AddSingleton<UserPrivacyService>();
         services.AddSingleton<IUserPrivacyService>(sp => sp.GetRequiredService<UserPrivacyService>());
+        services.AddSingleton<SiloService>();
+        services.AddSingleton<ISiloService>(sp => sp.GetRequiredService<SiloService>());
+        services.AddSingleton<SiloJoinService>();
+        services.AddSingleton<ISiloJoinService>(sp => sp.GetRequiredService<SiloJoinService>());
         services.AddScoped<AccountDeletionService>();
         services.AddScoped<AppLabelService>(sp => new AppLabelService(
-            sp.GetRequiredService<CoreContext>(),
             sp.GetService<Microsoft.Extensions.Localization.IStringLocalizer<Spokes_Server.Resources.AppResources>>(),
             sp.GetServices<IEditionLabelProvider>(),
             sp.GetService<ISpokesModuleRegistry>(),
             sp));
         services.AddSingleton<EmployeeDisplayService>();
+        services.AddSingleton<MaterialIconCatalogService>();
 
         // 1. Real-Time Chat, Voice, Presence & Meetings
         services.AddSingleton<ChatStateService>();
@@ -166,6 +194,9 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<VoiceStateSyncService>();
         services.AddSingleton<LiveKitService>();
         services.AddSingleton<IExternalShareResourceProvider, MeetingShareProvider>();
+        services.AddSingleton<AlbumExternalShareProvider>();
+        services.AddSingleton<IExternalShareResourceProvider>(sp => sp.GetRequiredService<AlbumExternalShareProvider>());
+        services.AddScoped<EventAlbumMediaService>();
         services.AddSingleton<ExternalShareService>();
         services.AddSingleton<MeetingAuthorizationService>();
         services.AddSingleton<MeetingService>();
@@ -180,7 +211,10 @@ public static class ServiceCollectionExtensions
         // Chat, Albums, Polls & Moderation
         services.AddSingleton<AlbumService>();
         services.AddSingleton<PollService>();
+        services.AddSingleton<ArrivalCheckInService>();
+        services.AddHostedService<ArrivalCheckInExpirationBackgroundService>();
         services.AddSingleton<ISlideshowSessionService, SlideshowSessionService>();
+        services.AddHostedService<SlideshowAlbumSyncService>();
         services.AddScoped<ISlideshowCastService, SlideshowCastService>();
         services.AddSingleton<ChatAuthorizationService>();
         services.AddSingleton<IChatAuthorizationService>(sp => sp.GetRequiredService<ChatAuthorizationService>());
@@ -189,10 +223,24 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IContentModerationService, ContentModerationService>();
         services.AddSingleton<ChatService>();
         services.AddSingleton<IChatService>(sp => sp.GetRequiredService<ChatService>());
+        services.AddSingleton<IntegrationRateLimiter>();
+        services.AddSingleton<MatrixMediaStagingService>();
+        services.AddSingleton<IntegrationEventBus>();
+        services.AddSingleton<IIntegrationEventPublisher>(sp => sp.GetRequiredService<IntegrationEventBus>());
+        services.AddHostedService(sp => sp.GetRequiredService<IntegrationEventBus>());
+        services.AddSingleton<IntegrationChatService>();
+        services.AddSingleton<IntegrationManagementService>();
         services.AddSingleton<ModerationReportService>();
         services.AddSingleton<IModerationReportService>(sp => sp.GetRequiredService<ModerationReportService>());
         services.AddScoped<ChatNotificationService>();
-        services.AddSingleton<IGifSearchService, GifSearchService>();
+        services.AddSingleton<IGifSearchService>(sp => new GifSearchService(
+            sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<SpokesRelayClient>(),
+            sp.GetRequiredService<CompanyProfileRepository>(),
+            sp.GetRequiredService<ServerConfigRepository>(),
+            sp.GetRequiredService<ILogger<GifSearchService>>(),
+            new Microsoft.Extensions.Caching.Memory.MemoryCache(
+                new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions { SizeLimit = GifSearchService.MaxCacheEntries })));
         services.AddSingleton<ChatPickerPreferencesService>();
         services.AddSingleton<ImageProcessingService>();
         services.AddSingleton<IMp4FastStartService, Mp4FastStartService>();
@@ -203,7 +251,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<CalendarReminderStateService>();
         services.AddScoped<CalendarNotificationService>();
         services.AddHostedService<CalendarReminderBackgroundService>();
-        services.AddScoped<CalendarService>();
+        services.AddSingleton<CalendarService>();
         services.AddScoped<IUiNotificationPresenter, Spokes_Server.Components.UI.UiNotificationPresenter>();
         services.AddScoped<ShareTargetStateService>();
         services.AddScoped<SearchService>();
@@ -251,6 +299,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<LicenseValidationService>();
         services.AddSingleton<RelayTrialTicketService>();
         services.AddSingleton<SpokesRelayClient>();
+        services.AddSingleton<RelayInviteService>();
+        services.AddSingleton<SocialAuthChallengeService>();
+        services.AddSingleton<SocialAuthService>();
         services.AddHttpClient();
         services.AddHttpClient(SpokesRelayClient.HttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => new System.Net.Http.SocketsHttpHandler
@@ -272,18 +323,24 @@ public static class ServiceCollectionExtensions
             client.Timeout = TimeSpan.FromSeconds(5);
             client.MaxResponseContentBufferSize = 512 * 1024;
         }).ConfigurePrimaryHttpMessageHandler(() => new SafeExternalHttpHandler());
-        services.AddHttpClient("WebPush")
-            .ConfigurePrimaryHttpMessageHandler(() => new SafeExternalHttpHandler(requireHttps: true, allowRedirects: false));
+        services.AddHttpClient("WebPush", client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(10);
+            client.MaxResponseContentBufferSize = 64 * 1024;
+        })
+            .ConfigurePrimaryHttpMessageHandler(() => new SafeExternalHttpHandler(
+                requireHttps: true,
+                allowRedirects: false,
+                automaticDecompression: System.Net.DecompressionMethods.None));
         services.AddHttpClient("ServerUpdate", client =>
         {
             client.DefaultRequestHeaders.UserAgent.ParseAdd("Spokes-Update-Checker/1.0");
         });
         services.AddHttpClient("Casdoor");
         services.AddHttpClient("WebDavBackup")
-            .ConfigurePrimaryHttpMessageHandler(() => new System.Net.Http.HttpClientHandler
-            {
-                AllowAutoRedirect = false
-            });
+            .ConfigurePrimaryHttpMessageHandler(() => new SafeExternalHttpHandler(
+                allowRedirects: false,
+                policy: SafeExternalHttpPolicy.AllowPrivateLanNoLoopback));
         services.AddHostedService<TelemetryBackgroundService>();
         services.AddHostedService<NotificationQueueBackgroundService>();
         services.AddHostedService<ServerUpdateService>();
@@ -326,6 +383,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IMigrationStep, LegacyChatAttachmentRouteMigrationStep>();
         services.AddSingleton<IMigrationStep, PushSubscriptionsCaseFixMigrationStep>();
         services.AddSingleton<IMigrationStep, LiveKitUdpMuxMigrationStep>();
+        services.AddSingleton<IMigrationStep, CalendarEventChannelShareMigrationStep>();
 
         services.AddSingleton<IMigrationRunner>(sp =>
             new MigrationRunnerService(
@@ -340,6 +398,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<CasdoorConfigTemplateGenerator>();
         services.AddSingleton<CasdoorApiClient>();
         services.AddSingleton<CasdoorDatabaseMigrator>();
+        services.AddSingleton<ICasdoorProcessController, SupervisorCasdoorProcessController>();
         services.AddScoped<CasdoorProvisioningService>();
         services.AddHostedService<CasdoorBrandingBackgroundService>();
 
@@ -353,6 +412,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IStorageHealthService, StorageHealthService>();
         services.AddSingleton<IStorageHealthNotifier>(sp => sp.GetRequiredService<IStorageHealthService>());
         services.AddScoped<ImageRecoveryService>();
+        services.AddSingleton<QrCodeService>();
         services.AddScoped<ISoundService, SoundService>();
         services.AddScoped<StartupTimingService>();
 

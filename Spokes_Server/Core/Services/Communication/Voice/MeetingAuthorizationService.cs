@@ -94,13 +94,19 @@ public class MeetingAuthorizationService
         return host != null && (privacyService == null || privacyService.CanDiscoverUser(viewer, host));
     }
 
-    public bool CanControlMeetingLifecycle(Employee? actor, MeetingRoom? meeting) =>
-        CanControlMeetingLifecycleStatic(actor, meeting);
+    public bool CanControlMeetingLifecycle(Employee? actor, MeetingRoom? meeting)
+    {
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        return CanControlMeetingLifecycleStatic(liveActor, meeting);
+    }
 
-    public bool CanDiscoverMeeting(Employee? viewer, MeetingRoom? meeting) =>
-        CanDiscoverMeetingStatic(viewer, meeting, _employees, _privacyService);
+    public bool CanDiscoverMeeting(Employee? viewer, MeetingRoom? meeting)
+    {
+        var liveViewer = DomainActorGuard.ResolveLiveActor(_employees, viewer);
+        return CanDiscoverMeetingStatic(liveViewer, meeting, _employees, _privacyService);
+    }
 
-    public bool IsMemberAuthorizedForMeetingRoom(string roomKey, Employee? member, out MeetingRoom? meeting)
+    public bool IsMemberAuthorizedForMeetingRoom(string roomKey, Employee? member, out MeetingRoom? meeting, bool allowIfLocked = false)
     {
         meeting = null;
         if (!LiveKitService.TryExtractMeetingIdFromRoomName(roomKey, out var meetingId))
@@ -130,7 +136,7 @@ public class MeetingAuthorizationService
             return false;
         }
 
-        return !meeting.IsLocked || CanControlMeetingLifecycle(liveMember, meeting);
+        return allowIfLocked || !meeting.IsLocked || CanControlMeetingLifecycleStatic(liveMember, meeting);
     }
 
     public bool TryValidateLiveGuestSession(
@@ -231,7 +237,8 @@ public class MeetingAuthorizationService
 
     public bool CanModerateLinkLobby(Employee? actor, string roomKey, ExternalShareLink? link)
     {
-        if (actor is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(roomKey) || link == null)
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (liveActor is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(roomKey) || link == null)
         {
             return false;
         }
@@ -245,22 +252,24 @@ public class MeetingAuthorizationService
         if (settings.TargetKind == MeetingTargetKind.StandaloneMeeting)
         {
             var meeting = _meetings.GetById(link.ResourceId);
-            if (meeting == null) return false;
-            if (CanControlMeetingLifecycle(actor, meeting)) return true;
+            if (meeting == null || !meeting.IsActive) return false;
+            if (CanControlMeetingLifecycleStatic(liveActor, meeting)) return true;
 
-            return settings.AllowAnyMemberToAdmit &&
-                   CanDiscoverMeeting(actor, meeting) &&
-                   _voiceState.GetVoiceParticipants(roomKey).Contains(actor.Id);
+            return !meeting.IsLocked &&
+                   settings.AllowAnyMemberToAdmit &&
+                   CanDiscoverMeetingStatic(liveActor, meeting, _employees, _privacyService) &&
+                   _voiceState.GetVoiceParticipants(roomKey).Contains(liveActor.Id);
         }
 
-        return CanModerateVoiceChannel(actor, link.ResourceId, channel =>
-            string.Equals(link.CreatedByEmployeeId, actor.Id, StringComparison.Ordinal) ||
-            (settings.AllowAnyMemberToAdmit && _voiceState.GetVoiceParticipants(roomKey).Contains(actor.Id)));
+        return CanModerateVoiceChannel(liveActor, link.ResourceId, channel =>
+            string.Equals(link.CreatedByEmployeeId, liveActor.Id, StringComparison.Ordinal) ||
+            (settings.AllowAnyMemberToAdmit && _voiceState.GetVoiceParticipants(roomKey).Contains(liveActor.Id)));
     }
 
     public bool CanModerateRoom(Employee? actor, string roomKey)
     {
-        if (actor is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(roomKey))
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (liveActor is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(roomKey))
         {
             return false;
         }
@@ -268,23 +277,24 @@ public class MeetingAuthorizationService
         if (LiveKitService.TryExtractMeetingIdFromRoomName(roomKey, out var meetingId))
         {
             var meeting = _meetings.GetById(meetingId);
-            if (meeting == null) return false;
-            if (CanControlMeetingLifecycle(actor, meeting)) return true;
+            if (meeting == null || !meeting.IsActive) return false;
+            if (CanControlMeetingLifecycleStatic(liveActor, meeting)) return true;
 
             var links = _shareLinks.GetActiveByResource(ExternalShareCapabilities.ResourceTypeMeeting, meeting.Id);
-            return links.Any(l => CanModerateLinkLobby(actor, roomKey, l));
+            return links.Any(l => CanModerateLinkLobby(liveActor, roomKey, l));
         }
 
         var vcLinks = _shareLinks.GetActiveByResource(ExternalShareCapabilities.ResourceTypeMeeting, roomKey);
-        return CanModerateVoiceChannel(actor, roomKey, _ =>
-            vcLinks.Any(l => string.Equals(l.CreatedByEmployeeId, actor.Id, StringComparison.Ordinal)) ||
+        return CanModerateVoiceChannel(liveActor, roomKey, _ =>
+            vcLinks.Any(l => string.Equals(l.CreatedByEmployeeId, liveActor.Id, StringComparison.Ordinal)) ||
             (vcLinks.Any(l => l.GetSettings<MeetingShareSettings>().AllowAnyMemberToAdmit) &&
-             _voiceState.GetVoiceParticipants(roomKey).Contains(actor.Id)));
+             _voiceState.GetVoiceParticipants(roomKey).Contains(liveActor.Id)));
     }
 
     public bool CanKickGuestFromRoom(Employee? actor, string roomKey, ExternalShareLink? targetLink)
     {
-        if (actor is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(roomKey))
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (liveActor is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(roomKey))
         {
             return false;
         }
@@ -292,11 +302,11 @@ public class MeetingAuthorizationService
         if (LiveKitService.TryExtractMeetingIdFromRoomName(roomKey, out var meetingId))
         {
             var meeting = _meetings.GetById(meetingId);
-            return CanControlMeetingLifecycle(actor, meeting);
+            return CanControlMeetingLifecycleStatic(liveActor, meeting);
         }
 
-        return CanModerateVoiceChannel(actor, roomKey, _ =>
-            targetLink != null && string.Equals(targetLink.CreatedByEmployeeId, actor.Id, StringComparison.Ordinal));
+        return CanModerateVoiceChannel(liveActor, roomKey, _ =>
+            targetLink != null && string.Equals(targetLink.CreatedByEmployeeId, liveActor.Id, StringComparison.Ordinal));
     }
 
     private bool CanModerateVoiceChannel(Employee actor, string channelId, Func<ChatChannel, bool> extraRule)
@@ -317,7 +327,7 @@ public class MeetingAuthorizationService
             return false;
         }
 
-        if (actor.HasEffectivePermission(AppPermissions.Chat.Moderator, allowSuspended: false))
+        if (_chatAuth.CanUserModerateChannel(channel, actor))
         {
             return true;
         }

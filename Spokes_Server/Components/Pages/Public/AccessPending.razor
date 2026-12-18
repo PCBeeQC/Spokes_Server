@@ -1,60 +1,169 @@
 @page "/access-pending"
 @layout LoginLayout
+@using Microsoft.AspNetCore.Authorization
 @using Spokes_Server.Components.Layout
+@using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Services.Silos
 @using System.Security.Claims
+@attribute [AllowAnonymous]
 @inject AuthenticationStateProvider AuthStateProvider
 @inject NavigationManager Nav
 @inject AppLabelService AppLabels
+@inject Database Db
+@inject ISiloJoinService SiloJoinService
+@inject ISiloService SiloService
 
 <PageTitle>@Loc["Access Pending"] - Spokes</PageTitle>
 
-<MudContainer MaxWidth="MaxWidth.Small" Class="mt-16">
-    <MudPaper Class="pa-8 text-center" Elevation="3">
-        <MudIcon Icon="@Icons.Material.Filled.HourglassEmpty" Size="Size.Large" Color="Color.Warning" Class="mb-4" />
+<div id="spokes-pending-root"
+     class="spokes-login-shell"
+     data-rejected="@(_latestRequest?.Status == SiloJoinRequestStatus.Rejected ? "1" : "0")"
+     data-auto-claim="@(_awaitingMobileClaim ? "1" : "0")">
+    <div class="spokes-login-card spokes-pending-card">
+        @if (_awaitingMobileClaim)
+        {
+            <div class="spokes-pending-spinner" role="status" aria-hidden="true"></div>
+            <h1 class="spokes-login-title">@Loc["Approved! Signing you in..."]</h1>
+            <p class="spokes-pending-description">
+                @Loc["Finishing setup for your device."]
+            </p>
+        }
+        else
+        {
+            var isRejected = _latestRequest?.Status == SiloJoinRequestStatus.Rejected;
+            <div class="spokes-pending-badge @(isRejected ? "spokes-pending-badge-error" : "spokes-pending-badge-warning")" aria-hidden="true">
+                @if (isRejected)
+                {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"></circle>
+                        <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line>
+                    </svg>
+                }
+                else
+                {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M5 22h14"></path>
+                        <path d="M5 2h14"></path>
+                        <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"></path>
+                        <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"></path>
+                    </svg>
+                }
+            </div>
 
-        <MudText Typo="Typo.h4" Class="mb-2">@Loc["Access Pending"]</MudText>
+            <h1 class="spokes-login-title">
+                @(isRejected ? Loc["Request Declined"] : Loc["Access Pending"])
+            </h1>
 
-        <MudText Typo="Typo.body1" Color="Color.Tertiary" Class="mb-6">
-            @string.Format(Loc["Your account has been authenticated but is not yet linked to a {0} profile. Please contact your administrator to complete your account setup."].Value, AppLabels.Employee.ToLower())
-        </MudText>
+            @if (_latestRequest != null && !string.IsNullOrWhiteSpace(_targetSiloName))
+            {
+                @if (string.Equals(_latestRequest.Status, SiloJoinRequestStatus.Pending, StringComparison.OrdinalIgnoreCase))
+                {
+                    <p class="spokes-pending-description">
+                        @string.Format(Loc["Your request to join '{0}' is waiting for approval by a silo manager. Once approved, refresh this page to enter."].Value, _targetSiloName)
+                    </p>
+                }
+                else if (string.Equals(_latestRequest.Status, SiloJoinRequestStatus.Rejected, StringComparison.OrdinalIgnoreCase))
+                {
+                    <p class="spokes-pending-description">
+                        @string.Format(Loc["Your request to join '{0}' was declined. Contact a silo manager or server administrator if you believe this is a mistake."].Value, _targetSiloName)
+                    </p>
+                }
+            }
+            else if (_latestRequest != null)
+            {
+                @if (string.Equals(_latestRequest.Status, SiloJoinRequestStatus.Pending, StringComparison.OrdinalIgnoreCase))
+                {
+                    <p class="spokes-pending-description">
+                        @Loc["Your sign-in request has been sent to the server administrator for approval. You currently have no access to this server. Once approved, click Check Status below to enter."]
+                    </p>
+                }
+                else if (string.Equals(_latestRequest.Status, SiloJoinRequestStatus.Rejected, StringComparison.OrdinalIgnoreCase))
+                {
+                    <p class="spokes-pending-description">
+                        @Loc["Your access request was declined by a server administrator. Contact the server administrator if you believe this is a mistake."]
+                    </p>
+                }
+            }
+            else
+            {
+                <p class="spokes-pending-description">
+                    @string.Format(Loc["Your account has been authenticated but is not yet linked to a {0} profile. Please contact your administrator to complete your account setup."].Value, AppLabels.Employee.ToLower())
+                </p>
+            }
 
-        <MudDivider Class="my-4" />
+            <hr class="spokes-pending-divider" />
 
-        <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["Your Account Details"]</MudText>
+            <h2 class="spokes-pending-section-title">@Loc["Your Account Details"]</h2>
 
-        <MudSimpleTable Elevation="0" Outlined="true" Dense="true" Class="mb-6">
-            <tbody>
-                <tr>
-                    <td><strong>@Loc["Name:"]</strong></td>
-                    <td>@userName</td>
-                </tr>
-                <tr>
-                    <td><strong>@Loc["Email:"]</strong></td>
-                    <td>@userEmail</td>
-                </tr>
-            </tbody>
-        </MudSimpleTable>
+            <table class="spokes-pending-details">
+                <tbody>
+                    <tr>
+                        <td>@Loc["Name:"]</td>
+                        <td>@userName</td>
+                    </tr>
+                    <tr>
+                        <td>@Loc["Email:"]</td>
+                        <td>@userEmail</td>
+                    </tr>
+                    @if (!string.IsNullOrWhiteSpace(_providerLabel))
+                    {
+                        <tr>
+                            <td>@Loc["Provider:"]</td>
+                            <td>@_providerLabel</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
 
-        <MudText Typo="Typo.caption" Color="Color.Tertiary" Class="mb-4 d-block">
-            @string.Format(Loc["Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes."].Value, AppLabels.Employee.ToLower())
-        </MudText>
+            <div class="spokes-pending-actions">
+                <a href="@(_isMobileClient ? "/access-pending?client=mobile" : "/access-pending")"
+                   data-enhance-nav="false"
+                   class="spokes-btn spokes-btn-outline">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="23 4 23 10 17 10"></polyline>
+                        <polyline points="1 20 1 14 7 14"></polyline>
+                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                    </svg>
+                    <span>@Loc["Check Status"]</span>
+                </a>
 
-        <form method="post" action="/logout">
-            <AntiforgeryToken />
-            <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary"
-                StartIcon="@Icons.Material.Filled.Logout">
-                @Loc["Sign Out"]
-            </MudButton>
-        </form>
-    </MudPaper>
-</MudContainer>
+                <form method="post" action="/logout" data-enhance-nav="false" class="spokes-pending-logout-form">
+                    <AntiforgeryToken />
+                    <button type="submit" class="spokes-btn spokes-btn-primary">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                            <polyline points="16 17 21 12 16 7"></polyline>
+                            <line x1="21" y1="12" x2="9" y2="12"></line>
+                        </svg>
+                        <span>@Loc["Sign Out"]</span>
+                    </button>
+                </form>
+            </div>
+        }
+    </div>
+</div>
+
+<script src="@Assets["js/spokes-pending.js"]" defer></script>
 
 @code {
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+    [SupplyParameterFromQuery(Name = "client")] public string? Client { get; set; }
+
     private string userName = "";
     private string userEmail = "";
+    private string _providerLabel = "";
+    private SiloJoinRequest? _latestRequest;
+    private string? _targetSiloName;
+    private bool _awaitingMobileClaim;
+    private bool _isMobileClient;
 
     protected override async Task OnInitializedAsync()
     {
+        var ua = HttpContext?.Request.Headers.UserAgent.ToString() ?? string.Empty;
+        _isMobileClient = string.Equals(Client, "mobile", StringComparison.OrdinalIgnoreCase) ||
+                          ua.Contains("Capacitor", StringComparison.OrdinalIgnoreCase);
+
         var authState = await AuthStateProvider.GetAuthenticationStateAsync();
         var user = authState.User;
 
@@ -67,16 +176,48 @@
             ?? user.FindFirst(ClaimTypes.Email)?.Value
             ?? Loc["Not provided"].Value;
 
-            // If user has an EmployeeId claim, they shouldn't be here - redirect to home
+            // If user has an EmployeeId claim, upgrade mobile refresh token first on mobile clients;
+            // on web/desktop redirect straight home.
             if (user.HasClaim(c => c.Type == "EmployeeId"))
             {
+                if (_isMobileClient)
+                {
+                    _awaitingMobileClaim = true;
+                    return;
+                }
+
                 Nav.NavigateTo("/", replace: true);
+                return;
+            }
+
+            var providerClaim = user.FindFirst("AuthProvider")?.Value;
+            if (!string.IsNullOrWhiteSpace(providerClaim))
+            {
+                _providerLabel = SocialAuthProviders.GetDisplayName(providerClaim);
+            }
+
+            var sub = user.FindFirst("sub")?.Value ?? user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            if (!string.IsNullOrWhiteSpace(sub))
+            {
+                var oidcAccount = Db.OpenIdAccounts?.GetBySub(sub);
+                if (oidcAccount != null)
+                {
+                    if (string.IsNullOrWhiteSpace(_providerLabel) && !string.IsNullOrWhiteSpace(oidcAccount.Provider))
+                    {
+                        _providerLabel = SocialAuthProviders.GetDisplayName(oidcAccount.Provider);
+                    }
+                    _latestRequest = SiloJoinService.GetRequestsForOpenIdAccount(oidcAccount.Id).FirstOrDefault();
+                    if (!string.IsNullOrWhiteSpace(_latestRequest?.SiloId))
+                    {
+                        _targetSiloName = SiloService.GetSilo(_latestRequest.SiloId)?.Name;
+                    }
+                }
             }
         }
         else
         {
-            // Not authenticated, redirect to login
-            Nav.NavigateTo("/sso/login", replace: true);
+            // Not authenticated, redirect to landing page
+            Nav.NavigateTo(_isMobileClient ? "/mobile-login" : "/authentication/login", replace: true);
         }
     }
 }

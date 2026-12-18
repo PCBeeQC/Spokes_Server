@@ -141,12 +141,81 @@ public class ChatReadStateRepositoryTests : RepositoryTestFixture<ChatReadStateR
     }
 
     [Fact]
-    public void MarkAsRead_WithVoiceChannel_UsesDefaultVoiceNotificationLevel()
+    public void MarkAsRead_WithVoiceChannel_InheritsVoiceDefaultWithoutStampingCustomOverride()
     {
         _repo.MarkAsRead("userVoice", "chanVoice", ChatChannelType.General.ToString(), isVoiceChannel: true);
 
         var state = _repo.GetReadState("userVoice", "chanVoice");
         Assert.NotNull(state);
-        Assert.NotNull(state.NotificationLevel);
+        Assert.Null(state.NotificationLevel);
+        Assert.False(state.IsCustomNotificationLevel);
+        Assert.Equal(
+            ChatNotificationLevel.Mentions,
+            _repo.GetNotificationLevel("userVoice", "chanVoice", ChatChannelType.General.ToString(), isVoiceChannel: true));
+    }
+
+    [Fact]
+    public void PerChannelDefault_UpdatesUsersOnDefaultAndPreservesCustomizedUsersAcrossReload()
+    {
+        var channel = new ChatChannel
+        {
+            Id = "chan-alerts-default",
+            Name = "Alerts",
+            ChannelType = ChatChannelType.General,
+            DefaultNotificationLevel = ChatNotificationLevel.All
+        };
+
+        // User 1 reads channel (stays on default)
+        _repo.MarkAsRead("u-default", channel.Id, channel.ChannelType, channel.IsVoiceChannel);
+        // User 2 explicitly sets Mentions
+        _repo.SetNotificationLevel("u-custom", channel.Id, ChatNotificationLevel.Mentions);
+        // User 3 has legacy read state stamped with old server default ("Mentions")
+        _repo.Save(new ChatReadState
+        {
+            Id = ChatReadState.CreateId("u-legacy-default", channel.Id),
+            UserId = "u-legacy-default",
+            ChannelId = channel.Id,
+            NotificationLevel = ChatNotificationLevel.Mentions,
+            IsCustomNotificationLevel = null
+        });
+        // User 4 has legacy read state that was explicitly Muted ("None")
+        _repo.Save(new ChatReadState
+        {
+            Id = ChatReadState.CreateId("u-legacy-muted", channel.Id),
+            UserId = "u-legacy-muted",
+            ChannelId = channel.Id,
+            NotificationLevel = ChatNotificationLevel.None,
+            IsCustomNotificationLevel = null
+        });
+        _writer.FlushAll();
+
+        // Reload from disk to verify persistence
+        var reloaded = new ChatReadStateRepository(_writer, _config, new CompanyProfileRepository(_writer, _config));
+        reloaded.LoadFromDisk();
+
+        Assert.Equal(ChatNotificationLevel.All, reloaded.GetNotificationLevel("u-default", channel));
+        Assert.True(reloaded.IsUsingDefaultNotificationLevel("u-default", channel));
+
+        Assert.Equal(ChatNotificationLevel.Mentions, reloaded.GetNotificationLevel("u-custom", channel));
+        Assert.False(reloaded.IsUsingDefaultNotificationLevel("u-custom", channel));
+
+        Assert.Equal(ChatNotificationLevel.All, reloaded.GetNotificationLevel("u-legacy-default", channel));
+        Assert.True(reloaded.IsUsingDefaultNotificationLevel("u-legacy-default", channel));
+
+        Assert.Equal(ChatNotificationLevel.None, reloaded.GetNotificationLevel("u-legacy-muted", channel));
+        Assert.False(reloaded.IsUsingDefaultNotificationLevel("u-legacy-muted", channel));
+
+        // Now admin changes existing channel's default to None (Muted)
+        channel.DefaultNotificationLevel = ChatNotificationLevel.None;
+
+        Assert.Equal(ChatNotificationLevel.None, reloaded.GetNotificationLevel("u-default", channel));
+        Assert.Equal(ChatNotificationLevel.Mentions, reloaded.GetNotificationLevel("u-custom", channel));
+        Assert.Equal(ChatNotificationLevel.None, reloaded.GetNotificationLevel("u-legacy-default", channel));
+        Assert.Equal(ChatNotificationLevel.None, reloaded.GetNotificationLevel("u-legacy-muted", channel));
+
+        // User 2 resets to channel default -> now inherits None
+        reloaded.ResetNotificationLevelToDefault("u-custom", channel.Id);
+        Assert.True(reloaded.IsUsingDefaultNotificationLevel("u-custom", channel));
+        Assert.Equal(ChatNotificationLevel.None, reloaded.GetNotificationLevel("u-custom", channel));
     }
 }

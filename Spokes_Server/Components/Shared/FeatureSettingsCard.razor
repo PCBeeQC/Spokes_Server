@@ -1,7 +1,7 @@
 @namespace Spokes_Server.Components.Shared
 
 <MudPaper Elevation="0" Outlined="true" Class="@($"pa-4 rounded-lg {Class}".Trim())" Style="@Style">
-    <div class="@($"d-flex align-center justify-space-between gap-3 {(IsEnabled ? "cursor-pointer" : string.Empty)}".Trim())"
+    <div class="@($"d-flex align-center justify-space-between gap-3 {(CanExpand ? "cursor-pointer" : string.Empty)}".Trim())"
          @onclick="ToggleExpanded">
         <div class="d-flex align-start gap-3" style="min-width: 0;">
             @if (!string.IsNullOrEmpty(Icon))
@@ -12,7 +12,7 @@
                 <MudText Typo="Typo.subtitle1"><b>@Title</b></MudText>
                 @if (!string.IsNullOrEmpty(Description))
                 {
-                    <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
                         @Description
                     </MudText>
                 }
@@ -33,15 +33,15 @@
                        ValueChanged="HandleEnabledChangedAsync"
                        Disabled="@SwitchDisabled"
                        Class="ma-0" />
-            <MudIconButton Icon="@(IsEnabled && _isExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+            <MudIconButton Icon="@(CanExpand && _isExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
                            Size="Size.Small"
-                           Disabled="@(!IsEnabled)"
+                           Disabled="@(!CanExpand)"
                            OnClick="ToggleExpanded"
-                           aria-label="@(IsEnabled && _isExpanded ? Loc["Collapse"].Value : Loc["Expand"].Value)" />
+                           aria-label="@(CanExpand && _isExpanded ? Loc["Collapse"].Value : Loc["Expand"].Value)" />
         </div>
     </div>
 
-    <MudCollapse Expanded="@(IsEnabled && _isExpanded)">
+    <MudCollapse Expanded="@(CanExpand && _isExpanded)">
         <MudDivider Class="my-3" />
         @ChildContent
     </MudCollapse>
@@ -55,6 +55,7 @@
     [Parameter] public bool IsEnabled { get; set; }
     [Parameter] public EventCallback<bool> IsEnabledChanged { get; set; }
     [Parameter] public bool SwitchDisabled { get; set; }
+    [Parameter] public bool AllowExpandWhenDisabled { get; set; }
     [Parameter] public RenderFragment? ChildContent { get; set; }
     [Parameter] public string Class { get; set; } = string.Empty;
     [Parameter] public string Style { get; set; } = string.Empty;
@@ -62,6 +63,8 @@
     private bool _hasInitialized;
     private bool _lastIsEnabled;
     private bool _isExpanded;
+
+    private bool CanExpand => IsEnabled || AllowExpandWhenDisabled;
 
     protected override void OnParametersSet()
     {
@@ -80,6 +83,7 @@
 
     private async Task HandleEnabledChangedAsync(bool enabled)
     {
+        if (SwitchDisabled) return;
         _lastIsEnabled = enabled;
         _isExpanded = enabled;
         await IsEnabledChanged.InvokeAsync(enabled);
@@ -87,7 +91,7 @@
 
     private void ToggleExpanded()
     {
-        if (!IsEnabled) return;
+        if (!CanExpand) return;
         _isExpanded = !_isExpanded;
     }
 }

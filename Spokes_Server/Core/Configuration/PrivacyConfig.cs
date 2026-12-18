@@ -2,18 +2,25 @@ namespace Spokes_Server.Core.Configuration;
 
 public enum PrivacyPreset
 {
+    /// <summary>Cross-Silo Everything (Default): Channels stay per-silo; DMs, directory, calendar, and shared events/polls/albums work across silos.</summary>
     Open = 0,
-    TeamSilo = 1,
-    TeamAndExactDiscovery = 2,
+    /// <summary>Isolated Silos: Each silo acts as a standalone community for channels, DMs, directory, calendar, and shared events/polls/albums.</summary>
+    SiloIsolated = 1,
+    /// <summary>Isolated Silos + Exact Lookup: Silos stay isolated, but members can connect across silos by searching exact email or full name.</summary>
+    SiloAndExactDiscovery = 2,
+    /// <summary>Legacy preset retained for backward-compatible JSON deserialization.</summary>
     PrivateContactsOnly = 3,
+    /// <summary>Legacy preset retained for backward-compatible JSON deserialization.</summary>
     StealthSupportOnly = 4,
+    /// <summary>Legacy preset retained for backward-compatible JSON deserialization.</summary>
+    SiloWithCrossDm = 5,
     Custom = 99
 }
 
 public enum NetworkScope
 {
     All = 0,
-    SameTeam = 1,
+    SameSilo = 1,
     ContactsOnly = 2,
     None = 3
 }
@@ -56,11 +63,59 @@ public class PrivacyConfig
     public List<string> DesignatedAdminIds { get; set; } = [];
     public bool AllowDirectoryBrowsing { get; set; } = true;
     public bool AllowNonAdminsCompanyWideCalendar { get; set; } = true;
+    public bool AllowCrossSiloCalendarAllMembers { get; set; } = false;
+    public bool AllowCrossSiloSharedContent { get; set; } = true;
 
     public PublicChannelPolicy PublicChannels { get; set; } = PublicChannelPolicy.Allowed;
     public AnnouncementReactionMode AnnouncementReactions { get; set; } = AnnouncementReactionMode.Allowed;
     public bool HidePublicChannelMemberList { get; set; } = false;
     public bool RestrictAlbumAudienceVisibility { get; set; } = false;
+
+    public bool HasNonDefaultAdvancedSettings() =>
+        PublicChannels != PublicChannelPolicy.Allowed ||
+        AnnouncementReactions != AnnouncementReactionMode.Allowed ||
+        HidePublicChannelMemberList ||
+        RestrictAlbumAudienceVisibility;
+
+    public PrivacyPreset DetectMatchingPreset()
+    {
+        if (HasNonDefaultAdvancedSettings() ||
+            AdminVisibility != AdminVisibilityMode.AllAdmins ||
+            !AllowDirectoryBrowsing ||
+            !AllowNonAdminsCompanyWideCalendar)
+        {
+            return PrivacyPreset.Custom;
+        }
+
+        if (BaseScope == NetworkScope.All &&
+            !AllowCrossSiloCalendarAllMembers &&
+            AllowCrossSiloSharedContent)
+        {
+            return PrivacyPreset.Open;
+        }
+
+        if (BaseScope == NetworkScope.SameSilo &&
+            !AllowCrossSiloCalendarAllMembers &&
+            !AllowCrossSiloSharedContent)
+        {
+            if (DiscoveryMethod == UserDiscoveryMethod.None)
+            {
+                return PrivacyPreset.SiloIsolated;
+            }
+
+            if (DiscoveryMethod == UserDiscoveryMethod.ExactEmailOrUsername)
+            {
+                return PrivacyPreset.SiloAndExactDiscovery;
+            }
+        }
+
+        return PrivacyPreset.Custom;
+    }
+
+    public void SyncPresetFromCurrentSettings()
+    {
+        Preset = DetectMatchingPreset();
+    }
 
     public void ApplyPreset(PrivacyPreset preset)
     {
@@ -73,34 +128,54 @@ public class PrivacyConfig
                 AdminVisibility = AdminVisibilityMode.AllAdmins;
                 AllowDirectoryBrowsing = true;
                 AllowNonAdminsCompanyWideCalendar = true;
+                AllowCrossSiloCalendarAllMembers = false;
+                AllowCrossSiloSharedContent = true;
                 PublicChannels = PublicChannelPolicy.Allowed;
                 AnnouncementReactions = AnnouncementReactionMode.Allowed;
                 HidePublicChannelMemberList = false;
                 RestrictAlbumAudienceVisibility = false;
                 break;
 
-            case PrivacyPreset.TeamSilo:
-                BaseScope = NetworkScope.SameTeam;
+            case PrivacyPreset.SiloIsolated:
+                BaseScope = NetworkScope.SameSilo;
                 DiscoveryMethod = UserDiscoveryMethod.None;
-                AdminVisibility = AdminVisibilityMode.DesignatedAdminsOnly;
+                AdminVisibility = AdminVisibilityMode.AllAdmins;
                 AllowDirectoryBrowsing = true;
-                AllowNonAdminsCompanyWideCalendar = false;
-                PublicChannels = PublicChannelPolicy.AnnouncementOnly;
-                AnnouncementReactions = AnnouncementReactionMode.Disabled;
-                HidePublicChannelMemberList = true;
-                RestrictAlbumAudienceVisibility = true;
+                AllowNonAdminsCompanyWideCalendar = true;
+                AllowCrossSiloCalendarAllMembers = false;
+                AllowCrossSiloSharedContent = false;
+                PublicChannels = PublicChannelPolicy.Allowed;
+                AnnouncementReactions = AnnouncementReactionMode.Allowed;
+                HidePublicChannelMemberList = false;
+                RestrictAlbumAudienceVisibility = false;
                 break;
 
-            case PrivacyPreset.TeamAndExactDiscovery:
-                BaseScope = NetworkScope.SameTeam;
+            case PrivacyPreset.SiloAndExactDiscovery:
+                BaseScope = NetworkScope.SameSilo;
                 DiscoveryMethod = UserDiscoveryMethod.ExactEmailOrUsername;
-                AdminVisibility = AdminVisibilityMode.DesignatedAdminsOnly;
+                AdminVisibility = AdminVisibilityMode.AllAdmins;
                 AllowDirectoryBrowsing = true;
-                AllowNonAdminsCompanyWideCalendar = false;
-                PublicChannels = PublicChannelPolicy.AnnouncementOnly;
-                AnnouncementReactions = AnnouncementReactionMode.CountOnly;
-                HidePublicChannelMemberList = true;
-                RestrictAlbumAudienceVisibility = true;
+                AllowNonAdminsCompanyWideCalendar = true;
+                AllowCrossSiloCalendarAllMembers = false;
+                AllowCrossSiloSharedContent = false;
+                PublicChannels = PublicChannelPolicy.Allowed;
+                AnnouncementReactions = AnnouncementReactionMode.Allowed;
+                HidePublicChannelMemberList = false;
+                RestrictAlbumAudienceVisibility = false;
+                break;
+
+            case PrivacyPreset.SiloWithCrossDm:
+                BaseScope = NetworkScope.All;
+                DiscoveryMethod = UserDiscoveryMethod.OpenSearch;
+                AdminVisibility = AdminVisibilityMode.AllAdmins;
+                AllowDirectoryBrowsing = true;
+                AllowNonAdminsCompanyWideCalendar = true;
+                AllowCrossSiloCalendarAllMembers = false;
+                AllowCrossSiloSharedContent = true;
+                PublicChannels = PublicChannelPolicy.Allowed;
+                AnnouncementReactions = AnnouncementReactionMode.Allowed;
+                HidePublicChannelMemberList = false;
+                RestrictAlbumAudienceVisibility = false;
                 break;
 
             case PrivacyPreset.PrivateContactsOnly:
@@ -109,6 +184,8 @@ public class PrivacyConfig
                 AdminVisibility = AdminVisibilityMode.DesignatedAdminsOnly;
                 AllowDirectoryBrowsing = false;
                 AllowNonAdminsCompanyWideCalendar = false;
+                AllowCrossSiloCalendarAllMembers = false;
+                AllowCrossSiloSharedContent = false;
                 PublicChannels = PublicChannelPolicy.Disabled;
                 AnnouncementReactions = AnnouncementReactionMode.Disabled;
                 HidePublicChannelMemberList = true;
@@ -121,6 +198,8 @@ public class PrivacyConfig
                 AdminVisibility = AdminVisibilityMode.DesignatedAdminsOnly;
                 AllowDirectoryBrowsing = false;
                 AllowNonAdminsCompanyWideCalendar = false;
+                AllowCrossSiloCalendarAllMembers = false;
+                AllowCrossSiloSharedContent = false;
                 PublicChannels = PublicChannelPolicy.AnnouncementOnly;
                 AnnouncementReactions = AnnouncementReactionMode.Disabled;
                 HidePublicChannelMemberList = true;

@@ -32,6 +32,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="9.0.2" />
     <PackageReference Include="MudBlazor" Version="9.10.0" />
     <PackageReference Include="NWaves" Version="0.9.6" />
+    <PackageReference Include="QRCoder" Version="1.6.0" />
     <PackageReference Include="SkiaSharp" Version="4.152.0" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.152.0" />
     <PackageReference Include="SSH.NET" Version="2026.0.0" />

@@ -1,201 +1,232 @@
 @using Spokes_Server.Core.Configuration
 @using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
 @using Spokes_Server.Core.Services.UI
 @using Microsoft.Extensions.Localization
 @inject IStringLocalizer<AppResources> Loc
 @inject AppLabelService AppLabels
 
-<style>
-    .privacy-preset-alert.mud-alert {
-        align-items: center !important;
-    }
-    .privacy-preset-alert .mud-alert-icon {
-        align-self: center !important;
-        display: flex !important;
-        align-items: center !important;
-    }
-    .privacy-preset-alert .mud-alert-message {
-        width: 100% !important;
-        flex-grow: 1 !important;
-    }
-</style>
-
 <MudStack Spacing="4">
-    @* --- Preset Header & Policy Overview Card --- *@
-    <SettingsCard Title="@Loc["User Privacy & Discovery"]"
+    @* --- Card 1: Core Silo Boundaries & Privacy (Always Visible) --- *@
+    <SettingsCard Title="@Loc["Silo Boundaries & Privacy"]"
                   Icon="@Icons.Material.Filled.Security"
-                  Description="@(string.Format(Loc["Control how {0} can discover and contact one another on this {1}."].Value, AppLabels.Employees.ToLower(), AppLabels.Company.ToLower()))"
-                  ShowDivider="false">
-        <MudGrid>
-            <MudItem xs="12" sm="8" md="6">
-                <MudSelect T="PrivacyPreset" Label="@Loc["Privacy Preset"]" Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true"
-                           Value="Profile.Privacy.Preset" ValueChanged="OnPresetChanged">
-                    <MudSelectItem Value="@PrivacyPreset.Open">@(string.Format(Loc["Open (Standard {0} directory and search)"].Value, AppLabels.Company.ToLower()))</MudSelectItem>
-                    <MudSelectItem Value="@PrivacyPreset.TeamSilo">@(string.Format(Loc["{0} Silo (Isolated to members within shared {1})"].Value, AppLabels.Team, AppLabels.Teams.ToLower()))</MudSelectItem>
-                    <MudSelectItem Value="@PrivacyPreset.TeamAndExactDiscovery">@(string.Format(Loc["{0} + Exact Discovery ({1} silo with exact email or full name lookup)"].Value, AppLabels.Team, AppLabels.Team.ToLower()))</MudSelectItem>
-                    <MudSelectItem Value="@PrivacyPreset.PrivateContactsOnly">@Loc["Private Contacts Only (No directory; connect via exact credentials)"]</MudSelectItem>
-                    <MudSelectItem Value="@PrivacyPreset.StealthSupportOnly">@(string.Format(Loc["Stealth / Support Only ({0} can only see and reach staff)"].Value, AppLabels.Employees))</MudSelectItem>
-                    <MudSelectItem Value="@PrivacyPreset.Custom">@Loc["Custom Configuration"]</MudSelectItem>
+                  Description="@(string.Format(Loc["Channels always stay isolated inside each silo. Choose how {0}, direct messages, calendars, and shared content work across silos."].Value, AppLabels.Employees.ToLower()))">
+        <MudGrid Spacing="3">
+            <MudItem xs="12" md="6">
+                <MudSelect T="PrivacyPreset"
+                           Label="@Loc["Silo Privacy Preset"]"
+                           Variant="Variant.Outlined"
+                           Margin="Margin.Dense"
+                           ShrinkLabel="true"
+                           Value="@EffectivePreset"
+                           ValueChanged="OnPresetChanged"
+                           HelperText="@GetPresetHelperText()">
+                    <MudSelectItem Value="@PrivacyPreset.Open">@Loc["Cross-Silo Everything (Default)"]</MudSelectItem>
+                    <MudSelectItem Value="@PrivacyPreset.SiloAndExactDiscovery">@Loc["Isolated Silos + Exact Lookup"]</MudSelectItem>
+                    <MudSelectItem Value="@PrivacyPreset.SiloIsolated">@Loc["Isolated Silos"]</MudSelectItem>
+                    <MudSelectItem Value="@PrivacyPreset.Custom">@Loc["Custom"]</MudSelectItem>
                 </MudSelect>
             </MudItem>
         </MudGrid>
 
-        @if (!IsCustom)
-        {
-            <MudAlert Severity="Severity.Info" Variant="Variant.Text" Class="privacy-preset-alert mt-3 py-2 px-3" Icon="@Icons.Material.Filled.Info">
-                <div class="d-flex flex-column flex-sm-row justify-space-between align-start align-sm-center gap-2 w-100" style="width: 100%;">
-                    <div>
-                        <MudText Typo="Typo.body2">
-                            <b>@Loc["Active Preset:"] @GetPresetDisplayName(Profile.Privacy.Preset)</b>
-                        </MudText>
-                        <MudText Typo="Typo.caption" Color="Color.Secondary">
-                            @GetPresetDescription(Profile.Privacy.Preset)
-                        </MudText>
-                    </div>
-                    <MudButton StartIcon="@Icons.Material.Filled.Tune" Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" OnClick="EnableCustomMode" Class="flex-shrink-0 align-self-end align-self-sm-center">
-                        @Loc["Customize Settings"]
-                    </MudButton>
-                </div>
-            </MudAlert>
-        }
-        else
-        {
-            <MudAlert Severity="Severity.Normal" Variant="Variant.Text" Class="privacy-preset-alert mt-3 py-2 px-3" Icon="@Icons.Material.Filled.Tune">
-                <MudText Typo="Typo.body2">
-                    <b>@Loc["Custom Configuration Active"]</b>
-                </MudText>
-                <MudText Typo="Typo.caption" Color="Color.Secondary">
-                    @Loc["Individual privacy, channel, and discovery policies can be customized below."]
-                </MudText>
-            </MudAlert>
-        }
-    </SettingsCard>
+        @* Live at-a-glance boundary summary strip *@
+        <div class="d-flex flex-wrap align-center gap-2 mt-3">
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Icon="@Icons.Material.Filled.Forum" Class="ma-0">
+                @Loc["Channels: Per-Silo"]
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(Profile.Privacy.BaseScope == NetworkScope.All ? Color.Success : Color.Default)" Icon="@Icons.Material.Filled.Chat" Class="ma-0">
+                @GetDmSummaryLabel()
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(Profile.Privacy.AllowCrossSiloSharedContent ? Color.Success : Color.Default)" Icon="@Icons.Material.Filled.Share" Class="ma-0">
+                @(Profile.Privacy.AllowCrossSiloSharedContent ? Loc["Events, Polls & Albums: Cross-Silo"] : Loc["Events, Polls & Albums: Same Silo"])
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(Profile.Privacy.AllowNonAdminsCompanyWideCalendar && Profile.Privacy.AllowCrossSiloCalendarAllMembers ? Color.Success : Color.Default)" Icon="@Icons.Material.Filled.CalendarMonth" Class="ma-0">
+                @GetCalendarSummaryLabel()
+            </MudChip>
+        </div>
 
-    @if (IsCustom)
-    {
-        @* --- Card 1: Directory & User Discovery --- *@
-        <SettingsCard Title="@(string.Format(Loc["Directory & {0} Discovery"].Value, AppLabels.Employee))"
-                      Icon="@Icons.Material.Filled.PersonSearch"
-                      Description="@(string.Format(Loc["Configure default {0} visibility and how {1} find and connect with one another."].Value, AppLabels.Employee.ToLower(), AppLabels.Employees.ToLower()))">
-            <MudGrid>
-                <MudItem xs="12" sm="6">
-                    <MudSelect T="NetworkScope" Label="@Loc["Base Network Scope"]" Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true"
-                               Value="Profile.Privacy.BaseScope" ValueChanged="@(async (NetworkScope scope) => { Profile.Privacy.BaseScope = scope; await TriggerSave(); })"
-                               HelperText="@(string.Format(Loc["Default visibility boundary for {0}."].Value, AppLabels.Employees.ToLower()))">
-                        <MudSelectItem Value="@NetworkScope.All">@Loc["All (Everyone visible)"]</MudSelectItem>
-                        <MudSelectItem Value="@NetworkScope.SameTeam">@(string.Format(Loc["Same {0} Only"].Value, AppLabels.Team))</MudSelectItem>
-                        <MudSelectItem Value="@NetworkScope.ContactsOnly">@Loc["Contacts Only"]</MudSelectItem>
-                        <MudSelectItem Value="@NetworkScope.None">@Loc["None (Isolated)"]</MudSelectItem>
-                    </MudSelect>
-                </MudItem>
+        <MudDivider Class="my-4" />
 
+        <MudGrid Spacing="3">
+            <MudItem xs="12" sm="6">
+                <MudSelect T="NetworkScope"
+                           Label="@Loc["Who Can See & DM Each Other"]"
+                           Variant="Variant.Outlined"
+                           Margin="Margin.Dense"
+                           ShrinkLabel="true"
+                           Value="Profile.Privacy.BaseScope"
+                           ValueChanged="OnBaseScopeChanged"
+                           HelperText="@(string.Format(Loc["Default visibility and direct-message boundary for {0}."].Value, AppLabels.Employees.ToLower()))">
+                    <MudSelectItem Value="@NetworkScope.All">@(string.Format(Loc["All {0}"].Value, AppLabels.Employees))</MudSelectItem>
+                    <MudSelectItem Value="@NetworkScope.SameSilo">@Loc["Same Silo Only"]</MudSelectItem>
+                    <MudSelectItem Value="@NetworkScope.ContactsOnly">@Loc["Contacts Only"]</MudSelectItem>
+                    <MudSelectItem Value="@NetworkScope.None">@Loc["Hidden (Admins Only)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+
+            @if (Profile.Privacy.BaseScope != NetworkScope.All)
+            {
                 <MudItem xs="12" sm="6">
-                    <MudSelect T="UserDiscoveryMethod" Label="@Loc["Out-of-Band Discovery Method"]" Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true"
-                               Value="Profile.Privacy.DiscoveryMethod" ValueChanged="@(async (UserDiscoveryMethod method) => { Profile.Privacy.DiscoveryMethod = method; await TriggerSave(); })"
-                               HelperText="@(string.Format(Loc["How {0} find people outside their base network."].Value, AppLabels.Employees.ToLower()))">
-                        <MudSelectItem Value="@UserDiscoveryMethod.OpenSearch">@Loc["Open Partial Search"]</MudSelectItem>
+                    <MudSelect T="UserDiscoveryMethod"
+                               Label="@Loc["Find People Outside Your Silos"]"
+                               Variant="Variant.Outlined"
+                               Margin="Margin.Dense"
+                               ShrinkLabel="true"
+                               Value="Profile.Privacy.DiscoveryMethod"
+                               ValueChanged="OnDiscoveryMethodChanged"
+                               HelperText="@(string.Format(Loc["Allow {0} to connect with someone outside their silos by searching for them."].Value, AppLabels.Employees.ToLower()))">
+                        <MudSelectItem Value="@UserDiscoveryMethod.None">@Loc["Disabled"]</MudSelectItem>
                         <MudSelectItem Value="@UserDiscoveryMethod.ExactEmailOnly">@Loc["Exact Email Only"]</MudSelectItem>
                         <MudSelectItem Value="@UserDiscoveryMethod.ExactEmailOrUsername">@Loc["Exact Email or Full Name"]</MudSelectItem>
-                        <MudSelectItem Value="@UserDiscoveryMethod.None">@Loc["Disabled"]</MudSelectItem>
+                        <MudSelectItem Value="@UserDiscoveryMethod.OpenSearch">@Loc["Open Partial Search"]</MudSelectItem>
                     </MudSelect>
                 </MudItem>
+            }
 
-                <MudItem xs="12">
-                    <SettingsSwitchRow Title="@(string.Format(Loc["Allow {0} Directory Browsing"].Value, AppLabels.Company))"
-                                       Description="@(string.Format(Loc["Enable {0} to browse the {1} directory."].Value, AppLabels.Employees.ToLower(), AppLabels.Company.ToLower()))"
-                                       Value="Profile.Privacy.AllowDirectoryBrowsing"
-                                       ValueChanged="@(async (bool val) => { Profile.Privacy.AllowDirectoryBrowsing = val; await TriggerSave(); })" />
-                </MudItem>
-            </MudGrid>
-        </SettingsCard>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="AdminVisibilityMode"
+                           Label="@Loc["Server Admin Reachability"]"
+                           Variant="Variant.Outlined"
+                           Margin="Margin.Dense"
+                           ShrinkLabel="true"
+                           Value="Profile.Privacy.AdminVisibility"
+                           ValueChanged="OnAdminVisibilityChanged"
+                           HelperText="@(string.Format(Loc["Controls whether {0} in any silo can always see and message server admins."].Value, AppLabels.Employees.ToLower()))">
+                    <MudSelectItem Value="@AdminVisibilityMode.AllAdmins">@Loc["All Admins Reachable"]</MudSelectItem>
+                    <MudSelectItem Value="@AdminVisibilityMode.DesignatedAdminsOnly">@Loc["Selected Admins Only"]</MudSelectItem>
+                    <MudSelectItem Value="@AdminVisibilityMode.None">@Loc["Follow Silo Isolation"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
 
-        @* --- Card 2: Staff & Administration Access --- *@
-        <SettingsCard Title="@Loc["Staff & Support Access"]"
-                      Icon="@Icons.Material.Filled.AdminPanelSettings"
-                      Description="@(string.Format(Loc["Determine if {0} can find administrators and contact support when discovery is limited."].Value, AppLabels.Employees.ToLower()))">
-            <MudGrid>
+            @if (Profile.Privacy.AdminVisibility == AdminVisibilityMode.DesignatedAdminsOnly)
+            {
                 <MudItem xs="12" sm="6">
-                    <MudSelect T="AdminVisibilityMode" Label="@Loc["Admin Visibility"]" Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true"
-                               Value="Profile.Privacy.AdminVisibility" ValueChanged="@(async (AdminVisibilityMode mode) => { Profile.Privacy.AdminVisibility = mode; await TriggerSave(); })"
-                               HelperText="@(string.Format(Loc["Controls whether staff can be discovered even when {0} discovery is restricted."].Value, AppLabels.Employee.ToLower()))">
-                        <MudSelectItem Value="@AdminVisibilityMode.AllAdmins">@Loc["All Admins Discoverable"]</MudSelectItem>
-                        <MudSelectItem Value="@AdminVisibilityMode.DesignatedAdminsOnly">@Loc["Designated Admins Only"]</MudSelectItem>
-                        <MudSelectItem Value="@AdminVisibilityMode.None">@Loc["Hidden (Follows base scope)"]</MudSelectItem>
-                    </MudSelect>
+                    <UserSelect MultiSelection="true"
+                                Employees="@ActiveAdmins"
+                                BypassDiscoveryFilter="true"
+                                DisplayMode="UserSelectDisplayMode.NameAndEmail"
+                                ShowAvatar="true"
+                                Label="@Loc["Reachable Admins"]"
+                                Placeholder="@Loc["Search by name or email..."]"
+                                SelectedUserIds="@Profile.Privacy.DesignatedAdminIds"
+                                SelectedUserIdsChanged="OnDesignatedAdminsChanged"
+                                HelperText="@Loc["Select administrators who stay discoverable across all silos."]" />
                 </MudItem>
+            }
+        </MudGrid>
 
-                @if (Profile.Privacy.AdminVisibility == AdminVisibilityMode.DesignatedAdminsOnly)
-                {
-                    <MudItem xs="12" sm="6">
-                        <MudSelect T="string" Label="@Loc["Designated Support Admins"]" MultiSelection="true" Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true"
-                                   SelectedValues="Profile.Privacy.DesignatedAdminIds"
-                                   SelectedValuesChanged="OnDesignatedAdminsChanged"
-                                   ToStringFunc="@GetAdminDisplayName"
-                                   MultiSelectionTextFunc="@FormatDesignatedAdminsText"
-                                   HelperText="@Loc["Select administrators who will appear in the directory as reachable support contacts."]">
-                            @foreach (var admin in ActiveAdmins)
-                            {
-                                <MudSelectItem Value="@admin.Id">@admin.FullName (@admin.Email)</MudSelectItem>
-                            }
-                        </MudSelect>
-                    </MudItem>
-                }
-            </MudGrid>
-        </SettingsCard>
+        <MudDivider Class="my-4" />
 
-        @* --- Card 3: Public Channels & Chat Communication --- *@
-        <SettingsCard Title="@Loc["Public Channels & Chat"]"
-                      Icon="@Icons.Material.Filled.Forum"
-                      Description="@Loc["Manage public channel posting, member roster privacy, and broadcast announcement reactions."]">
-            <MudGrid>
+        <MudStack Spacing="1">
+            <SettingsSwitchRow Title="@Loc["Allow Cross-Silo Sharing of Events, Polls & Albums"]"
+                               Description="@(string.Format(Loc["Allow multi-silo {0} to cross-post events, polls, and albums into channels belonging to different silos."].Value, AppLabels.Employees.ToLower()))"
+                               Value="Profile.Privacy.AllowCrossSiloSharedContent"
+                               ValueChanged="@(async (bool val) => { Profile.Privacy.AllowCrossSiloSharedContent = val; await SyncAndSaveAsync(); })" />
+
+            <MudDivider />
+
+            <SettingsSwitchRow Title="@Loc["Allow Directory Browsing"]"
+                               Description="@GetDirectoryBrowsingDescription()"
+                               Value="Profile.Privacy.AllowDirectoryBrowsing"
+                               ValueChanged="@(async (bool val) => { Profile.Privacy.AllowDirectoryBrowsing = val; await SyncAndSaveAsync(); })" />
+
+            <MudDivider />
+
+            <SettingsSwitchRow Title="@(string.Format(Loc["Allow Regular {0} to Create All-Member Calendar Events"].Value, AppLabels.Employees))"
+                               Description="@(string.Format(Loc["When enabled, standard {0} can schedule events visible to everyone in their silo."].Value, AppLabels.Employees.ToLower()))"
+                               Value="Profile.Privacy.AllowNonAdminsCompanyWideCalendar"
+                               ValueChanged="OnNonAdminCalendarChanged" />
+
+            @if (Profile.Privacy.AllowNonAdminsCompanyWideCalendar)
+            {
+                <div class="pl-4 ml-2 my-1" style="border-left: 2px solid var(--mud-palette-lines-default);">
+                    <SettingsSwitchRow Title="@Loc["Allow Cross-Silo All-Member Calendar Events"]"
+                                       Description="@(string.Format(Loc["Let regular {0} broadcast all-member calendar events across every silo instead of scoping them to one silo."].Value, AppLabels.Employees.ToLower()))"
+                                       Value="Profile.Privacy.AllowCrossSiloCalendarAllMembers"
+                                       ValueChanged="@(async (bool val) => { Profile.Privacy.AllowCrossSiloCalendarAllMembers = val; await SyncAndSaveAsync(); })" />
+                </div>
+            }
+        </MudStack>
+    </SettingsCard>
+
+    @* --- Card 2: Collapsible Advanced Channel & Audience Privacy --- *@
+    <MudPaper Elevation="0" Outlined="true" Class="pa-4 rounded-lg">
+        <div class="d-flex align-center justify-space-between gap-2"
+             style="cursor: pointer;"
+             @onclick="ToggleAdvancedExpanded">
+            <div class="d-flex align-center gap-2" style="min-width: 0;">
+                <MudIcon Icon="@Icons.Material.Filled.Tune" Color="Color.Primary" />
+                <div style="min-width: 0;">
+                    <div class="d-flex align-center flex-wrap gap-2">
+                        <MudText Typo="Typo.subtitle1"><b>@Loc["Advanced Channel & Audience Privacy"]</b></MudText>
+                        @if (Profile.Privacy.HasNonDefaultAdvancedSettings())
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined" Class="ma-0">
+                                @Loc["Customized"]
+                            </MudChip>
+                        }
+                    </div>
+                    <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                        @Loc["Optional channel restrictions, anonymous announcement reactions, and roster privacy controls."]
+                    </MudText>
+                </div>
+            </div>
+            <MudIconButton Icon="@(_advancedExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                           Size="Size.Small"
+                           aria-label="@Loc["Toggle Advanced Privacy"]" />
+        </div>
+
+        <MudCollapse Expanded="@_advancedExpanded">
+            <MudDivider Class="my-3" />
+            <MudGrid Spacing="3">
                 <MudItem xs="12" sm="6">
-                    <MudSelect T="PublicChannelPolicy" Label="@Loc["Public Channels Policy"]" Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true"
-                               Value="Profile.Privacy.PublicChannels" ValueChanged="@(async (PublicChannelPolicy policy) => { Profile.Privacy.PublicChannels = policy; await TriggerSave(); })"
-                               HelperText="@(string.Format(Loc["Define who can participate in public {0} channels."].Value, AppLabels.Company.ToLower()))">
+                    <MudSelect T="PublicChannelPolicy"
+                               Label="@Loc["Public Silo Channels Policy"]"
+                               Variant="Variant.Outlined"
+                               Margin="Margin.Dense"
+                               ShrinkLabel="true"
+                               Value="Profile.Privacy.PublicChannels"
+                               ValueChanged="@(async (PublicChannelPolicy policy) => { Profile.Privacy.PublicChannels = policy; await SyncAndSaveAsync(); })"
+                               HelperText="@(string.Format(Loc["Define who can participate in public silo channels."].Value))">
                         <MudSelectItem Value="@PublicChannelPolicy.Allowed">@(string.Format(Loc["Allowed (All {0} can post & chat)"].Value, AppLabels.Employees.ToLower()))</MudSelectItem>
-                        <MudSelectItem Value="@PublicChannelPolicy.AnnouncementOnly">@(string.Format(Loc["Announcement Only (Staff post, {0} read)"].Value, AppLabels.Employees.ToLower()))</MudSelectItem>
+                        <MudSelectItem Value="@PublicChannelPolicy.AnnouncementOnly">@(string.Format(Loc["Announcement Only (Admins post, {0} read)"].Value, AppLabels.Employees.ToLower()))</MudSelectItem>
                         <MudSelectItem Value="@PublicChannelPolicy.Disabled">@Loc["Disabled (No public channels)"]</MudSelectItem>
                     </MudSelect>
                 </MudItem>
 
                 <MudItem xs="12" sm="6">
-                    <MudSelect T="AnnouncementReactionMode" Label="@Loc["Announcement Channel Reactions"]" Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true"
-                               Value="Profile.Privacy.AnnouncementReactions" ValueChanged="@(async (AnnouncementReactionMode mode) => { Profile.Privacy.AnnouncementReactions = mode; await TriggerSave(); })"
+                    <MudSelect T="AnnouncementReactionMode"
+                               Label="@Loc["Announcement Channel Reactions"]"
+                               Variant="Variant.Outlined"
+                               Margin="Margin.Dense"
+                               ShrinkLabel="true"
+                               Value="Profile.Privacy.AnnouncementReactions"
+                               ValueChanged="@(async (AnnouncementReactionMode mode) => { Profile.Privacy.AnnouncementReactions = mode; await SyncAndSaveAsync(); })"
                                HelperText="@(string.Format(Loc["Control whether announcement reactions display {0} names or anonymous counts."].Value, AppLabels.Employee.ToLower()))">
-                        <MudSelectItem Value="@AnnouncementReactionMode.Allowed">@(string.Format(Loc["Allowed (Standard with {0} names)"].Value, AppLabels.Employee.ToLower()))</MudSelectItem>
+                        <MudSelectItem Value="@AnnouncementReactionMode.Allowed">@(string.Format(Loc["Allowed (Show {0} names)"].Value, AppLabels.Employee.ToLower()))</MudSelectItem>
                         <MudSelectItem Value="@AnnouncementReactionMode.CountOnly">@Loc["Anonymous Counts Only (Names hidden)"]</MudSelectItem>
                         <MudSelectItem Value="@AnnouncementReactionMode.Disabled">@Loc["Disabled"]</MudSelectItem>
                     </MudSelect>
                 </MudItem>
-
-                <MudItem xs="12">
-                    <SettingsSwitchRow Title="@(string.Format(Loc["Hide Public Channel {0} List"].Value, AppLabels.Employee))"
-                                       Description="@(string.Format(Loc["Prevents non-admin {0} from viewing the complete roster in public channels."].Value, AppLabels.Employees.ToLower()))"
-                                       Value="Profile.Privacy.HidePublicChannelMemberList"
-                                       ValueChanged="@(async (bool val) => { Profile.Privacy.HidePublicChannelMemberList = val; await TriggerSave(); })" />
-                </MudItem>
             </MudGrid>
-        </SettingsCard>
 
-        @* --- Card 4: Calendar & Media Sharing --- *@
-        <SettingsCard Title="@Loc["Calendar & Media Sharing"]"
-                      Icon="@Icons.Material.Filled.PermMedia"
-                      Description="@Loc["Control event creation permissions and photo album audience visibility."]">
+            <MudDivider Class="my-3" />
+
             <MudStack Spacing="1">
-                <SettingsSwitchRow Title="@(string.Format(Loc["Allow Regular {0} to Create {1}-Wide Calendar Events"].Value, AppLabels.Employees, AppLabels.Company))"
-                                   Description="@(string.Format(Loc["When enabled, standard {0} can schedule events visible on the {1} calendar."].Value, AppLabels.Employees.ToLower(), AppLabels.Company.ToLower()))"
-                                   Value="Profile.Privacy.AllowNonAdminsCompanyWideCalendar"
-                                   ValueChanged="@(async (bool val) => { Profile.Privacy.AllowNonAdminsCompanyWideCalendar = val; await TriggerSave(); })" />
+                <SettingsSwitchRow Title="@(string.Format(Loc["Hide Public Channel {0} List"].Value, AppLabels.Employee))"
+                                   Description="@(string.Format(Loc["Prevents non-admin {0} from viewing the complete roster in public silo channels."].Value, AppLabels.Employees.ToLower()))"
+                                   Value="Profile.Privacy.HidePublicChannelMemberList"
+                                   ValueChanged="@(async (bool val) => { Profile.Privacy.HidePublicChannelMemberList = val; await SyncAndSaveAsync(); })" />
 
                 <MudDivider />
 
                 <SettingsSwitchRow Title="@(string.Format(Loc["Restrict Album {0} List on Public Channels"].Value, AppLabels.Employee))"
-                                   Description="@(string.Format(Loc["Hides viewer and shared {0} lists on photo albums linked to public channels."].Value, AppLabels.Employee.ToLower()))"
+                                   Description="@(string.Format(Loc["Hides viewer and shared {0} lists on photo albums linked to public silo channels."].Value, AppLabels.Employee.ToLower()))"
                                    Value="Profile.Privacy.RestrictAlbumAudienceVisibility"
-                                   ValueChanged="@(async (bool val) => { Profile.Privacy.RestrictAlbumAudienceVisibility = val; await TriggerSave(); })" />
+                                   ValueChanged="@(async (bool val) => { Profile.Privacy.RestrictAlbumAudienceVisibility = val; await SyncAndSaveAsync(); })" />
             </MudStack>
-        </SettingsCard>
-    }
+        </MudCollapse>
+    </MudPaper>
 </MudStack>
 
 @code {
@@ -208,27 +239,91 @@
     [Parameter]
     public EventCallback OnSaved { get; set; }
 
-    private bool IsCustom => Profile.Privacy.Preset == PrivacyPreset.Custom;
+    private bool _advancedExpanded;
+    private bool _initializedAdvancedExpansion;
+
+    private PrivacyPreset EffectivePreset => Profile.Privacy.DetectMatchingPreset();
+
+    protected override void OnParametersSet()
+    {
+        if (!_initializedAdvancedExpansion && Profile?.Privacy != null)
+        {
+            _advancedExpanded = Profile.Privacy.HasNonDefaultAdvancedSettings();
+            _initializedAdvancedExpansion = true;
+        }
+    }
+
+    private void ToggleAdvancedExpanded()
+    {
+        _advancedExpanded = !_advancedExpanded;
+    }
 
     private async Task OnPresetChanged(PrivacyPreset preset)
     {
+        if (preset == PrivacyPreset.Custom)
+        {
+            Profile.Privacy.Preset = PrivacyPreset.Custom;
+            await TriggerSaveAsync();
+            return;
+        }
+
         Profile.Privacy.ApplyPreset(preset);
-        await TriggerSave();
+        if (Profile.Privacy.HasNonDefaultAdvancedSettings())
+        {
+            _advancedExpanded = true;
+        }
+        await TriggerSaveAsync();
     }
 
-    private async Task EnableCustomMode()
+    private async Task OnBaseScopeChanged(NetworkScope scope)
     {
-        Profile.Privacy.Preset = PrivacyPreset.Custom;
-        await TriggerSave();
+        Profile.Privacy.BaseScope = scope;
+        if (scope == NetworkScope.All)
+        {
+            Profile.Privacy.DiscoveryMethod = UserDiscoveryMethod.OpenSearch;
+        }
+        else if (Profile.Privacy.DiscoveryMethod == UserDiscoveryMethod.OpenSearch)
+        {
+            Profile.Privacy.DiscoveryMethod = UserDiscoveryMethod.None;
+        }
+        await SyncAndSaveAsync();
+    }
+
+    private async Task OnDiscoveryMethodChanged(UserDiscoveryMethod method)
+    {
+        Profile.Privacy.DiscoveryMethod = method;
+        await SyncAndSaveAsync();
+    }
+
+    private async Task OnAdminVisibilityChanged(AdminVisibilityMode mode)
+    {
+        Profile.Privacy.AdminVisibility = mode;
+        await SyncAndSaveAsync();
+    }
+
+    private async Task OnNonAdminCalendarChanged(bool allowed)
+    {
+        Profile.Privacy.AllowNonAdminsCompanyWideCalendar = allowed;
+        if (!allowed)
+        {
+            Profile.Privacy.AllowCrossSiloCalendarAllMembers = false;
+        }
+        await SyncAndSaveAsync();
     }
 
     private async Task OnDesignatedAdminsChanged(IEnumerable<string> ids)
     {
-        Profile.Privacy.DesignatedAdminIds = ids?.ToList() ?? new List<string>();
-        await TriggerSave();
+        Profile.Privacy.DesignatedAdminIds = ids?.ToList() ?? [];
+        await SyncAndSaveAsync();
     }
 
-    private async Task TriggerSave()
+    private async Task SyncAndSaveAsync()
+    {
+        Profile.Privacy.SyncPresetFromCurrentSettings();
+        await TriggerSaveAsync();
+    }
+
+    private async Task TriggerSaveAsync()
     {
         if (OnSaved.HasDelegate)
         {
@@ -236,41 +331,39 @@
         }
     }
 
-    private string GetPresetDisplayName(PrivacyPreset preset) => preset switch
+    private string GetPresetHelperText() => EffectivePreset switch
     {
-        PrivacyPreset.Open => Loc["Open"].Value,
-        PrivacyPreset.TeamSilo => string.Format(Loc["{0} Silo"].Value, AppLabels.Team),
-        PrivacyPreset.TeamAndExactDiscovery => string.Format(Loc["{0} + Exact Discovery"].Value, AppLabels.Team),
-        PrivacyPreset.PrivateContactsOnly => Loc["Private Contacts Only"].Value,
-        PrivacyPreset.StealthSupportOnly => Loc["Stealth / Support Only"].Value,
-        PrivacyPreset.Custom => Loc["Custom Configuration"].Value,
-        _ => preset.ToString()
+        PrivacyPreset.Open => Loc["Channels stay per silo; DMs, directory, and shared events/polls/albums work across silos; regular calendar events stay scoped to silos."].Value,
+        PrivacyPreset.SiloAndExactDiscovery => string.Format(Loc["Silos stay isolated; {0} can connect across silos by searching an exact email or full name."].Value, AppLabels.Employees.ToLower()),
+        PrivacyPreset.SiloIsolated => Loc["Each silo acts as a standalone community for channels, DMs, directory, calendar, and shared content."].Value,
+        _ => Loc["Custom combination of silo boundaries and privacy rules."].Value
     };
 
-    private string GetPresetDescription(PrivacyPreset preset) => preset switch
+    private string GetDmSummaryLabel() => Profile.Privacy.BaseScope switch
     {
-        PrivacyPreset.Open => string.Format(Loc["All {0} are discoverable across the {1} with open search and directory browsing."].Value, AppLabels.Employees.ToLower(), AppLabels.Company.ToLower()),
-        PrivacyPreset.TeamSilo => string.Format(Loc["{0} are strictly scoped to shared {1}. Directory browsing and out-of-band discovery are disabled."].Value, AppLabels.Employees, AppLabels.Teams.ToLower()),
-        PrivacyPreset.TeamAndExactDiscovery => string.Format(Loc["{0} are scoped to shared {1}, but can connect across {2} by searching exact emails or full names."].Value, AppLabels.Employees, AppLabels.Teams.ToLower(), AppLabels.Teams.ToLower()),
-        PrivacyPreset.PrivateContactsOnly => string.Format(Loc["{0} directory and public channels are disabled. {1} only see and reach explicit private contacts."].Value, AppLabels.Company, AppLabels.Employees),
-        PrivacyPreset.StealthSupportOnly => string.Format(Loc["{0} are isolated from each other and can only discover and contact designated administrators for support."].Value, AppLabels.Employees),
-        _ => string.Empty
+        NetworkScope.All => Loc["DMs & Directory: Cross-Silo"].Value,
+        NetworkScope.SameSilo when Profile.Privacy.DiscoveryMethod is UserDiscoveryMethod.ExactEmailOnly or UserDiscoveryMethod.ExactEmailOrUsername => Loc["DMs & Directory: Same Silo + Exact Lookup"].Value,
+        NetworkScope.SameSilo => Loc["DMs & Directory: Same Silo Only"].Value,
+        NetworkScope.ContactsOnly => Loc["DMs & Directory: Contacts Only"].Value,
+        _ => Loc["DMs & Directory: Admins Only"].Value
     };
 
-    private string GetAdminDisplayName(string adminId)
+    private string GetCalendarSummaryLabel()
     {
-        if (string.IsNullOrEmpty(adminId)) return string.Empty;
-        var admin = ActiveAdmins.FirstOrDefault(a => a.Id == adminId);
-        return admin != null ? admin.FullName : adminId;
+        if (!Profile.Privacy.AllowNonAdminsCompanyWideCalendar)
+        {
+            return Loc["Calendar: Admins Only"].Value;
+        }
+
+        return Profile.Privacy.AllowCrossSiloCalendarAllMembers
+            ? Loc["Calendar: Cross-Silo"].Value
+            : Loc["Calendar: Per-Silo"].Value;
     }
 
-    private string FormatDesignatedAdminsText(IReadOnlyList<string> selectedIds)
+    private string GetDirectoryBrowsingDescription() => Profile.Privacy.BaseScope switch
     {
-        if (selectedIds == null || selectedIds.Count == 0) return string.Empty;
-        var names = selectedIds
-            .Select(id => ActiveAdmins.FirstOrDefault(a => a.Id == id)?.FullName)
-            .Where(name => !string.IsNullOrEmpty(name))
-            .ToList();
-        return names.Count > 0 ? string.Join(", ", names) : string.Empty;
-    }
+        NetworkScope.All => string.Format(Loc["Let {0} browse everyone on the server in the directory."].Value, AppLabels.Employees.ToLower()),
+        NetworkScope.SameSilo => string.Format(Loc["Let {0} browse people in their shared silos in the directory."].Value, AppLabels.Employees.ToLower()),
+        _ => string.Format(Loc["Let {0} open the directory to view reachable contacts."].Value, AppLabels.Employees.ToLower())
+    };
 }

@@ -31,6 +31,8 @@ public class VoiceStateSyncService : BackgroundService
     protected virtual TimeSpan InitialDelay => TimeSpan.FromSeconds(10);
     protected virtual TimeSpan PollInterval => TimeSpan.FromSeconds(10);
     protected virtual TimeSpan ActivityGracePeriod => TimeSpan.FromSeconds(15);
+    protected virtual TimeSpan IdleWarningLeadTime => TimeSpan.FromMinutes(1);
+    protected virtual TimeProvider TimeProvider => TimeProvider.System;
     protected virtual int ConsecutiveMissesBeforeEviction => 2;
     protected virtual int ConsecutiveClosedSessionChecksBeforeEviction => 1;
 
@@ -72,12 +74,14 @@ public class VoiceStateSyncService : BackgroundService
         var voiceState = scope.ServiceProvider.GetRequiredService<VoiceStateService>();
         var voiceChannelService = scope.ServiceProvider.GetRequiredService<VoiceChannelService>();
         var systemConfigs = scope.ServiceProvider.GetRequiredService<SystemConfigRepository>();
+        var companyProfiles = scope.ServiceProvider.GetService<CompanyProfileRepository>();
         var liveKitService = scope.ServiceProvider.GetService<LiveKitService>()
             ?? new LiveKitService(NullLogger<LiveKitService>.Instance, _config);
 
         var config = systemConfigs.Get();
         var apiKey = config.LiveKitApiKey ?? string.Empty;
         var apiSecret = config.LiveKitApiSecret ?? string.Empty;
+        var idleTimeoutMinutes = companyProfiles?.Get()?.Chat?.VoiceIdleDisconnectMinutes ?? 60;
 
         var activeChannelIds = voiceState.GetAllActiveVoiceChannels();
         var activeChannelSet = new HashSet<string>(activeChannelIds, StringComparer.Ordinal);
@@ -152,12 +156,30 @@ public class VoiceStateSyncService : BackgroundService
 
             // Reconcile LiveKit -> C#: ensure connected LiveKit participants (and their device/mute metadata)
             // are accurately reflected in VoiceStateService without disrupting steady-state callers.
-            var nowUtc = DateTime.UtcNow;
+            var nowUtc = TimeProvider.GetUtcNow().UtcDateTime;
             foreach (var kvp in livekitHumansByIdentity)
             {
                 var lkUserId = kvp.Key;
                 var lkSnapshot = kvp.Value;
                 var metadata = VoiceParticipantMetadata.Parse(lkSnapshot.Metadata);
+
+                if (!voiceChannelService.IsParticipantAuthorizedToRemain(channelId, lkUserId))
+                {
+                    _logger.LogInformation(
+                        "[VoiceStateSync] Evicting unauthorized or expired participant {UserId} from voice room {ChannelId}.",
+                        lkUserId, channelId);
+                    if (!string.IsNullOrEmpty(apiKey) && !string.IsNullOrEmpty(apiSecret))
+                    {
+                        await liveKitService.RemoveParticipantAsync(channelId, lkUserId, apiKey, apiSecret, stoppingToken);
+                    }
+                    if (currentParticipantSet.Contains(lkUserId))
+                    {
+                        await voiceChannelService.LeaveVoiceAsync(channelId, lkUserId, evictFromLiveKit: false, stoppingToken);
+                        currentParticipantSet.Remove(lkUserId);
+                    }
+                    continue;
+                }
+
                 if (voiceState.IsVoiceSessionClosed(metadata.VoiceSessionId))
                 {
                     if (!voiceState.IsVoiceSessionExplicitlyClosed(metadata.VoiceSessionId))
@@ -275,6 +297,77 @@ public class VoiceStateSyncService : BackgroundService
                 {
                     await voiceChannelService.LeaveVoiceAsync(channelId, userId, evictFromLiveKit: false, stoppingToken);
                 }
+            }
+
+            await EvaluateIdleParticipantsAsync(channelId, voiceState, voiceChannelService, nowUtc, idleTimeoutMinutes, stoppingToken);
+        }
+    }
+
+    private async Task EvaluateIdleParticipantsAsync(
+        string channelId,
+        VoiceStateService voiceState,
+        VoiceChannelService voiceChannelService,
+        DateTime nowUtc,
+        int idleTimeoutMinutes,
+        CancellationToken stoppingToken)
+    {
+        if (idleTimeoutMinutes <= 0 || LiveKitService.TryExtractMeetingIdFromRoomName(channelId, out _))
+        {
+            return;
+        }
+
+        var timeout = TimeSpan.FromMinutes(idleTimeoutMinutes);
+        var warningLeadTime = IdleWarningLeadTime > TimeSpan.Zero && IdleWarningLeadTime < timeout
+            ? IdleWarningLeadTime
+            : TimeSpan.Zero;
+
+        var snapshots = voiceState.GetVoiceParticipantIdleSnapshots(channelId);
+        foreach (var snapshot in snapshots)
+        {
+            if (stoppingToken.IsCancellationRequested) break;
+            if (snapshot.IsActivelySpeaking || snapshot.HasActiveVideoOrScreen)
+            {
+                continue;
+            }
+
+            var idleDuration = nowUtc - snapshot.LastHumanActivityUtc;
+            if (idleDuration >= timeout)
+            {
+                _logger.LogInformation(
+                    "[VoiceStateSync] Disconnecting inactive participant {UserId} from channel {ChannelId} after {IdleMinutes:F1}m (limit {LimitMinutes}m).",
+                    snapshot.UserId, channelId, idleDuration.TotalMinutes, idleTimeoutMinutes);
+
+                bool evicted;
+                if (!string.IsNullOrWhiteSpace(snapshot.SessionId))
+                {
+                    evicted = await voiceChannelService.TryLeaveVoiceAsync(
+                        channelId,
+                        snapshot.UserId,
+                        snapshot.SessionId,
+                        evictFromLiveKit: true,
+                        stoppingToken);
+                }
+                else
+                {
+                    await voiceChannelService.LeaveVoiceAsync(
+                        channelId,
+                        snapshot.UserId,
+                        evictFromLiveKit: true,
+                        stoppingToken);
+                    evicted = true;
+                }
+
+                if (evicted)
+                {
+                    voiceState.NotifyVoiceMemberIdleDisconnected(channelId, snapshot.UserId);
+                }
+            }
+            else if (warningLeadTime > TimeSpan.Zero &&
+                     idleDuration >= (timeout - warningLeadTime) &&
+                     !snapshot.IdleWarningSent)
+            {
+                int remainingSeconds = Math.Max(1, (int)Math.Ceiling((timeout - idleDuration).TotalSeconds));
+                voiceState.TryMarkIdleWarningSent(channelId, snapshot.UserId, snapshot.SessionId, remainingSeconds);
             }
         }
     }

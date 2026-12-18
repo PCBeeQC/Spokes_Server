@@ -211,12 +211,15 @@ public class WebDavBackupProviderTests : IDisposable
         using var handler = handlerFactory.CreateHandler("WebDavBackup");
 
         HttpMessageHandler current = handler;
+        Spokes_Server.Core.Security.SafeExternalHttpHandler? safeHandler = null;
         while (current is DelegatingHandler delegating && delegating.InnerHandler != null)
         {
+            if (current is Spokes_Server.Core.Security.SafeExternalHttpHandler s) safeHandler = s;
             current = delegating.InnerHandler;
         }
 
-        var primaryHandler = Assert.IsType<HttpClientHandler>(current);
+        Assert.NotNull(safeHandler);
+        var primaryHandler = Assert.IsType<SocketsHttpHandler>(current);
         Assert.False(primaryHandler.AllowAutoRedirect);
     }
 }

@@ -938,10 +938,10 @@ public class ChatAuthorizationServiceTests : IDisposable
     public void CanUserManageAndDeleteChannel_GroupChannel_AllowsOnlyCreatorOrParticipantAdmin()
     {
         var creator = CreateEmployee("grp-creator", isAdmin: false);
-        var regularMemberWithPublicEdit = CreateEmployee(
-            "grp-member-pub-edit",
+        var regularMemberWithSiloManage = CreateEmployee(
+            "grp-member-silo-mgr",
             isAdmin: false,
-            permissions: [AppPermissions.Chat.EditAllPublicChannels, AppPermissions.Chat.Use]);
+            permissions: [AppPermissions.Silos.ManageAll, AppPermissions.Chat.Use]);
         var participantAdmin = CreateEmployee("grp-admin-member", isAdmin: true);
         var nonParticipantAdmin = CreateEmployee("grp-admin-outsider", isAdmin: true);
 
@@ -950,7 +950,7 @@ public class ChatAuthorizationServiceTests : IDisposable
             Id = "grp-strict-1",
             ChannelType = ChatChannelType.Group,
             CreatedById = creator.Id,
-            ParticipantIds = new List<string> { creator.Id, regularMemberWithPublicEdit.Id, participantAdmin.Id }
+            ParticipantIds = new List<string> { creator.Id, regularMemberWithSiloManage.Id, participantAdmin.Id }
         };
         _channels.Save(groupChannel);
 
@@ -960,9 +960,9 @@ public class ChatAuthorizationServiceTests : IDisposable
         Assert.True(_authService.CanUserManageChannel(groupChannel, participantAdmin));
         Assert.True(_authService.CanUserDeleteChannel(groupChannel, participantAdmin));
 
-        // EditAllPublicChannels does NOT grant management rights over private Group channels
-        Assert.False(_authService.CanUserManageChannel(groupChannel, regularMemberWithPublicEdit));
-        Assert.False(_authService.CanUserDeleteChannel(groupChannel, regularMemberWithPublicEdit));
+        // Silos.ManageAll does NOT grant management rights over private Group channels
+        Assert.False(_authService.CanUserManageChannel(groupChannel, regularMemberWithSiloManage));
+        Assert.False(_authService.CanUserDeleteChannel(groupChannel, regularMemberWithSiloManage));
 
         // Non-participant Admin cannot manage or delete a private Group channel
         Assert.False(_authService.CanUserManageChannel(groupChannel, nonParticipantAdmin));
@@ -1017,7 +1017,7 @@ public class ChatAuthorizationServiceTests : IDisposable
     {
         var admin = CreateEmployee("enc-admin", isAdmin: true);
         var creator = CreateEmployee("enc-creator", isAdmin: false);
-        var publicEditor = CreateEmployee("enc-pub-ed", isAdmin: false, permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.EditAllPublicChannels]);
+        var nonCreator = CreateEmployee("enc-non-creator", isAdmin: false, permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.CreateChannels]);
         var regularMember = CreateEmployee("enc-member", isAdmin: false);
         var noChatPerm = CreateEmployee("enc-noperm", isAdmin: false, permissions: []);
         var teamLeader = CreateEmployee("enc-team-leader", isAdmin: false);
@@ -1036,7 +1036,7 @@ public class ChatAuthorizationServiceTests : IDisposable
             Id = "gen-enc-rest",
             ChannelType = ChatChannelType.General,
             CreatedById = creator.Id,
-            ParticipantIds = [creator.Id, publicEditor.Id, regularMember.Id]
+            ParticipantIds = [creator.Id, nonCreator.Id, regularMember.Id]
         };
         var teamChannel = new ChatChannel
         {
@@ -1069,12 +1069,12 @@ public class ChatAuthorizationServiceTests : IDisposable
 
         Assert.True(_authService.CanUserManageChannelEncryption(publicGeneral, admin));
         Assert.True(_authService.CanUserManageChannelEncryption(publicGeneral, creator));
-        Assert.True(_authService.CanUserManageChannelEncryption(publicGeneral, publicEditor));
+        Assert.False(_authService.CanUserManageChannelEncryption(publicGeneral, nonCreator));
         Assert.False(_authService.CanUserManageChannelEncryption(publicGeneral, regularMember));
         Assert.False(_authService.CanUserManageChannelEncryption(publicGeneral, noChatPerm));
 
         Assert.True(_authService.CanUserManageChannelEncryption(restrictedGeneral, creator));
-        Assert.False(_authService.CanUserManageChannelEncryption(restrictedGeneral, publicEditor));
+        Assert.False(_authService.CanUserManageChannelEncryption(restrictedGeneral, nonCreator));
         Assert.False(_authService.CanUserManageChannelEncryption(restrictedGeneral, regularMember));
 
         Assert.True(_authService.CanUserManageChannelEncryption(teamChannel, teamLeader));

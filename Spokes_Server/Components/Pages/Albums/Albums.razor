@@ -3,7 +3,10 @@
 @attribute [Authorize(Policy = AppPermissions.Albums.View)]
 @inherits SpokesComponentBase
 @using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Security.ExternalShare
 @using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Components.Dialogs
 @using Spokes_Server.Components.Dialogs.Common
@@ -17,6 +20,7 @@
 @inject IJSRuntime JS
 @inject IFileService FileService
 @inject AlbumService AlbumService
+@inject IChatService ChatService
 @inject ScopedKeystoreService ScopedKeystoreService
 @inject ShareTargetStateService ShareTargetStateService
 @inject IChatChannelAccessService ChatAccess
@@ -26,6 +30,8 @@
 @inject IUserPrivacyService PrivacyService
 @inject AppLabelService AppLabels
 @inject ISlideshowSessionService SessionService
+@inject ExternalShareService ShareService
+@inject AlbumExternalShareProvider AlbumShareProvider
 @inject IServiceProvider ServiceProvider
 @inject ILogger<Albums> Logger
 @using Microsoft.Extensions.Logging
@@ -67,7 +73,11 @@ else if (_selectedAlbum != null)
         
         @{
             var canShareToChat = IsOwner(_selectedAlbum) && _currentUser?.IsActiveUnsuspended == true && _currentUser.HasPermission(AppPermissions.Chat.Use);
+            var canExternalShare = IsOwner(_selectedAlbum) && _currentUser?.IsActiveUnsuspended == true && IsExternalAlbumShareEnabled();
+            var canEditAlbumSettings = IsOwner(_selectedAlbum) && _currentUser?.IsActiveUnsuspended == true;
             var canDeleteAlbum = _currentUser?.IsActiveUnsuspended == true && _selectedAlbum.OwnerId == _currentUser.Id;
+            var activeExternalLinks = canExternalShare ? GetActiveExternalLinksForSelectedAlbum() : [];
+            var effectiveQuality = ResolveSelectedAlbumQuality();
             var canSelectDeletable = !_isAlbumLocked && HasDeletableMedia(_selectedAlbum);
             var canPresentTv = !_isAlbumLocked && _selectedAlbum.Media.Any();
             var sharedEmployees = GetDynamicSharedEmployees(_selectedAlbum);
@@ -118,6 +128,10 @@ else if (_selectedAlbum != null)
                             <ApiFileUpload Category="albums" ContextId="@_selectedAlbum.Id" MaximumFileCount="50"
                                 UploadUrl="@GetUploadUrl()"
                                 Accept="image/*,video/*"
+                                CompressionMaxDim="@(CircuitContext.IsMobileLayout ? effectiveQuality.MobilePhotoMaxDimension : effectiveQuality.DesktopPhotoMaxDimension)"
+                                CompressionQuality="@(CircuitContext.IsMobileLayout ? effectiveQuality.MobilePhotoQuality : effectiveQuality.DesktopPhotoQuality)"
+                                VideoMaxDim="@effectiveQuality.MobileVideoMaxDimension"
+                                VideoBitrate="@effectiveQuality.MobileVideoBitrate"
                                 OnUploadStartedWithCount="HandleUploadStarted"
                                 OnDetailedProgressUpdate="HandleDetailedProgressUpdate"
                                 OnUploadCompleted="HandleUploadCompleted"
@@ -143,7 +157,7 @@ else if (_selectedAlbum != null)
                                      Dense="true"
                                      Title="@Loc["More actions"]"
                                      AriaLabel="@Loc["More actions"]"
-                                     ContentVersion="@HashCode.Combine(_selectedAlbum.Id, _isAlbumLocked, canShareToChat, canSelectDeletable, canDeleteAlbum, _selectedAlbum.Media.Count > 0, _showMobileSearch, visibleContributors.Count)"
+                                     ContentVersion="@HashCode.Combine(HashCode.Combine(_selectedAlbum.Id, _isAlbumLocked, canShareToChat, canExternalShare, canEditAlbumSettings), HashCode.Combine(canSelectDeletable, canDeleteAlbum, _selectedAlbum.Media.Count > 0, _showMobileSearch, visibleContributors.Count))"
                                      Context="closeMenu">
                             @if (!_isAlbumLocked && _selectedAlbum.Media.Any())
                             {
@@ -154,12 +168,12 @@ else if (_selectedAlbum != null)
                                     </div>
                                 </MudListItem>
                             }
-                            @if (!_isAlbumLocked && canShareToChat)
+                            @if (!_isAlbumLocked)
                             {
-                                <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenShareDialog(); })">
+                                <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenUnifiedShareDialogFor(_selectedAlbum); })">
                                     <div class="d-flex align-center gap-2">
-                                        <MudIcon Icon="@Icons.Material.Filled.Chat" Size="Size.Small" />
-                                        <span>@Loc["Share to Chat"]</span>
+                                        <MudIcon Icon="@Icons.Material.Filled.Share" Size="Size.Small" Color="Color.Primary" />
+                                        <span>@Loc["Share"]</span>
                                     </div>
                                 </MudListItem>
                             }
@@ -172,18 +186,21 @@ else if (_selectedAlbum != null)
                                     </div>
                                 </MudListItem>
                             }
-                            <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenSharedWithDialog(); })">
-                                <div class="d-flex align-center gap-2">
-                                    <MudIcon Icon="@Icons.Material.Filled.People" Size="Size.Small" />
-                                    <span>@Loc["Shared With"]</span>
-                                </div>
-                            </MudListItem>
-                            @if (visibleContributors.Any() || IsOwner(_selectedAlbum))
+                            @if (!_isAlbumLocked && canExternalShare)
                             {
-                                <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenContributorsDialog(); })">
+                                <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenExternalShareDialog(); })">
                                     <div class="d-flex align-center gap-2">
-                                        <MudIcon Icon="@Icons.Material.Filled.PersonAdd" Size="Size.Small" />
-                                        <span>@(IsOwner(_selectedAlbum) ? Loc["Manage Contributors"] : Loc["Contributors"])</span>
+                                        <MudIcon Icon="@Icons.Material.Filled.QrCode2" Size="Size.Small" Color="Color.Primary" />
+                                        <span>@Loc["Event Link & QR"]</span>
+                                    </div>
+                                </MudListItem>
+                            }
+                            @if (canEditAlbumSettings)
+                            {
+                                <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenQualitySettingsDialog(); })">
+                                    <div class="d-flex align-center gap-2">
+                                        <MudIcon Icon="@Icons.Material.Filled.Tune" Size="Size.Small" />
+                                        <span>@Loc["Quality Settings"]</span>
                                     </div>
                                 </MudListItem>
                             }
@@ -239,6 +256,10 @@ else if (_selectedAlbum != null)
                                 <ApiFileUpload @ref="_fileUpload" Category="albums" ContextId="@_selectedAlbum.Id" MaximumFileCount="50"
                                     UploadUrl="@GetUploadUrl()"
                                     Accept="image/*,video/*"
+                                    CompressionMaxDim="@effectiveQuality.DesktopPhotoMaxDimension"
+                                    CompressionQuality="@effectiveQuality.DesktopPhotoQuality"
+                                    VideoMaxDim="@effectiveQuality.MobileVideoMaxDimension"
+                                    VideoBitrate="@effectiveQuality.MobileVideoBitrate"
                                     OnUploadStartedWithCount="HandleUploadStarted"
                                     OnDetailedProgressUpdate="HandleDetailedProgressUpdate"
                                     OnUploadCompleted="HandleUploadCompleted"
@@ -248,11 +269,11 @@ else if (_selectedAlbum != null)
                                     </CustomContent>
                                 </ApiFileUpload>
                             }
-                            @if (canShareToChat)
+                            @if (!_isAlbumLocked)
                             {
-                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.Chat" OnClick="OpenShareDialog" Class="rounded-lg">@Loc["Share"]</MudButton>
+                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.Share" OnClick="@(async () => await OpenUnifiedShareDialogFor(_selectedAlbum))" Class="rounded-lg">@Loc["Share"]</MudButton>
                             }
-                            @if (canDeleteAlbum)
+                            @if (canDeleteAlbum || canEditAlbumSettings || canExternalShare)
                             {
                                 <LazyMudMenu Icon="@Icons.Material.Filled.MoreVert"
                                              Size="Size.Small"
@@ -261,14 +282,35 @@ else if (_selectedAlbum != null)
                                              Dense="true"
                                              Title="@Loc["More actions"]"
                                              AriaLabel="@Loc["More actions"]"
-                                             ContentVersion="@HashCode.Combine(_selectedAlbum.Id, canDeleteAlbum)"
+                                             ContentVersion="@HashCode.Combine(_selectedAlbum.Id, canDeleteAlbum, canEditAlbumSettings, canExternalShare, activeExternalLinks.Count > 0)"
                                              Context="closeMenu">
-                                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await DeleteAlbumAction(); })">
-                                        <div class="d-flex align-center gap-2">
-                                            <MudIcon Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" />
-                                            <span style="color: var(--mud-palette-error);">@Loc["Delete Album"]</span>
-                                        </div>
-                                    </MudListItem>
+                                    @if (canExternalShare)
+                                    {
+                                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenExternalShareDialog(); })">
+                                            <div class="d-flex align-center gap-2">
+                                                <MudIcon Icon="@Icons.Material.Filled.QrCode2" Size="Size.Small" Color="@(activeExternalLinks.Count > 0 ? Color.Success : Color.Primary)" />
+                                                <span>@Loc["Event Link & QR"]</span>
+                                            </div>
+                                        </MudListItem>
+                                    }
+                                    @if (canEditAlbumSettings)
+                                    {
+                                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenQualitySettingsDialog(); })">
+                                            <div class="d-flex align-center gap-2">
+                                                <MudIcon Icon="@Icons.Material.Filled.Tune" Size="Size.Small" />
+                                                <span>@Loc["Quality Settings"]</span>
+                                            </div>
+                                        </MudListItem>
+                                    }
+                                    @if (canDeleteAlbum)
+                                    {
+                                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await DeleteAlbumAction(); })">
+                                            <div class="d-flex align-center gap-2">
+                                                <MudIcon Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" />
+                                                <span style="color: var(--mud-palette-error);">@Loc["Delete Album"]</span>
+                                            </div>
+                                        </MudListItem>
+                                    }
                                 </LazyMudMenu>
                             }
                         }
@@ -375,6 +417,90 @@ else if (_selectedAlbum != null)
                             <span>@Loc["Add a description..."]</span>
                         </button>
                     </div>
+                }
+
+                var eventExternalLinks = activeExternalLinks
+                    .Where(l => l.Capabilities.Contains(ExternalShareCapabilities.Album.Upload, StringComparer.OrdinalIgnoreCase))
+                    .ToList();
+                @if (eventExternalLinks.Count > 0)
+                {
+                    var primaryLink = eventExternalLinks[0];
+                    var primarySettings = primaryLink.GetSettings<AlbumShareSettings>();
+                    var totalGuestUploads = _selectedAlbum.Media.Count(m => m.IsGuestUpload || !string.IsNullOrWhiteSpace(m.AddedByShareLinkId));
+                    <MudPaper Elevation="0" Outlined="true" Class="pa-2 px-3 mt-2 rounded-lg d-flex align-center justify-space-between flex-wrap gap-2"
+                              Style="background: var(--mud-palette-background-grey);">
+                        <div class="d-flex align-center gap-2 flex-wrap">
+                            <MudChip T="string"
+                                     Size="Size.Small"
+                                     Color="@(primarySettings.IsPublished ? Color.Success : Color.Warning)"
+                                     Variant="Variant.Filled"
+                                     Icon="@(primarySettings.IsPublished ? Icons.Material.Filled.Visibility : Icons.Material.Filled.PhotoCamera)"
+                                     Class="ma-0">
+                                @(primarySettings.IsPublished ? Loc["Event Link: Published"].Value : Loc["Event Link: Collecting Uploads"].Value)
+                            </MudChip>
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                @string.Format(Loc["{0} event upload(s)"].Value, totalGuestUploads)
+                            </MudText>
+                        </div>
+                        <div class="d-flex align-center gap-2 flex-wrap">
+                            @if (canShareToChat)
+                            {
+                                <MudButton Variant="Variant.Outlined"
+                                           Color="Color.Primary"
+                                           Size="Size.Small"
+                                           StartIcon="@Icons.Material.Filled.Forum"
+                                           OnClick="@(() => PostEventLinkToChatAsync(primaryLink))"
+                                           Class="rounded-lg">
+                                    @Loc["Post to Chat"]
+                                </MudButton>
+                            }
+                            @if (!primarySettings.IsPublished)
+                            {
+                                <MudButton Variant="Variant.Filled"
+                                           Color="Color.Success"
+                                           Size="Size.Small"
+                                           StartIcon="@Icons.Material.Filled.Publish"
+                                           OnClick="@(() => QuickPublishEventLinkAsync(primaryLink))"
+                                           Class="rounded-lg">
+                                    @Loc["Publish Album"]
+                                </MudButton>
+                            }
+                            <MudButton Variant="Variant.Outlined"
+                                       Color="Color.Primary"
+                                       Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.QrCode2"
+                                       OnClick="OpenExternalShareDialog"
+                                       Class="rounded-lg">
+                                @Loc["QR & Manage"]
+                            </MudButton>
+                        </div>
+                    </MudPaper>
+                }
+                else if (activeExternalLinks.Count > 0)
+                {
+                    <MudPaper Elevation="0" Outlined="true" Class="pa-2 px-3 mt-2 rounded-lg d-flex align-center justify-space-between flex-wrap gap-2"
+                              Style="background: var(--mud-palette-background-grey);">
+                        <div class="d-flex align-center gap-2 flex-wrap">
+                            <MudChip T="string"
+                                     Size="Size.Small"
+                                     Color="Color.Success"
+                                     Variant="Variant.Filled"
+                                     Icon="@Icons.Material.Filled.Link"
+                                     Class="ma-0">
+                                @(activeExternalLinks.Count == 1
+                                    ? Loc["Public Share Link Active"].Value
+                                    : string.Format(Loc["{0} Public Share Links Active"].Value, activeExternalLinks.Count))
+                            </MudChip>
+                        </div>
+                        <MudButton Variant="Variant.Outlined"
+                                   Color="Color.Primary"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.Share"
+                                   OnClick="@(async () => await OpenUnifiedShareDialogFor(_selectedAlbum))"
+                                   Class="rounded-lg">
+                            @Loc["Manage Sharing"]
+                        </MudButton>
+                    </MudPaper>
                 }
             }
 
@@ -495,12 +621,7 @@ else if (_selectedAlbum != null)
 
         @if (_isAlbumLocked)
         {
-            bool isNotOnAccessList = !_selectedAlbum.EncryptedAlbumKeys.ContainsKey(_currentUser?.Id ?? "") 
-                && !_selectedAlbum.EncryptedAlbumKeys.ContainsKey("Escrow")
-                && !_selectedAlbum.SharedWithChannelIds.Any(cId => {
-                    var ch = Db.ChatChannels.GetById(cId);
-                    return ch != null && ch.HasAnyEpochKey(_currentUser?.Id ?? "");
-                });
+            bool isNotOnAccessList = AlbumService.IsUserMissingAlbumUnlockKey(_selectedAlbum, _currentUser);
 
             <VaultLockView Title="@Loc["Secure Album"]"
                            Description="@Loc["This album is end-to-end encrypted. Enter your vault password to unlock your vault and view photos."]"
@@ -528,6 +649,7 @@ else if (_selectedAlbum != null)
             else
             {
                 @* --- UNIFIED GOOGLE-PHOTOS-INSPIRED PHOTO GRID --- *@
+                var showUploaderBadges = AlbumUploaderDisplayHelper.HasMultipleDistinctUploaders(_selectedAlbum.Media);
                 <div class="album-photo-grid">
                     @for (int i = 0; i < filteredMedia.Count; i++)
                     {
@@ -536,6 +658,7 @@ else if (_selectedAlbum != null)
                         var meta = GetDecryptedMediaMetadata(media.Id);
                         var hasTitle = !string.IsNullOrWhiteSpace(meta?.Title);
                         var hasCaption = !string.IsNullOrWhiteSpace(meta?.Caption);
+                        var uploaderInfo = showUploaderBadges ? ResolveMediaUploaderInfo(media) : null;
                         var canDelete = CanDeleteMedia(_selectedAlbum, media);
                         var isSelected = _isSelectionMode && canDelete && _selectedMediaIds.Contains(media.Id);
                         var isNonDeletableInSelectionMode = _isSelectionMode && !canDelete;
@@ -580,6 +703,24 @@ else if (_selectedAlbum != null)
                                 <div class="d-flex flex-column align-center justify-center h-100 w-100">
                                     <MudIcon Icon="@Icons.Material.Filled.InsertDriveFile" Size="Size.Large" Color="Color.Secondary" />
                                     <MudText Typo="Typo.caption" Class="mt-1">@media.FileName</MudText>
+                                </div>
+                            }
+
+                            @if (uploaderInfo != null)
+                            {
+                                <div class="album-uploader-pill @(hasTitle || hasCaption ? "album-uploader-pill-top" : "") @(uploaderInfo.IsCurrentUser ? "album-uploader-pill-self" : "")"
+                                     title="@uploaderInfo.DisplayName">
+                                    <span class="album-uploader-avatar" style="background-color: @uploaderInfo.ColorHex;">
+                                        @if (!string.IsNullOrWhiteSpace(uploaderInfo.AvatarUrl))
+                                        {
+                                            <img src="@uploaderInfo.AvatarUrl" alt="" loading="lazy" decoding="async" />
+                                        }
+                                        else
+                                        {
+                                            <span>@uploaderInfo.Initials</span>
+                                        }
+                                    </span>
+                                    <span class="album-uploader-name">@uploaderInfo.DisplayName</span>
                                 </div>
                             }
 
@@ -644,6 +785,10 @@ else if (_selectedAlbum != null)
                     <ApiFileUpload @ref="_fileUpload" Category="albums" ContextId="@_selectedAlbum.Id" MaximumFileCount="50"
                                 UploadUrl="@GetUploadUrl()"
                                 Accept="image/*,video/*"
+                                CompressionMaxDim="@effectiveQuality.DesktopPhotoMaxDimension"
+                                CompressionQuality="@effectiveQuality.DesktopPhotoQuality"
+                                VideoMaxDim="@effectiveQuality.MobileVideoMaxDimension"
+                                VideoBitrate="@effectiveQuality.MobileVideoBitrate"
                         OnUploadStartedWithCount="HandleUploadStarted"
                         OnDetailedProgressUpdate="HandleDetailedProgressUpdate"
                         OnUploadCompleted="HandleUploadCompleted"
@@ -661,26 +806,30 @@ else if (_selectedAlbum != null)
 else
 {
     @* --- ALBUMS LIST / DASHBOARD VIEW --- *@
-    <MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-4 pb-6">
+    <MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-1 mt-sm-4 pb-6">
     <div>
-        <!-- Page Header -->
-        <div class="d-flex flex-wrap justify-space-between align-start mb-6 gap-4">
-            <div class="d-none d-sm-block">
+        <!-- Page Header (Desktop / Tablet only; mobile uses bottom FAB) -->
+        <div class="d-none d-sm-flex flex-wrap justify-space-between align-start mb-6 gap-4">
+            <div>
                 <MudText Typo="Typo.h4" Style="font-weight: 700;">@Loc["Albums"]</MudText>
                 <MudText Typo="Typo.body1" Color="Color.Secondary">@Loc["Share your photos and videos with other users of the server."]</MudText>
             </div>
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="OpenCreateAlbumDialog" Class="rounded-lg py-2 px-4 d-none d-sm-flex" Style="font-weight: 600;">@Loc["New Album"]</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="OpenCreateAlbumDialog" Class="rounded-lg py-2 px-4" Style="font-weight: 600;">@Loc["New Album"]</MudButton>
         </div>
 
-        <!-- Toolbar & Filter Controls -->
-        <div class="d-flex flex-wrap align-center justify-space-between gap-4 mb-6">
-            <MudToggleGroup T="int" Value="activeTabIndex" ValueChanged="UpdateActiveTab" Outlined="true" Delimiters="true" CheckMark="false" Class="flex-wrap" >
-                <MudToggleItem Value="0" Text="@Loc["All"]" UnselectedIcon="@Icons.Material.Filled.PhotoLibrary" SelectedIcon="@Icons.Material.Filled.PhotoLibrary" />
-                <MudToggleItem Value="1" Text="@Loc["My Albums"]" UnselectedIcon="@Icons.Material.Filled.Collections" SelectedIcon="@Icons.Material.Filled.Collections" />
-                <MudToggleItem Value="2" Text="@Loc["Shared"]" UnselectedIcon="@Icons.Material.Filled.People" SelectedIcon="@Icons.Material.Filled.People" />
-            </MudToggleGroup>
+        <!-- Tabs & Search Controls -->
+        <div class="mb-4">
+            <SpokesTabs HeaderOnly="true"
+                        ActivePanelIndex="activeTabIndex"
+                        ActivePanelIndexChanged="UpdateActiveTab">
+                <MudTabPanel Text="@Loc["All"]" Icon="@Icons.Material.Filled.PhotoLibrary" />
+                <MudTabPanel Text="@Loc["My Albums"]" Icon="@Icons.Material.Filled.Collections" />
+                <MudTabPanel Text="@Loc["Shared"]" Icon="@Icons.Material.Filled.People" />
+            </SpokesTabs>
+        </div>
 
-            <MudTextField Value="searchString" ValueChanged="@((string value) => HandleAlbumSearchChanged(value))" Placeholder="@Loc["Search albums..."]" Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Class="flex-grow-1" Style="max-width: 420px; background-color: var(--mud-palette-surface); border-radius: 8px;" Clearable="true" DebounceInterval="500" />
+        <div class="mb-5">
+            <MudTextField Value="searchString" ValueChanged="@((string value) => HandleAlbumSearchChanged(value))" Placeholder="@Loc["Search albums..."]" Variant="Variant.Outlined" Margin="Margin.Dense" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Style="max-width: 420px; background-color: var(--mud-palette-surface); border-radius: 8px;" Clearable="true" DebounceInterval="500" />
         </div>
 
         <!-- Album Cards Grid -->
@@ -773,12 +922,21 @@ else
                                                         <span>@Loc["Open"]</span>
                                                     </div>
                                                 </MudListItem>
-                                                @if (isOwner && _currentUser?.IsActiveUnsuspended == true && _currentUser.HasPermission(AppPermissions.Chat.Use))
+                                                @if (_currentUser?.IsActiveUnsuspended == true)
                                                 {
-                                                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenShareDialogFor(album); })">
+                                                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenUnifiedShareDialogFor(album); })">
                                                         <div class="d-flex align-center gap-2">
                                                             <MudIcon Icon="@Icons.Material.Filled.Share" Size="Size.Small" />
-                                                            <span>@Loc["Share to Chat"]</span>
+                                                            <span>@Loc["Share"]</span>
+                                                        </div>
+                                                    </MudListItem>
+                                                }
+                                                @if (isOwner && _currentUser?.IsActiveUnsuspended == true && IsExternalAlbumShareEnabled())
+                                                {
+                                                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OpenExternalShareDialogFor(album); })">
+                                                        <div class="d-flex align-center gap-2">
+                                                            <MudIcon Icon="@Icons.Material.Filled.QrCode2" Size="Size.Small" Color="Color.Primary" />
+                                                            <span>@Loc["Event Link & QR"]</span>
                                                         </div>
                                                     </MudListItem>
                                                 }
@@ -909,6 +1067,8 @@ else
     protected override async Task OnInitializedAsync()
     {
         AlbumService.OnAlbumUpdated += HandleAlbumUpdated;
+        ShareService.OnGrantUpdated += HandleExternalShareChanged;
+        ShareService.OnGrantRevoked += HandleExternalShareChanged;
         ScopedKeystoreService.OnUnlocked += HandleVaultUnlocked;
         ScopedKeystoreService.OnLocked += HandleVaultLockedInAlbums;
         CircuitContext.OnDeviceTypeChanged += HandleDeviceTypeChanged;
@@ -945,7 +1105,7 @@ else
         return string.IsNullOrEmpty(plainAlbumKey);
     }
 
-    private void HandleVaultUnlockedInAlbums()
+    private void ReloadAfterVaultUnlock()
     {
         if (_currentUser != null)
         {
@@ -955,6 +1115,11 @@ else
         _albumSearchCache.Clear();
         LoadAlbums();
         ResolveSelectedAlbum(forceRefresh: true);
+    }
+
+    private void HandleVaultUnlockedInAlbums()
+    {
+        ReloadAfterVaultUnlock();
         StateHasChanged();
     }
 
@@ -963,11 +1128,7 @@ else
         _ = SafeInvokeAsync(() =>
         {
             if (_currentUser == null) return;
-            _currentUser = Db.Employees.GetById(_currentUser.Id);
-            ScopedKeystoreService.ClearDecryptedKeyCache();
-            _albumSearchCache.Clear();
-            LoadAlbums();
-            ResolveSelectedAlbum(forceRefresh: true);
+            ReloadAfterVaultUnlock();
         });
     }
 
@@ -1003,8 +1164,9 @@ else
                 _dropZoneInitialized = true;
                 var profile = Db.CompanyProfile.Get();
                 var maxAllowedSize = profile?.MaxFileUploadSizeBytes ?? WebUiExtensions.DefaultMaxFileUploadSizeBytes;
-                var maxDim = profile?.Albums?.DesktopPhotoMaxDimension ?? 3840;
-                var quality = (profile?.Albums?.DesktopPhotoQuality ?? 90) / 100.0;
+                var effective = ResolveSelectedAlbumQuality();
+                var maxDim = effective.DesktopPhotoMaxDimension;
+                var quality = effective.DesktopPhotoQuality / 100.0;
                 _ = JS.InvokeVoidSafeAsync("spokesInitializeDropZone", "album-drop-zone", _objRef, maxAllowedSize, new
                 {
                     forwardProcessing = true,
@@ -1071,6 +1233,8 @@ else
     public override ValueTask DisposeAsync()
     {
         AlbumService.OnAlbumUpdated -= HandleAlbumUpdated;
+        ShareService.OnGrantUpdated -= HandleExternalShareChanged;
+        ShareService.OnGrantRevoked -= HandleExternalShareChanged;
         ScopedKeystoreService.OnUnlocked -= HandleVaultUnlocked;
         ScopedKeystoreService.OnLocked -= HandleVaultLockedInAlbums;
         CircuitContext.OnDeviceTypeChanged -= HandleDeviceTypeChanged;
@@ -1146,7 +1310,7 @@ else
         if (results == null || results.Count == 0) return;
 
         var verifier = ServiceProvider.GetRequiredService<Spokes_Server.Core.Services.Security.UploadCompletionVerifier>();
-        var verification = await verifier.VerifyAndNormalizeAsync(results, "albums", _selectedAlbum.Id, GetUploadUrl());
+        var verification = await verifier.VerifyAndNormalizeAsync(results, "albums", _selectedAlbum.Id);
         if (!verification.IsSuccess || verification.VerifiedResults.Count == 0)
         {
             Logger.LogWarning("Rejected album paste upload completion for album {AlbumId}: {Error}", _selectedAlbum.Id, verification.ErrorMessage);
@@ -1378,7 +1542,7 @@ else
                 if (!IsAlbumLocked(_selectedAlbum, out _cachedPlainAlbumKey))
                 {
                     var privateKey = ScopedKeystoreService.GetPrivateKey();
-                    if (_selectedAlbum.OwnerId == _currentUser.Id && privateKey != null)
+                    if (privateKey != null && (_selectedAlbum.OwnerId == _currentUser.Id || AlbumService.NeedsEscrowRepair(_selectedAlbum)))
                     {
                         AlbumService.TrySelfHealContributorKeys(_selectedAlbum.Id, _currentUser.Id, privateKey);
                     }
@@ -1690,130 +1854,55 @@ else
     private async Task OpenContributorsDialog()
     {
         if (_selectedAlbum == null) return;
-
-        if (_currentUser is { IsActiveUnsuspended: true } && _selectedAlbum.OwnerId == _currentUser.Id)
-        {
-            await OpenManageContributorsDialog();
-            return;
-        }
-
-        var visibleContributors = GetVisibleContributors(_selectedAlbum);
-        if (visibleContributors.Count == 0) return;
-
-        var parameters = new DialogParameters<EmployeeListDialog>
-        {
-            { x => x.Title, Loc["Contributors"].Value },
-            { x => x.Icon, Icons.Material.Filled.PeopleAlt },
-            { x => x.Employees, visibleContributors }
-        };
-        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true };
-        await DialogService.ShowAsync<EmployeeListDialog>(Loc["Contributors"].Value, parameters, options);
-    }
-
-    private async Task OpenManageContributorsDialog()
-    {
-        if (_selectedAlbum == null || _currentUser is not { IsActiveUnsuspended: true } || _selectedAlbum.OwnerId != _currentUser.Id) return;
-
-        var discoverableCandidates = _employees.Where(e => e.Id != _currentUser.Id).ToList();
-        var discoverableIds = discoverableCandidates.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
-        var hiddenExistingContributors = _selectedAlbum.ContributorUserIds
-            .Where(id => !string.Equals(id, _currentUser.Id, StringComparison.Ordinal) && !discoverableIds.Contains(id))
-            .ToList();
-
-        var hiddenExistingRestricted = _selectedAlbum.CaptionRestrictedContributorIds
-            .Where(id => !string.Equals(id, _currentUser.Id, StringComparison.Ordinal) && !discoverableIds.Contains(id))
-            .ToList();
-
-        var parameters = new DialogParameters
-        {
-            { "Employees", discoverableCandidates },
-            { "InitialSelectedUserIds", new HashSet<string>(_selectedAlbum.ContributorUserIds.Where(id => discoverableIds.Contains(id))) },
-            { "InitialCaptionRestrictedUserIds", new HashSet<string>(_selectedAlbum.CaptionRestrictedContributorIds.Where(id => discoverableIds.Contains(id))) },
-            { "IsEncrypted", _selectedAlbum.IsEncrypted }
-        };
-
-        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true };
-        var dialog = await DialogService.ShowAsync<ManageContributorsDialog>(Loc["Manage Contributors"].Value, parameters, options);
-        var result = await dialog.Result;
-
-        if (result is { Canceled: false, Data: ManageContributorsDialog.ManageContributorsResult contributorResult })
-        {
-            var mergedContributors = contributorResult.ContributorIds
-                .Where(id => discoverableIds.Contains(id))
-                .Concat(hiddenExistingContributors)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
-            var mergedRestricted = contributorResult.CaptionRestrictedContributorIds
-                .Where(id => discoverableIds.Contains(id))
-                .Concat(hiddenExistingRestricted)
-                .Where(id => mergedContributors.Contains(id))
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
-            var existingContributors = new HashSet<string>(_selectedAlbum.ContributorUserIds);
-            var removedContributors = existingContributors.Where(e => !mergedContributors.Contains(e)).ToList();
-
-            if (removedContributors.Any())
-            {
-                bool? confirm = await DialogService.ShowMessageBoxAsync(
-                    Loc["Remove Contributors"].Value, 
-                    Loc["Removing contributors will permanently delete all photos they have uploaded to this album. Are you sure you want to proceed?"].Value, 
-                    yesText: Loc["Remove"].Value, cancelText: Loc["Cancel"].Value);
-
-                if (confirm != true)
-                {
-                    return; // Cancel the operation
-                }
-            }
-
-            var privateKey = ScopedKeystoreService.GetPrivateKey();
-            var updateResult = AlbumService.UpdateContributors(_selectedAlbum.Id, _currentUser.Id, mergedContributors, privateKey, mergedRestricted);
-            if (!updateResult.IsSuccess)
-            {
-                Snackbar.Add(updateResult.ErrorMessage ?? Loc["Failed to update contributors."].Value, Severity.Error);
-                return;
-            }
-
-            var removedMedia = updateResult.Value ?? [];
-            
-            foreach(var media in removedMedia)
-            {
-                if (media.FilePath.StartsWith($"/spokesapi/files/albums/{_selectedAlbum.Id}/"))
-                {
-                    try
-                    {
-                        await FileService.DeleteAsync(media.FilePath);
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.LogWarning(ex, "Failed to delete file {FilePath}: {Message}", media.FilePath, ex.Message);
-                    }
-                }
-            }
-            
-            Snackbar.Add(Loc["Contributors updated"].Value, Severity.Success);
-            StateHasChanged();
-        }
+        await OpenUnifiedShareDialogFor(_selectedAlbum, openContributorsInitially: IsOwner(_selectedAlbum));
     }
 
     private async Task OpenSharedWithDialog()
     {
         if (_selectedAlbum == null) return;
-        
-        var parameters = new DialogParameters
+        await OpenUnifiedShareDialogFor(_selectedAlbum, openContributorsInitially: false);
+    }
+
+    private async Task OpenUnifiedShareDialogFor(Album album, bool openContributorsInitially = false)
+    {
+        if (album == null || _currentUser == null) return;
+
+        bool isOwner = IsOwner(album) && _currentUser.IsActiveUnsuspended;
+        bool isLocked = IsAlbumLocked(album, out var plainAlbumKey);
+        bool canShareToChat = isOwner && !isLocked && _currentUser.HasPermission(AppPermissions.Chat.Use);
+        bool canExternalShare = isOwner && !isLocked && IsExternalAlbumShareEnabled();
+        var discoverableCandidates = _employees.Where(e => e.Id != _currentUser.Id).ToList();
+
+        var parameters = new DialogParameters<AlbumShareDialog>
         {
-            { "AlbumId", _selectedAlbum.Id },
-            { "CurrentUserId", _currentUser?.Id ?? "" },
-            { "IsReadOnly", _selectedAlbum.OwnerId != _currentUser?.Id }
+            { x => x.AlbumId, album.Id },
+            { x => x.CurrentUserId, _currentUser.Id },
+            { x => x.CurrentUser, _currentUser },
+            { x => x.IsOwner, isOwner },
+            { x => x.PlainAlbumKey, plainAlbumKey },
+            { x => x.CanShareToChat, canShareToChat },
+            { x => x.CanExternalShare, canExternalShare },
+            { x => x.OpenContributorsInitially, openContributorsInitially },
+            { x => x.DiscoverableEmployees, discoverableCandidates }
         };
-        
+
         var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true };
-        var dialog = await DialogService.ShowAsync<AlbumSharedWithDialog>(Loc["Shared With"].Value, parameters, options);
-        await dialog.Result;
-        // Reload data after dialog closes, in case they unshared channels
-        ScopedKeystoreService.InvalidateCachedKey(GetAlbumKeyCacheKey(_selectedAlbum.Id));
+        var dialog = await DialogService.ShowAsync<AlbumShareDialog>(Loc["Share Album"].Value, parameters, options);
+        var result = await dialog.Result;
+
+        ScopedKeystoreService.InvalidateCachedKey(GetAlbumKeyCacheKey(album.Id));
         LoadAlbums();
-        ResolveSelectedAlbum(forceRefresh: true);
+        if (_selectedAlbum != null)
+        {
+            ResolveSelectedAlbum(forceRefresh: true);
+        }
         StateHasChanged();
+
+        if (result is { Canceled: false, Data: AlbumShareDialog.AlbumShareDialogResult shareDialogRes } &&
+            shareDialogRes.ShareToChatRequested)
+        {
+            await OpenShareDialogFor(album);
+        }
     }
 
     private async Task OpenCreateAlbumDialog()
@@ -1971,6 +2060,130 @@ else
         StateHasChanged();
     }
 
+    private AlbumUploaderInfo? ResolveMediaUploaderInfo(AlbumMedia media) =>
+        AlbumUploaderDisplayHelper.Resolve(
+            media,
+            currentMember: _currentUser,
+            currentGuestSessionId: null,
+            resolveDiscoverableEmployee: userId => _employees.FirstOrDefault(e => string.Equals(e.Id, userId, StringComparison.Ordinal)),
+            includeMemberAvatarUrl: true,
+            youLabel: Loc["You"].Value,
+            guestLabel: Loc["Guest"].Value,
+            hiddenMemberFallbackLabel: AppLabels.Employee,
+            employeeExists: id => Db.Employees.GetById(id) != null);
+
+    private string? ResolveMediaAuthorName(AlbumMedia media) =>
+        ResolveMediaUploaderInfo(media)?.DisplayName;
+
+    private AlbumConfig ResolveSelectedAlbumQuality()
+    {
+        var serverDefaults = Db.CompanyProfile.Get()?.Albums ?? new AlbumConfig();
+        return _selectedAlbum?.QualityOverrides != null
+            ? _selectedAlbum.QualityOverrides.ResolveEffective(serverDefaults)
+            : serverDefaults;
+    }
+
+    private bool IsExternalAlbumShareEnabled()
+    {
+        var profile = Db.CompanyProfile.Get();
+        return profile != null && AlbumShareProvider.IsShareEnabled(profile, null);
+    }
+
+    private List<ExternalShareLink> GetActiveExternalLinksForSelectedAlbum()
+    {
+        if (_selectedAlbum == null || _currentUser == null) return [];
+        return ShareService.GetActiveLinksForResource(
+            ExternalShareCapabilities.ResourceTypeAlbum,
+            _selectedAlbum.Id,
+            _currentUser);
+    }
+
+    private void HandleExternalShareChanged(string shareId)
+    {
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    private async Task OpenExternalShareDialog()
+    {
+        if (_selectedAlbum == null) return;
+        await OpenExternalShareDialogFor(_selectedAlbum);
+    }
+
+    private async Task OpenExternalShareDialogFor(Album album)
+    {
+        if (album == null || _currentUser == null) return;
+        bool isLocked = IsAlbumLocked(album, out var plainKey);
+        var parameters = new DialogParameters<AlbumExternalShareDialog>
+        {
+            { x => x.Album, album },
+            { x => x.CurrentUser, _currentUser },
+            { x => x.PlainAlbumKey, plainKey },
+            { x => x.IsVaultLocked, isLocked }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true };
+        var dialog = await DialogService.ShowAsync<AlbumExternalShareDialog>(Loc["Event Album Link"].Value, parameters, options);
+        await dialog.Result;
+        StateHasChanged();
+    }
+
+    private async Task PostEventLinkToChatAsync(ExternalShareLink link)
+    {
+        if (_selectedAlbum == null || _currentUser == null) return;
+        await EventAlbumChatPostHelper.PostEventLinkToChatAsync(
+            link,
+            _selectedAlbum,
+            _currentUser,
+            DialogService,
+            ChatService,
+            Db,
+            ScopedKeystoreService,
+            Snackbar,
+            NavManager,
+            Loc);
+    }
+
+    private Task QuickPublishEventLinkAsync(ExternalShareLink link)
+    {
+        if (_currentUser == null) return Task.CompletedTask;
+        var res = ShareService.UpdateGrantSettings(link.Id, _currentUser, l =>
+        {
+            var s = l.GetSettings<AlbumShareSettings>();
+            s.IsPublished = true;
+            s.PublishedAtUtc = DateTime.UtcNow;
+            s.AllowUploadsAfterPublish = false;
+            l.SetSettings(s);
+        });
+        if (res.IsSuccess)
+        {
+            Snackbar.Add(Loc["Album published! Guests with the link can now view all photos."].Value, Severity.Success);
+            StateHasChanged();
+        }
+        else
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Unable to publish album."].Value, Severity.Error);
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task OpenQualitySettingsDialog()
+    {
+        if (_selectedAlbum == null || _currentUser == null) return;
+        var parameters = new DialogParameters<AlbumQualitySettingsDialog>
+        {
+            { x => x.Album, _selectedAlbum },
+            { x => x.CurrentUser, _currentUser }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true };
+        var dialog = await DialogService.ShowAsync<AlbumQualitySettingsDialog>(Loc["Album Quality Settings"].Value, parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+        {
+            ResolveSelectedAlbum(forceRefresh: true);
+            _dropZoneInitialized = false;
+            StateHasChanged();
+        }
+    }
+
     private string? ResolveMemberDisplayName(string? userId)
     {
         if (string.IsNullOrWhiteSpace(userId)) return null;
@@ -1993,6 +2206,7 @@ else
         var lightboxItems = sourceList.Select(m =>
         {
             var meta = GetDecryptedMediaMetadata(m.Id);
+            var uploader = ResolveMediaUploaderInfo(m);
             return new LightboxMediaItem
             {
                 Id = m.Id,
@@ -2006,7 +2220,12 @@ else
                 Title = meta?.Title,
                 Caption = meta?.Caption,
                 CanEditCaption = CanEditCaption(_selectedAlbum, m),
-                AddedByName = ResolveMemberDisplayName(m.AddedByUserId),
+                AddedByName = uploader?.DisplayName,
+                AddedByAvatarUrl = uploader?.AvatarUrl,
+                AddedByInitials = uploader?.Initials,
+                AddedByColor = uploader?.ColorHex,
+                IsAddedByGuest = uploader?.IsGuest ?? false,
+                IsAddedByCurrentUser = uploader?.IsCurrentUser ?? false,
                 CaptionUpdatedByName = ResolveMemberDisplayName(meta?.CaptionUpdatedByUserId),
                 CaptionUpdatedAtUtc = meta?.CaptionUpdatedAtUtc,
                 ImageWidth = m.ImageWidth,
@@ -2266,12 +2485,6 @@ else
                 Snackbar.Add(string.Format(Loc["Failed to delete album: {0}"].Value, ex.Message), Severity.Error);
             }
         }
-    }
-
-    private async Task OpenShareDialog()
-    {
-        if (_selectedAlbum == null) return;
-        await OpenShareDialogFor(_selectedAlbum);
     }
 
     private async Task OpenShareDialogFor(Album album)

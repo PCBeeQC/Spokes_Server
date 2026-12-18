@@ -14,7 +14,7 @@
         @if (Categories.Count == 0)
         {
             <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="ma-3">
-                @EffectiveEmptyMessage
+                @Loc["No categories defined. Tap \"Add Category\" to create one."]
             </MudAlert>
         }
         else
@@ -26,7 +26,7 @@
                         <MudTextField @bind-Value="cat.Name"
                                       Margin="Margin.Dense"
                                       Variant="Variant.Outlined"
-                                      Placeholder="@EffectiveNamePlaceholder"
+                                      Placeholder="@Loc["e.g., Deep Work"].Value"
                                       Required="true" />
                     </div>
                     <div class="spokes-cat-col-color">
@@ -82,17 +82,7 @@
     [Parameter] public EventCallback OnReset { get; set; }
     [Parameter] public IReadOnlyList<string>? AvailableColors { get; set; }
     [Parameter] public string? MaxHeight { get; set; }
-    [Parameter] public string? NamePlaceholder { get; set; }
-    [Parameter] public string? EmptyMessage { get; set; }
 
     private string ScrollStyle =>
         string.IsNullOrWhiteSpace(MaxHeight) ? string.Empty : $"max-height: {MaxHeight}; overflow-y: auto;";
-
-    private string EffectiveNamePlaceholder =>
-        string.IsNullOrWhiteSpace(NamePlaceholder) ? Loc["e.g., Deep Work"].Value : NamePlaceholder;
-
-    private string EffectiveEmptyMessage =>
-        string.IsNullOrWhiteSpace(EmptyMessage)
-            ? Loc["No categories defined. Tap \"Add Category\" to create one."].Value
-            : EmptyMessage;
 }

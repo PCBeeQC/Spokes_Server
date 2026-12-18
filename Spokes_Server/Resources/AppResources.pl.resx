@@ -398,19 +398,9 @@
     <value>{0} z {1}</value>
 
   </data>
-  <data name="{0} people" xml:space="preserve">
-
-    <value>{0} osób</value>
-
-  </data>
   <data name="{0} permission(s)" xml:space="preserve">
 
     <value>Uprawnienia: {0}</value>
-
-  </data>
-  <data name="{0} person" xml:space="preserve">
-
-    <value>{0} osoba</value>
 
   </data>
   <data name="{0} Profile" xml:space="preserve">
@@ -761,11 +751,6 @@
   <data name="Album deleted" xml:space="preserve">
 
     <value>Usunięto album</value>
-
-  </data>
-  <data name="Album Shared With" xml:space="preserve">
-
-    <value>Album udostępniony dla</value>
 
   </data>
   <data name="Albums shared with you by other members will appear here." xml:space="preserve">
@@ -1238,16 +1223,6 @@
     <value>Zmień dostawcę</value>
 
   </data>
-  <data name="Channel" xml:space="preserve">
-
-    <value>Kanał</value>
-
-  </data>
-  <data name="Channel access removed." xml:space="preserve">
-
-    <value>Usunięto dostęp do kanału.</value>
-
-  </data>
   <data name="Channel archived" xml:space="preserve">
 
     <value>Kanał został zarchiwizowany</value>
@@ -1288,11 +1263,6 @@
     <value>Kanał jest teraz publiczny dla wszystkich członków</value>
 
   </data>
-  <data name="Channel is now restricted. You can add specific teams and members." xml:space="preserve">
-
-    <value>Kanał jest teraz ograniczony. Możesz dodać określone zespoły i członków.</value>
-
-  </data>
   <data name="Channel Name" xml:space="preserve">
 
     <value>Nazwa kanału</value>
@@ -1316,11 +1286,6 @@
   <data name="Chat Reactions" xml:space="preserve">
 
     <value>Reakcje na czacie</value>
-
-  </data>
-  <data name="Chat Settings" xml:space="preserve">
-
-    <value>Ustawienia czatu</value>
 
   </data>
   <data name="Checking for locally stored credentials" xml:space="preserve">
@@ -1466,11 +1431,6 @@
   <data name="Contributors updated" xml:space="preserve">
 
     <value>Zaktualizowano współtwórców</value>
-
-  </data>
-  <data name="Control how {0} can discover and contact one another on this {1}." xml:space="preserve">
-
-    <value>Określ, w jaki sposób {0} mogą się wyszukiwać i kontaktować (zakres: {1}).</value>
 
   </data>
   <data name="Copied to clipboard" xml:space="preserve">
@@ -2238,11 +2198,6 @@
     <value>Nie udało się zasubskrybować powiadomień push.</value>
 
   </data>
-  <data name="Failed to unshare channel." xml:space="preserve">
-
-    <value>Nie udało się cofnąć udostępnienia kanału.</value>
-
-  </data>
   <data name="Failed to update calendar categories." xml:space="preserve">
 
     <value>Nie udało się zaktualizować kategorii kalendarza.</value>
@@ -2426,11 +2381,6 @@
   <data name="Identity" xml:space="preserve">
 
     <value>Tożsamość</value>
-
-  </data>
-  <data name="Identity Provider" xml:space="preserve">
-
-    <value>Dostawca tożsamości</value>
 
   </data>
   <data name="Identity Provider settings saved. A server restart is required for changes to take effect." xml:space="preserve">
@@ -2683,11 +2633,6 @@
     <value>Data logów</value>
 
   </data>
-  <data name="Log In" xml:space="preserve">
-
-    <value>Zaloguj się</value>
-
-  </data>
   <data name="Log Out" xml:space="preserve">
 
     <value>Wyloguj się</value>
@@ -2788,11 +2733,6 @@
     <value>Usunięto multimedia</value>
 
   </data>
-  <data name="Members with Access" xml:space="preserve">
-
-    <value>Członkowie z dostępem</value>
-
-  </data>
   <data name="Memo" xml:space="preserve">
 
     <value>Notatka głosowa</value>
@@ -2806,11 +2746,6 @@
   <data name="Message" xml:space="preserve">
 
     <value>Wiadomość</value>
-
-  </data>
-  <data name="Message deleted globally." xml:space="preserve">
-
-    <value>Wiadomość została usunięta globalnie.</value>
 
   </data>
   <data name="Message reported successfully." xml:space="preserve">
@@ -2853,11 +2788,6 @@
     <value>Urządzenie mobilne</value>
 
   </data>
-  <data name="Mobile Login" xml:space="preserve">
-
-    <value>Logowanie mobilne</value>
-
-  </data>
   <data name="Mobile Notifications Paused" xml:space="preserve">
 
     <value>Powiadomienia mobilne wstrzymane</value>
@@ -2881,11 +2811,6 @@
   <data name="Moderation Dashboard" xml:space="preserve">
 
     <value>Panel moderacji</value>
-
-  </data>
-  <data name="Modify Default Order" xml:space="preserve">
-
-    <value>Zmień domyślną kolejność</value>
 
   </data>
   <data name="Mon" xml:space="preserve">
@@ -3243,11 +3168,6 @@
     <value>Starsze kopie zapasowe są automatycznie usuwane</value>
 
   </data>
-  <data name="Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes." xml:space="preserve">
-
-    <value>Gdy administrator powiąże Twoje konto OpenID z profilem ({0}), uzyskasz pełny dostęp do Spokes.</value>
-
-  </data>
   <data name="Online" xml:space="preserve">
 
     <value>Online</value>
@@ -3286,11 +3206,6 @@
   <data name="Only when you're @mentioned" xml:space="preserve">
 
     <value>Tylko gdy ktoś Cię @wspomni</value>
-
-  </data>
-  <data name="Only you will see this event unless shared with {0} or other people." xml:space="preserve">
-
-    <value>Tylko Ty zobaczysz to wydarzenie, chyba że zostanie udostępnione ({0} lub inne osoby).</value>
 
   </data>
   <data name="Open" xml:space="preserve">
@@ -3378,11 +3293,6 @@
     <value>Uprawnienia</value>
 
   </data>
-  <data name="Permissions Count" xml:space="preserve">
-
-    <value>Liczba uprawnień</value>
-
-  </data>
   <data name="person" xml:space="preserve">
 
     <value>osoba</value>
@@ -3441,11 +3351,6 @@
   <data name="Please select a reason for reporting this message." xml:space="preserve">
 
     <value>Wybierz powód zgłoszenia tej wiadomości.</value>
-
-  </data>
-  <data name="Please sign in to access the management portal." xml:space="preserve">
-
-    <value>Zaloguj się, aby uzyskać dostęp do portalu zarządzania.</value>
 
   </data>
   <data name="Preview" xml:space="preserve">
@@ -3628,16 +3533,6 @@
     <value>Powód: {0}</value>
 
   </data>
-  <data name="Reattach to Default" xml:space="preserve">
-
-    <value>Przywróć domyślną kolejność</value>
-
-  </data>
-  <data name="Receive notifications when a user reports a message." xml:space="preserve">
-
-    <value>Otrzymuj powiadomienia, gdy użytkownik zgłosi wiadomość.</value>
-
-  </data>
   <data name="Receive notifications when another user reacts to your messages." xml:space="preserve">
 
     <value>Otrzymuj powiadomienia, gdy inny użytkownik zareaguje na Twoje wiadomości.</value>
@@ -3751,11 +3646,6 @@
   <data name="Rename" xml:space="preserve">
 
     <value>Zmień nazwę</value>
-
-  </data>
-  <data name="Reorder Channels" xml:space="preserve">
-
-    <value>Zmień kolejność kanałów</value>
 
   </data>
   <data name="Reply" xml:space="preserve">
@@ -3923,11 +3813,6 @@
     <value>Zapisz konfigurację</value>
 
   </data>
-  <data name="Save Order" xml:space="preserve">
-
-    <value>Zapisz kolejność</value>
-
-  </data>
   <data name="Save Settings" xml:space="preserve">
 
     <value>Zapisz ustawienia</value>
@@ -4001,11 +3886,6 @@
   <data name="Search messages" xml:space="preserve">
 
     <value>Szukaj wiadomości</value>
-
-  </data>
-  <data name="Search Reports..." xml:space="preserve">
-
-    <value>Szukaj zgłoszeń...</value>
 
   </data>
   <data name="Search..." xml:space="preserve">
@@ -4181,11 +4061,6 @@
   <data name="Shared Calendar Alerts" xml:space="preserve">
 
     <value>Alerty udostępnionego kalendarza</value>
-
-  </data>
-  <data name="Shared Channels" xml:space="preserve">
-
-    <value>Udostępnione kanały</value>
 
   </data>
   <data name="Shared event reminders updated" xml:space="preserve">
@@ -4506,11 +4381,6 @@
   <data name="This album is no longer available." xml:space="preserve">
 
     <value>Ten album nie jest już dostępny.</value>
-
-  </data>
-  <data name="This album is not shared with any channels." xml:space="preserve">
-
-    <value>Ten album nie jest udostępniony żadnym kanałom.</value>
 
   </data>
   <data name="this category" xml:space="preserve">
@@ -4863,11 +4733,6 @@
     <value>Użytkownik został zablokowany. Jego wiadomości zostały ukryte.</value>
 
   </data>
-  <data name="User Privacy &amp; Discovery" xml:space="preserve">
-
-    <value>Prywatność i wyszukiwanie użytkowników</value>
-
-  </data>
   <data name="User suspended." xml:space="preserve">
 
     <value>Użytkownik został zawieszony.</value>
@@ -5048,11 +4913,6 @@
     <value>Tygodnie przed</value>
 
   </data>
-  <data name="Welcome back. Please log in to continue." xml:space="preserve">
-
-    <value>Witamy ponownie. Zaloguj się, aby kontynuować.</value>
-
-  </data>
   <data name="Welcome to Spokes! Before we begin, please review and accept our End User License Agreement." xml:space="preserve">
 
     <value>Witamy w Spokes! Zanim zaczniemy, zapoznaj się z naszą umową licencyjną użytkownika końcowego i zaakceptuj ją.</value>
@@ -5218,11 +5078,6 @@
     <value>Dla wszystkich ({0})</value>
 
   </data>
-  <data name="{0}-wide events are restricted to administrators by server privacy policy." xml:space="preserve">
-
-    <value>Wydarzenia dla wszystkich ({0}) są ograniczone do administratorów przez politykę prywatności serwera.</value>
-
-  </data>
   <data name="A restricted channel must have at least one {0} or {1}. Switch access type to Public if you want everyone to access." xml:space="preserve">
 
     <value>Kanał z ograniczonym dostępem musi zawierać co najmniej: {0} lub {1}. Zmień typ dostępu na Publiczny, jeśli chcesz dać dostęp wszystkim.</value>
@@ -5236,21 +5091,6 @@
   <data name="Add Contact" xml:space="preserve">
 
     <value>Dodaj kontakt</value>
-
-  </data>
-  <data name="Admin Visibility" xml:space="preserve">
-
-    <value>Widoczność administratorów</value>
-
-  </data>
-  <data name="All (Everyone visible)" xml:space="preserve">
-
-    <value>Wszyscy (każdy jest widoczny)</value>
-
-  </data>
-  <data name="All Admins Discoverable" xml:space="preserve">
-
-    <value>Wszyscy administratorzy widoczni</value>
 
   </data>
   <data name="Are you sure you want to delete the {0} '{1}'? This action cannot be undone. Any OpenID accounts linked to this {0} will be unlinked." xml:space="preserve">
@@ -5268,11 +5108,6 @@
     <value>Czy na pewno chcesz usunąć użytkownika {0} ze swoich kontaktów? Nie będziecie mogli wysyłać do siebie wiadomości ani się widzieć, dopóki kontakt nie zostanie ponownie dodany.</value>
 
   </data>
-  <data name="Base Network Scope" xml:space="preserve">
-
-    <value>Podstawowy zasięg sieci</value>
-
-  </data>
   <data name="Contact added successfully!" xml:space="preserve">
 
     <value>Kontakt został pomyślnie dodany!</value>
@@ -5286,21 +5121,6 @@
   <data name="Contacts Only" xml:space="preserve">
 
     <value>Tylko kontakty</value>
-
-  </data>
-  <data name="Custom Configuration" xml:space="preserve">
-
-    <value>Konfiguracja niestandardowa</value>
-
-  </data>
-  <data name="Designated Admins Only" xml:space="preserve">
-
-    <value>Tylko wyznaczeni administratorzy</value>
-
-  </data>
-  <data name="Designated Support Admins" xml:space="preserve">
-
-    <value>Wyznaczeni administratorzy wsparcia</value>
 
   </data>
   <data name="Disabled" xml:space="preserve">
@@ -5321,11 +5141,6 @@
   <data name="Exact Email Only" xml:space="preserve">
 
     <value>Tylko dokładny adres e-mail</value>
-
-  </data>
-  <data name="Hidden (Follows base scope)" xml:space="preserve">
-
-    <value>Ukryci (zgodnie z zakresem podstawowym)</value>
 
   </data>
   <data name="Link to this {0}" xml:space="preserve">
@@ -5363,34 +5178,14 @@
     <value>Żadne konto OpenID nie jest powiązane z tym profilem ({0}).</value>
 
   </data>
-  <data name="None (Isolated)" xml:space="preserve">
-
-    <value>Brak (izolowany)</value>
-
-  </data>
   <data name="Open Partial Search" xml:space="preserve">
 
     <value>Otwarte wyszukiwanie częściowe</value>
 
   </data>
-  <data name="Out-of-Band Discovery Method" xml:space="preserve">
-
-    <value>Zewnętrzna metoda wyszukiwania</value>
-
-  </data>
   <data name="Phone Number" xml:space="preserve">
 
     <value>Numer telefonu</value>
-
-  </data>
-  <data name="Privacy Preset" xml:space="preserve">
-
-    <value>Profil prywatności</value>
-
-  </data>
-  <data name="Private Contacts Only (No directory; connect via exact credentials)" xml:space="preserve">
-
-    <value>Tylko kontakty prywatne (brak katalogu; łączenie za pomocą dokładnych danych)</value>
 
   </data>
   <data name="Remove Contact" xml:space="preserve">
@@ -5403,19 +5198,9 @@
     <value>Usunięto użytkownika {0} z kontaktów.</value>
 
   </data>
-  <data name="Same {0} Only" xml:space="preserve">
-
-    <value>Tylko w ramach: {0}</value>
-
-  </data>
   <data name="Search Contacts..." xml:space="preserve">
 
     <value>Szukaj kontaktów...</value>
-
-  </data>
-  <data name="This event is marked &lt;strong&gt;{0}-Wide&lt;/strong&gt; and will appear on all {0} calendars. You can still tag specific attendees or {1} below." xml:space="preserve">
-
-    <value>To wydarzenie jest oznaczone jako &lt;strong&gt;Dla wszystkich ({0})&lt;/strong&gt; i pojawi się we wszystkich kalendarzach ({0}). Poniżej nadal możesz oznaczyć konkretnych uczestników lub: {1}.</value>
 
   </data>
   <data name="User is already in your contacts." xml:space="preserve">
@@ -5523,16 +5308,6 @@
     <value>Wyłączone (brak kanałów publicznych)</value>
 
   </data>
-  <data name="Public channels on this server are restricted to announcements only. Only authorized users or teams can post." xml:space="preserve">
-
-    <value>Kanały publiczne na tym serwerze są ograniczone wyłącznie do ogłoszeń. Tylko uprawnieni użytkownicy lub zespoły mogą publikować wiadomości.</value>
-
-  </data>
-  <data name="Public Channels Policy" xml:space="preserve">
-
-    <value>Zasady kanałów publicznych</value>
-
-  </data>
   <data name="User identities are hidden in this channel." xml:space="preserve">
 
     <value>Tożsamości użytkowników są ukryte na tym kanale.</value>
@@ -5543,139 +5318,9 @@
     <value>Zgodnie z zasadami serwera kanały publiczne muszą pozostać kanałami tylko do ogłoszeń.</value>
 
   </data>
-  <data name="Channel Audience" xml:space="preserve">
-
-    <value>Odbiorcy kanału</value>
-
-  </data>
   <data name="Public Audience" xml:space="preserve">
 
     <value>Dostęp publiczny</value>
-
-  </data>
-  <data name="Public Channel" xml:space="preserve">
-
-    <value>Kanał publiczny</value>
-
-  </data>
-  <data name="This album is shared with an announcement or public channel and is accessible to all members with channel access." xml:space="preserve">
-
-    <value>Ten album jest udostępniony kanałowi ogłoszeń lub kanałowi publicznemu i jest dostępny dla wszystkich członków mających dostęp do kanału.</value>
-
-  </data>
-  <data name="Active Preset:" xml:space="preserve">
-
-    <value>Aktywny profil:</value>
-
-  </data>
-  <data name="Calendar &amp; Media Sharing" xml:space="preserve">
-
-    <value>Kalendarz i udostępnianie multimediów</value>
-
-  </data>
-  <data name="Control event creation permissions and photo album audience visibility." xml:space="preserve">
-
-    <value>Zarządzaj uprawnieniami do tworzenia wydarzeń oraz widocznością odbiorców albumów ze zdjęciami.</value>
-
-  </data>
-  <data name="Custom Configuration Active" xml:space="preserve">
-
-    <value>Aktywna konfiguracja niestandardowa</value>
-
-  </data>
-  <data name="Customize Settings" xml:space="preserve">
-
-    <value>Dostosuj ustawienia</value>
-
-  </data>
-  <data name="Individual privacy, channel, and discovery policies can be customized below." xml:space="preserve">
-
-    <value>Poszczególne zasady prywatności, kanałów i wyszukiwania można dostosować poniżej.</value>
-
-  </data>
-  <data name="Manage public channel posting, member roster privacy, and broadcast announcement reactions." xml:space="preserve">
-
-    <value>Zarządzaj publikowaniem w kanałach publicznych, prywatnością listy członków oraz reakcjami na ogłoszenia.</value>
-
-  </data>
-  <data name="Private Contacts Only" xml:space="preserve">
-
-    <value>Tylko kontakty prywatne</value>
-
-  </data>
-  <data name="Public Channels &amp; Chat" xml:space="preserve">
-
-    <value>Kanały publiczne i czat</value>
-
-  </data>
-  <data name="Select administrators who will appear in the directory as reachable support contacts." xml:space="preserve">
-
-    <value>Wybierz administratorów, którzy będą widoczni w katalogu jako kontakty wsparcia.</value>
-
-  </data>
-  <data name="Staff &amp; Support Access" xml:space="preserve">
-
-    <value>Dostęp do personelu i wsparcia</value>
-
-  </data>
-  <data name="Stealth / Support Only" xml:space="preserve">
-
-    <value>Tryb ukryty / Tylko wsparcie</value>
-
-  </data>
-  <data name="{0} + Exact Discovery" xml:space="preserve">
-
-    <value>{0} + dokładne wyszukiwanie</value>
-
-  </data>
-  <data name="{0} + Exact Discovery ({1} silo with exact email or full name lookup)" xml:space="preserve">
-
-    <value>{0} + dokładne wyszukiwanie (silos: {1}, z wyszukiwaniem po dokładnym adresie e-mail lub imieniu i nazwisku)</value>
-
-  </data>
-  <data name="{0} are isolated from each other and can only discover and contact designated administrators for support." xml:space="preserve">
-
-    <value>{0} są od siebie odizolowani i mogą wyszukiwać oraz kontaktować się wyłącznie z wyznaczonymi administratorami w sprawie wsparcia.</value>
-
-  </data>
-  <data name="{0} are scoped to shared {1}, but can connect across {2} by searching exact emails or full names." xml:space="preserve">
-
-    <value>{0} mają dostęp ograniczony do wspólnych ({1}), lecz mogą nawiązywać kontakt poza nimi ({2}) przez wyszukiwanie dokładnego adresu e-mail lub imienia i nazwiska.</value>
-
-  </data>
-  <data name="{0} are strictly scoped to shared {1}. Directory browsing and out-of-band discovery are disabled." xml:space="preserve">
-
-    <value>{0} są ściśle ograniczeni do wspólnych ({1}). Przeglądanie katalogu oraz wyszukiwanie poza nimi są wyłączone.</value>
-
-  </data>
-  <data name="{0} directory and public channels are disabled. {1} only see and reach explicit private contacts." xml:space="preserve">
-
-    <value>Katalog ({0}) i kanały publiczne są wyłączone. {1} widzą i mogą kontaktować się wyłącznie z jawnie dodanymi kontaktami prywatnymi.</value>
-
-  </data>
-  <data name="{0} Silo" xml:space="preserve">
-
-    <value>Silos: {0}</value>
-
-  </data>
-  <data name="{0} Silo (Isolated to members within shared {1})" xml:space="preserve">
-
-    <value>Silos: {0} (izolacja do osób w ramach wspólnych: {1})</value>
-
-  </data>
-  <data name="All {0} are discoverable across the {1} with open search and directory browsing." xml:space="preserve">
-
-    <value>Wszyscy {0} są widoczni (zakres: {1}) dzięki otwartemu wyszukiwaniu i przeglądaniu katalogu.</value>
-
-  </data>
-  <data name="Allow {0} Directory Browsing" xml:space="preserve">
-
-    <value>Zezwalaj na przeglądanie katalogu ({0})</value>
-
-  </data>
-  <data name="Allow Regular {0} to Create {1}-Wide Calendar Events" xml:space="preserve">
-
-    <value>Zezwalaj zwykłym użytkownikom ({0}) na tworzenie wydarzeń w kalendarzu ({1})</value>
 
   </data>
   <data name="Allowed (All {0} can post &amp; chat)" xml:space="preserve">
@@ -5683,54 +5328,9 @@
     <value>Dozwolone (wszyscy {0} mogą pisać i rozmawiać)</value>
 
   </data>
-  <data name="Allowed (Standard with {0} names)" xml:space="preserve">
-
-    <value>Dozwolone (standardowo z nazwami: {0})</value>
-
-  </data>
-  <data name="Announcement Only (Staff post, {0} read)" xml:space="preserve">
-
-    <value>Tylko ogłoszenia (personel publikuje, {0} czytają)</value>
-
-  </data>
-  <data name="Configure default {0} visibility and how {1} find and connect with one another." xml:space="preserve">
-
-    <value>Skonfiguruj domyślną widoczność ({0}) oraz sposób, w jaki {1} się wyszukują i łączą.</value>
-
-  </data>
   <data name="Control whether announcement reactions display {0} names or anonymous counts." xml:space="preserve">
 
     <value>Określ, czy reakcje na ogłoszenia wyświetlają nazwy ({0}), czy anonimowe liczniki.</value>
-
-  </data>
-  <data name="Controls whether staff can be discovered even when {0} discovery is restricted." xml:space="preserve">
-
-    <value>Określa, czy personel może być wyszukiwany nawet wtedy, gdy wyszukiwanie ({0}) jest ograniczone.</value>
-
-  </data>
-  <data name="Default visibility boundary for {0}." xml:space="preserve">
-
-    <value>Domyślny zakres widoczności dla: {0}.</value>
-
-  </data>
-  <data name="Define who can participate in public {0} channels." xml:space="preserve">
-
-    <value>Określ, kto może uczestniczyć w kanałach publicznych ({0}).</value>
-
-  </data>
-  <data name="Determine if {0} can find administrators and contact support when discovery is limited." xml:space="preserve">
-
-    <value>Określ, czy {0} mogą wyszukiwać administratorów i kontaktować się ze wsparciem, gdy wyszukiwanie jest ograniczone.</value>
-
-  </data>
-  <data name="Directory &amp; {0} Discovery" xml:space="preserve">
-
-    <value>Katalog i wyszukiwanie ({0})</value>
-
-  </data>
-  <data name="Enable {0} to browse the {1} directory." xml:space="preserve">
-
-    <value>Pozwól, aby {0} mogli przeglądać katalog ({1}).</value>
 
   </data>
   <data name="Hide Public Channel {0} List" xml:space="preserve">
@@ -5738,39 +5338,9 @@
     <value>Ukryj listę ({0}) w kanałach publicznych</value>
 
   </data>
-  <data name="Hides viewer and shared {0} lists on photo albums linked to public channels." xml:space="preserve">
-
-    <value>Ukrywa listy oglądających i udostępnionych ({0}) w albumach ze zdjęciami powiązanych z kanałami publicznymi.</value>
-
-  </data>
-  <data name="How {0} find people outside their base network." xml:space="preserve">
-
-    <value>Sposób, w jaki {0} znajdują osoby spoza swojej sieci podstawowej.</value>
-
-  </data>
-  <data name="Open (Standard {0} directory and search)" xml:space="preserve">
-
-    <value>Otwarty (standardowy katalog i wyszukiwanie: {0})</value>
-
-  </data>
-  <data name="Prevents non-admin {0} from viewing the complete roster in public channels." xml:space="preserve">
-
-    <value>Uniemożliwia użytkownikom niebędącym administratorami ({0}) przeglądanie pełnej listy w kanałach publicznych.</value>
-
-  </data>
   <data name="Restrict Album {0} List on Public Channels" xml:space="preserve">
 
     <value>Ogranicz listę ({0}) albumów w kanałach publicznych</value>
-
-  </data>
-  <data name="Stealth / Support Only ({0} can only see and reach staff)" xml:space="preserve">
-
-    <value>Tryb ukryty / Tylko wsparcie ({0} widzą i mogą kontaktować się tylko z personelem)</value>
-
-  </data>
-  <data name="When enabled, standard {0} can schedule events visible on the {1} calendar." xml:space="preserve">
-
-    <value>Po włączeniu zwykli użytkownicy ({0}) mogą planować wydarzenia widoczne w kalendarzu ({1}).</value>
 
   </data>
   <data name="Detecting device status..." xml:space="preserve">
@@ -5996,11 +5566,6 @@
   <data name="Configure real-time exception transmission and debugging options." xml:space="preserve">
 
     <value>Skonfiguruj opcje przesyłania wyjątków w czasie rzeczywistym oraz debugowania.</value>
-
-  </data>
-  <data name="Configure the system's global identity provider (Built-in Casdoor or External OIDC)." xml:space="preserve">
-
-    <value>Skonfiguruj globalnego dostawcę tożsamości systemu (wbudowany Casdoor lub zewnętrzny OIDC).</value>
 
   </data>
   <data name="File Storage &amp; Uploads" xml:space="preserve">
@@ -7158,11 +6723,6 @@
     <value>Zabezpieczona zawartość</value>
 
   </data>
-  <data name="Some selected contributors have not yet set up their Secure Vault. They will be prompted to set up their vault before they can view or contribute media." xml:space="preserve">
-
-    <value>Niektórzy wybrani współtwórcy nie skonfigurowali jeszcze swojego Bezpiecznego sejfu. Zostaną poproszeni o jego konfigurację, zanim będą mogli przeglądać lub dodawać multimedia.</value>
-
-  </data>
   <data name="This album is end-to-end encrypted. Enter your vault password to unlock your vault and view photos." xml:space="preserve">
 
     <value>Ten album jest szyfrowany metodą end-to-end. Wprowadź hasło sejfu, aby go odblokować i wyświetlić zdjęcia.</value>
@@ -8238,11 +7798,6 @@
     <value>Wszystkie ({0})</value>
 
   </data>
-  <data name="Are you sure you want to permanently remove all resolved and dismissed reports?" xml:space="preserve">
-
-    <value>Czy na pewno chcesz trwale usunąć wszystkie rozwiązane i odrzucone zgłoszenia?</value>
-
-  </data>
   <data name="Clear History" xml:space="preserve">
 
     <value>Wyczyść historię</value>
@@ -8283,11 +7838,6 @@
     <value>Nie udało się zaktualizować statusu użytkownika.</value>
 
   </data>
-  <data name="History ({0})" xml:space="preserve">
-
-    <value>Historia ({0})</value>
-
-  </data>
   <data name="Moderation history cleared." xml:space="preserve">
 
     <value>Wyczyszczono historię moderacji.</value>
@@ -8301,11 +7851,6 @@
   <data name="No Moderation History" xml:space="preserve">
 
     <value>Brak historii moderacji</value>
-
-  </data>
-  <data name="Open ({0})" xml:space="preserve">
-
-    <value>Otwarte ({0})</value>
 
   </data>
   <data name="Report removed from history." xml:space="preserve">
@@ -8928,11 +8473,6 @@
     <value>+{0} więcej</value>
 
   </data>
-  <data name="No users to display." xml:space="preserve">
-
-    <value>Brak użytkowników do wyświetlenia.</value>
-
-  </data>
   <data name="People" xml:space="preserve">
 
     <value>Osoby</value>
@@ -8956,11 +8496,6 @@
   <data name="Channel Configuration" xml:space="preserve">
 
     <value>Konfiguracja kanału</value>
-
-  </data>
-  <data name="Channel Details" xml:space="preserve">
-
-    <value>Szczegóły kanału</value>
 
   </data>
   <data name="Only affects you" xml:space="preserve">
@@ -9793,11 +9328,6 @@
     <value>Nie udało się zaktualizować blokady spotkania.</value>
 
   </data>
-  <data name="Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room." xml:space="preserve">
-
-    <value>Użyj krótkiego kodu (np. abcd-efgh) — wymaga kodu dostępu lub poczekalni.</value>
-
-  </data>
   <data name="Waiting Room (Lobby)" xml:space="preserve">
 
     <value>Poczekalnia (Lobby)</value>
@@ -9908,19 +9438,9 @@
     <value>Niedostępne dla szyfrowanych kanałów głosowych.</value>
 
   </data>
-  <data name="Apps &amp; Features" xml:space="preserve">
-
-    <value>Aplikacje i funkcje</value>
-
-  </data>
   <data name="Collapse" xml:space="preserve">
 
     <value>Zwiń</value>
-
-  </data>
-  <data name="Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests." xml:space="preserve">
-
-    <value>Określ, czy członkowie mogą generować publiczne linki udostępniania (np. do spotkań dla gości i zaproszeń na kanały głosowe) dla osób bez konta. Wyłączenie natychmiast blokuje wszystkie istniejące linki udostępniania i rozłącza aktywnych gości.</value>
 
   </data>
   <data name="Disabled in Features" xml:space="preserve">
@@ -9951,11 +9471,6 @@
   <data name="Meetings are currently disabled" xml:space="preserve">
 
     <value>Spotkania są obecnie wyłączone</value>
-
-  </data>
-  <data name="Server Administration" xml:space="preserve">
-
-    <value>Administracja serwerem</value>
 
   </data>
   <data name="{0} - Shared by {1}" xml:space="preserve">
@@ -10063,16 +9578,6 @@
     <value>Umożliwia dostęp do kalendarza.</value>
 
   </data>
-  <data name="Allows creating new chat channels." xml:space="preserve">
-
-    <value>Umożliwia tworzenie nowych kanałów czatu.</value>
-
-  </data>
-  <data name="Allows editing all public channels, even if not the creator." xml:space="preserve">
-
-    <value>Umożliwia edycję wszystkich kanałów publicznych, nawet jeśli użytkownik nie jest ich twórcą.</value>
-
-  </data>
   <data name="Allows using the {0} chat." xml:space="preserve">
 
     <value>Umożliwia korzystanie z czatu ({0}).</value>
@@ -10081,11 +9586,6 @@
   <data name="Allows viewing and interacting with albums." xml:space="preserve">
 
     <value>Umożliwia przeglądanie albumów i korzystanie z nich.</value>
-
-  </data>
-  <data name="Allows viewing archived chat channels." xml:space="preserve">
-
-    <value>Umożliwia przeglądanie zarchiwizowanych kanałów czatu.</value>
 
   </data>
   <data name="Auto-Login User Pool" xml:space="preserve">
@@ -10533,16 +10033,6 @@
     <value>Nazwa folderu</value>
 
   </data>
-  <data name="Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}." xml:space="preserve">
-
-    <value>Aktualizacja do najnowszej wersji zablokuje serwer. Obecna licencja nie zezwala na aktualizacje powyżej wersji {0}. Możesz pozostać przy wersji {0} tak długo, jak chcesz, lub kupić nową licencję na stronie {1}.</value>
-
-  </data>
-  <data name="Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}." xml:space="preserve">
-
-    <value>Aktualizacja do najnowszej wersji zablokuje serwer. Ten serwer demo nie zezwala na aktualizacje powyżej wersji {0}. Możesz pozostać przy wersji {0} tak długo, jak chcesz, lub kupić licencję na stronie {1}.</value>
-
-  </data>
   <data name="Change Landing Page" xml:space="preserve">
 
     <value>Zmień stronę startową</value>
@@ -10708,11 +10198,6 @@
     <value>Włącz samodzielne spotkania wideo i głosowe. Wyłączenie ukrywa Spotkania w nawigacji, kończy aktywne spotkania i wyłącza uprawnienia Spotkań bez wpływu na kanały głosowe.</value>
 
   </data>
-  <data name="Enable the Meetings feature below to allow guest meeting links." xml:space="preserve">
-
-    <value>Włącz funkcję Spotkania poniżej, aby zezwolić na linki dla gości do spotkań.</value>
-
-  </data>
   <data name="End the meeting automatically {0} minutes after everyone leaves." xml:space="preserve">
 
     <value>Zakończ spotkanie automatycznie {0} min po wyjściu wszystkich uczestników.</value>
@@ -10798,11 +10283,6 @@
     <value>Lata</value>
 
   </data>
-  <data name="Allows creating and revoking your own guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Umożliwia tworzenie i unieważnianie własnych linków zaproszeń dla gości na dostępnych kanałach głosowych.</value>
-
-  </data>
   <data name="Allows creating temporary standalone meetings and managing meetings you host." xml:space="preserve">
 
     <value>Umożliwia tworzenie tymczasowych niezależnych spotkań oraz zarządzanie własnymi spotkaniami.</value>
@@ -10811,16 +10291,6 @@
   <data name="Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}." xml:space="preserve">
 
     <value>Umożliwia zarządzanie, blokowanie, kończenie oraz unieważnianie linków do dowolnych niezależnych spotkań ({0}).</value>
-
-  </data>
-  <data name="Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links)." xml:space="preserve">
-
-    <value>Umożliwia moderowanie kanałów czatu (np. usuwanie zgłoszonych wiadomości i zarządzanie linkami zaproszeń do kanałów głosowych).</value>
-
-  </data>
-  <data name="Allows viewing and copying active guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Umożliwia przeglądanie i kopiowanie aktywnych linków zaproszeń dla gości na dostępnych kanałach głosowych.</value>
 
   </data>
   <data name="Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links." xml:space="preserve">

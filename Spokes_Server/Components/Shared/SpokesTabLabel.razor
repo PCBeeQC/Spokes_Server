@@ -1,0 +1,37 @@
+@namespace Spokes_Server.Components.Shared
+
+@{
+    var resolvedBadge = !string.IsNullOrWhiteSpace(BadgeText)
+        ? BadgeText
+        : (BadgeCount > 0 ? (BadgeCount > 99 ? "99+" : BadgeCount.ToString()) : null);
+    var badgeToneClass = BadgeColor switch
+    {
+        Color.Warning => "is-warning",
+        Color.Info => "is-info",
+        Color.Primary => "is-primary",
+        Color.Success => "is-success",
+        Color.Default => "is-default",
+        _ => string.Empty
+    };
+}
+
+<span class="d-inline-flex align-center @Class" style="gap: 6px;">
+    @if (!string.IsNullOrWhiteSpace(Icon))
+    {
+        <MudIcon Icon="@Icon" Size="Size.Small" />
+    }
+    <span>@Text</span>
+    @if (!string.IsNullOrEmpty(resolvedBadge))
+    {
+        <span class="spokes-tab-inline-badge @badgeToneClass">@resolvedBadge</span>
+    }
+</span>
+
+@code {
+    [Parameter] public string Text { get; set; } = string.Empty;
+    [Parameter] public string? Icon { get; set; }
+    [Parameter] public int BadgeCount { get; set; }
+    [Parameter] public string? BadgeText { get; set; }
+    [Parameter] public Color BadgeColor { get; set; } = Color.Error;
+    [Parameter] public string Class { get; set; } = string.Empty;
+}

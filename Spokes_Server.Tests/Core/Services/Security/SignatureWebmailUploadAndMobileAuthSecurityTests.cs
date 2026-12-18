@@ -292,6 +292,7 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
 
     [Theory]
     [InlineData(typeof(UploadRequestGuardFilter))]
+    [InlineData(typeof(ExternalAlbumUploadGuardFilter))]
     [InlineData(typeof(MobileOAuthChallengeService))]
     [InlineData(typeof(MobileAuthController))]
     public void DiRegisteredTypes_ExposeStrictlyOnePublicConstructor(Type type)
@@ -648,7 +649,7 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
             BuildDefaultIdpHandler(() => GenerateIdToken("sub-mobile-1", currentNonce)),
             out var handler);
 
-        var challengeRes = controller.CreateChallenge(new MobileAuthController.MobileChallengeRequest { DeviceId = "dev-happy" });
+        var challengeRes = await controller.CreateChallenge(new MobileAuthController.MobileChallengeRequest { DeviceId = "dev-happy" });
         var challengeOk = Assert.IsType<OkObjectResult>(challengeRes);
         var challengePayload = Assert.IsType<MobileAuthController.MobileChallengeResponse>(challengeOk.Value);
         currentNonce = challengePayload.Nonce;
@@ -680,7 +681,7 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
             BuildDefaultIdpHandler(() => GenerateIdToken("sub-never", "unused")),
             out var handler);
 
-        var c1 = Assert.IsType<OkObjectResult>(controller.CreateChallenge(new MobileAuthController.MobileChallengeRequest { DeviceId = "dev-1" }));
+        var c1 = Assert.IsType<OkObjectResult>(await controller.CreateChallenge(new MobileAuthController.MobileChallengeRequest { DeviceId = "dev-1" }));
         var p1 = Assert.IsType<MobileAuthController.MobileChallengeResponse>(c1.Value);
 
         // 1. Disallowed RedirectUri (including legacy spokes://callback) never calls IdP
@@ -729,7 +730,7 @@ public class SignatureWebmailUploadAndMobileAuthSecurityTests : TestDataTestBase
             BuildDefaultIdpHandler(() => GenerateIdToken("sub-nonce", tokenNonce)),
             out _);
 
-        var cOk = Assert.IsType<OkObjectResult>(controller.CreateChallenge(new MobileAuthController.MobileChallengeRequest { DeviceId = "dev-nonce" }));
+        var cOk = Assert.IsType<OkObjectResult>(await controller.CreateChallenge(new MobileAuthController.MobileChallengeRequest { DeviceId = "dev-nonce" }));
         var challenge = Assert.IsType<MobileAuthController.MobileChallengeResponse>(cOk.Value);
 
         var res = await controller.Exchange(new MobileAuthController.MobileExchangeRequest

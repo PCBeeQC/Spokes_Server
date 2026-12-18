@@ -1,4 +1,9 @@
-import { createMonoMediaStreamDestination, createVoiceConditioningStage, ensureVoiceLevelerWorkletLoaded } from './voiceCaptureConditioner.js';
+import {
+    createClickFreeTransmitGate,
+    createMonoMediaStreamDestination,
+    createVoiceConditioningStage,
+    ensureVoiceLevelerWorkletLoaded
+} from './voiceCaptureConditioner.js';
 
 const _rnnoiseLoadedContexts = new WeakSet();
 const _rnnoiseLoadingPromises = new WeakMap();
@@ -47,10 +52,13 @@ export class CustomRNNoiseProcessor {
         this.sourceNode = null;
         this.workletNode = null;
         this.conditioningStage = null;
+        this.transmitGate = null;
         this.destination = null;
         this.processedTrack = null;
         this.originalTrack = null;
         this.autoGainEnabled = options.autoGainEnabled !== false;
+        this.transmitGateOpen = options.initialTransmitGateOpen !== false;
+        this.isHardMuted = Boolean(options.initialMuted);
     }
 
     async preload(audioContext) {
@@ -67,6 +75,22 @@ export class CustomRNNoiseProcessor {
         this.autoGainEnabled = Boolean(enabled);
         if (this.conditioningStage) {
             this.conditioningStage.setAutoGainEnabled(this.autoGainEnabled);
+        }
+    }
+
+    setTransmitGate(open, immediate = false) {
+        this.transmitGateOpen = Boolean(open);
+        if (this.transmitGate) {
+            this.transmitGate.setOpen(this.transmitGateOpen, immediate);
+        }
+    }
+
+    setMuted(muted) {
+        this.isHardMuted = Boolean(muted);
+        if (this.workletNode?.port) {
+            try {
+                this.workletNode.port.postMessage({ type: 'SET_MUTED', value: this.isHardMuted });
+            } catch (_) {}
         }
     }
 
@@ -108,6 +132,12 @@ export class CustomRNNoiseProcessor {
         markVoiceDiag('Voice: rnnoiseWorklet Node Created');
 
         this.destination = createMonoMediaStreamDestination(this.audioContext);
+        this.transmitGate = createClickFreeTransmitGate(this.audioContext, this.transmitGateOpen && !this.isHardMuted);
+        if (this.isHardMuted && this.workletNode?.port) {
+            try {
+                this.workletNode.port.postMessage({ type: 'SET_MUTED', value: true });
+            } catch (_) {}
+        }
 
         // Pre-load conditioning stage BEFORE creating MediaStreamAudioSourceNode so Chromium's
         // PushPullFIFO never accumulates 100-140ms of buffered mic audio during async worklet compilation.
@@ -125,11 +155,12 @@ export class CustomRNNoiseProcessor {
             this.sourceNode.connect(this.conditioningStage.preNode);
             this.conditioningStage.preNode.connect(this.workletNode);
             this.workletNode.connect(this.conditioningStage.postNode);
-            this.conditioningStage.postNode.connect(this.destination);
+            this.conditioningStage.postNode.connect(this.transmitGate.node);
         } else {
             this.sourceNode.connect(this.workletNode);
-            this.workletNode.connect(this.destination);
+            this.workletNode.connect(this.transmitGate.node);
         }
+        this.transmitGate.node.connect(this.destination);
 
         this.processedTrack = this.destination.stream.getAudioTracks()[0];
     }
@@ -206,6 +237,10 @@ export class CustomRNNoiseProcessor {
         if (this.workletNode) {
             try { this.workletNode.disconnect(); } catch (_) {}
             this.workletNode = null;
+        }
+        if (this.transmitGate) {
+            this.transmitGate.disconnect();
+            this.transmitGate = null;
         }
         if (this.destination) {
             try { this.destination.disconnect(); } catch (_) {}

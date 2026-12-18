@@ -99,28 +99,4 @@ public static class DataUriHelper
         mimeType = null;
         return false;
     }
-
-    /// <summary>
-    /// Maps a MIME type to a canonical file extension including the leading dot (e.g. "image/png" -> ".png").
-    /// </summary>
-    public static string GetExtensionForMimeType(string? mimeType)
-    {
-        if (string.IsNullOrWhiteSpace(mimeType)) return ".bin";
-
-        var normalized = mimeType.Trim().ToLowerInvariant();
-        return normalized switch
-        {
-            "image/png" => ".png",
-            "image/jpeg" or "image/jpg" => ".jpg",
-            "image/webp" => ".webp",
-            "image/gif" => ".gif",
-            "image/bmp" => ".bmp",
-            "application/pdf" => ".pdf",
-            "text/plain" => ".txt",
-            "text/csv" => ".csv",
-            "application/json" => ".json",
-            "application/zip" => ".zip",
-            _ => ".bin"
-        };
-    }
 }

@@ -346,18 +346,18 @@ public class ModerationReportServiceTests : IDisposable
         _service.DismissReport("rep-hist-1", moderator.Id);
         _service.DismissReport("rep-hist-2", moderator.Id);
 
-        // Open reports cannot be deleted via DeleteHistoryReport
-        var rejectOpenDelete = _service.DeleteHistoryReport("rep-open", moderator.Id);
+        // Open reports cannot be deleted via DeleteHistoryReportAsync
+        var rejectOpenDelete = await _service.DeleteHistoryReportAsync("rep-open", moderator.Id);
         Assert.False(rejectOpenDelete.IsSuccess);
         Assert.Equal("INVALID_STATE", rejectOpenDelete.Code);
 
         // Single history item removal works
-        var singleDelete = _service.DeleteHistoryReport("rep-hist-1", moderator.Id);
+        var singleDelete = await _service.DeleteHistoryReportAsync("rep-hist-1", moderator.Id);
         Assert.True(singleDelete.IsSuccess);
         Assert.Null(_reportedMessages.GetById("rep-hist-1"));
 
-        // ClearHistory deletes remaining history items while leaving rep-open untouched
-        var clearResult = _service.ClearHistory(moderator.Id);
+        // ClearHistoryAsync deletes remaining history items while leaving rep-open untouched
+        var clearResult = await _service.ClearHistoryAsync(moderator.Id);
         _persistence.FlushAll();
 
         Assert.True(clearResult.IsSuccess);
@@ -376,7 +376,189 @@ public class ModerationReportServiceTests : IDisposable
 
         Assert.False(_service.DismissReport("rep-sec", reporter.Id).IsSuccess);
         Assert.False((await _service.ResolveAndDeleteMessageAsync("rep-sec", reporter.Id)).IsSuccess);
-        Assert.False(_service.ClearHistory(reporter.Id).IsSuccess);
+        Assert.False((await _service.ClearHistoryAsync(reporter.Id)).IsSuccess);
+    }
+
+    [Fact]
+    public async Task SiloManager_DirectDelete_CreatesResolvedAuditReport_ShowsSenderOnlyTombstone_Reinstates_AndScrubsOnHistoryRemoval()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { { "DataPath", _testDataDir }, { "SPOKES_MASTER_PASSWORD", "UnitTest-Master-Password-2026!" } })
+            .Build();
+        var companyProfileRepo = new Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository(_persistence, config);
+        var silos = new Spokes_Server.Core.Data.Repositories.Core.SiloRepository(_persistence, config);
+        var messages = new ChatMessageRepository(_persistence, config, companyProfileRepo);
+        var teams = new TeamRepository(_persistence, config);
+
+        var silo = new Spokes_Server.Core.Models.Core.Silo
+        {
+            Id = "silo-community",
+            Name = "Community",
+            MemberIds = ["emp-silo-mgr", "emp-peer-mgr", "emp-member-a", "emp-member-b", "emp-admin"],
+            ManagerIds = ["emp-silo-mgr", "emp-peer-mgr"]
+        };
+        silos.Save(silo);
+
+        var otherSilo = new Spokes_Server.Core.Models.Core.Silo
+        {
+            Id = "silo-other",
+            Name = "Other",
+            MemberIds = ["emp-member-b"],
+            ManagerIds = []
+        };
+        silos.Save(otherSilo);
+
+        var siloChannel = new ChatChannel { Id = "chan-silo", Name = "Lounge", ChannelType = ChatChannelType.General, SiloId = silo.Id };
+        var otherChannel = new ChatChannel { Id = "chan-other", Name = "Other", ChannelType = ChatChannelType.General, SiloId = otherSilo.Id };
+        _channels.Save(siloChannel);
+        _channels.Save(otherChannel);
+
+        var siloMgr = new Employee { Id = "emp-silo-mgr", FirstName = "Sam", LastName = "Manager", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+        var peerMgr = new Employee { Id = "emp-peer-mgr", FirstName = "Pat", LastName = "Peer", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+        var memberA = new Employee { Id = "emp-member-a", FirstName = "Alex", LastName = "Author", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+        var memberB = new Employee { Id = "emp-member-b", FirstName = "Blake", LastName = "Viewer", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+        var admin = new Employee { Id = "emp-admin", FirstName = "Ada", LastName = "Admin", IsActive = true, IsAdmin = true, Permissions = [AppPermissions.Chat.Use] };
+        _employees.Save(siloMgr);
+        _employees.Save(peerMgr);
+        _employees.Save(memberA);
+        _employees.Save(memberB);
+        _employees.Save(admin);
+
+        var commContext = new CommunicationContext(_channels, new ChatCategoryRepository(_persistence, config), messages, new ChatReadStateRepository(_persistence, config, companyProfileRepo), _reportedMessages, new AlbumRepository(_persistence, config), companyProfileRepo, null!, null!, null!);
+        var hrContext = new HrContext(_employees, teams, null!);
+        var chatAuth = new ChatAuthorizationService(commContext, hrContext, silos: silos);
+
+        var mockFileService = new Mock<Spokes_Server.Core.Services.Storage.IFileService>();
+        var mockMod = new Mock<Spokes_Server.Core.Services.Content.IContentModerationService>();
+        mockMod.Setup(m => m.EvaluateTextAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((false, string.Empty, Spokes_Server.Core.Configuration.TextModerationAction.Sanitize));
+        var crypto = new Spokes_Server.Core.Services.Security.CryptoService();
+        var serverConfigs = new Spokes_Server.Core.Data.Repositories.Core.ServerConfigRepository(_persistence, config);
+        var escrow = new Spokes_Server.Core.Services.Security.ServerEscrowService(companyProfileRepo, serverConfigs, crypto, configuration: config);
+        var albumSvc = new AlbumService(commContext, hrContext, crypto, escrow, chatAuth, Microsoft.Extensions.Logging.Abstractions.NullLogger<AlbumService>.Instance, fileService: mockFileService.Object);
+        var presenceState = new Spokes_Server.Core.Services.Communication.Presence.PresenceStateService(new Spokes_Server.Core.Services.Communication.Voice.VoiceStateService());
+
+        var chatService = new ChatService(
+            commContext,
+            hrContext,
+            _chatState,
+            _mockNotificationRouting.Object,
+            presenceState,
+            mockFileService.Object,
+            mockMod.Object,
+            albumSvc,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ChatService>.Instance,
+            chatAuth: chatAuth,
+            crypto: crypto,
+            silos: silos);
+
+        var modService = new ModerationReportService(
+            commContext,
+            hrContext,
+            chatService,
+            _chatState,
+            _mockNotificationRouting.Object,
+            _clock,
+            chatAuth: chatAuth,
+            silos: silos);
+
+        var msg1 = new ChatMessage
+        {
+            Id = "msg-silo-1",
+            ChannelId = siloChannel.Id,
+            ChannelType = ChatChannelType.General,
+            SenderId = memberA.Id,
+            Content = "Oops wrong message",
+            Attachments = [new ChatAttachment { Id = "att-1", FileName = "pic.png", FilePath = "/spokesapi/files/chat/chan-silo/pic.png", ContentType = "image/png" }]
+        };
+        var msgPeer = new ChatMessage { Id = "msg-peer", ChannelId = siloChannel.Id, ChannelType = ChatChannelType.General, SenderId = peerMgr.Id, Content = "Peer manager message" };
+        var msgAdmin = new ChatMessage { Id = "msg-admin", ChannelId = siloChannel.Id, ChannelType = ChatChannelType.General, SenderId = admin.Id, Content = "Admin message" };
+        var msgOther = new ChatMessage { Id = "msg-other", ChannelId = otherChannel.Id, ChannelType = ChatChannelType.General, SenderId = memberB.Id, Content = "Other silo message" };
+        messages.Save(msg1);
+        messages.Save(msgPeer);
+        messages.Save(msgAdmin);
+        messages.Save(msgOther);
+
+        // Authorization hierarchy: Silo Manager can delete regular member's message, NOT peer manager, admin, or unmanaged silo
+        Assert.True(chatAuth.CanUserDeleteMessage(msg1, siloChannel, siloMgr));
+        Assert.False(chatAuth.CanUserDeleteMessage(msgPeer, siloChannel, siloMgr));
+        Assert.False(chatAuth.CanUserDeleteMessage(msgAdmin, siloChannel, siloMgr));
+        Assert.False((await modService.DeleteMessageDirectlyAsync(msgPeer.Id, siloMgr.Id)).IsSuccess);
+        Assert.False((await modService.DeleteMessageDirectlyAsync(msgAdmin.Id, siloMgr.Id)).IsSuccess);
+        Assert.False((await modService.DeleteMessageDirectlyAsync(msgOther.Id, siloMgr.Id)).IsSuccess);
+
+        // Direct moderation delete soft-hides message & auto-creates Resolved audit report
+        ChatMessage? moderationDeletedEvent = null;
+        _chatState.MessageModerationDeleted += m => moderationDeletedEvent = m;
+
+        var directRes = await modService.DeleteMessageDirectlyAsync(msg1.Id, siloMgr.Id);
+        Assert.True(directRes.IsSuccess);
+        Assert.NotNull(moderationDeletedEvent);
+        Assert.Equal(ModerationActorRole.SiloManager, moderationDeletedEvent!.ModeratedDeletedByRole);
+
+        // Other viewers do NOT see deleted message; original sender sees the moderation-deleted tombstone
+        var viewerMessages = await messages.GetByChannelAsync(siloChannel.Id, 50, viewerUserId: memberB.Id);
+        Assert.DoesNotContain(viewerMessages, m => m.Id == msg1.Id);
+        var senderMessages = await messages.GetByChannelAsync(siloChannel.Id, 50, viewerUserId: memberA.Id);
+        var tombstone = Assert.Single(senderMessages, m => m.Id == msg1.Id);
+        Assert.True(tombstone.IsDeleted);
+        Assert.True(tombstone.IsModerationDeleted);
+        Assert.Empty(messages.Search(siloChannel.Id, "wrong"));
+
+        // Audit report appears in History with preserved snapshot, attachment, and CanReinstateMessage = true
+        var historyItems = modService.GetReportItems(ModerationQueueTab.History, viewerEmployeeId: siloMgr.Id, siloIdFilter: silo.Id);
+        var auditItem = Assert.Single(historyItems);
+        Assert.True(auditItem.Report.IsDirectModerationAction);
+        Assert.Equal(ReportedMessageStatus.Resolved, auditItem.Report.Status);
+        Assert.Equal(ReportedMessageResolution.DeletedMessage, auditItem.Report.ResolutionAction);
+        Assert.Equal("Oops wrong message", auditItem.LocalizedSnapshotContent);
+        Assert.Single(auditItem.Report.Attachments);
+        Assert.True(auditItem.CanReinstateMessage);
+        mockFileService.Verify(f => f.DeleteAsync(It.IsAny<string>()), Times.Never);
+
+        // Reinstate restores message content + attachments live for all viewers
+        ChatMessage? reinstatedEvent = null;
+        _chatState.MessageReinstated += m => reinstatedEvent = m;
+        var reinstateRes = await modService.ReinstateDeletedMessageAsync(auditItem.Report.Id, siloMgr.Id);
+        Assert.True(reinstateRes.IsSuccess);
+        Assert.NotNull(reinstatedEvent);
+        Assert.False(reinstatedEvent!.IsDeleted);
+        Assert.False(reinstatedEvent.IsModerationDeleted);
+
+        var viewerAfterReinstate = await messages.GetByChannelAsync(siloChannel.Id, 50, viewerUserId: memberB.Id);
+        var restored = Assert.Single(viewerAfterReinstate, m => m.Id == msg1.Id);
+        Assert.Equal("Oops wrong message", restored.Content);
+        Assert.Single(restored.Attachments);
+
+        var updatedHistory = Assert.Single(modService.GetReportItems(ModerationQueueTab.History, viewerEmployeeId: siloMgr.Id, siloIdFilter: silo.Id));
+        Assert.Equal(ReportedMessageResolution.ReinstatedMessage, updatedHistory.Report.ResolutionAction);
+        Assert.False(updatedHistory.CanReinstateMessage);
+
+        // User-submitted report -> Silo Manager can now Act (Dismiss and Resolve & Delete)
+        var msg2 = new ChatMessage
+        {
+            Id = "msg-silo-2",
+            ChannelId = siloChannel.Id,
+            ChannelType = ChatChannelType.General,
+            SenderId = memberA.Id,
+            Content = "Bad message with file",
+            Attachments = [new ChatAttachment { Id = "att-2", FileName = "bad.png", FilePath = "/spokesapi/files/chat/chan-silo/bad.png", ContentType = "image/png" }]
+        };
+        messages.Save(msg2);
+        var submitted = await modService.SubmitReportAsync(new ReportedMessage { Id = "rep-silo-open", MessageId = msg2.Id, Reason = "Spam or Scams" }, memberB.Id);
+        Assert.True(submitted.IsSuccess);
+        var openItem = Assert.Single(modService.GetReportItems(ModerationQueueTab.Open, viewerEmployeeId: siloMgr.Id, siloIdFilter: silo.Id));
+        Assert.True(openItem.CanAct);
+
+        var resolved = await modService.ResolveAndDeleteMessageAsync(openItem.Report.Id, siloMgr.Id);
+        Assert.True(resolved.IsSuccess);
+        // Deleting the History report permanently scrubs the quarantined message and its attachment file
+        var removeHistory = await modService.DeleteHistoryReportAsync(openItem.Report.Id, siloMgr.Id);
+        Assert.True(removeHistory.IsSuccess);
+        var scrubbedMsg = messages.GetById(msg2.Id)!;
+        Assert.True(scrubbedMsg.IsDeleted);
+        Assert.False(scrubbedMsg.IsModerationDeleted);
+        Assert.Equal(string.Empty, scrubbedMsg.Content);
+        mockFileService.Verify(f => f.DeleteAsync("/spokesapi/files/chat/chan-silo/bad.png"), Times.Once);
     }
 
     private sealed class FakeTimeProvider : TimeProvider

@@ -506,6 +506,43 @@
         });
     }
 
+    function deleteDiskRecordsByCursor(db, indexName, keyRange, shouldContinue) {
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction([STORE_META, STORE_BLOBS], 'readwrite');
+                const metaStore = tx.objectStore(STORE_META);
+                const blobStore = tx.objectStore(STORE_BLOBS);
+                const idx = metaStore.index(indexName);
+                const req = keyRange !== undefined ? idx.openCursor(keyRange) : idx.openCursor();
+                req.onsuccess = () => {
+                    const cursor = req.result;
+                    if (!cursor || (shouldContinue && !shouldContinue())) {
+                        return;
+                    }
+                    const key = cursor.primaryKey || (cursor.value && cursor.value.key);
+                    const size = (cursor.value && typeof cursor.value.byteLength === 'number') ? cursor.value.byteLength : 0;
+                    cursor.delete();
+                    if (key) {
+                        blobStore.delete(key);
+                        pendingTouches.delete(key);
+                    }
+                    if (typeof diskApproxBytes === 'number') {
+                        diskApproxBytes = Math.max(0, diskApproxBytes - size);
+                    }
+                    if (shouldContinue) {
+                        shouldContinue(size);
+                    }
+                    cursor.continue();
+                };
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+                tx.onabort = () => resolve();
+            } catch (_) {
+                resolve();
+            }
+        });
+    }
+
     function maybePruneDiskCache() {
         if (diskPruneInFlight) return;
         if (typeof diskApproxBytes === 'number' && diskApproxBytes <= MAX_DISK_BYTES) {
@@ -519,35 +556,11 @@
             if (stats.totalBytes <= MAX_DISK_BYTES) return;
 
             let bytesToFree = stats.totalBytes - PRUNE_TARGET_BYTES;
-            await new Promise((resolve) => {
-                try {
-                    const tx = db.transaction([STORE_META, STORE_BLOBS], 'readwrite');
-                    const metaStore = tx.objectStore(STORE_META);
-                    const blobStore = tx.objectStore(STORE_BLOBS);
-                    const idx = metaStore.index('by_lastAccessed');
-                    const req = idx.openCursor();
-                    req.onsuccess = () => {
-                        const cursor = req.result;
-                        if (!cursor || bytesToFree <= 0) {
-                            return;
-                        }
-                        const key = cursor.primaryKey || (cursor.value && cursor.value.key);
-                        const size = (cursor.value && typeof cursor.value.byteLength === 'number') ? cursor.value.byteLength : 0;
-                        cursor.delete();
-                        if (key) {
-                            blobStore.delete(key);
-                            pendingTouches.delete(key);
-                        }
-                        bytesToFree -= size;
-                        diskApproxBytes = Math.max(0, (diskApproxBytes || 0) - size);
-                        cursor.continue();
-                    };
-                    tx.oncomplete = () => resolve();
-                    tx.onerror = () => resolve();
-                    tx.onabort = () => resolve();
-                } catch (_) {
-                    resolve();
+            await deleteDiskRecordsByCursor(db, 'by_lastAccessed', undefined, (freedSize) => {
+                if (typeof freedSize === 'number') {
+                    bytesToFree -= freedSize;
                 }
+                return bytesToFree > 0;
             });
         }).finally(() => {
             diskPruneInFlight = false;
@@ -557,35 +570,7 @@
     function purgeDiskByIndex(indexName, keyValue) {
         return openMediaDb().then(db => {
             if (!db) return;
-            return new Promise((resolve) => {
-                try {
-                    const tx = db.transaction([STORE_META, STORE_BLOBS], 'readwrite');
-                    const metaStore = tx.objectStore(STORE_META);
-                    const blobStore = tx.objectStore(STORE_BLOBS);
-                    const idx = metaStore.index(indexName);
-                    const req = idx.openCursor(IDBKeyRange.only(keyValue));
-                    req.onsuccess = () => {
-                        const cursor = req.result;
-                        if (!cursor) return;
-                        const key = cursor.primaryKey || (cursor.value && cursor.value.key);
-                        const size = (cursor.value && typeof cursor.value.byteLength === 'number') ? cursor.value.byteLength : 0;
-                        cursor.delete();
-                        if (key) {
-                            blobStore.delete(key);
-                            pendingTouches.delete(key);
-                        }
-                        if (typeof diskApproxBytes === 'number') {
-                            diskApproxBytes = Math.max(0, diskApproxBytes - size);
-                        }
-                        cursor.continue();
-                    };
-                    tx.oncomplete = () => resolve();
-                    tx.onerror = () => resolve();
-                    tx.onabort = () => resolve();
-                } catch (_) {
-                    resolve();
-                }
-            });
+            return deleteDiskRecordsByCursor(db, indexName, IDBKeyRange.only(keyValue));
         });
     }
 
@@ -1680,17 +1665,10 @@
     }
 
     function scanNode(node) {
-        if (!node || node.nodeType !== 1) return;
-        const el = /** @type {Element} */ (node);
-        if (el.tagName === 'IMG' && el.hasAttribute('data-media-src')) {
-            registerImagesBatch([/** @type {HTMLImageElement} */ (el)]);
-            return;
-        }
-        if (el.querySelectorAll) {
-            const imgs = el.querySelectorAll('img[data-media-src]');
-            if (imgs.length > 0) {
-                registerImagesBatch(imgs);
-            }
+        const imgs = new Set();
+        collectMediaImages(node, imgs);
+        if (imgs.size > 0) {
+            registerImagesBatch(Array.from(imgs));
         }
     }
 
@@ -1888,11 +1866,9 @@
         }
     }
 
-    function clearEncryptedCache() {
-        setVaultPersisted(false);
-
+    function evictMemCacheEntries(predicate) {
         for (const [key, item] of Array.from(memCache.entries())) {
-            if (!item.encrypted) continue;
+            if (predicate && !predicate(item)) continue;
             memCache.delete(key);
             memTotalBytes = Math.max(0, memTotalBytes - item.byteLength);
             for (const img of Array.from(item.activeImgs)) {
@@ -1902,6 +1878,11 @@
             item.activeImgs.clear();
             safeRevokeObjectUrl(item.objectUrl);
         }
+    }
+
+    function clearEncryptedCache() {
+        setVaultPersisted(false);
+        evictMemCacheEntries(item => item.encrypted);
 
         for (const entry of Array.from(entries.values())) {
             if (entry.hintEncrypted && entry.inFlightKey) {
@@ -1915,20 +1896,7 @@
     function evictContext(category, contextId) {
         if (!category || !contextId) return Promise.resolve();
         const contextKey = `${category}:${contextId}`;
-
-        for (const [key, item] of Array.from(memCache.entries())) {
-            if (item.category === category && item.contextId === contextId) {
-                memCache.delete(key);
-                memTotalBytes = Math.max(0, memTotalBytes - item.byteLength);
-                for (const img of Array.from(item.activeImgs)) {
-                    try { img.removeAttribute('src'); } catch (_) { }
-                    clearLoaded(img);
-                }
-                item.activeImgs.clear();
-                safeRevokeObjectUrl(item.objectUrl);
-            }
-        }
-
+        evictMemCacheEntries(item => item.category === category && item.contextId === contextId);
         return purgeDiskByIndex('by_context', contextKey);
     }
 
@@ -1938,15 +1906,7 @@
         }
         inFlightFetches.clear();
 
-        for (const [key, item] of Array.from(memCache.entries())) {
-            memCache.delete(key);
-            for (const img of Array.from(item.activeImgs)) {
-                try { img.removeAttribute('src'); } catch (_) { }
-                clearLoaded(img);
-            }
-            item.activeImgs.clear();
-            safeRevokeObjectUrl(item.objectUrl);
-        }
+        evictMemCacheEntries();
         memTotalBytes = 0;
 
         await closeCurrentDb();

@@ -263,6 +263,25 @@ public class PresenceCircuitHandlerTests : IDisposable
         Assert.Equal(UserPresenceBadge.Offline, _presenceState.GetUserPresenceBadge("user-closed"));
     }
 
+    [Fact]
+    public void IsCapacitorApp_RaisesOnDeviceTypeChangedOnlyWhenValueChanges()
+    {
+        int notifications = 0;
+        _circuitContext.OnDeviceTypeChanged += () => notifications++;
+
+        _circuitContext.IsCapacitorApp = false;
+        Assert.Equal(0, notifications);
+
+        _circuitContext.IsCapacitorApp = true;
+        Assert.Equal(1, notifications);
+
+        _circuitContext.IsCapacitorApp = true;
+        Assert.Equal(1, notifications);
+
+        _circuitContext.IsCapacitorApp = false;
+        Assert.Equal(2, notifications);
+    }
+
     public void Dispose()
     {
         // Nothing to dispose

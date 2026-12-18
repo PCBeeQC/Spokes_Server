@@ -9,7 +9,7 @@
         Size.Large => "mud-avatar-large",
         _ => "mud-avatar-medium"
     };
-    var safeColor = string.IsNullOrEmpty(Employee?.ProfileColor) ? Colors.DeepPurple.Default : Employee.ProfileColor;
+    var safeColor = HexColorHelper.NormalizeOrDefault(Employee?.ProfileColor, Colors.DeepPurple.Default);
     var avatarStyle = string.IsNullOrEmpty(Style)
         ? $"background-color: {safeColor}; color: #fff;"
         : $"background-color: {safeColor}; color: #fff; {Style}";

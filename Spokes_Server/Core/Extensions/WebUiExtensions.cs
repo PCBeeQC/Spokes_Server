@@ -212,26 +212,43 @@ public static class SpokesJsInteropExtensions
     public static bool IsExpectedCircuitLifecycleException(Exception ex) =>
         ex is Microsoft.JSInterop.JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException;
 
+    private static async System.Threading.Tasks.ValueTask ExecuteVoidSafeAsync(System.Threading.Tasks.ValueTask operation)
+    {
+        try
+        {
+            await operation;
+        }
+        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
+        {
+        }
+    }
+
+    private static async System.Threading.Tasks.ValueTask<T> ExecuteSafeAsync<T>(
+        System.Threading.Tasks.ValueTask<T> operation,
+        T fallback)
+    {
+        try
+        {
+            return await operation;
+        }
+        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
+        {
+            return fallback;
+        }
+    }
+
     public static System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
         this Microsoft.JSInterop.IJSRuntime js,
         string identifier,
         params object?[]? args) =>
         js.InvokeVoidSafeAsync(identifier, CancellationToken.None, args);
 
-    public static async System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
+    public static System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
         this Microsoft.JSInterop.IJSRuntime js,
         string identifier,
         CancellationToken cancellationToken,
-        params object?[]? args)
-    {
-        try
-        {
-            await Microsoft.JSInterop.JSRuntimeExtensions.InvokeVoidAsync(js, identifier, cancellationToken, args);
-        }
-        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
-        {
-        }
-    }
+        params object?[]? args) =>
+        ExecuteVoidSafeAsync(Microsoft.JSInterop.JSRuntimeExtensions.InvokeVoidAsync(js, identifier, cancellationToken, args));
 
     public static System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
         this Microsoft.JSInterop.IJSRuntime js,
@@ -240,22 +257,13 @@ public static class SpokesJsInteropExtensions
         params object?[]? args) =>
         js.InvokeSafeAsync(identifier, fallback, CancellationToken.None, args);
 
-    public static async System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
+    public static System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
         this Microsoft.JSInterop.IJSRuntime js,
         string identifier,
         T fallback,
         CancellationToken cancellationToken,
-        params object?[]? args)
-    {
-        try
-        {
-            return await js.InvokeAsync<T>(identifier, cancellationToken, args);
-        }
-        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
-        {
-            return fallback;
-        }
-    }
+        params object?[]? args) =>
+        ExecuteSafeAsync(js.InvokeAsync<T>(identifier, cancellationToken, args), fallback);
 
     public static System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
         this Microsoft.JSInterop.IJSObjectReference module,
@@ -263,20 +271,12 @@ public static class SpokesJsInteropExtensions
         params object?[]? args) =>
         module.InvokeVoidSafeAsync(identifier, CancellationToken.None, args);
 
-    public static async System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
+    public static System.Threading.Tasks.ValueTask InvokeVoidSafeAsync(
         this Microsoft.JSInterop.IJSObjectReference module,
         string identifier,
         CancellationToken cancellationToken,
-        params object?[]? args)
-    {
-        try
-        {
-            await Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeVoidAsync(module, identifier, cancellationToken, args);
-        }
-        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
-        {
-        }
-    }
+        params object?[]? args) =>
+        ExecuteVoidSafeAsync(Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeVoidAsync(module, identifier, cancellationToken, args));
 
     public static System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
         this Microsoft.JSInterop.IJSObjectReference module,
@@ -285,39 +285,17 @@ public static class SpokesJsInteropExtensions
         params object?[]? args) =>
         module.InvokeSafeAsync(identifier, fallback, CancellationToken.None, args);
 
-    public static async System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
+    public static System.Threading.Tasks.ValueTask<T> InvokeSafeAsync<T>(
         this Microsoft.JSInterop.IJSObjectReference module,
         string identifier,
         T fallback,
         CancellationToken cancellationToken,
-        params object?[]? args)
-    {
-        try
-        {
-            return await Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeAsync<T>(module, identifier, cancellationToken, args);
-        }
-        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
-        {
-            return fallback;
-        }
-    }
+        params object?[]? args) =>
+        ExecuteSafeAsync(Microsoft.JSInterop.JSObjectReferenceExtensions.InvokeAsync<T>(module, identifier, cancellationToken, args), fallback);
 
-    public static async System.Threading.Tasks.ValueTask DisposeSafeAsync(
-        this Microsoft.JSInterop.IJSObjectReference? module)
-    {
-        if (module == null)
-        {
-            return;
-        }
-
-        try
-        {
-            await module.DisposeAsync();
-        }
-        catch (Exception ex) when (IsExpectedCircuitLifecycleException(ex))
-        {
-        }
-    }
+    public static System.Threading.Tasks.ValueTask DisposeSafeAsync(
+        this Microsoft.JSInterop.IJSObjectReference? module) =>
+        module == null ? default : ExecuteVoidSafeAsync(module.DisposeAsync());
 
     public static async System.Threading.Tasks.Task OpenPdfFileInNewTabAsync(
         this Microsoft.JSInterop.IJSRuntime js,

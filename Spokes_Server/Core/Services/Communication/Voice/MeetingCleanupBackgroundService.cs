@@ -12,7 +12,7 @@ namespace Spokes_Server.Core.Services.Communication.Voice;
 /// </summary>
 public sealed class MeetingCleanupBackgroundService : BackgroundService
 {
-    private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(60);
     private readonly MeetingService _meetingService;
     private readonly ILogger<MeetingCleanupBackgroundService>? _logger;
 

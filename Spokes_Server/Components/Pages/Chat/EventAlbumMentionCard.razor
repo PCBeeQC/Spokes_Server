@@ -1,0 +1,259 @@
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Components.Shared
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@using Spokes_Server.Core.Services.UI
+@inherits SpokesComponentBase
+@inject Database Db
+@inject ExternalShareService ShareService
+@inject AlbumService AlbumService
+@inject IUserPrivacyService PrivacyService
+@inject AppLabelService AppLabels
+@inject NavigationManager NavManager
+
+@if (_grant == null || _album == null)
+{
+    <MudCard Class="pa-3 chat-card-unavailable">
+        <div class="d-flex align-center gap-3">
+            <MudIcon Icon="@Icons.Material.Filled.LinkOff" Color="Color.Secondary" />
+            <MudText Typo="Typo.body2" Color="Color.Secondary" Class="chat-card-italic">@Loc["This event album link is no longer active."]</MudText>
+        </div>
+    </MudCard>
+}
+else
+{
+    <MudCard Class="pa-3 cursor-pointer chat-event-album-card" @onclick="NavigateToEventAlbum">
+        <div class="d-flex align-center justify-space-between gap-2 mb-2">
+            <div class="d-flex align-center gap-3 chat-overflow-hidden">
+                <MudAvatar Size="Size.Medium" Class="@(_settings.IsPublished ? "chat-event-album-avatar-published" : "chat-event-album-avatar-collecting")">
+                    <MudIcon Icon="@(_settings.IsPublished ? Icons.Material.Filled.PhotoLibrary : Icons.Material.Filled.PhotoCamera)" Size="Size.Small" />
+                </MudAvatar>
+                <div class="chat-overflow-hidden">
+                    <MudText Typo="Typo.subtitle2" Class="chat-album-title">@_album.Title</MudText>
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                        @string.Format(Loc["Hosted by {0}"].Value, GetHostDisplayName())
+                    </MudText>
+                </div>
+            </div>
+            <MudChip T="string"
+                     Size="Size.Small"
+                     Color="@(_settings.IsPublished ? Color.Success : Color.Warning)"
+                     Variant="Variant.Filled"
+                     Class="ma-0 flex-shrink-0">
+                @(_settings.IsPublished ? Loc["Published"].Value : Loc["Photo Drop"].Value)
+            </MudChip>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_settings.WelcomeMessage))
+        {
+            <MudText Typo="Typo.body2" Class="mb-2 chat-event-album-welcome">
+                @_settings.WelcomeMessage
+            </MudText>
+        }
+
+        @if (_settings.IsPublished && _album.Media.Count > 0)
+        {
+            var previewMedia = _album.Media.OrderByDescending(m => m.AddedAt).Take(6).ToList();
+            <div class="mt-1 mb-2 chat-event-album-grid">
+                @foreach (var media in previewMedia)
+                {
+                    var isVideo = media.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase);
+                    <div @key="media.Id" class="chat-event-album-tile">
+                        @if (!isVideo || media.HasServerThumbnail)
+                        {
+                            <img src="@($"/spokesapi/albums/event/{Uri.EscapeDataString(ShareId)}/media/{Uri.EscapeDataString(media.Id)}/thumb?s=sm")"
+                                 alt="@media.FileName"
+                                 loading="lazy"
+                                 decoding="async"
+                                 class="chat-album-tile-img" />
+                        }
+                        else
+                        {
+                            <div class="d-flex align-center justify-center chat-album-tile-video">
+                                <MudIcon Icon="@Icons.Material.Filled.PlayCircle" Color="Color.Surface" Size="Size.Medium" />
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+
+        <div class="d-flex align-center justify-space-between flex-wrap gap-2 pt-1 chat-event-album-footer">
+            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                @if (_settings.IsPublished)
+                {
+                    @string.Format(Loc["{0} items"].Value, _album.Media.Count)
+                }
+                else
+                {
+                    @Loc["Photos stay hidden until published"]
+                }
+            </MudText>
+            <span @onclick:stopPropagation="true">
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           StartIcon="@PrimaryCtaIcon"
+                           OnClick="NavigateToEventAlbum"
+                           Class="rounded-lg flex-shrink-0 chat-event-album-cta">
+                    @PrimaryCtaLabel
+                </MudButton>
+            </span>
+        </div>
+    </MudCard>
+}
+
+@* Styles live in wwwroot/css/chat.css (AGENTS.md §3 — no inline <style> in repeated message cards). *@
+
+@code {
+    [Parameter, EditorRequired] public string ShareId { get; set; } = string.Empty;
+    [Parameter] public string? CurrentUserId { get; set; }
+    [Parameter] public string? ChannelId { get; set; }
+    [Parameter, EditorRequired] public List<Employee> Employees { get; set; } = [];
+
+    private ExternalShareLink? _grant;
+    private Album? _album;
+    private AlbumShareSettings _settings = new();
+    private string? _lastStateKey;
+    private string? _lastRenderKey;
+    private bool _forceRender = true;
+
+    private string PrimaryCtaLabel
+    {
+        get
+        {
+            if (!_settings.IsPublished) return Loc["Drop Photos"].Value;
+            return _settings.AllowsGuestUploads ? Loc["View & Upload"].Value : Loc["Open Gallery"].Value;
+        }
+    }
+
+    private string PrimaryCtaIcon =>
+        !_settings.IsPublished
+            ? Icons.Material.Filled.AddPhotoAlternate
+            : Icons.Material.Filled.PhotoLibrary;
+
+    protected override void OnInitialized()
+    {
+        ShareService.OnGrantUpdated += HandleGrantChanged;
+        ShareService.OnGrantRevoked += HandleGrantChanged;
+        AlbumService.OnAlbumUpdated += HandleAlbumUpdated;
+    }
+
+    protected override void OnParametersSet()
+    {
+        var stateKey = $"{ShareId}|{CurrentUserId}|{ChannelId}";
+        if (!string.Equals(_lastStateKey, stateKey, StringComparison.Ordinal) || _grant == null)
+        {
+            _lastStateKey = stateKey;
+            RefreshState();
+        }
+    }
+
+    protected override bool ShouldRender()
+    {
+        var renderKey = $"{_lastStateKey}|{_grant != null}|{_album?.Title}|{_album?.Media.Count}|{_album?.Media.LastOrDefault()?.Id}|{_settings.IsPublished}|{_settings.AllowUploadsAfterPublish}|{_settings.WelcomeMessage}";
+        if (_forceRender)
+        {
+            _forceRender = false;
+            _lastRenderKey = renderKey;
+            return true;
+        }
+
+        if (string.Equals(_lastRenderKey, renderKey, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        _lastRenderKey = renderKey;
+        return true;
+    }
+
+    private void RefreshState()
+    {
+        var grant = ShareService.GetValidShareLinkById(ShareId);
+        if (grant == null ||
+            !string.Equals(grant.ResourceType, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase))
+        {
+            _grant = null;
+            _album = null;
+            _settings = new AlbumShareSettings();
+            return;
+        }
+
+        var album = Db.Albums.GetById(grant.ResourceId);
+        if (album == null)
+        {
+            _grant = null;
+            _album = null;
+            _settings = new AlbumShareSettings();
+            return;
+        }
+
+        _grant = grant;
+        _album = album;
+        _settings = grant.GetSettings<AlbumShareSettings>();
+    }
+
+    private void HandleGrantChanged(string shareLinkId)
+    {
+        if (!string.Equals(shareLinkId, ShareId, StringComparison.Ordinal)) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            _forceRender = true;
+            RefreshState();
+        });
+    }
+
+    private void HandleAlbumUpdated(string albumId)
+    {
+        if (_album == null || !string.Equals(albumId, _album.Id, StringComparison.Ordinal)) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            _forceRender = true;
+            RefreshState();
+        });
+    }
+
+    private string GetHostDisplayName()
+    {
+        var hostId = !string.IsNullOrWhiteSpace(_album?.OwnerId) ? _album.OwnerId : _grant?.CreatedByEmployeeId;
+        if (string.IsNullOrWhiteSpace(hostId)) return Loc["Unknown"].Value;
+
+        var viewer = !string.IsNullOrEmpty(CurrentUserId)
+            ? (Employees.FirstOrDefault(e => e.Id == CurrentUserId) ?? Db.Employees.GetById(CurrentUserId))
+            : null;
+        var host = Employees.FirstOrDefault(e => e.Id == hostId) ?? Db.Employees.GetById(hostId);
+        if (host == null) return Loc["Unknown"].Value;
+        if (host.IsSystem) return Loc["System"].Value;
+
+        var channel = !string.IsNullOrEmpty(ChannelId) ? Db.ChatChannels.GetById(ChannelId) : null;
+        if ((channel != null && PrivacyService.ShouldHideMemberList(channel, viewer)) ||
+            (viewer != null && !string.Equals(viewer.Id, host.Id, StringComparison.Ordinal) && !PrivacyService.CanDiscoverUser(viewer, host)))
+        {
+            return AppLabels.Employee;
+        }
+
+        return host.FullName;
+    }
+
+    private void NavigateToEventAlbum()
+    {
+        if (_grant == null) return;
+        var target = !string.IsNullOrWhiteSpace(ChannelId)
+            ? $"/albums/event/{Uri.EscapeDataString(_grant.Id)}?fromChannel={Uri.EscapeDataString(ChannelId)}"
+            : $"/albums/event/{Uri.EscapeDataString(_grant.Id)}";
+        NavManager.NavigateTo(target);
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        ShareService.OnGrantUpdated -= HandleGrantChanged;
+        ShareService.OnGrantRevoked -= HandleGrantChanged;
+        AlbumService.OnAlbumUpdated -= HandleAlbumUpdated;
+        return base.DisposeAsync();
+    }
+}

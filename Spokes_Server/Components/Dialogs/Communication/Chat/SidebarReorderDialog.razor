@@ -1,0 +1,979 @@
+@using Spokes_Server.Components.UI
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Helpers
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Communication.Chat.Formatters
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Core.Services.UI
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject Database Db
+@inject ISiloService SiloService
+@inject IChatService ChatService
+@inject AppLabelService AppLabels
+@inject ISnackbar Snackbar
+@inject IStringLocalizer<AppResources> Loc
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.SwapVert" Size="Size.Small" Color="Color.Primary" />
+            <MudText Typo="Typo.h6">@Loc["Sidebar Order"]</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (_canShowDefaultTab)
+        {
+            <MudTabs @bind-ActivePanelIndex="_activeTabIndex"
+                     Elevation="0"
+                     Rounded="true"
+                     Centered="true"
+                     MinimumTabWidth="110px"
+                     Class="sidebar-reorder-tabs"
+                     ApplyEffectsToContainer="false">
+                <MudTabPanel Text="@Loc["My Order"]" Icon="@Icons.Material.Filled.Person">
+                    <div class="pt-3">
+                        @RenderTabPanel(_personalDraft, isDefaultTab: false)
+                    </div>
+                </MudTabPanel>
+                <MudTabPanel Text="@Loc["Default Order"]" Icon="@Icons.Material.Filled.AdminPanelSettings">
+                    <div class="pt-3">
+                        @RenderTabPanel(_defaultDraft!, isDefaultTab: true)
+                    </div>
+                </MudTabPanel>
+            </MudTabs>
+        }
+        else
+        {
+            @RenderTabPanel(_personalDraft, isDefaultTab: false)
+        }
+    </DialogContent>
+    <DialogActions>
+        <div class="d-flex align-center justify-end gap-2 flex-nowrap w-100">
+            <MudButton Variant="Variant.Text" Style="white-space: nowrap;" OnClick="Cancel">@Loc["Cancel"]</MudButton>
+            <MudButton Variant="Variant.Filled"
+                       Color="@(_activeTabIndex == 1 ? Color.Secondary : Color.Primary)"
+                       Style="white-space: nowrap;"
+                       OnClick="SaveCurrentTab">
+                @Loc["Save"]
+            </MudButton>
+        </div>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    public enum DialogAction
+    {
+        Saved,
+        Reset
+    }
+
+    private enum ReorderViewMode
+    {
+        Silos,
+        Full
+    }
+
+    private sealed class ReorderTabDraft
+    {
+        public bool IsGlobal { get; init; }
+        public ReorderViewMode ViewMode { get; set; } = ReorderViewMode.Silos;
+        public List<Silo> OrderedSilos { get; set; } = [];
+        public List<ChatCategory> AllCategories { get; set; } = [];
+        public List<ChatCategory> InitialManagedCategories { get; set; } = [];
+        public Dictionary<string, List<ChatChannel>> TextChannelsByCat { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, List<ChatChannel>> VoiceChannelsByCat { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> CollapsedCategoryIds { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> DirtyChannelCategoryIds { get; } = new(StringComparer.Ordinal);
+        public bool HasCategoryMove { get; set; }
+    }
+
+    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public string? CurrentUserId { get; set; }
+    [Parameter] public List<ChatChannel> Channels { get; set; } = [];
+    [Parameter] public List<Employee> Employees { get; set; } = [];
+    [Parameter] public bool IncludeProjects { get; set; }
+    [Parameter] public bool IncludeTeams { get; set; }
+    [Parameter] public bool CanCreateTeamChannel { get; set; }
+    [Parameter] public string? ProjectsLabel { get; set; }
+
+    private Employee? _currentUser;
+    private Dictionary<string, Silo> _siloById = new(StringComparer.Ordinal);
+    private ReorderTabDraft _personalDraft = new();
+    private ReorderTabDraft? _defaultDraft;
+    private bool _hasPersonalOrder;
+    private bool _canManageGlobalSilos;
+    private bool _hasGlobalCategoryAuthority;
+    private bool _canShowDefaultTab;
+    private int _activeTabIndex;
+
+    protected override void OnInitialized()
+    {
+        _currentUser = !string.IsNullOrWhiteSpace(CurrentUserId) ? Db.Employees.GetById(CurrentUserId) : null;
+        var allSilos = SiloService.GetAllSilos();
+        var userSilos = SiloService.GetUserSilos(CurrentUserId);
+
+        _siloById = allSilos.ToDictionary(s => s.Id, s => s, StringComparer.Ordinal);
+        foreach (var s in userSilos)
+        {
+            _siloById[s.Id] = s;
+        }
+
+        _hasPersonalOrder = _currentUser != null &&
+            (_currentUser.UsesCustomSidebarOrder || (_currentUser.CustomSiloOrder?.Count ?? 0) > 0);
+
+        _canManageGlobalSilos = SiloService.CanManageAllSilos(_currentUser);
+        _hasGlobalCategoryAuthority = _canManageGlobalSilos;
+
+        bool isAnySiloManager = _currentUser != null && SiloService.IsAnySiloManager(_currentUser);
+        bool canReorderDefault = _currentUser is { IsActive: true, IsSuspended: false, IsBanned: false } u &&
+            u.HasPermission(AppPermissions.Chat.Use) &&
+            (_canManageGlobalSilos || isAnySiloManager);
+        _canShowDefaultTab = _canManageGlobalSilos || canReorderDefault;
+
+        var allCategories = Db.ChatCategories.GetAll();
+
+        // Build Personal draft
+        var personalOrderedCats = SidebarOrderHelper
+            .OrderCategoriesForUser(allCategories, _currentUser, useGlobalOrder: false, userSilos)
+            .Where(c => !string.Equals(c.Id, SidebarOrderHelper.ArchiveCategoryId, StringComparison.Ordinal))
+            .ToList();
+
+        var activePersonalChannels = Channels
+            .Where(c => !c.IsArchived && !IsBlockedDm(c))
+            .ToList();
+
+        _personalDraft = CreateDraft(
+            isGlobal: false,
+            viewMode: ReorderViewMode.Silos,
+            silos: userSilos,
+            orderedCategories: personalOrderedCats,
+            channels: activePersonalChannels,
+            getChannelOrder: GetPersonalChannelOrder);
+
+        // Build Default draft when authorized
+        if (_canShowDefaultTab)
+        {
+            List<Silo> defaultSilos;
+            if (_canManageGlobalSilos)
+            {
+                defaultSilos = allSilos;
+            }
+            else
+            {
+                defaultSilos = SiloService.GetManagedSilos(_currentUser);
+            }
+
+            var globalOrderedCats = SidebarOrderHelper
+                .OrderCategoriesForUser(allCategories, _currentUser, useGlobalOrder: true, defaultSilos)
+                .Where(c => !string.Equals(c.Id, SidebarOrderHelper.ArchiveCategoryId, StringComparison.Ordinal))
+                .ToList();
+
+            var managedSiloIdSet = defaultSilos.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            var activeGlobalChannels = Db.ChatChannels.GetAll()
+                .Where(c => !c.IsArchived &&
+                            c.ChannelType != ChatChannelType.Direct &&
+                            c.ChannelType != ChatChannelType.Group &&
+                            (_canManageGlobalSilos ||
+                             ((c.ChannelType == ChatChannelType.General || c.ChannelType == ChatChannelType.Team) &&
+                              managedSiloIdSet.Contains(SiloConstants.NormalizeSiloId(c.SiloId)))))
+                .ToList();
+
+            _defaultDraft = CreateDraft(
+                isGlobal: true,
+                viewMode: _canManageGlobalSilos ? ReorderViewMode.Silos : ReorderViewMode.Full,
+                silos: defaultSilos,
+                orderedCategories: globalOrderedCats,
+                channels: activeGlobalChannels,
+                getChannelOrder: c => c.DisplayOrder);
+
+            if (!_canManageGlobalSilos)
+            {
+                _defaultDraft.InitialManagedCategories = globalOrderedCats
+                    .Where(c => CanManageCategoryInGlobalDraft(c, _defaultDraft))
+                    .ToList();
+            }
+        }
+    }
+
+    private ReorderTabDraft CreateDraft(
+        bool isGlobal,
+        ReorderViewMode viewMode,
+        List<Silo> silos,
+        List<ChatCategory> orderedCategories,
+        List<ChatChannel> channels,
+        Func<ChatChannel, int> getChannelOrder)
+    {
+        var draft = new ReorderTabDraft
+        {
+            IsGlobal = isGlobal,
+            ViewMode = viewMode,
+            OrderedSilos = [.. silos],
+            AllCategories = [.. orderedCategories]
+        };
+
+        foreach (var cat in orderedCategories)
+        {
+            if (string.Equals(cat.Id, SidebarOrderHelper.DirectCategoryId, StringComparison.Ordinal))
+            {
+                draft.TextChannelsByCat[cat.Id] = [];
+                draft.VoiceChannelsByCat[cat.Id] = [];
+                continue;
+            }
+
+            if (isGlobal && string.Equals(cat.Id, SidebarOrderHelper.GroupsCategoryId, StringComparison.Ordinal))
+            {
+                draft.TextChannelsByCat[cat.Id] = [];
+                draft.VoiceChannelsByCat[cat.Id] = [];
+                continue;
+            }
+
+            var matching = channels
+                .Where(c => ChatSidebarCategoryResolver.MatchesCategory(cat, c))
+                .ToList();
+
+            draft.TextChannelsByCat[cat.Id] = matching
+                .Where(c => !c.IsVoiceChannel)
+                .OrderBy(getChannelOrder)
+                .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            draft.VoiceChannelsByCat[cat.Id] = matching
+                .Where(c => c.IsVoiceChannel)
+                .OrderBy(getChannelOrder)
+                .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        return draft;
+    }
+
+    private bool IsBlockedDm(ChatChannel c)
+    {
+        if (c.ChannelType != ChatChannelType.Direct || _currentUser == null || string.IsNullOrEmpty(CurrentUserId)) return false;
+        var otherUserId = c.ParticipantIds.FirstOrDefault(id => id != CurrentUserId) ?? CurrentUserId;
+        return otherUserId != CurrentUserId && !string.IsNullOrEmpty(otherUserId) && _currentUser.BlockedUserIds.Contains(otherUserId);
+    }
+
+    private int GetPersonalChannelOrder(ChatChannel chan)
+    {
+        if (chan.ChannelType == ChatChannelType.Direct) return 0;
+        if (_currentUser?.UsesCustomSidebarOrder == true &&
+            _currentUser.CustomChannelOrder.TryGetValue(chan.Id, out var order))
+        {
+            return order;
+        }
+        return chan.DisplayOrder;
+    }
+
+    private bool CanManageCategoryInGlobalDraft(ChatCategory cat, ReorderTabDraft draft)
+    {
+        if (_hasGlobalCategoryAuthority) return true;
+        var catSiloId = SidebarOrderHelper.ResolveCategorySiloId(cat, draft.OrderedSilos);
+        return !string.IsNullOrWhiteSpace(catSiloId) &&
+               draft.OrderedSilos.Any(s => string.Equals(s.Id, catSiloId, StringComparison.Ordinal));
+    }
+
+    private List<ChatCategory> GetVisibleCategoriesForFullView(ReorderTabDraft draft)
+    {
+        var siloIdSet = draft.OrderedSilos.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var result = new List<ChatCategory>();
+
+        foreach (var cat in draft.AllCategories)
+        {
+            if (string.Equals(cat.Id, SidebarOrderHelper.ArchiveCategoryId, StringComparison.Ordinal)) continue;
+            if (string.Equals(cat.Id, SidebarOrderHelper.ProjectsCategoryId, StringComparison.Ordinal) && !IncludeProjects) continue;
+            if (string.Equals(cat.Id, SidebarOrderHelper.TeamsCategoryId, StringComparison.Ordinal) && !IncludeTeams) continue;
+
+            if (draft.IsGlobal && !_hasGlobalCategoryAuthority && !CanManageCategoryInGlobalDraft(cat, draft))
+            {
+                continue;
+            }
+
+            if (string.Equals(cat.Id, SidebarOrderHelper.DirectCategoryId, StringComparison.Ordinal))
+            {
+                result.Add(cat);
+                continue;
+            }
+
+            if (string.Equals(cat.Id, SidebarOrderHelper.GroupsCategoryId, StringComparison.Ordinal))
+            {
+                if (draft.IsGlobal || HasChannelsInCategory(draft, cat.Id))
+                {
+                    result.Add(cat);
+                }
+                continue;
+            }
+
+            var catSiloId = SidebarOrderHelper.ResolveCategorySiloId(cat, draft.OrderedSilos);
+            if (!string.IsNullOrWhiteSpace(catSiloId))
+            {
+                if (!siloIdSet.Contains(catSiloId)) continue;
+                if (draft.IsGlobal || HasChannelsInCategory(draft, cat.Id))
+                {
+                    result.Add(cat);
+                }
+                continue;
+            }
+
+            if (string.Equals(cat.Id, SidebarOrderHelper.TeamsCategoryId, StringComparison.Ordinal))
+            {
+                if (CanCreateTeamChannel || HasChannelsInCategory(draft, cat.Id))
+                {
+                    result.Add(cat);
+                }
+                continue;
+            }
+
+            if (HasChannelsInCategory(draft, cat.Id))
+            {
+                result.Add(cat);
+            }
+        }
+
+        return result;
+    }
+
+    private static bool HasChannelsInCategory(ReorderTabDraft draft, string catId) =>
+        (draft.TextChannelsByCat.TryGetValue(catId, out var t) && t.Count > 0) ||
+        (draft.VoiceChannelsByCat.TryGetValue(catId, out var v) && v.Count > 0);
+
+    private RenderFragment RenderTabPanel(ReorderTabDraft draft, bool isDefaultTab) => __builder =>
+    {
+        bool showToggle = !isDefaultTab || _canManageGlobalSilos;
+
+        if (showToggle)
+        {
+            <MudToggleGroup T="ReorderViewMode"
+                            Value="@draft.ViewMode"
+                            ValueChanged="@(mode => draft.ViewMode = mode)"
+                            SelectionMode="SelectionMode.SingleSelection"
+                            Outlined="true"
+                            Delimiters="true"
+                            CheckMark="false"
+                            Color="@(isDefaultTab ? Color.Secondary : Color.Primary)"
+                            Size="Size.Small"
+                            Class="w-100 mb-3 sidebar-reorder-mode-toggle">
+                <MudToggleItem Value="ReorderViewMode.Silos" Class="flex-grow-1">
+                    <div class="d-flex align-center justify-center gap-1 px-1" style="white-space: nowrap;">
+                        <MudIcon Icon="@Icons.Material.Filled.Hub" Style="font-size: 16px;" />
+                        <span>@Loc["Silos"]</span>
+                    </div>
+                </MudToggleItem>
+                <MudToggleItem Value="ReorderViewMode.Full" Class="flex-grow-1">
+                    <div class="d-flex align-center justify-center gap-1 px-1" style="white-space: nowrap;">
+                        <MudIcon Icon="@Icons.Material.Filled.FormatListBulleted" Style="font-size: 16px;" />
+                        <span>@Loc["Channels & Categories"]</span>
+                    </div>
+                </MudToggleItem>
+            </MudToggleGroup>
+        }
+        else
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+                @Loc["Server-wide silo order is managed by server administrators. You can still reorder default categories and channels inside silos you manage."]
+            </MudAlert>
+        }
+
+        if (draft.ViewMode == ReorderViewMode.Silos && showToggle)
+        {
+            <MudText Typo="Typo.caption" Class="mb-2 d-block" Style="color: var(--mud-palette-text-secondary);">
+                @(isDefaultTab
+                    ? Loc["Set the server-wide default order for silos, Direct Messages, and Group Chats for users who haven't customized their sidebar."]
+                    : Loc["Choose the order of your silos, Direct Messages, and Group Chats. Reordering a silo moves all of its categories together."])
+            </MudText>
+            @RenderSiloSectionList(draft)
+        }
+        else
+        {
+            <MudText Typo="Typo.caption" Class="mb-2 d-block" Style="color: var(--mud-palette-text-secondary);">
+                @(isDefaultTab
+                    ? Loc["Reorder default categories and channels. Voice channels stay grouped below text channels."]
+                    : Loc["Reorder categories freely across silos and arrange channels inside each category."])
+            </MudText>
+            @RenderFullTreeList(draft)
+        }
+
+        if (!isDefaultTab && _hasPersonalOrder)
+        {
+            <div class="d-flex justify-center mt-2">
+                <MudButton Variant="Variant.Text"
+                           Color="Color.Warning"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.RestartAlt"
+                           Style="white-space: nowrap;"
+                           OnClick="ResetPersonalOrder">
+                    @Loc["Reset to default"]
+                </MudButton>
+            </div>
+        }
+    };
+
+    private RenderFragment RenderSiloSectionList(ReorderTabDraft draft) => __builder =>
+    {
+        var sections = SidebarOrderHelper.BuildSectionList(
+            draft.OrderedSilos,
+            draft.AllCategories,
+            IncludeProjects,
+            IncludeTeams);
+
+        <MudPaper Outlined="true" Class="rounded-lg overflow-hidden">
+            <MudList T="string" Dense="true" Class="py-1 sidebar-reorder-scroll">
+                @for (int i = 0; i < sections.Count; i++)
+                {
+                    var idx = i;
+                    var item = sections[idx];
+                    var isFirst = idx == 0;
+                    var isLast = idx == sections.Count - 1;
+                    var visual = ResolveSectionVisual(item);
+
+                    <MudListItem @key="item.Key" T="string">
+                        <div class="d-flex align-center justify-space-between gap-2 w-100">
+                            <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                @if (!string.IsNullOrWhiteSpace(visual.AccentColor))
+                                {
+                                    <MudAvatar Size="Size.Small"
+                                               Class="flex-shrink-0"
+                                               Style="@($"width: 28px; height: 28px; background-color: {visual.AccentColor}; color: #FFFFFF;")">
+                                        <MudIcon Icon="@visual.Icon" Style="font-size: 16px;" />
+                                    </MudAvatar>
+                                }
+                                else
+                                {
+                                    <MudAvatar Size="Size.Small"
+                                               Class="flex-shrink-0"
+                                               Style="width: 28px; height: 28px; background-color: var(--mud-palette-action-default-hover); color: var(--mud-palette-text-primary);">
+                                        <MudIcon Icon="@visual.Icon" Style="font-size: 16px;" />
+                                    </MudAvatar>
+                                }
+                                <div style="min-width: 0;">
+                                    <MudText Typo="Typo.body2" Style="font-weight: 600;" Class="text-truncate">@visual.Title</MudText>
+                                    @if (!string.IsNullOrWhiteSpace(visual.Subtitle))
+                                    {
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); display: block; line-height: 1.1;">@visual.Subtitle</MudText>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="d-flex align-center gap-1 flex-shrink-0">
+                                <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowUp"
+                                               Size="Size.Small"
+                                               Disabled="@isFirst"
+                                               title="@Loc["Move up"]"
+                                               aria-label="@Loc["Move up"]"
+                                               OnClick="@(() => MoveSection(draft, sections, idx, -1))" />
+                                <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowDown"
+                                               Size="Size.Small"
+                                               Disabled="@isLast"
+                                               title="@Loc["Move down"]"
+                                               aria-label="@Loc["Move down"]"
+                                               OnClick="@(() => MoveSection(draft, sections, idx, 1))" />
+                            </div>
+                        </div>
+                    </MudListItem>
+                }
+            </MudList>
+        </MudPaper>
+    };
+
+    private RenderFragment RenderFullTreeList(ReorderTabDraft draft) => __builder =>
+    {
+        var visibleCats = GetVisibleCategoriesForFullView(draft);
+        bool showSiloChip = draft.OrderedSilos.Count > 1;
+
+        <MudPaper Outlined="true" Class="rounded-lg overflow-hidden">
+            <div class="sidebar-reorder-scroll">
+                @if (visibleCats.Count == 0)
+                {
+                    <div class="pa-4 text-center">
+                        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                            @Loc["No categories available to reorder."]
+                        </MudText>
+                    </div>
+                }
+                else
+                {
+                    @for (int cIdx = 0; cIdx < visibleCats.Count; cIdx++)
+                    {
+                        var catIndex = cIdx;
+                        var cat = visibleCats[catIndex];
+                        var isFirstCat = catIndex == 0;
+                        var isLastCat = catIndex == visibleCats.Count - 1;
+                        var isDirect = string.Equals(cat.Id, SidebarOrderHelper.DirectCategoryId, StringComparison.Ordinal);
+                        var isGlobalGroups = draft.IsGlobal && string.Equals(cat.Id, SidebarOrderHelper.GroupsCategoryId, StringComparison.Ordinal);
+                        var textList = draft.TextChannelsByCat.TryGetValue(cat.Id, out var tList) ? tList : [];
+                        var voiceList = draft.VoiceChannelsByCat.TryGetValue(cat.Id, out var vList) ? vList : [];
+                        var totalChannels = textList.Count + voiceList.Count;
+                        var hasExpandableBody = !isDirect && !isGlobalGroups && totalChannels > 0;
+                        var isCollapsed = draft.CollapsedCategoryIds.Contains(cat.Id);
+                        var spec = ChatSidebarCategoryResolver.GetSectionSpec(cat);
+                        var catSilo = showSiloChip ? ResolveCategorySilo(cat) : null;
+
+                        <div @key="cat.Id" class="sidebar-reorder-cat-group" data-reorder-cat="@cat.Id">
+                            <div class="sidebar-reorder-cat-header d-flex align-center justify-space-between gap-1">
+                                <div class="d-flex align-center gap-1 flex-grow-1"
+                                     style="@(hasExpandableBody ? "cursor: pointer; min-width: 0; user-select: none;" : "min-width: 0; user-select: none;")"
+                                     @onclick="@(() => { if (hasExpandableBody) ToggleCategoryCollapsed(draft, cat.Id); })">
+                                    @if (hasExpandableBody)
+                                    {
+                                        <MudIcon Icon="@(isCollapsed ? Icons.Material.Filled.KeyboardArrowRight : Icons.Material.Filled.KeyboardArrowDown)"
+                                                 Size="Size.Small"
+                                                 Class="flex-shrink-0"
+                                                 Style="color: var(--mud-palette-text-secondary); width: 18px; height: 18px;" />
+                                    }
+                                    else
+                                    {
+                                        <MudIcon Icon="@spec.DefaultIcon"
+                                                 Size="Size.Small"
+                                                 Class="flex-shrink-0"
+                                                 Style="color: var(--mud-palette-text-secondary); width: 16px; height: 16px; margin-left: 1px; margin-right: 1px;" />
+                                    }
+                                    <MudText Typo="Typo.overline" Class="text-truncate" Style="font-weight: 700; line-height: 1.2;">
+                                        @GetCategoryDisplayName(cat)
+                                    </MudText>
+                                    @if (catSilo != null)
+                                    {
+                                        <SiloChip Silo="@catSilo" />
+                                    }
+                                    @if (hasExpandableBody && isCollapsed)
+                                    {
+                                        <span class="sidebar-reorder-count">@totalChannels</span>
+                                    }
+                                </div>
+
+                                <div class="d-flex align-center flex-shrink-0">
+                                    <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowUp"
+                                                   Size="Size.Small"
+                                                   Class="pa-1"
+                                                   Disabled="@isFirstCat"
+                                                   title="@Loc["Move category up"]"
+                                                   aria-label="@Loc["Move category up"]"
+                                                   OnClick="@(() => MoveCategory(draft, visibleCats, catIndex, -1))" />
+                                    <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowDown"
+                                                   Size="Size.Small"
+                                                   Class="pa-1"
+                                                   Disabled="@isLastCat"
+                                                   title="@Loc["Move category down"]"
+                                                   aria-label="@Loc["Move category down"]"
+                                                   OnClick="@(() => MoveCategory(draft, visibleCats, catIndex, 1))" />
+                                </div>
+                            </div>
+
+                            @if (isDirect)
+                            {
+                                <div class="sidebar-reorder-cat-note">
+                                    @Loc["Sorted by recent activity"]
+                                </div>
+                            }
+                            else if (isGlobalGroups)
+                            {
+                                <div class="sidebar-reorder-cat-note">
+                                    @Loc["Personal group chats"]
+                                </div>
+                            }
+                            else if (!isCollapsed && totalChannels > 0)
+                            {
+                                @for (int chIdx = 0; chIdx < textList.Count; chIdx++)
+                                {
+                                    @RenderCompactChannelRow(draft, cat.Id, textList, chIdx, spec)
+                                }
+
+                                @if (voiceList.Count > 0)
+                                {
+                                    @if (textList.Count > 0)
+                                    {
+                                        <div class="sidebar-reorder-voice-label">@Loc["VOICE CHANNELS"]</div>
+                                    }
+                                    @for (int vIdx = 0; vIdx < voiceList.Count; vIdx++)
+                                    {
+                                        @RenderCompactChannelRow(draft, cat.Id, voiceList, vIdx, spec)
+                                    }
+                                }
+                            }
+                        </div>
+                    }
+                }
+            </div>
+        </MudPaper>
+    };
+
+    private RenderFragment RenderCompactChannelRow(
+        ReorderTabDraft draft,
+        string catId,
+        List<ChatChannel> channelList,
+        int index,
+        ChatSidebarSectionSpec spec) => __builder =>
+    {
+        var ch = channelList[index];
+        var isFirst = index == 0;
+        var isLast = index == channelList.Count - 1;
+        var displayName = ChatChannelFormatter.GetDisplayName(ch, CurrentUserId, Employees, loc: Loc);
+        var icon = ChatUiHelper.GetChannelIcon(ch, preferVoiceIcon: true, defaultIcon: spec.DefaultIcon);
+
+        <div @key="ch.Id" class="sidebar-reorder-chan-row d-flex align-center justify-space-between gap-2" data-reorder-chan="@ch.Id">
+            <div class="d-flex align-center gap-2 flex-grow-1" style="min-width: 0;">
+                <MudIcon Icon="@icon"
+                         Size="Size.Small"
+                         Color="@spec.IconColor"
+                         Class="flex-shrink-0"
+                         Style="font-size: 16px;" />
+                <MudText Typo="Typo.body2" Class="text-truncate" Style="flex: 1; min-width: 0;">
+                    @displayName
+                    @if (ch.IsEncrypted)
+                    {
+                        <MudIcon Icon="@Icons.Material.Filled.Lock" Style="font-size: 13px; margin-left: 4px; vertical-align: text-top; color: var(--mud-palette-info);" />
+                    }
+                    @if (ch.IsAnnouncementOnly)
+                    {
+                        <MudIcon Icon="@Icons.Material.Filled.Campaign" Style="font-size: 13px; margin-left: 4px; vertical-align: text-top; color: var(--mud-palette-success);" />
+                    }
+                </MudText>
+            </div>
+
+            <div class="d-flex align-center flex-shrink-0">
+                <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowUp"
+                               Size="Size.Small"
+                               Class="pa-1"
+                               Disabled="@isFirst"
+                               title="@Loc["Move up"]"
+                               aria-label="@Loc["Move up"]"
+                               OnClick="@(() => MoveChannel(draft, catId, channelList, index, -1))" />
+                <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowDown"
+                               Size="Size.Small"
+                               Class="pa-1"
+                               Disabled="@isLast"
+                               title="@Loc["Move down"]"
+                               aria-label="@Loc["Move down"]"
+                               OnClick="@(() => MoveChannel(draft, catId, channelList, index, 1))" />
+            </div>
+        </div>
+    };
+
+    private Silo? ResolveCategorySilo(ChatCategory cat)
+    {
+        var siloId = SidebarOrderHelper.ResolveCategorySiloId(cat, _siloById.Values.ToList());
+        return !string.IsNullOrWhiteSpace(siloId) && _siloById.TryGetValue(siloId, out var silo) ? silo : null;
+    }
+
+    private string GetCategoryDisplayName(ChatCategory cat) => cat.Id switch
+    {
+        SidebarOrderHelper.PublicCategoryId => Loc["PUBLIC"].Value,
+        SidebarOrderHelper.ProjectsCategoryId => (ProjectsLabel ?? string.Empty).ToUpper(),
+        SidebarOrderHelper.TeamsCategoryId => AppLabels.Teams.ToUpper(),
+        SidebarOrderHelper.GroupsCategoryId => Loc["GROUP CHATS"].Value,
+        SidebarOrderHelper.DirectCategoryId => Loc["DIRECT MESSAGES"].Value,
+        _ when cat.IsSiloDefault => Loc["PUBLIC"].Value,
+        _ => cat.Name
+    };
+
+    private (string Title, string? Subtitle, string Icon, string? AccentColor) ResolveSectionVisual(SidebarSectionItem item)
+    {
+        if (item.Kind == SidebarSectionKind.Silo && !string.IsNullOrWhiteSpace(item.SiloId))
+        {
+            if (_siloById.TryGetValue(item.SiloId, out var silo))
+            {
+                return (
+                    silo.Name,
+                    Loc["Silo"].Value,
+                    SiloConstants.ResolveIcon(silo.Icon),
+                    SiloConstants.ResolveColor(silo.Color));
+            }
+            return (item.SiloId, Loc["Silo"].Value, SiloConstants.DefaultIcon, SiloConstants.DefaultColor);
+        }
+
+        return item.CategoryId switch
+        {
+            SidebarOrderHelper.DirectCategoryId => (Loc["DIRECT MESSAGES"].Value, null, Icons.Material.Filled.Person, null),
+            SidebarOrderHelper.GroupsCategoryId => (Loc["GROUP CHATS"].Value, null, Icons.Material.Filled.Group, null),
+            SidebarOrderHelper.ProjectsCategoryId => (ProjectsLabel ?? string.Empty, null, Icons.Material.Filled.Folder, null),
+            SidebarOrderHelper.TeamsCategoryId => (AppLabels.Teams, null, Icons.Material.Filled.Groups, null),
+            _ => (item.Key, null, Icons.Material.Filled.ChatBubbleOutline, null)
+        };
+    }
+
+    private static void ToggleCategoryCollapsed(ReorderTabDraft draft, string categoryId)
+    {
+        if (!draft.CollapsedCategoryIds.Add(categoryId))
+        {
+            draft.CollapsedCategoryIds.Remove(categoryId);
+        }
+    }
+
+    private void MoveSection(ReorderTabDraft draft, List<SidebarSectionItem> currentSections, int index, int delta)
+    {
+        int target = index + delta;
+        if (index < 0 || target < 0 || target >= currentSections.Count) return;
+
+        var reordered = new List<SidebarSectionItem>(currentSections);
+        (reordered[index], reordered[target]) = (reordered[target], reordered[index]);
+
+        // Update draft.OrderedSilos to match the new silo order
+        var newSilos = new List<Silo>(draft.OrderedSilos.Count);
+        foreach (var sec in reordered)
+        {
+            if (sec.Kind == SidebarSectionKind.Silo &&
+                !string.IsNullOrWhiteSpace(sec.SiloId) &&
+                _siloById.TryGetValue(sec.SiloId, out var silo))
+            {
+                newSilos.Add(silo);
+            }
+        }
+        foreach (var existing in draft.OrderedSilos)
+        {
+            if (!newSilos.Any(s => string.Equals(s.Id, existing.Id, StringComparison.Ordinal)))
+            {
+                newSilos.Add(existing);
+            }
+        }
+        draft.OrderedSilos = newSilos;
+
+        // Re-group draft.AllCategories to reflect the moved silo/section while preserving within-silo order
+        var catOrderMap = SidebarOrderHelper.BuildCategoryOrdersFromSectionOrder(
+            draft.AllCategories,
+            reordered,
+            draft.OrderedSilos,
+            includeUnreferencedCategories: true);
+
+        draft.AllCategories = draft.AllCategories
+            .OrderBy(c => catOrderMap.TryGetValue(c.Id, out var ord) ? ord : int.MaxValue)
+            .ToList();
+
+        draft.HasCategoryMove = true;
+    }
+
+    private static void MoveCategory(ReorderTabDraft draft, List<ChatCategory> visibleCats, int visibleIndex, int delta)
+    {
+        int targetVisibleIdx = visibleIndex + delta;
+        if (visibleIndex < 0 || targetVisibleIdx < 0 || targetVisibleIdx >= visibleCats.Count) return;
+
+        var movingCat = visibleCats[visibleIndex];
+        var targetCat = visibleCats[targetVisibleIdx];
+
+        draft.AllCategories.RemoveAll(c => string.Equals(c.Id, movingCat.Id, StringComparison.Ordinal));
+        int fullTargetIdx = draft.AllCategories.FindIndex(c => string.Equals(c.Id, targetCat.Id, StringComparison.Ordinal));
+        if (fullTargetIdx < 0) return;
+
+        int insertIdx = delta < 0 ? fullTargetIdx : fullTargetIdx + 1;
+        draft.AllCategories.Insert(insertIdx, movingCat);
+        draft.HasCategoryMove = true;
+    }
+
+    private static void MoveChannel(ReorderTabDraft draft, string catId, List<ChatChannel> channelList, int index, int delta)
+    {
+        int target = index + delta;
+        if (index < 0 || target < 0 || target >= channelList.Count) return;
+
+        (channelList[index], channelList[target]) = (channelList[target], channelList[index]);
+        draft.DirtyChannelCategoryIds.Add(catId);
+    }
+
+    private bool PersistPersonalDraft()
+    {
+        if (string.IsNullOrWhiteSpace(CurrentUserId)) return false;
+
+        var customSiloOrder = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < _personalDraft.OrderedSilos.Count; i++)
+        {
+            customSiloOrder[_personalDraft.OrderedSilos[i].Id] = i;
+        }
+
+        // Only write categories owned by the user's silos or global sections into personal order
+        // so any silo the user joins later isn't pre-pinned at a stale position.
+        var userSiloIdSet = _personalDraft.OrderedSilos.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var customCategoryOrder = new Dictionary<string, int>(StringComparer.Ordinal);
+        int catPos = 0;
+        foreach (var cat in _personalDraft.AllCategories)
+        {
+            var catSiloId = SidebarOrderHelper.ResolveCategorySiloId(cat, _personalDraft.OrderedSilos);
+            if (!string.IsNullOrWhiteSpace(catSiloId) && !userSiloIdSet.Contains(catSiloId))
+            {
+                continue;
+            }
+            customCategoryOrder[cat.Id] = catPos++;
+        }
+        customCategoryOrder[SidebarOrderHelper.ArchiveCategoryId] = SidebarOrderHelper.ArchiveDisplayOrder;
+
+        var customChannelOrder = _currentUser?.CustomChannelOrder != null
+            ? new Dictionary<string, int>(_currentUser.CustomChannelOrder, StringComparer.Ordinal)
+            : new Dictionary<string, int>(StringComparer.Ordinal);
+
+        if (_currentUser is not { UsesCustomSidebarOrder: true } || customChannelOrder.Count == 0)
+        {
+            var initialChannels = Channels
+                .Where(c => c.ChannelType != ChatChannelType.Direct)
+                .OrderBy(c => c.DisplayOrder)
+                .ToList();
+            for (int i = 0; i < initialChannels.Count; i++)
+            {
+                customChannelOrder[initialChannels[i].Id] = i;
+            }
+        }
+
+        foreach (var catId in _personalDraft.DirtyChannelCategoryIds)
+        {
+            int pos = 0;
+            if (_personalDraft.TextChannelsByCat.TryGetValue(catId, out var tList))
+            {
+                foreach (var ch in tList)
+                {
+                    if (ch.ChannelType != ChatChannelType.Direct)
+                    {
+                        customChannelOrder[ch.Id] = pos++;
+                    }
+                }
+            }
+            if (_personalDraft.VoiceChannelsByCat.TryGetValue(catId, out var vList))
+            {
+                foreach (var ch in vList)
+                {
+                    if (ch.ChannelType != ChatChannelType.Direct)
+                    {
+                        customChannelOrder[ch.Id] = pos++;
+                    }
+                }
+            }
+        }
+
+        var res = ChatService.SavePersonalSidebarOrder(
+            CurrentUserId,
+            customSiloOrder,
+            customCategoryOrder,
+            customChannelOrder);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to save sidebar order."].Value, Severity.Error);
+            return false;
+        }
+
+        return true;
+    }
+
+    private bool PersistDefaultDraft()
+    {
+        if (string.IsNullOrWhiteSpace(CurrentUserId) || _defaultDraft == null) return false;
+
+        if (_canManageGlobalSilos)
+        {
+            var siloOrders = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < _defaultDraft.OrderedSilos.Count; i++)
+            {
+                siloOrders[_defaultDraft.OrderedSilos[i].Id] = i;
+            }
+
+            var siloRes = SiloService.UpdateSiloOrders(siloOrders, CurrentUserId, syncCategoryBlocks: false);
+            if (!siloRes.IsSuccess)
+            {
+                Snackbar.Add(siloRes.ErrorMessage ?? Loc["Failed to update default silo order."].Value, Severity.Error);
+                return false;
+            }
+        }
+
+        if (_hasGlobalCategoryAuthority)
+        {
+            var categoryOrders = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < _defaultDraft.AllCategories.Count; i++)
+            {
+                categoryOrders[_defaultDraft.AllCategories[i].Id] = i;
+            }
+            categoryOrders[SidebarOrderHelper.ArchiveCategoryId] = SidebarOrderHelper.ArchiveDisplayOrder;
+
+            var catRes = ChatService.UpdateCategoryOrders(categoryOrders, CurrentUserId);
+            if (!catRes.IsSuccess)
+            {
+                Snackbar.Add(catRes.ErrorMessage ?? Loc["Failed to update default category order."].Value, Severity.Error);
+                return false;
+            }
+        }
+        else if (_defaultDraft.HasCategoryMove)
+        {
+            var currentManaged = _defaultDraft.AllCategories
+                .Where(c => CanManageCategoryInGlobalDraft(c, _defaultDraft))
+                .ToList();
+            var slotOrders = SidebarOrderHelper.BuildSlotPreservingCategoryOrders(
+                _defaultDraft.InitialManagedCategories,
+                currentManaged);
+            var catRes = ChatService.UpdateCategoryOrders(slotOrders, CurrentUserId);
+            if (!catRes.IsSuccess)
+            {
+                Snackbar.Add(catRes.ErrorMessage ?? Loc["Failed to update default category order."].Value, Severity.Error);
+                return false;
+            }
+        }
+
+        if (_defaultDraft.DirtyChannelCategoryIds.Count > 0)
+        {
+            var channelUpdates = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var catId in _defaultDraft.DirtyChannelCategoryIds)
+            {
+                if (string.Equals(catId, SidebarOrderHelper.DirectCategoryId, StringComparison.Ordinal) ||
+                    string.Equals(catId, SidebarOrderHelper.GroupsCategoryId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                int pos = 0;
+                if (_defaultDraft.TextChannelsByCat.TryGetValue(catId, out var tList))
+                {
+                    foreach (var ch in tList)
+                    {
+                        channelUpdates[ch.Id] = pos++;
+                    }
+                }
+                if (_defaultDraft.VoiceChannelsByCat.TryGetValue(catId, out var vList))
+                {
+                    foreach (var ch in vList)
+                    {
+                        channelUpdates[ch.Id] = pos++;
+                    }
+                }
+            }
+
+            if (channelUpdates.Count > 0)
+            {
+                var chRes = ChatService.UpdateChannelOrders(channelUpdates, CurrentUserId);
+                if (!chRes.IsSuccess)
+                {
+                    Snackbar.Add(chRes.ErrorMessage ?? Loc["Failed to reorder channels."].Value, Severity.Error);
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private void SaveCurrentTab()
+    {
+        if (_activeTabIndex == 1 && _canShowDefaultTab)
+        {
+            if (PersistDefaultDraft())
+            {
+                MudDialog.Close(DialogResult.Ok(DialogAction.Saved));
+            }
+            return;
+        }
+
+        if (PersistPersonalDraft())
+        {
+            MudDialog.Close(DialogResult.Ok(DialogAction.Saved));
+        }
+    }
+
+    private void ResetPersonalOrder()
+    {
+        if (string.IsNullOrWhiteSpace(CurrentUserId)) return;
+        var res = ChatService.ResetPersonalSidebarOrder(CurrentUserId);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to reset sidebar order."].Value, Severity.Error);
+            return;
+        }
+
+        MudDialog.Close(DialogResult.Ok(DialogAction.Reset));
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

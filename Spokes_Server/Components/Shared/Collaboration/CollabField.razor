@@ -1,0 +1,156 @@
+@inherits SpokesComponentBase
+@using Microsoft.JSInterop
+@using Spokes_Server.Core.Services.Collaboration
+@inject IJSRuntime JS
+
+@{
+    var ctx = EffectiveContext;
+    var remoteLock = ctx?.GetRemoteLock(FieldKey);
+    var isLocked = remoteLock != null;
+}
+
+<div id="@_elementId"
+     class="spokes-collab-field @(isLocked ? "is-locked" : "") @Class"
+     style="@(isLocked ? $"--collab-color: {remoteLock!.AccentColor};" : null)">
+    <div class="spokes-collab-field-body" inert="@isLocked">
+        @ChildContent(isLocked)
+    </div>
+    @if (isLocked)
+    {
+        var fullLabel = string.Format(Loc["{0} is editing"].Value, remoteLock!.DisplayName);
+        var badgeText = Compact
+            ? (remoteLock.DisplayName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? remoteLock.DisplayName)
+            : fullLabel;
+        <span class="spokes-collab-lock-badge" title="@fullLabel">
+            @badgeText
+        </span>
+    }
+</div>
+
+@code {
+    [CascadingParameter] private CollaborativeEditorContext? CascadedContext { get; set; }
+    [Parameter] public CollaborativeEditorContext? CollabContext { get; set; }
+    [Parameter, EditorRequired] public string FieldKey { get; set; } = string.Empty;
+    [Parameter] public string Class { get; set; } = string.Empty;
+    [Parameter] public bool Compact { get; set; }
+    [Parameter, EditorRequired] public RenderFragment<bool> ChildContent { get; set; } = default!;
+
+    private readonly string _elementId = $"cf-{Guid.NewGuid():N}";
+    private DotNetObjectReference<CollabField>? _dotNetRef;
+    private CollaborativeEditorContext? _subscribedContext;
+    private string? _lastLockCircuitId;
+    private string? _lastLockDisplayName;
+    private string? _lastLockColor;
+    private bool _jsAttached;
+
+    private CollaborativeEditorContext? EffectiveContext => CollabContext ?? CascadedContext;
+
+    protected override void OnParametersSet()
+    {
+        var current = EffectiveContext;
+        if (!ReferenceEquals(_subscribedContext, current))
+        {
+            if (_subscribedContext != null)
+            {
+                _subscribedContext.OnChanged -= HandleContextChanged;
+            }
+            _subscribedContext = current;
+            if (_subscribedContext != null)
+            {
+                _subscribedContext.OnChanged += HandleContextChanged;
+            }
+        }
+        CaptureLockState(current?.GetRemoteLock(FieldKey));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await base.OnAfterRenderAsync(firstRender);
+        if (firstRender && !IsDisposed && !_jsAttached)
+        {
+            _jsAttached = true;
+            _dotNetRef = DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeVoidAsync("window.spokesCollab.attachField", _elementId, _dotNetRef);
+            }
+            catch
+            {
+                // Ignore if JS bridge is unavailable (e.g. bUnit tests).
+            }
+        }
+    }
+
+    private void HandleContextChanged()
+    {
+        var currentLock = EffectiveContext?.GetRemoteLock(FieldKey);
+        if (HasLockChanged(currentLock))
+        {
+            CaptureLockState(currentLock);
+            _ = SafeInvokeAsync(() => { });
+        }
+    }
+
+    private bool HasLockChanged(FieldFocusLock? currentLock) =>
+        !string.Equals(_lastLockCircuitId, currentLock?.CircuitId, StringComparison.Ordinal) ||
+        !string.Equals(_lastLockDisplayName, currentLock?.DisplayName, StringComparison.Ordinal) ||
+        !string.Equals(_lastLockColor, currentLock?.AccentColor, StringComparison.Ordinal);
+
+    private void CaptureLockState(FieldFocusLock? currentLock)
+    {
+        _lastLockCircuitId = currentLock?.CircuitId;
+        _lastLockDisplayName = currentLock?.DisplayName;
+        _lastLockColor = currentLock?.AccentColor;
+    }
+
+    [JSInvokable]
+    public void OnFieldFocusAcquired()
+    {
+        var ctx = EffectiveContext;
+        if (ctx == null || ctx.IsReadOnly || string.IsNullOrWhiteSpace(FieldKey)) return;
+        if (ctx.IsLockedByOther(FieldKey)) return;
+        ctx.AcquireFocus?.Invoke(FieldKey);
+    }
+
+    [JSInvokable]
+    public void OnFieldFocusReleased()
+    {
+        var ctx = EffectiveContext;
+        if (ctx == null || string.IsNullOrWhiteSpace(FieldKey)) return;
+        if (ctx.IsLockedByOther(FieldKey)) return;
+        ctx.ReleaseFocus?.Invoke(FieldKey);
+    }
+
+    [JSInvokable]
+    public void OnFieldActivityHeartbeat()
+    {
+        var ctx = EffectiveContext;
+        if (ctx == null || ctx.IsReadOnly || string.IsNullOrWhiteSpace(FieldKey)) return;
+        if (ctx.IsLockedByOther(FieldKey)) return;
+        ctx.TouchFocus?.Invoke(FieldKey);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_subscribedContext != null)
+        {
+            _subscribedContext.OnChanged -= HandleContextChanged;
+            _subscribedContext = null;
+        }
+        if (_jsAttached)
+        {
+            _jsAttached = false;
+            try
+            {
+                await JS.InvokeVoidAsync("window.spokesCollab.detachField", _elementId);
+            }
+            catch
+            {
+                // Ignore circuit disconnect during teardown.
+            }
+        }
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
+        await base.DisposeAsync();
+    }
+}

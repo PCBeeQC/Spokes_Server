@@ -28,9 +28,7 @@ window.spokesVault = {
                 const currentOrigin = this._getCurrentOrigin();
                 if (!currentOrigin) return null;
                 const prefs = window.Capacitor.Plugins.Preferences;
-                const value = window.spokesAuth?._getOriginPrefAsync
-                    ? await window.spokesAuth._getOriginPrefAsync(prefs, 'chat_vault_key', currentOrigin, true)
-                    : (await prefs.get({ key: 'chat_vault_key::' + currentOrigin }))?.value;
+                const value = (await prefs.get({ key: 'chat_vault_key::' + currentOrigin }))?.value;
 
                 if (value) {
                     return { key: value };
@@ -98,6 +96,33 @@ window.spokesVault = {
         }
     },
 
+    _postVaultSession: async function (url, { baseHeaders, fetchOptions, logLabel, markMediaPersisted = false }) {
+        try {
+            const headers = window.spokesAuth?.getHeaders
+                ? await window.spokesAuth.getHeaders(baseHeaders)
+                : (baseHeaders || {});
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: headers,
+                ...fetchOptions
+            });
+            if (!response.ok) {
+                return { success: false };
+            }
+            const data = await response.json();
+            if (data && data.vaultKey) {
+                await this.storeVaultKey(data.vaultKey);
+            }
+            if (markMediaPersisted && data && data.success !== false && window.spokesMediaLoader && typeof window.spokesMediaLoader.setVaultPersisted === 'function') {
+                window.spokesMediaLoader.setVaultPersisted(true);
+            }
+            return data;
+        } catch (e) {
+            console.warn(`[Vault] ${logLabel} failed:`, e);
+            return { success: false };
+        }
+    },
+
     /**
      * Authenticates with /spokesapi/vault/login to set the HttpOnly cookie (on web),
      * mark DeviceSession.HasVaultCookie = true, and persist the encrypted key in
@@ -106,30 +131,12 @@ window.spokesVault = {
      * @returns {Promise<{success: boolean, vaultKey?: string}>}
      */
     login: async function (password) {
-        try {
-            const headers = window.spokesAuth?.getHeaders
-                ? await window.spokesAuth.getHeaders({ 'Content-Type': 'application/json' })
-                : { 'Content-Type': 'application/json' };
-            const response = await fetch('/spokesapi/vault/login', {
-                method: 'POST',
-                headers: headers,
-                body: JSON.stringify({ Password: password })
-            });
-            if (!response.ok) {
-                return { success: false };
-            }
-            const data = await response.json();
-            if (data && data.vaultKey) {
-                await this.storeVaultKey(data.vaultKey);
-            }
-            if (data && data.success !== false && window.spokesMediaLoader && typeof window.spokesMediaLoader.setVaultPersisted === 'function') {
-                window.spokesMediaLoader.setVaultPersisted(true);
-            }
-            return data;
-        } catch (e) {
-            console.warn('[Vault] Login failed:', e);
-            return { success: false };
-        }
+        return this._postVaultSession('/spokesapi/vault/login', {
+            baseHeaders: { 'Content-Type': 'application/json' },
+            fetchOptions: { body: JSON.stringify({ Password: password }) },
+            logLabel: 'Login',
+            markMediaPersisted: true
+        });
     },
 
     /**
@@ -138,28 +145,10 @@ window.spokesVault = {
      * @returns {Promise<{success: boolean, vaultKey?: string}>}
      */
     renew: async function () {
-        try {
-            const headers = window.spokesAuth?.getHeaders
-                ? await window.spokesAuth.getHeaders()
-                : {};
-            const response = await fetch('/spokesapi/vault/renew', {
-                method: 'POST',
-                credentials: 'include',
-                cache: 'no-store',
-                headers: headers
-            });
-            if (!response.ok) {
-                return { success: false };
-            }
-            const data = await response.json();
-            if (data && data.vaultKey) {
-                await this.storeVaultKey(data.vaultKey);
-            }
-            return data;
-        } catch (e) {
-            console.warn('[Vault] Renewal failed:', e);
-            return { success: false };
-        }
+        return this._postVaultSession('/spokesapi/vault/renew', {
+            fetchOptions: { credentials: 'include', cache: 'no-store' },
+            logLabel: 'Renewal'
+        });
     },
 
     /**

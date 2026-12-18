@@ -39,6 +39,7 @@ const _callMeta = {
     isScreenSharing: false,
     focusedParticipantId: '',
     inAppPipActive: false,
+    localPttTransmitting: false,
     speakingIds: new Set(),
     // Map<id, { id, name, avatarUrl, initials, profileColor, isMuted }>
     participants: new Map()
@@ -379,6 +380,22 @@ function computePipLayoutSignature(target) {
     return `${target.layoutMode}|${target.mode}|${primaryKey}|${presenterKey}|${selfKey}|${target.speaker?.id || ''}|${gridKey}|${stripKey}`;
 }
 
+function isParticipantSpeakingInPip(participantId) {
+    if (!participantId) return false;
+    if (_callMeta.speakingIds.has(participantId)) return true;
+    return Boolean(
+        _callMeta.localPttTransmitting &&
+        !_callMeta.isMuted &&
+        _callMeta.localUserId &&
+        participantId === _callMeta.localUserId
+    );
+}
+
+function hasAnyParticipantSpeakingInPip() {
+    if (_callMeta.speakingIds.size > 0) return true;
+    return Boolean(_callMeta.localPttTransmitting && !_callMeta.isMuted && _callMeta.localUserId);
+}
+
 function applyPipSpeakingClassesOnly(target) {
     if (typeof document !== 'undefined') {
         const overlay = document.getElementById('spokes-voice-pip-overlay');
@@ -386,13 +403,13 @@ function applyPipSpeakingClassesOnly(target) {
             const tiles = overlay.querySelectorAll('.pip-participant-tile');
             for (let i = 0; i < tiles.length; i++) {
                 const pid = tiles[i].dataset.participantId || '';
-                tiles[i].classList.toggle('is-speaking', Boolean(pid && _callMeta.speakingIds.has(pid)));
+                tiles[i].classList.toggle('is-speaking', isParticipantSpeakingInPip(pid));
             }
             const dot = overlay.querySelector('.voice-pip-live-dot');
             if (dot) {
                 const isAnySpeaking = target?.speaker?.id
-                    ? _callMeta.speakingIds.has(target.speaker.id)
-                    : _callMeta.speakingIds.size > 0;
+                    ? isParticipantSpeakingInPip(target.speaker.id)
+                    : hasAnyParticipantSpeakingInPip();
                 dot.classList.toggle('is-speaking', Boolean(isAnySpeaking));
             }
             const ring = overlay.querySelector('.voice-pip-avatar-ring');
@@ -406,13 +423,26 @@ function applyPipSpeakingClassesOnly(target) {
         const docTiles = _docPipWindow.document.querySelectorAll('.pip-participant-tile');
         for (let i = 0; i < docTiles.length; i++) {
             const pid = docTiles[i].dataset.participantId || '';
-            docTiles[i].classList.toggle('is-speaking', Boolean(pid && _callMeta.speakingIds.has(pid)));
+            docTiles[i].classList.toggle('is-speaking', isParticipantSpeakingInPip(pid));
         }
         const docDot = _docPipWindow.document.querySelector('.voice-pip-live-dot');
         if (docDot) {
             docDot.classList.toggle('is-speaking', Boolean(target?.isSpeaking));
         }
+        if (_docPipRefs?.badgeDot) {
+            _docPipRefs.badgeDot.classList.toggle('is-speaking', Boolean(target?.isSpeaking || hasAnyParticipantSpeakingInPip()));
+        }
+        if (_docPipRefs?.avatarWrap) {
+            _docPipRefs.avatarWrap.classList.toggle('is-speaking', Boolean(target?.isSpeaking));
+        }
     }
+}
+
+export function setPipLocalPttTransmitting(isTransmitting) {
+    const next = Boolean(isTransmitting);
+    if (_callMeta.localPttTransmitting === next) return;
+    _callMeta.localPttTransmitting = next;
+    applyPipSpeakingClassesOnly(selectPipTarget());
 }
 
 export function updatePipSpeakingParticipants(speakingIdsArray) {
@@ -500,6 +530,7 @@ export function resetPipOnCallEnd() {
     _callMeta.isVideoOn = false;
     _callMeta.isScreenSharing = false;
     _callMeta.focusedParticipantId = '';
+    _callMeta.localPttTransmitting = false;
     _callMeta.speakingIds.clear();
     for (const entry of _videoTracks.values()) {
         cleanupTrackEntry(entry);
@@ -703,7 +734,7 @@ export function selectPipTarget() {
         filmstripParticipants,
         gridParticipants,
         speaker,
-        isSpeaking: Boolean(speaker?.id && _callMeta.speakingIds.has(speaker.id)),
+        isSpeaking: isParticipantSpeakingInPip(speaker?.id),
         isSpeakerMuted: speaker?.id === _callMeta.localUserId ? _callMeta.isMuted : Boolean(speaker?.isMuted)
     };
 }
@@ -1025,7 +1056,7 @@ function syncPipTileCollection(containerEl, participants) {
         // Unified stream + streamer webcam overlay: when streaming, overlay the streamer's webcam
         const presenterCamEntry = (aliveScreen && aliveCam) ? aliveCam : null;
 
-        const isSpeaking = _callMeta.speakingIds.has(p.id);
+        const isSpeaking = isParticipantSpeakingInPip(p.id);
         const isMuted = p.id === _callMeta.localUserId ? _callMeta.isMuted : Boolean(p.isMuted);
 
         tile.classList.toggle('is-speaking', isSpeaking);
@@ -2033,7 +2064,7 @@ function syncDocumentPipDom() {
     const speakerName = target.speaker?.name || _callMeta.channelName || 'Voice Call';
     const channelLabel = _callMeta.channelName || 'Voice Call';
     refs.badgeText.textContent = isVideoMode ? speakerName : channelLabel;
-    refs.badgeDot.classList.toggle('is-speaking', isVideoMode ? target.isSpeaking : (_callMeta.speakingIds.size > 0));
+    refs.badgeDot.classList.toggle('is-speaking', isVideoMode ? target.isSpeaking : hasAnyParticipantSpeakingInPip());
 
     refs.nameEl.textContent = speakerName;
     refs.channelEl.textContent = _callMeta.channelName || '';

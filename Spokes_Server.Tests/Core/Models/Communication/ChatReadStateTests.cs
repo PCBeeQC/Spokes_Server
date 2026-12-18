@@ -74,4 +74,26 @@ public class ChatReadStateTests
 
         Assert.Equal("All", result);
     }
+
+    [Theory]
+    [InlineData(ChatChannelType.General, false, "None", "All", "None")]
+    [InlineData(ChatChannelType.General, false, "All", "Mentions", "All")]
+    [InlineData(ChatChannelType.General, true, "All", "Mentions", "All")]
+    [InlineData(ChatChannelType.Team, false, "Mentions", "All", "Mentions")]
+    [InlineData(ChatChannelType.Group, false, "None", "All", "None")]
+    [InlineData(ChatChannelType.General, false, null, "All", "All")]
+    [InlineData(ChatChannelType.General, true, null, "All", "Mentions")]
+    [InlineData(ChatChannelType.Direct, false, "None", "Mentions", "All")]
+    public void ChatChannel_ResolveDefaultNotificationLevel_FollowsPrecedence(
+        string channelType, bool isVoice, string? channelDefault, string serverPublicDefault, string expected)
+    {
+        var channel = new ChatChannel
+        {
+            ChannelType = channelType,
+            IsVoiceChannel = isVoice,
+            DefaultNotificationLevel = channelDefault
+        };
+
+        Assert.Equal(expected, channel.ResolveDefaultNotificationLevel(serverPublicDefault));
+    }
 }

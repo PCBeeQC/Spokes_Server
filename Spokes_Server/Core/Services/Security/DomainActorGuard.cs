@@ -1,3 +1,6 @@
+using System;
+using System.Linq;
+using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.HR;
 
 namespace Spokes_Server.Core.Services.Security;
@@ -8,6 +11,30 @@ namespace Spokes_Server.Core.Services.Security;
 /// </summary>
 public static class DomainActorGuard
 {
+    /// <summary>
+    /// Reloads the live <see cref="Employee"/> from <paramref name="employees"/> rather than trusting
+    /// a detached or stale Blazor circuit snapshot.
+    /// </summary>
+    public static Employee? ResolveLiveActor(EmployeeRepository? employees, Employee? snapshot)
+    {
+        if (snapshot == null || string.IsNullOrWhiteSpace(snapshot.Id))
+        {
+            return null;
+        }
+
+        return employees != null ? employees.GetById(snapshot.Id) : snapshot;
+    }
+
+    public static Employee? ResolveLiveActor(EmployeeRepository? employees, string? actorId)
+    {
+        if (employees == null || string.IsNullOrWhiteSpace(actorId))
+        {
+            return null;
+        }
+
+        return employees.GetById(actorId.Trim());
+    }
+
     public static void RequireEffectiveAdmin(Employee? actor, string action)
     {
         if (actor is not { IsEffectiveAdmin: true })
@@ -40,6 +67,16 @@ public static class DomainActorGuard
             throw new UnauthorizedAccessException($"System actors cannot {action}.");
         }
     }
+
+    public static bool IsActiveUnsuspended(Employee? actor) =>
+        actor is { IsSystem: false, IsActiveUnsuspended: true };
+
+    public static bool IsEffectiveAdmin(Employee? actor) =>
+        actor is { IsSystem: false, IsEffectiveAdmin: true };
+
+    public static bool HasAnyPermission(Employee? actor, params string[] permissions) =>
+        actor is { IsSystem: false, IsActiveUnsuspended: true } &&
+        (actor.IsEffectiveAdmin || (permissions != null && permissions.Any(p => actor.HasEffectivePermission(p, allowSuspended: false))));
 
     public static void RequireInteractiveAnyPermission(Employee? actor, string action, params string[] permissions)
     {

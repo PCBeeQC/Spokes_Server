@@ -7,7 +7,6 @@ namespace Spokes_Server.Core.Services.Communication.Notifications.WebPush;
 
 public interface IWebPushService
 {
-    string GetVapidPublicKey();
     bool IsConfigured { get; }
     Task SendNotificationAsync(PushNotificationRequest request);
     Task SendNotificationAsync(PushNotificationRequest request, CancellationToken cancellationToken);

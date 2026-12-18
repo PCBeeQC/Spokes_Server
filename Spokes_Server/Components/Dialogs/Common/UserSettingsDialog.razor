@@ -1,3 +1,4 @@
+@using Spokes_Server.Core.Configuration
 @using Spokes_Server.Core.Constants
 @using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Security
@@ -5,7 +6,6 @@
 @using Spokes_Server.Core.Services.UI
 @using Spokes_Server.Core.Models.Communication.Notifications
 @using Microsoft.Extensions.Configuration
-@using System.Security.Claims
 @using System.Text.Json
 @inherits SpokesComponentBase
 @inject IJSRuntime JS
@@ -23,6 +23,7 @@
 @inject LicenseValidationService LicenseValidationService
 @inject ISoundService SoundService
 @inject Spokes_Server.Core.Services.Security.FileTokenService FileTokenService
+@inject Spokes_Server.Core.Services.Security.SocialAuthService SocialAuthService
 @inject ILogger<UserSettingsDialog> Logger
 @inject ISpokesModuleRegistry ModuleRegistry
 @inject IEnumerable<IEmployeeUiContributionProvider> EmployeeUiProviders
@@ -39,12 +40,12 @@
         <div class="d-flex flex-column gap-4 mb-4">
                 @* --- Language & Region Panel --- *@
                 <SettingsCard Title="@Loc["LanguageAndRegion"]" Icon="@Icons.Material.Filled.Language" IconColor="Color.Default">
-                    <div class="d-flex align-center justify-space-between">
+                    <div class="d-flex flex-column gap-2">
                         <div>
                             <MudText Typo="Typo.body1" Style="font-weight: 500;">@Loc["SelectLanguage"]</MudText>
-                            <MudText Typo="Typo.body2" Color="Color.Secondary">@Loc["SelectLanguageDescription"]</MudText>
+                            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@Loc["SelectLanguageDescription"]</MudText>
                         </div>
-                        <MudSelect T="string" Value="@_selectedLanguage" ValueChanged="OnLanguageChanged" Variant="Variant.Outlined" Margin="Margin.Dense" Style="min-width: 220px;">
+                        <MudSelect T="string" Value="@_selectedLanguage" ValueChanged="OnLanguageChanged" Variant="Variant.Outlined" Margin="Margin.Dense" FullWidth="true">
                             @foreach (var lang in SpokesLanguages.GetAvailable())
                             {
                                 <MudSelectItem Value="@lang.CultureCode">@lang.DisplayName</MudSelectItem>
@@ -58,10 +59,115 @@
                     <div class="d-flex align-center justify-space-between">
                         <div>
                             <MudText Typo="Typo.body1" Style="font-weight: 500;">@Loc["Secure Chat"]</MudText>
-                            <MudText Typo="Typo.body2" Color="Color.Secondary">@Loc["Manage your local chat encryption password."]</MudText>
+                            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@Loc["Manage your local chat encryption password."]</MudText>
                         </div>
                         <MudButton Class="ml-2" Variant="Variant.Outlined" Color="Color.Primary" OnClick="OpenSecureChatSettings">@Loc["Manage"]</MudButton>
                     </div>
+
+                    @if (ShouldShowConnectedAccountsSection)
+                    {
+                        <MudDivider Class="my-4" />
+                        <div class="d-flex flex-column gap-3">
+                            <div>
+                                <MudText Typo="Typo.body1" Style="font-weight: 500;">@Loc["Connected Sign-In Accounts"]</MudText>
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @Loc["Link additional social identity providers so you can sign in to this server from multiple accounts or devices."]
+                                </MudText>
+                            </div>
+
+                            @if (_linkedAccounts.Count > 0)
+                            {
+                                <div class="d-flex flex-column gap-2">
+                                    @foreach (var acct in _linkedAccounts)
+                                    {
+                                        var isPrimaryOidc = string.IsNullOrWhiteSpace(acct.Provider) ||
+                                                            string.Equals(acct.Provider, "oidc", StringComparison.OrdinalIgnoreCase);
+
+                                        <MudPaper Outlined="true" Class="px-3 py-2 rounded-lg d-flex flex-wrap align-center justify-space-between gap-2">
+                                            <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                                <MudChip T="string" Size="Size.Small" Color="@(isPrimaryOidc ? Color.Primary : Color.Default)" Variant="Variant.Outlined" Class="ma-0">
+                                                    @SocialAuthProviders.GetDisplayName(acct.Provider)
+                                                </MudChip>
+                                                <div style="min-width: 0;">
+                                                    <MudText Typo="Typo.body2" Style="font-weight: 500;" Class="text-truncate">
+                                                        @(!string.IsNullOrWhiteSpace(acct.Email) ? acct.Email : (!string.IsNullOrWhiteSpace(acct.Name) ? acct.Name : Loc["Connected Account"].Value))
+                                                    </MudText>
+                                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                                        @string.Format(Loc["Last login: {0}"].Value, acct.LastLoginAt.ToLocalTime().ToString("g"))
+                                                    </MudText>
+                                                </div>
+                                            </div>
+                                            <div class="flex-shrink-0">
+                                                @if (isPrimaryOidc)
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Default" Class="ma-0">@Loc["Admin-managed"]</MudChip>
+                                                }
+                                                else if (_linkedAccounts.Count <= 1)
+                                                {
+                                                    <MudTooltip Text="@Loc["You must keep at least one connected sign-in method."]">
+                                                        <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="true">@Loc["Unlink"]</MudButton>
+                                                    </MudTooltip>
+                                                }
+                                                else if (_allowSelfLinking && !IsReadOnlyOrRestricted && !_isDemoMode)
+                                                {
+                                                    <MudButton Variant="Variant.Text"
+                                                               Color="Color.Error"
+                                                               Size="Size.Small"
+                                                               StartIcon="@Icons.Material.Filled.LinkOff"
+                                                               Disabled="@_isLinkingOrUnlinking"
+                                                               OnClick="@(() => UnlinkSocialAccountAsync(acct))">
+                                                        @Loc["Unlink"]
+                                                    </MudButton>
+                                                }
+                                            </div>
+                                        </MudPaper>
+                                    }
+                                </div>
+                            }
+
+                            @if (CanAddNewSocialLink && _enabledSocialProviders.Count > 0)
+                            {
+                                <div>
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600;" Class="mb-2 d-block">
+                                        @Loc["Link another sign-in provider"]
+                                    </MudText>
+                                    <div class="d-flex flex-wrap align-center gap-2">
+                                        @foreach (var providerId in _enabledSocialProviders)
+                                        {
+                                            var isLinkingThisProvider = _isLinkingOrUnlinking &&
+                                                                        string.Equals(_linkingProviderId, providerId, StringComparison.OrdinalIgnoreCase);
+                                            <MudButton Variant="Variant.Outlined"
+                                                       Size="Size.Small"
+                                                       StartIcon="@(isLinkingThisProvider ? null : Icons.Material.Filled.AddLink)"
+                                                       Disabled="@_isLinkingOrUnlinking"
+                                                       OnClick="@(() => LinkSocialProviderAsync(providerId))">
+                                                @if (isLinkingThisProvider)
+                                                {
+                                                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" Style="width: 14px; height: 14px;" />
+                                                }
+                                                @string.Format(Loc["Link {0}"].Value, SocialAuthProviders.GetDisplayName(providerId))
+                                            </MudButton>
+                                        }
+                                        @if (_isLinkingOrUnlinking && !string.IsNullOrEmpty(_linkingProviderId) && _isAwaitingExternalBrowserLink)
+                                        {
+                                            <MudButton Variant="Variant.Text"
+                                                       Size="Size.Small"
+                                                       Color="Color.Default"
+                                                       OnClick="CancelSocialLinkAsync">
+                                                @Loc["Cancel"]
+                                            </MudButton>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                            else if (_isDemoMode)
+                            {
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @Loc["Linking and unlinking sign-in accounts is disabled in Demo Mode."]
+                                </MudText>
+                            }
+                        </div>
+                    }
                 </SettingsCard>
 
                 @* --- Notification Preferences Panel --- *@
@@ -99,10 +205,10 @@
                                            Disabled="!_pushEnabled"
                                            Color="Color.Secondary" />
 
-                        @if (_currentUser?.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Chat.Moderator) == true)
+                        @if (Spokes_Server.Core.Services.Communication.Chat.ModerationAuthorizationHelper.CanReceiveModerationAlerts(_currentUser, Db.Silos))
                         {
                             <SettingsSwitchRow Title="@Loc["Moderation Alerts"]"
-                                               Description="@Loc["Receive notifications when a user reports a message."]"
+                                               Description="@Loc["Receive notifications for reported messages, join requests, and silo requests."]"
                                                Value="_moderationEnabled"
                                                ValueChanged="OnModerationToggleChanged"
                                                Disabled="!_pushEnabled"
@@ -118,7 +224,7 @@
                         <MudCollapse Expanded="_limitConsecutiveSounds">
                             <div class="d-flex align-center pt-2 pb-2 pl-4">
                                 <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mr-4">@Loc["Notification limit per channel"]</MudText>
-                                <MudNumericField Value="_consecutiveSoundLimit" T="int" ValueChanged="OnConsecutiveSoundLimitChanged" Min="1" Max="20" Variant="Variant.Outlined" Margin="Margin.Dense" Style="max-width: 80px;" />
+                                <SpokesNumericField Value="_consecutiveSoundLimit" T="int" ValueChanged="OnConsecutiveSoundLimitChanged" Min="1" Max="20" Variant="Variant.Outlined" Margin="Margin.Dense" Style="max-width: 80px;" />
                             </div>
                         </MudCollapse>
 
@@ -509,7 +615,7 @@
                                                                 @(string.IsNullOrEmpty(device.DeviceName) ? Loc["(unnamed)"].Value : device.DeviceName)
                                                             </MudText>
                                                             
-                                                            @if (!string.IsNullOrEmpty(device.DeviceName) ? true : device.HasPush)
+                                                            @if (!string.IsNullOrEmpty(device.DeviceName) || device.HasPush)
                                                             {
                                                                 <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small"
                                                                                OnClick="@(() => StartEditDeviceName(device))" Class="flex-shrink-0 pa-1 ml-n1" />
@@ -601,6 +707,15 @@
                         </div>
                     }
                 </MudPaper>
+            }
+
+            @* --- Home Safe Places Panel (Capacitor Mobile App Only) --- *@
+            @if (CircuitContext.IsCapacitorApp && (Db.CompanyProfile.Get()?.IsArrivalCheckInsEnabled ?? true))
+            {
+                <MudDivider Class="my-4" />
+                <SettingsCard Title="@Loc["Home Safe Places"]" Icon="@Icons.Material.Filled.HomeWork" IconColor="Color.Default">
+                    <SavedArrivalPlacesEditor />
+                </SettingsCard>
             }
 
             @if (IsFriendEdition)
@@ -738,6 +853,34 @@
 
     // User
     private Employee? _currentUser;
+    private List<OpenIdAccount> _linkedAccounts = [];
+    private List<string> _enabledSocialProviders = [];
+    private bool _socialLoginEnabled;
+    private bool _isSocialLicensed;
+    private bool _allowSelfLinking;
+    private bool _isDemoMode;
+    private bool _isLinkingOrUnlinking;
+    private bool _isAwaitingExternalBrowserLink;
+    private string? _linkingProviderId;
+    private string? _activeLinkAttemptId;
+    private bool _subscribedOpenIdAccountEvents;
+
+    private bool ShouldShowConnectedAccountsSection =>
+        (_socialLoginEnabled && _isSocialLicensed && _allowSelfLinking) ||
+        _linkedAccounts.Any(a => !string.IsNullOrWhiteSpace(a.Provider) && !string.Equals(a.Provider, "oidc", StringComparison.OrdinalIgnoreCase));
+
+    private bool CanAddNewSocialLink =>
+        _socialLoginEnabled && _isSocialLicensed && _allowSelfLinking && !IsReadOnlyOrRestricted && !_isDemoMode;
+
+    private string CurrentRelativeReturnUrl
+    {
+        get
+        {
+            var rel = "/" + Nav.ToBaseRelativePath(Nav.Uri).TrimStart('/');
+            return string.IsNullOrWhiteSpace(rel) ? "/chat" : rel;
+        }
+    }
+
     private IEmployeeUiContributionProvider? ActiveEmployeeUi =>
         EmployeeUiProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
 
@@ -747,11 +890,6 @@
     private DotNetObjectReference<UserSettingsDialog>? _objRef;
     private List<DebugLog> _debugLogs = new();
     private bool _isTesting = false;
-
-    private void AddSubscriptionLog(string message, bool isError = false)
-    {
-        AddDebugLog(message, isError);
-    }
 
     private class DebugLog
     {
@@ -817,16 +955,215 @@
         }
         catch { }
 
-        // 3. Populate devices immediately from database
+        // 3. Populate devices and connected sign-in accounts
         LoadDevices();
+        await LoadConnectedAccountsAsync();
+
+        if (_currentUser != null && !_subscribedOpenIdAccountEvents)
+        {
+            Db.OpenIdAccounts.OnSaved += OnOpenIdAccountChanged;
+            Db.OpenIdAccounts.OnDeleted += OnOpenIdAccountChanged;
+            _subscribedOpenIdAccountEvents = true;
+        }
+    }
+
+    private async Task LoadConnectedAccountsAsync()
+    {
+        _isDemoMode = Config.GetValue<bool>("Spokes_DemoMode");
+        var profile = Db.CompanyProfile.Get();
+        var socialCfg = profile.Auth.SocialAuth;
+        _socialLoginEnabled = socialCfg.Enabled;
+        _allowSelfLinking = socialCfg.AllowUserSelfLinking;
+        _isSocialLicensed = SocialAuthService.IsSocialLoginLicensedAndActive(out _);
+        _enabledSocialProviders = await SocialAuthService.GetActiveSocialProvidersAsync();
+        RefreshLinkedAccountsFromDb();
+    }
+
+    private void RefreshLinkedAccountsFromDb()
+    {
+        if (_currentUser != null)
+        {
+            _linkedAccounts = Db.OpenIdAccounts.GetByEmployeeId(_currentUser.Id)
+                .OrderByDescending(a => string.IsNullOrWhiteSpace(a.Provider) || string.Equals(a.Provider, "oidc", StringComparison.OrdinalIgnoreCase))
+                .ThenBy(a => a.Provider, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        else
+        {
+            _linkedAccounts = [];
+        }
+    }
+
+    private void OnOpenIdAccountChanged(OpenIdAccount account)
+    {
+        if (IsDisposed || _currentUser == null || account == null) return;
+        var currentAccounts = _linkedAccounts;
+        bool affectsCurrentUser =
+            string.Equals(account.LinkedEmployeeId, _currentUser.Id, StringComparison.Ordinal) ||
+            currentAccounts.Any(a => string.Equals(a.Id, account.Id, StringComparison.Ordinal));
+        if (!affectsCurrentUser) return;
+
+        _ = SafeInvokeAsync(RefreshLinkedAccountsFromDb);
+    }
+
+    private async Task UnlinkSocialAccountAsync(OpenIdAccount account)
+    {
+        if (_currentUser == null || _isLinkingOrUnlinking) return;
+        var providerName = SocialAuthProviders.GetDisplayName(account.Provider);
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Unlink Sign-In Account"].Value,
+            string.Format(Loc["Are you sure you want to unlink your {0} account ({1})? You will no longer be able to sign in with it unless you link it again."].Value,
+                providerName,
+                !string.IsNullOrWhiteSpace(account.Email) ? account.Email : account.Name),
+            yesText: Loc["Unlink"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmed != true) return;
+
+        _isLinkingOrUnlinking = true;
+        try
+        {
+            var res = UserService.UnlinkSocialAccountFromEmployee(_currentUser.Id, account.Id);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to unlink sign-in account."].Value, Severity.Error);
+                return;
+            }
+
+            await LoadConnectedAccountsAsync();
+            Snackbar.Add(string.Format(Loc["Unlinked {0} account."].Value, providerName), Severity.Success);
+        }
+        finally
+        {
+            _isLinkingOrUnlinking = false;
+            StateHasChanged();
+        }
+    }
+
+    public sealed class MobileLinkStartResultDto
+    {
+        public bool Started { get; set; }
+        public string? Mode { get; set; }
+        public string? Error { get; set; }
+    }
+
+    public sealed class MobileLinkResultDto
+    {
+        public string? AttemptId { get; set; }
+        public bool Ok { get; set; }
+        public string? Provider { get; set; }
+        public string? Error { get; set; }
+        public string? Message { get; set; }
+    }
+
+    private async Task LinkSocialProviderAsync(string providerId)
+    {
+        if (_isLinkingOrUnlinking || _objRef == null) return;
+
+        var attemptId = Guid.NewGuid().ToString("N");
+        _isLinkingOrUnlinking = true;
+        _isAwaitingExternalBrowserLink = CircuitContext.SupportsDesktopExternalAuth;
+        _linkingProviderId = providerId;
+        _activeLinkAttemptId = attemptId;
+        StateHasChanged();
+
+        var startResult = await JS.InvokeSafeAsync<MobileLinkStartResultDto?>(
+            "window.startSocialRelayLink",
+            null,
+            providerId,
+            new { returnUrl = CurrentRelativeReturnUrl, attemptId, allowWebFormFallback = true },
+            _objRef);
+
+        if (startResult is not { Started: true })
+        {
+            if (string.Equals(_activeLinkAttemptId, attemptId, StringComparison.Ordinal))
+            {
+                _activeLinkAttemptId = null;
+                _linkingProviderId = null;
+                _isLinkingOrUnlinking = false;
+                _isAwaitingExternalBrowserLink = false;
+                Snackbar.Add(Loc["Unable to start account linking on this device."].Value, Severity.Error);
+                StateHasChanged();
+            }
+            return;
+        }
+
+        if (string.Equals(startResult.Mode, "desktop", StringComparison.OrdinalIgnoreCase))
+        {
+            _isAwaitingExternalBrowserLink = true;
+            StateHasChanged();
+        }
+        else if (string.Equals(startResult.Mode, "web_form", StringComparison.OrdinalIgnoreCase))
+        {
+            _isAwaitingExternalBrowserLink = false;
+        }
+    }
+
+    private async Task CancelSocialLinkAsync()
+    {
+        _activeLinkAttemptId = null;
+        _linkingProviderId = null;
+        _isLinkingOrUnlinking = false;
+        _isAwaitingExternalBrowserLink = false;
+        await JS.InvokeVoidSafeAsync("window.cancelSocialRelayLink");
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task OnMobileSocialLinkCompleted(MobileLinkResultDto? result)
+    {
+        if (IsDisposed || result == null) return;
+        if (string.IsNullOrWhiteSpace(_activeLinkAttemptId) ||
+            !string.Equals(result.AttemptId, _activeLinkAttemptId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var fallbackProvider = _linkingProviderId ?? string.Empty;
+        _activeLinkAttemptId = null;
+        _linkingProviderId = null;
+        _isLinkingOrUnlinking = false;
+        _isAwaitingExternalBrowserLink = false;
+
+        var providerName = SocialAuthProviders.GetDisplayName(
+            !string.IsNullOrWhiteSpace(result.Provider) ? result.Provider : fallbackProvider);
+
+        if (result.Ok)
+        {
+            await LoadConnectedAccountsAsync();
+            Snackbar.Add(string.Format(Loc["{0} account linked to your profile."].Value, providerName), Severity.Success);
+        }
+        else if (!string.Equals(result.Error, "provider_cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            var errMsg = (result.Error ?? string.Empty).ToLowerInvariant() switch
+            {
+                "already_linked_other_user" => string.Format(Loc["This {0} account is already linked to another user on this server."].Value, providerName),
+                "license_expired" => Loc["Social login is currently unavailable because this server's Spokes Pass has expired."].Value,
+                "self_link_disabled" => Loc["Self-service social account linking is disabled by your server administrator."].Value,
+                "session_mismatch" => Loc["Your session changed before linking finished. Please try again."].Value,
+                "demo_mode" => Loc["Linking and unlinking sign-in accounts is disabled in Demo Mode."].Value,
+                _ => !string.IsNullOrWhiteSpace(result.Message) ? result.Message : Loc["Unable to link sign-in account. Please try again."].Value
+            };
+            Snackbar.Add(errMsg, Severity.Error);
+        }
+
+        StateHasChanged();
     }
 
     public override async ValueTask DisposeAsync()
     {
+        if (_subscribedOpenIdAccountEvents)
+        {
+            Db.OpenIdAccounts.OnSaved -= OnOpenIdAccountChanged;
+            Db.OpenIdAccounts.OnDeleted -= OnOpenIdAccountChanged;
+            _subscribedOpenIdAccountEvents = false;
+        }
+
         var objRef = _objRef;
         _objRef = null;
         if (objRef != null)
         {
+            await JS.InvokeVoidSafeAsync("window.clearSocialRelayLinkListener", objRef);
             await JS.InvokeVoidSafeAsync("pushNotifications.clearMessageListener", objRef);
             objRef.Dispose();
         }
@@ -1301,7 +1638,7 @@
     [JSInvokable]
     public void OnJSLog(string message)
     {
-        AddSubscriptionLog($"[JS] {message}");
+        AddDebugLog($"[JS] {message}");
     }
 
     private async Task SubscribeDevice()
@@ -1309,23 +1646,23 @@
         if (IsLoading || IsReadOnlyOrRestricted) return;
         IsLoading = true;
         _debugLogs.Clear();
-        AddSubscriptionLog("Starting subscription process...");
+        AddDebugLog("Starting subscription process...");
         StateHasChanged();
 
         try
         {
             // 1. Request permission
-            AddSubscriptionLog("Requesting permission...");
+            AddDebugLog("Requesting permission...");
             var permResult = await JS.InvokeAsync<Dictionary<string, object>>("pushNotifications.requestPermission", _objRef);
             var permission = permResult?.GetValueOrDefault("permission")?.ToString() ?? "denied";
 
             if (permission != "granted")
             {
-                AddSubscriptionLog($"Permission denied. Result: {permission}", true);
+                AddDebugLog($"Permission denied. Result: {permission}", true);
                 Snackbar.Add(Loc["Notification permission was denied. Enable in browser settings."].Value, Severity.Warning);
                 return;
             }
-            AddSubscriptionLog("Permission granted.");
+            AddDebugLog("Permission granted.");
 
             if (permResult != null && permResult.TryGetValue("soundDisabled", out var sd) && sd?.ToString()?.Equals("True", StringComparison.OrdinalIgnoreCase) == true)
             {
@@ -1339,31 +1676,31 @@
             }
 
             // 2. Register service worker
-            AddSubscriptionLog("Registering service worker...");
+            AddDebugLog("Registering service worker...");
             var swResult = await JS.InvokeAsync<Dictionary<string, object>>("pushNotifications.registerServiceWorker");
             var swSuccess = swResult?.GetValueOrDefault("success")?.ToString() == "True";
 
             if (!swSuccess)
             {
                 var swErr = swResult?.GetValueOrDefault("error")?.ToString();
-                AddSubscriptionLog($"SW registration failed: {swErr}", true);
+                AddDebugLog($"SW registration failed: {swErr}", true);
                 Snackbar.Add(Loc["Failed to register service worker."].Value, Severity.Error);
                 return;
             }
-            AddSubscriptionLog("Service worker registered.");
+            AddDebugLog("Service worker registered.");
 
             // 3. Get VAPID public key
             var profile = Db.CompanyProfile.Get();
             if (string.IsNullOrEmpty(profile?.VapidPublicKey))
             {
-                AddSubscriptionLog("VAPID public key not found.", true);
+                AddDebugLog("VAPID public key not found.", true);
                 Snackbar.Add(Loc["Push notifications not configured."].Value, Severity.Error);
                 return;
             }
-            AddSubscriptionLog("VAPID public key retrieved.");
+            AddDebugLog("VAPID public key retrieved.");
 
             // 4. Subscribe to push
-            AddSubscriptionLog("Subscribing to push transport...");
+            AddDebugLog("Subscribing to push transport...");
             var subscription = await JS.InvokeAsync<Dictionary<string, object>>("pushNotifications.subscribe",
                 profile.VapidPublicKey,
                 _objRef,
@@ -1373,7 +1710,7 @@
             {
                 var subErr = subscription?.GetValueOrDefault("error")?.ToString() ?? "Unknown error";
                 var subCode = subscription?.GetValueOrDefault("code")?.ToString();
-                AddSubscriptionLog($"Subscription failed: {subErr}", true);
+                AddDebugLog($"Subscription failed: {subErr}", true);
                 if (subCode == "NO_DISTRIBUTOR")
                 {
                     Snackbar.Add(Loc["No UnifiedPush distributor app was detected on this device. Install a distributor app (such as ntfy or Sunup) to receive free self-hosted push notifications."].Value, Severity.Warning);
@@ -1388,16 +1725,16 @@
                 }
                 return;
             }
-            AddSubscriptionLog("Push subscription successful.");
+            AddDebugLog("Push subscription successful.");
 
             // 5. Send to server with device info
-            AddSubscriptionLog("Sending subscription to server...");
+            AddDebugLog("Sending subscription to server...");
             var result = await JS.InvokeAsync<bool>("pushNotifications.sendSubscriptionToServer",
                 subscription, _newDeviceType, _newDeviceName);
 
             if (result)
             {
-                AddSubscriptionLog("Subscription saved on server.");
+                AddDebugLog("Subscription saved on server.");
                 IsSubscribed = true;
                 _currentEndpoint = subscription.GetValueOrDefault("endpoint")?.ToString();
                 CircuitContext.HasPushEnabled = true;
@@ -1408,7 +1745,7 @@
             }
             else
             {
-                AddSubscriptionLog("Server failed to save subscription.", true);
+                AddDebugLog("Server failed to save subscription.", true);
                 try
                 {
                     var lastErr = await JS.InvokeAsync<Dictionary<string, object>?>("pushNotifications.getLastSubscriptionError");
@@ -1430,13 +1767,13 @@
         }
         catch (Exception ex)
         {
-            AddSubscriptionLog($"Exception: {ex.Message}", true);
+            AddDebugLog($"Exception: {ex.Message}", true);
             Logger.LogError(ex, "Error enabling notifications");
             Snackbar.Add(Loc["Error enabling notifications."].Value, Severity.Error);
         }
         finally
         {
-            AddSubscriptionLog("Finished.");
+            AddDebugLog("Finished.");
             IsLoading = false;
             StateHasChanged();
         }
@@ -1587,7 +1924,13 @@
     private async Task ConfirmDeleteAccount()
     {
         if (IsReadOnlyOrRestricted) return;
-        if (_currentUser != null && UserService.IsSoleActiveAdmin(Db.Employees, _currentUser.Id))
+        _currentUser = await UserService.GetEmployeeAsync(allowSuspended: false);
+        if (_currentUser is not { IsActiveUnsuspended: true })
+        {
+            Snackbar.Add(Loc["Your account cannot be deleted while suspended or inactive."].Value, Severity.Error);
+            return;
+        }
+        if (UserService.IsSoleActiveAdmin(Db.Employees, _currentUser.Id))
         {
             Snackbar.Add(Loc["Cannot delete the sole active administrator account. Promote another administrator first."].Value, Severity.Error);
             return;
@@ -1598,8 +1941,14 @@
             Loc["Are you absolutely sure? This will permanently delete your account and all associated data from this server. This action cannot be undone."].Value,
             yesText: Loc["Delete My Account"].Value, cancelText: Loc["Cancel"].Value);
 
-        if (result == true && _currentUser != null)
+        if (result == true)
         {
+            _currentUser = await UserService.GetEmployeeAsync(allowSuspended: false);
+            if (_currentUser is not { IsActiveUnsuspended: true })
+            {
+                Snackbar.Add(Loc["Your account cannot be deleted while suspended or inactive."].Value, Severity.Error);
+                return;
+            }
             if (UserService.IsSoleActiveAdmin(Db.Employees, _currentUser.Id))
             {
                 Snackbar.Add(Loc["Cannot delete the sole active administrator account. Promote another administrator first."].Value, Severity.Error);

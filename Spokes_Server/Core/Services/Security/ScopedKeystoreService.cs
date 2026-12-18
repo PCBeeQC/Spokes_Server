@@ -58,6 +58,7 @@ public class ScopedKeystoreService : IDisposable
         _sessionService = sessionService ?? throw new ArgumentNullException(nameof(sessionService));
         _employees = (hrContext ?? throw new ArgumentNullException(nameof(hrContext))).Employees;
         _slideshowSessions = slideshowSessions ?? throw new ArgumentNullException(nameof(slideshowSessions));
+        SubscribeToSessionEvents();
     }
 
     internal ScopedKeystoreService(
@@ -80,10 +81,12 @@ public class ScopedKeystoreService : IDisposable
         _authStateProvider = authStateProvider;
         _sessionService = sessionService;
         _employees = hrContext?.Employees;
+        SubscribeToSessionEvents();
     }
 
     private string? _plainPrivateKey;
     private string? _employeeId;
+    private string? _sessionId;
     private Task? _deviceCookieInitTask;
     private bool _deviceCookieChecked;
     private bool _pendingHttpCookieRenewal;
@@ -115,7 +118,7 @@ public class ScopedKeystoreService : IDisposable
     public event Action? OnUnlocked;
     public event Action? OnLocked;
 
-    public void Unlock(string plainPrivateKey, string? employeeId = null)
+    public void Unlock(string plainPrivateKey, string? employeeId = null, string? sessionId = null)
     {
         if (!string.Equals(_plainPrivateKey, plainPrivateKey, StringComparison.Ordinal))
         {
@@ -127,6 +130,10 @@ public class ScopedKeystoreService : IDisposable
         {
             _employeeId = employeeId;
         }
+        if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            _sessionId = sessionId;
+        }
         OnUnlocked?.Invoke();
     }
 
@@ -135,6 +142,7 @@ public class ScopedKeystoreService : IDisposable
         var targetEmployeeId = !string.IsNullOrWhiteSpace(employeeId) ? employeeId : _employeeId;
         _plainPrivateKey = null;
         _employeeId = null;
+        _sessionId = null;
         _deviceCookieChecked = false;
         _deviceCookieInitTask = null;
         _pendingHttpCookieRenewal = false;
@@ -146,6 +154,42 @@ public class ScopedKeystoreService : IDisposable
             _sessionService?.EvictGlobalKeystoreIfNoUnlockedSessions(targetEmployeeId);
         }
         OnLocked?.Invoke();
+    }
+
+    private void SubscribeToSessionEvents()
+    {
+        if (_sessionService == null) return;
+        _sessionService.OnSessionVaultRevoked += HandleSessionVaultRevoked;
+        _sessionService.OnSessionRevoked += HandleSessionVaultRevoked;
+        _sessionService.OnSessionBanned += HandleSessionVaultRevoked;
+        _sessionService.OnUserVaultLocked += HandleUserVaultLocked;
+        _sessionService.OnUserSuspensionChanged += HandleUserSuspensionChanged;
+    }
+
+    private void HandleSessionVaultRevoked(string revokedSessionId)
+    {
+        if (!IsUnlocked || string.IsNullOrWhiteSpace(revokedSessionId)) return;
+        if (string.Equals(_sessionId, revokedSessionId, StringComparison.Ordinal))
+        {
+            Lock(_employeeId);
+        }
+    }
+
+    private void HandleUserVaultLocked(string employeeId)
+    {
+        if (!IsUnlocked || string.IsNullOrWhiteSpace(employeeId)) return;
+        if (string.Equals(_employeeId, employeeId, StringComparison.Ordinal))
+        {
+            Lock(employeeId);
+        }
+    }
+
+    private void HandleUserSuspensionChanged(string employeeId, bool isSuspended)
+    {
+        if (isSuspended)
+        {
+            HandleUserVaultLocked(employeeId);
+        }
     }
 
     public string? GetPrivateKey() => _plainPrivateKey;
@@ -233,8 +277,17 @@ public class ScopedKeystoreService : IDisposable
 
     public void Dispose()
     {
+        if (_sessionService != null)
+        {
+            _sessionService.OnSessionVaultRevoked -= HandleSessionVaultRevoked;
+            _sessionService.OnSessionRevoked -= HandleSessionVaultRevoked;
+            _sessionService.OnSessionBanned -= HandleSessionVaultRevoked;
+            _sessionService.OnUserVaultLocked -= HandleUserVaultLocked;
+            _sessionService.OnUserSuspensionChanged -= HandleUserSuspensionChanged;
+        }
         _plainPrivateKey = null;
         _employeeId = null;
+        _sessionId = null;
         _pendingHttpCookieRenewal = false;
         ResetCachedCryptoState();
     }
@@ -413,7 +466,7 @@ public class ScopedKeystoreService : IDisposable
                     return new SessionUnlockOutcome(VaultUnlockStatus.InvalidOrRevoked, false, false, null, null);
                 }
 
-                Unlock(plainKey, employeeId);
+                Unlock(plainKey, employeeId, session.Id);
                 return new SessionUnlockOutcome(VaultUnlockStatus.Unlocked, result.NeedsRenewal, IsLegacyUpgrade: false, result.Payload.Password, session);
             }
             else
@@ -442,7 +495,7 @@ public class ScopedKeystoreService : IDisposable
                         TryResolvePlainPrivateKey(employeeId, encryptedPrivateKey, pendingResult.Payload.Password, cacheOnMiss: true, out var pendingPlainKey))
                     {
                         SessionService.TryPromotePendingVaultNonce(_deviceSessions, session, session.PendingVaultNonce);
-                        Unlock(pendingPlainKey, employeeId);
+                        Unlock(pendingPlainKey, employeeId, session.Id);
                         return new SessionUnlockOutcome(VaultUnlockStatus.Unlocked, pendingResult.NeedsRenewal, IsLegacyUpgrade: false, pendingResult.Payload.Password, session);
                     }
                 }
@@ -460,7 +513,7 @@ public class ScopedKeystoreService : IDisposable
                     return new SessionUnlockOutcome(VaultUnlockStatus.InvalidOrRevoked, false, false, null, null);
                 }
 
-                Unlock(plainKey, employeeId);
+                Unlock(plainKey, employeeId, session.Id);
                 return new SessionUnlockOutcome(VaultUnlockStatus.Unlocked, NeedsRenewal: true, IsLegacyUpgrade: true, legacyPassword, session);
             }
         }
@@ -722,7 +775,21 @@ public class ScopedKeystoreService : IDisposable
                 return false;
             }
 
-            Unlock(plainKey, effectiveEmployee.Id);
+            string? currentSessionId = _sessionId;
+            if (string.IsNullOrWhiteSpace(currentSessionId) && _authStateProvider != null)
+            {
+                try
+                {
+                    var authState = await _authStateProvider.GetAuthenticationStateAsync();
+                    if (authState.User?.Identity?.IsAuthenticated == true)
+                    {
+                        currentSessionId = authState.User.FindFirst("SessionId")?.Value;
+                    }
+                }
+                catch { }
+            }
+
+            Unlock(plainKey, effectiveEmployee.Id, currentSessionId);
 
             if (!effectiveEmployee.IsSuspended)
             {

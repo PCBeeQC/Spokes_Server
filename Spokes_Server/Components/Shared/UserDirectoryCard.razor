@@ -87,7 +87,7 @@
                 }
             </div>
             
-            @if (ShowManageMenu || OnRemoveContact.HasDelegate)
+            @if (ShowManageMenu || OnRemoveContact.HasDelegate || OnOpenDossier.HasDelegate)
             {
                 <div class="d-flex flex-column justify-start align-end ml-n2" @onclick:stopPropagation="true">
                     <LazyMudMenu Icon="@Icons.Material.Filled.MoreVert"
@@ -95,8 +95,17 @@
                                  AnchorOrigin="Origin.BottomRight"
                                  TransformOrigin="Origin.TopRight"
                                  Dense="true"
-                                 ContentVersion="@HashCode.Combine(Employee.Id, Employee.IsAdmin, ShowManageMenu, OnRemoveContact.HasDelegate)"
+                                 ContentVersion="@HashCode.Combine(Employee.Id, Employee.IsAdmin, ShowManageMenu, OnRemoveContact.HasDelegate, OnOpenDossier.HasDelegate)"
                                  Context="closeMenu">
+                        @if (OnOpenDossier.HasDelegate)
+                        {
+                            <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OnOpenDossier.InvokeAsync(Employee); })">
+                                <div class="d-flex align-center gap-2">
+                                    <MudIcon Icon="@Icons.Material.Filled.AssignmentInd" Color="Color.Primary" Size="Size.Small" />
+                                    <span>@(string.IsNullOrWhiteSpace(DossierActionLabel) ? Loc["Full Profile"].Value : DossierActionLabel)</span>
+                                </div>
+                            </MudListItem>
+                        }
                         @if (ShowManageMenu)
                         {
                             <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await OnEdit.InvokeAsync(Employee); })">
@@ -146,6 +155,8 @@
     [Parameter] public EventCallback<Employee> OnEdit { get; set; }
     [Parameter] public EventCallback<Employee> OnDelete { get; set; }
     [Parameter] public EventCallback<Employee> OnRemoveContact { get; set; }
+    [Parameter] public EventCallback<Employee> OnOpenDossier { get; set; }
+    [Parameter] public string? DossierActionLabel { get; set; }
 
     private async Task OpenProfileDialog()
     {

@@ -14,6 +14,7 @@ using Spokes_Server.Core.Services.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Notifications.WebPush;
 using Spokes_Server.Core.Services.Communication.Presence;
 using Spokes_Server.Core.Services.Communication.Voice;
+using Spokes_Server.Core.Services.Silos;
 using Spokes_Server.Core.Services.Identity;
 using Spokes_Server.Core.Services.Licensing;
 using Spokes_Server.Core.Services.Migrations;
@@ -64,9 +65,13 @@ public static class ServerBootCoordinator
             await migrationRunner.RunPendingMigrationsAsync();
         }
 
-        // 4. Initialize server encryption escrow and presence state
+        // 3.5 Ensure Default Silo exists and backfill legacy unscoped channels, categories, teams, and members
+        services.GetService<ISiloService>()?.EnsureDefaultSiloAndMigrate();
+
+        // 4. Initialize server encryption escrow, proactive silo-key claiming, and presence state
         var escrowService = services.GetService<ServerEscrowService>();
         escrowService?.Initialize();
+        services.GetService<ChatSecurityService>();
         services.GetService<AlbumService>()?.UpgradeLegacyEscrowedAlbums();
 
         var presenceState = services.GetService<PresenceStateService>();
@@ -91,7 +96,6 @@ public static class ServerBootCoordinator
         // 5. Ensure VAPID keys exist for Web Push notifications
         var activeProfile = db.CompanyProfile.GetOrCreate();
         db.SystemConfigs.GetOrCreate();
-        bool profileChanged = false;
 
         if (string.IsNullOrEmpty(activeProfile.VapidPublicKey))
         {
@@ -102,12 +106,7 @@ public static class ServerBootCoordinator
             {
                 activeProfile.VapidSubject = "mailto:admin@localhost";
             }
-            profileChanged = true;
             logger?.LogInformation("[Bootloader] Auto-generated VAPID keys for push notifications.");
-        }
-
-        if (profileChanged)
-        {
             db.CompanyProfile.Save(activeProfile);
         }
 

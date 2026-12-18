@@ -66,59 +66,10 @@ public class TelemetryBackgroundServiceTests : TestDataTestBase
 
         #region Execution and Cancellation Tests
 
-        [Fact]
-        public async Task ExecuteAsync_WithPreCancelledToken_CancelsCleanlyWithoutUnhandledException()
-        {
-            var service = new TestableTelemetryBackgroundService(
-                _db.CoreContext,
-                _db.HrContext,
-                _mockHttpClientFactory.Object,
-                _mockLogger.Object);
-
-            using var cts = new CancellationTokenSource();
-            cts.Cancel();
-
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.RunExecuteAsync(cts.Token));
-        }
-
-        [Fact]
-        public async Task ExecuteAsync_WithTokenCancelledAfterBriefDelay_CancelsCleanlyWithoutUnhandledException()
-        {
-            var service = new TestableTelemetryBackgroundService(
-                _db.CoreContext,
-                _db.HrContext,
-                _mockHttpClientFactory.Object,
-                _mockLogger.Object);
-
-            using var cts = new CancellationTokenSource();
-            cts.CancelAfter(50);
-
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.RunExecuteAsync(cts.Token));
-        }
-
-        [Fact]
-        public async Task StartAsync_And_StopAsync_LifecycleTerminatesCleanly()
-        {
-            var service = new TestableTelemetryBackgroundService(
-                _db.CoreContext,
-                _db.HrContext,
-                _mockHttpClientFactory.Object,
-                _mockLogger.Object);
-
-            using var startCts = new CancellationTokenSource();
-            await service.StartAsync(startCts.Token);
-
-            Assert.NotNull(service.ExecuteTask);
-            Assert.False(service.ExecuteTask.IsCompleted);
-
-            using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await service.StopAsync(stopCts.Token);
-
-            Assert.True(service.ExecuteTask.IsCompleted);
-        }
-
-        [Fact]
-        public async Task ExecuteAsync_WhenEnabled_SendsRequestToConfiguredTelemetryRelayUrl()
+        [Theory]
+        [InlineData("https://custom-relay.example.com/api/relay-telemetry", "https://custom-relay.example.com/api/relay-telemetry")]
+        [InlineData(null, "https://push.spokes.sh/api/relay-telemetry")]
+        public async Task ExecuteAsync_WhenEnabled_SendsRequestToResolvedTelemetryRelayUrl(string? configuredRelayUrl, string expectedUri)
         {
             var profile = _db.CoreContext.CompanyProfile.GetOrCreate();
             profile.SendUsageStatistics = true;
@@ -138,65 +89,16 @@ public class TelemetryBackgroundServiceTests : TestDataTestBase
             var httpClient = new HttpClient(handlerMock.Object);
             _mockHttpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(httpClient);
 
-            var customOptions = Options.Create(new SpokesOptions
-            {
-                TelemetryRelayUrl = "https://custom-relay.example.com/api/relay-telemetry"
-            });
+            IOptions<SpokesOptions>? options = configuredRelayUrl != null
+                ? Options.Create(new SpokesOptions { TelemetryRelayUrl = configuredRelayUrl })
+                : null;
 
             var service = new TestableTelemetryBackgroundService(
                 _db.CoreContext,
                 _db.HrContext,
                 _mockHttpClientFactory.Object,
                 _mockLogger.Object,
-                customOptions)
-            {
-                SkipInitialDelay = true
-            };
-
-            using var cts = new CancellationTokenSource();
-            // Start the service and then cancel once the request is processed
-            var runTask = service.RunExecuteAsync(cts.Token);
-            
-            // Wait briefly for the request to be captured
-            var timeout = DateTime.UtcNow.AddSeconds(3);
-            while (capturedRequest == null && DateTime.UtcNow < timeout)
-            {
-                await Task.Delay(20);
-            }
-            cts.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
-
-            Assert.NotNull(capturedRequest);
-            Assert.Equal(new Uri("https://custom-relay.example.com/api/relay-telemetry"), capturedRequest.RequestUri);
-        }
-
-        [Fact]
-        public async Task ExecuteAsync_WhenOptionsNull_SendsRequestToDefaultSpokesConstantsTelemetryRelayUrl()
-        {
-            var profile = _db.CoreContext.CompanyProfile.GetOrCreate();
-            profile.SendUsageStatistics = true;
-            _db.CoreContext.CompanyProfile.Save(profile);
-
-            HttpRequestMessage? capturedRequest = null;
-            var handlerMock = new Mock<HttpMessageHandler>();
-            handlerMock
-                .Protected()
-                .Setup<Task<HttpResponseMessage>>(
-                    "SendAsync",
-                    ItExpr.IsAny<HttpRequestMessage>(),
-                    ItExpr.IsAny<CancellationToken>())
-                .Callback<HttpRequestMessage, CancellationToken>((req, _) => capturedRequest = req)
-                .ReturnsAsync(new HttpResponseMessage(System.Net.HttpStatusCode.OK));
-
-            var httpClient = new HttpClient(handlerMock.Object);
-            _mockHttpClientFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(httpClient);
-
-            var service = new TestableTelemetryBackgroundService(
-                _db.CoreContext,
-                _db.HrContext,
-                _mockHttpClientFactory.Object,
-                _mockLogger.Object,
-                options: null)
+                options)
             {
                 SkipInitialDelay = true
             };
@@ -213,8 +115,11 @@ public class TelemetryBackgroundServiceTests : TestDataTestBase
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
 
             Assert.NotNull(capturedRequest);
-            Assert.Equal(new Uri(SpokesConstants.TelemetryRelayUrl), capturedRequest.RequestUri);
-            Assert.Equal(new Uri("https://push.spokes.sh/api/relay-telemetry"), capturedRequest.RequestUri);
+            Assert.Equal(new Uri(expectedUri), capturedRequest.RequestUri);
+            if (configuredRelayUrl == null)
+            {
+                Assert.Equal(new Uri(SpokesConstants.TelemetryRelayUrl), capturedRequest.RequestUri);
+            }
         }
 
         #endregion

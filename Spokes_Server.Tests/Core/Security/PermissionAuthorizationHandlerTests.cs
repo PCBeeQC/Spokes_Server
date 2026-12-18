@@ -577,7 +577,7 @@ public class PermissionAuthorizationHandlerTests
             empRepo.Save(adminLeader);
             teamRepo.Save(new Team { Id = "team-family-1", Name = "Home Team", LeaderId = adminLeader.Id });
 
-            var handler = new PermissionAuthorizationHandler(empRepo, teamRepo, profileRepo);
+            var handler = new PermissionAuthorizationHandler(empRepo, profileRepo);
             var ctx = CreateContext(new PermissionRequirement(permission), [new Claim("EmployeeId", adminLeader.Id)]);
             await handler.HandleAsync(ctx);
 
@@ -632,7 +632,7 @@ public class PermissionAuthorizationHandlerTests
             }
             profileRepo.Save(profile);
 
-            var handler = new PermissionAuthorizationHandler(empRepo, teamRepo, profileRepo);
+            var handler = new PermissionAuthorizationHandler(empRepo, profileRepo);
             var deniedCtx = CreateContext(new PermissionRequirement(permission), [new Claim("EmployeeId", admin.Id)]);
             await handler.HandleAsync(deniedCtx);
             Assert.False(deniedCtx.HasSucceeded);

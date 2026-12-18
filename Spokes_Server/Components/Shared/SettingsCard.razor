@@ -1,27 +1,41 @@
 @namespace Spokes_Server.Components.Shared
 
 <MudPaper Elevation="0" Outlined="true" Class="@($"pa-4 rounded-lg {Class}".Trim())" Style="@Style">
-    @if (!string.IsNullOrEmpty(Title) || !string.IsNullOrEmpty(Icon) || HeaderActions != null)
+    @if (!string.IsNullOrEmpty(Title) || !string.IsNullOrEmpty(Icon) || SubtitleContent != null || HeaderActions != null)
     {
-        <div class="d-flex align-center gap-2 mb-1">
-            @if (!string.IsNullOrEmpty(Icon))
-            {
-                <MudIcon Icon="@Icon" Color="@IconColor" />
-            }
-            @if (!string.IsNullOrEmpty(Title))
-            {
-                <MudText Typo="Typo.subtitle1"><b>@Title</b></MudText>
-            }
+        <div class="d-flex flex-column flex-sm-row align-stretch align-sm-start justify-space-between gap-2 mb-2">
+            <div class="d-flex flex-column gap-1" style="min-width: 0;">
+                @if (!string.IsNullOrEmpty(Title) || !string.IsNullOrEmpty(Icon))
+                {
+                    <div class="d-flex align-center gap-2" style="min-width: 0;">
+                        @if (!string.IsNullOrEmpty(Icon))
+                        {
+                            <MudIcon Icon="@Icon" Color="@IconColor" Class="flex-shrink-0" />
+                        }
+                        @if (!string.IsNullOrEmpty(Title))
+                        {
+                            <MudText Typo="Typo.subtitle1" Style="line-height: 1.3;"><b>@Title</b></MudText>
+                        }
+                    </div>
+                }
+                @if (SubtitleContent != null)
+                {
+                    <div class="d-flex align-center flex-wrap gap-1 mt-1">
+                        @SubtitleContent
+                    </div>
+                }
+            </div>
             @if (HeaderActions != null)
             {
-                <MudSpacer />
-                @HeaderActions
+                <div class="d-flex align-center gap-2 flex-shrink-0 mt-1 mt-sm-0">
+                    @HeaderActions
+                </div>
             }
         </div>
     }
     @if (!string.IsNullOrEmpty(Description))
     {
-        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-3">
+        <MudText Typo="Typo.body2" Class="mb-3" Style="color: var(--mud-palette-text-secondary);">
             @Description
         </MudText>
     }
@@ -38,6 +52,7 @@
     [Parameter] public string? Icon { get; set; }
     [Parameter] public Color IconColor { get; set; } = Color.Primary;
     [Parameter] public bool ShowDivider { get; set; } = true;
+    [Parameter] public RenderFragment? SubtitleContent { get; set; }
     [Parameter] public RenderFragment? HeaderActions { get; set; }
     [Parameter] public RenderFragment? ChildContent { get; set; }
     [Parameter] public string Class { get; set; } = string.Empty;

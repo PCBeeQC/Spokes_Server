@@ -46,7 +46,11 @@ public class GlobalVoiceService : IAsyncDisposable
     public event Action<string>? OnNativeCallActionReceived;
     public event Action<string?>? OnPipFocusChangedEvent;
     public event Action<string>? OnOutgoingCallDeclined;
+    public event Action<string, int>? OnIdleDisconnectWarning;
+    public event Action<string>? OnIdleDisconnectWarningCleared;
+    public event Action<string>? OnDisconnectedForInactivity;
     public event Action? OnMeetingChatUpdated;
+    public event Action<DesktopPttCaptureEventDto>? OnDesktopPttKeybindCapturedEvent;
 
     private readonly List<MeetingChatMessageDto> _meetingChatMessages = [];
     public IReadOnlyList<MeetingChatMessageDto> MeetingChatMessages => _meetingChatMessages;
@@ -77,6 +81,12 @@ public class GlobalVoiceService : IAsyncDisposable
     public bool IsDesktopClient { get; private set; }
     public bool IsDesktopDirectRoomSupported { get; private set; }
     public DirectRoomClientTelemetry? DirectRoomTelemetry { get; private set; }
+    public string VoiceInputMode { get; private set; } = "voiceActivity";
+    public bool IsPushToTalkMode => IsDesktopClient && string.Equals(VoiceInputMode, "pushToTalk", StringComparison.OrdinalIgnoreCase);
+    public DesktopPttBindingDto? PttBinding { get; private set; }
+    public string PttKeybindLabel => PttBinding?.DisplayLabel ?? string.Empty;
+    public int PttReleaseDelayMs { get; private set; } = 200;
+    public DesktopPttStateDto? DesktopPttState { get; private set; }
 
     public string GetLocalPlatformTag() =>
         IsAndroid ? "android"
@@ -241,6 +251,9 @@ public class GlobalVoiceService : IAsyncDisposable
     private readonly ConcurrentHashSet<string> _liveKitRemoteParticipantIds = new();
     private readonly ConcurrentHashSet<string> _mockConnectedParticipants = new();
     private bool _roomConnectedCallbackReceived;
+    private string? _lastRoomDisconnectChannelId;
+    private string? _lastRoomDisconnectUserId;
+    private DateTime _lastRoomDisconnectUtc;
 
     public bool IsParticipantMuted(string? participantId)
     {
@@ -298,6 +311,9 @@ public class GlobalVoiceService : IAsyncDisposable
         _voiceState.VoiceActiveSpeakersChanged += OnServerVoiceActiveSpeakersChanged;
         _voiceState.VoiceUserMutedChanged += OnServerVoiceUserMutedChanged;
         _voiceState.VoiceUserMediaStateChanged += OnServerVoiceUserMediaStateChanged;
+        _voiceState.VoiceMemberIdleWarning += OnServerVoiceMemberIdleWarning;
+        _voiceState.VoiceMemberIdleCleared += OnServerVoiceMemberIdleCleared;
+        _voiceState.VoiceMemberIdleDisconnected += OnServerVoiceMemberIdleDisconnected;
         _voiceState.PhysicalRoomsChanged += OnServerPhysicalRoomsChanged;
         _chatState.MessageEdited += OnServerMessageEdited;
         if (_directSessionService != null)
@@ -434,6 +450,63 @@ public class GlobalVoiceService : IAsyncDisposable
         RemoveRemoteParticipantUiState(userId);
         _ = RefreshPhysicalRoomStateAsync();
         NotifyStateChanged();
+    }
+
+    private void OnServerVoiceMemberIdleWarning(string channelId, string userId, int remainingSeconds)
+    {
+        if (!IsInVoiceCall ||
+            !string.Equals(CurrentChannelId, channelId, StringComparison.Ordinal) ||
+            !string.Equals(CurrentUserId, userId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        OnIdleDisconnectWarning?.Invoke(channelId, remainingSeconds);
+    }
+
+    private void OnServerVoiceMemberIdleCleared(string channelId, string userId)
+    {
+        if (!IsInVoiceCall ||
+            !string.Equals(CurrentChannelId, channelId, StringComparison.Ordinal) ||
+            !string.Equals(CurrentUserId, userId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        OnIdleDisconnectWarningCleared?.Invoke(channelId);
+    }
+
+    private void OnServerVoiceMemberIdleDisconnected(string channelId, string userId)
+    {
+        bool matchesActive = IsInVoiceCall &&
+            string.Equals(CurrentChannelId, channelId, StringComparison.Ordinal) &&
+            string.Equals(CurrentUserId, userId, StringComparison.Ordinal);
+
+        bool matchesRecentDisconnect = !matchesActive &&
+            string.Equals(_lastRoomDisconnectChannelId, channelId, StringComparison.Ordinal) &&
+            string.Equals(_lastRoomDisconnectUserId, userId, StringComparison.Ordinal) &&
+            (DateTime.UtcNow - _lastRoomDisconnectUtc) < TimeSpan.FromSeconds(15);
+
+        if (!matchesActive && !matchesRecentDisconnect)
+        {
+            return;
+        }
+
+        _lastRoomDisconnectChannelId = null;
+        _lastRoomDisconnectUserId = null;
+        OnDisconnectedForInactivity?.Invoke(channelId);
+    }
+
+    public bool AcknowledgeIdleWarning()
+    {
+        if (!IsInVoiceCall ||
+            string.IsNullOrEmpty(CurrentChannelId) ||
+            string.IsNullOrEmpty(CurrentUserId))
+        {
+            return false;
+        }
+
+        return _voiceChannelService.RecordHumanVoiceActivity(CurrentChannelId, CurrentUserId, CurrentVoiceSessionId);
     }
 
     private void RemoveRemoteParticipantUiState(string userId)
@@ -600,14 +673,7 @@ public class GlobalVoiceService : IAsyncDisposable
                 _directSessionService == null ||
                 string.IsNullOrWhiteSpace(CurrentDeviceId))
             {
-                _cachedDirectEndpoints = null;
-                bool clearedTelemetry = DirectRoomTelemetry != null;
-                DirectRoomTelemetry = null;
-                bool synced = await SyncDescriptorToJsIfChangedAsync(null, IsMuted);
-                if (synced || clearedTelemetry)
-                {
-                    NotifyDiagnosticsOrSettingsChanged();
-                }
+                await ClearDirectRoomSessionAsync(channelId: null, userId: null, sessionId: null, removeEndpoints: false);
                 return;
             }
 
@@ -628,15 +694,7 @@ public class GlobalVoiceService : IAsyncDisposable
                 myRoom.AudioMode == PhysicalRoomAudioMode.ServerCleanup ||
                 myEnrollment.MuteUsersInMyRoom)
             {
-                _cachedDirectEndpoints = null;
-                _directSessionService.RemoveParticipantEndpoints(channelId, userId, sessionId);
-                bool clearedTelemetry = DirectRoomTelemetry != null;
-                DirectRoomTelemetry = null;
-                bool synced = await SyncDescriptorToJsIfChangedAsync(null, IsMuted);
-                if (synced || clearedTelemetry)
-                {
-                    NotifyDiagnosticsOrSettingsChanged();
-                }
+                await ClearDirectRoomSessionAsync(channelId, userId, sessionId, removeEndpoints: true);
                 return;
             }
 
@@ -688,15 +746,7 @@ public class GlobalVoiceService : IAsyncDisposable
             }
             else
             {
-                _cachedDirectEndpoints = null;
-                _directSessionService.RemoveParticipantEndpoints(channelId, userId, sessionId);
-                bool clearedTelemetry = DirectRoomTelemetry != null;
-                DirectRoomTelemetry = null;
-                bool synced = await SyncDescriptorToJsIfChangedAsync(null, IsMuted);
-                if (synced || clearedTelemetry)
-                {
-                    NotifyDiagnosticsOrSettingsChanged();
-                }
+                await ClearDirectRoomSessionAsync(channelId, userId, sessionId, removeEndpoints: true);
             }
         }
         catch (Exception ex)
@@ -706,6 +756,22 @@ public class GlobalVoiceService : IAsyncDisposable
         finally
         {
             _directSyncLock.Release();
+        }
+    }
+
+    private async Task ClearDirectRoomSessionAsync(string? channelId, string? userId, string? sessionId, bool removeEndpoints)
+    {
+        _cachedDirectEndpoints = null;
+        if (removeEndpoints && _directSessionService != null && channelId != null && userId != null && sessionId != null)
+        {
+            _directSessionService.RemoveParticipantEndpoints(channelId, userId, sessionId);
+        }
+        bool clearedTelemetry = DirectRoomTelemetry != null;
+        DirectRoomTelemetry = null;
+        bool synced = await SyncDescriptorToJsIfChangedAsync(null, IsMuted);
+        if (synced || clearedTelemetry)
+        {
+            NotifyDiagnosticsOrSettingsChanged();
         }
     }
 
@@ -822,6 +888,14 @@ public class GlobalVoiceService : IAsyncDisposable
                 SavedNoiseFilter = string.IsNullOrWhiteSpace(bootstrap.SavedNoiseFilter)
                     ? "rnnoise"
                     : bootstrap.SavedNoiseFilter;
+                VoiceInputMode = string.Equals(bootstrap.VoiceInputMode, "pushToTalk", StringComparison.OrdinalIgnoreCase)
+                    ? "pushToTalk"
+                    : "voiceActivity";
+                PttReleaseDelayMs = Math.Clamp(bootstrap.PttReleaseDelayMs, 0, 1000);
+                if (!string.IsNullOrWhiteSpace(bootstrap.PttKeybindLabel))
+                {
+                    PttBinding = new DesktopPttBindingDto { DisplayLabel = bootstrap.PttKeybindLabel };
+                }
                 if (string.IsNullOrWhiteSpace(CurrentDeviceId) && !string.IsNullOrWhiteSpace(bootstrap.DeviceId))
                 {
                     CurrentDeviceId = bootstrap.DeviceId;
@@ -871,23 +945,7 @@ public class GlobalVoiceService : IAsyncDisposable
 
     public void ApplyMockDisconnectedState()
     {
-        CurrentChannelId = null;
-        CurrentUserId = null;
-        IsInVoiceCall = false;
-        IsConnecting = false;
-        CallParticipants.Clear();
-        lock (_participantOrderLock)
-        {
-            _participantJoinOrder.Clear();
-            _nextParticipantJoinSeq = 0;
-        }
-        _mockConnectedParticipants.Clear();
-        _serverActiveSpeakers.Clear();
-        _locallyMutedParticipantIds.Clear();
-        _mutedRoommateUserIds.Clear();
-        _localIsSpeaking = false;
-        _wasISpeaking = false;
-        ActiveSpeakers.Clear();
+        ResetState();
         NotifyStateChanged();
     }
 
@@ -1455,7 +1513,9 @@ public class GlobalVoiceService : IAsyncDisposable
             await _jsInterop.SetNoiseSuppressionTypeAsync(type);
             // Native mobile (Android/iOS SpokesNativeVoice.setNoiseFilter) handles any required mic
             // capture-source rebuild internally; reinitializing again causes a duplicate mic toggle.
-            if (!IsSoftwareMuted && IsInVoiceCall && !IsNativePlatform)
+            // On desktop/web, reinitialize even when software-muted so any warm live-muted track is
+            // cleanly torn down and rebuilt with the new noise filter on next unmute.
+            if (IsInVoiceCall && !IsNativePlatform)
             {
                 await _jsInterop.ReinitializeMicrophoneAsync();
             }
@@ -2402,6 +2462,9 @@ public class GlobalVoiceService : IAsyncDisposable
 
         if (wasInCall)
         {
+            _lastRoomDisconnectChannelId = cid;
+            _lastRoomDisconnectUserId = uid;
+            _lastRoomDisconnectUtc = DateTime.UtcNow;
             OnRoomLeft?.Invoke();
         }
 
@@ -2448,6 +2511,132 @@ public class GlobalVoiceService : IAsyncDisposable
         return sent;
     }
 
+    private async Task<bool> EnsureModuleLoadedAsync()
+    {
+        if (!_jsInterop.IsModuleLoaded)
+        {
+            await InitializeModuleAsync();
+        }
+        return _jsInterop.IsModuleLoaded;
+    }
+
+    private async Task<DesktopPttConfigDto?> UpdateDesktopPttConfigAsync(object patch)
+    {
+        if (!await EnsureModuleLoadedAsync()) return null;
+
+        var updated = await _jsInterop.SetDesktopPttConfigAsync(patch);
+        if (updated != null)
+        {
+            ApplyDesktopPttConfigInternal(updated.InputMode, updated.Binding, updated.ReleaseDelayMs, notify: true);
+        }
+        return updated;
+    }
+
+    public async Task<DesktopPttStateDto?> RefreshDesktopPttStateAsync()
+    {
+        if (!await EnsureModuleLoadedAsync()) return null;
+
+        try
+        {
+            var state = await _jsInterop.GetDesktopPttStateAsync();
+            if (state != null)
+            {
+                DesktopPttState = state;
+                ApplyDesktopPttConfigInternal(state.InputMode, state.Binding, state.ReleaseDelayMs, notify: true);
+            }
+            return state;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "RefreshDesktopPttStateAsync failed: {Message}", ex.Message);
+            return null;
+        }
+    }
+
+    public Task<DesktopPttConfigDto?> SetDesktopPttInputModeAsync(string inputMode)
+    {
+        var normalized = string.Equals(inputMode, "pushToTalk", StringComparison.OrdinalIgnoreCase)
+            ? "pushToTalk"
+            : "voiceActivity";
+        return UpdateDesktopPttConfigAsync(new { inputMode = normalized });
+    }
+
+    public Task<DesktopPttConfigDto?> SetDesktopPttReleaseDelayAsync(int releaseDelayMs) =>
+        UpdateDesktopPttConfigAsync(new { releaseDelayMs = Math.Clamp(releaseDelayMs, 0, 1000) });
+
+    public Task<DesktopPttConfigDto?> ClearDesktopPttBindingAsync() =>
+        UpdateDesktopPttConfigAsync(new { binding = (DesktopPttBindingDto?)null });
+
+    public async Task<bool> RequestDesktopPttPermissionAsync()
+    {
+        if (!_jsInterop.IsModuleLoaded) return false;
+        var granted = await _jsInterop.RequestDesktopPttPermissionAsync();
+        await RefreshDesktopPttStateAsync();
+        return granted;
+    }
+
+    public async Task<bool> OpenDesktopPttPermissionSettingsAsync()
+    {
+        if (!_jsInterop.IsModuleLoaded) return false;
+        return await _jsInterop.OpenDesktopPttPermissionSettingsAsync();
+    }
+
+    public async Task<bool> StartDesktopPttKeybindCaptureAsync()
+    {
+        if (!await EnsureModuleLoadedAsync()) return false;
+        return await _jsInterop.StartDesktopPttKeybindCaptureAsync();
+    }
+
+    public async Task StopDesktopPttKeybindCaptureAsync()
+    {
+        if (!_jsInterop.IsModuleLoaded) return;
+        await _jsInterop.StopDesktopPttKeybindCaptureAsync();
+    }
+
+    [JSInvokable]
+    public void OnDesktopPttConfigChanged(DesktopPttConfigDto? config)
+    {
+        if (config == null) return;
+        ApplyDesktopPttConfigInternal(config.InputMode, config.Binding, config.ReleaseDelayMs, notify: true);
+    }
+
+    [JSInvokable]
+    public void OnDesktopPttKeybindCaptured(DesktopPttCaptureEventDto? captureEvent)
+    {
+        if (captureEvent == null) return;
+        if (string.Equals(captureEvent.Status, "captured", StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyDesktopPttConfigInternal(VoiceInputMode, captureEvent.Binding, PttReleaseDelayMs, notify: true);
+        }
+        OnDesktopPttKeybindCapturedEvent?.Invoke(captureEvent);
+    }
+
+    private void ApplyDesktopPttConfigInternal(string? inputMode, DesktopPttBindingDto? binding, int releaseDelayMs, bool notify)
+    {
+        VoiceInputMode = string.Equals(inputMode, "pushToTalk", StringComparison.OrdinalIgnoreCase)
+            ? "pushToTalk"
+            : "voiceActivity";
+        PttBinding = binding != null && !string.IsNullOrWhiteSpace(binding.DisplayLabel)
+            ? new DesktopPttBindingDto
+            {
+                Codes = binding.Codes?.ToList() ?? [],
+                DisplayLabel = binding.DisplayLabel
+            }
+            : null;
+        PttReleaseDelayMs = Math.Clamp(releaseDelayMs, 0, 1000);
+        if (DesktopPttState != null)
+        {
+            DesktopPttState.InputMode = VoiceInputMode;
+            DesktopPttState.Binding = PttBinding;
+            DesktopPttState.ReleaseDelayMs = PttReleaseDelayMs;
+        }
+        if (notify)
+        {
+            NotifyDiagnosticsOrSettingsChanged();
+            NotifyStateChanged();
+        }
+    }
+
     [JSInvokable]
     public void OnLocalMuted(bool isMuted)
     {
@@ -2481,6 +2670,9 @@ public class GlobalVoiceService : IAsyncDisposable
         _voiceState.VoiceActiveSpeakersChanged -= OnServerVoiceActiveSpeakersChanged;
         _voiceState.VoiceUserMutedChanged -= OnServerVoiceUserMutedChanged;
         _voiceState.VoiceUserMediaStateChanged -= OnServerVoiceUserMediaStateChanged;
+        _voiceState.VoiceMemberIdleWarning -= OnServerVoiceMemberIdleWarning;
+        _voiceState.VoiceMemberIdleCleared -= OnServerVoiceMemberIdleCleared;
+        _voiceState.VoiceMemberIdleDisconnected -= OnServerVoiceMemberIdleDisconnected;
         _voiceState.PhysicalRoomsChanged -= OnServerPhysicalRoomsChanged;
         _chatState.MessageEdited -= OnServerMessageEdited;
         if (_directSessionService != null)

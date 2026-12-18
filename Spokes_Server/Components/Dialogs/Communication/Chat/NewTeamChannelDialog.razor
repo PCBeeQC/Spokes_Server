@@ -26,6 +26,20 @@
             </MudText>
         }
 
+        <MudSelect Margin="Margin.Dense"
+                   T="string"
+                   Label="@Loc["Default Notifications"]"
+                   Value="@(_defaultNotificationLevel ?? string.Empty)"
+                   ValueChanged="@(v => _defaultNotificationLevel = string.IsNullOrWhiteSpace(v) ? null : v)"
+                   AnchorOrigin="Origin.BottomLeft"
+                   Variant="Variant.Outlined"
+                   Class="mb-3">
+            <MudSelectItem T="string" Value="@(string.Empty)">@string.Format(Loc["Server Default ({0})"].Value, Loc["All Messages"].Value)</MudSelectItem>
+            <MudSelectItem T="string" Value="@ChatNotificationLevel.All">@Loc["All Messages"]</MudSelectItem>
+            <MudSelectItem T="string" Value="@ChatNotificationLevel.Mentions">@Loc["Mentions Only"]</MudSelectItem>
+            <MudSelectItem T="string" Value="@ChatNotificationLevel.None">@Loc["Muted"]</MudSelectItem>
+        </MudSelect>
+
         <MudSwitch @bind-Value="_isEncrypted" Color="Color.Success" Label="@Loc["Enable Channel Encryption"]" />
         @if (_isEncrypted)
         {
@@ -52,6 +66,7 @@
     private string EffectiveLabel => string.IsNullOrWhiteSpace(Label) ? AppLabels.Team : Label;
     private List<Team> _selectedTeams = [];
     private bool _isEncrypted;
+    private string? _defaultNotificationLevel;
 
     private void AddTeam(Team? team)
     {
@@ -81,7 +96,7 @@
         if (_selectedTeams.Any())
         {
             var teamIds = _selectedTeams.Select(t => t.Id).ToList();
-            MudDialog.Close(DialogResult.Ok((teamIds, _isEncrypted)));
+            MudDialog.Close(DialogResult.Ok((teamIds, _isEncrypted, _defaultNotificationLevel)));
         }
     }
 }

@@ -898,22 +898,7 @@ public class PresenceStateService : IPushDecisionService
             }
 
             var previousBadge = GetUserPresenceBadge(info.UserId);
-            string userId;
-            string deviceType;
-            string? sessionId;
-            lock (info.SyncRoot)
-            {
-                info.LastInteractionUtc = DateTime.UtcNow;
-                if (info.ClientState == ConnectionPresenceState.Idle)
-                {
-                    info.ClientState = ConnectionPresenceState.Active;
-                }
-                userId = info.UserId;
-                deviceType = info.DeviceType;
-                sessionId = info.SessionId;
-            }
-            UpdateLastSeen(userId, deviceType);
-            TouchSession(sessionId);
+            var userId = MarkConnectionActive(info);
             NotifyIfPresenceBadgeChanged(userId, previousBadge);
         }
     }
@@ -934,20 +919,7 @@ public class PresenceStateService : IPushDecisionService
 
         foreach (var info in targetConnections)
         {
-            string deviceType;
-            string? sessionId;
-            lock (info.SyncRoot)
-            {
-                info.LastInteractionUtc = DateTime.UtcNow;
-                if (info.ClientState == ConnectionPresenceState.Idle)
-                {
-                    info.ClientState = ConnectionPresenceState.Active;
-                }
-                deviceType = info.DeviceType;
-                sessionId = info.SessionId;
-            }
-            UpdateLastSeen(userId, deviceType);
-            TouchSession(sessionId);
+            MarkConnectionActive(info);
         }
 
         if (userConnections.Count == 0)
@@ -957,6 +929,27 @@ public class PresenceStateService : IPushDecisionService
         }
 
         NotifyIfPresenceBadgeChanged(userId, previousBadge);
+    }
+
+    private string MarkConnectionActive(ConnectionInfo info)
+    {
+        string userId;
+        string deviceType;
+        string? sessionId;
+        lock (info.SyncRoot)
+        {
+            info.LastInteractionUtc = DateTime.UtcNow;
+            if (info.ClientState == ConnectionPresenceState.Idle)
+            {
+                info.ClientState = ConnectionPresenceState.Active;
+            }
+            userId = info.UserId;
+            deviceType = info.DeviceType;
+            sessionId = info.SessionId;
+        }
+        UpdateLastSeen(userId, deviceType);
+        TouchSession(sessionId);
+        return userId;
     }
 
     private void UpdateLastSeen(string userId, string deviceType)

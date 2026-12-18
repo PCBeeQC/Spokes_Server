@@ -92,16 +92,33 @@ internal sealed class AcousticSpeechLeveler
         Array.Fill(_nfRing, -60.0f);
     }
 
-    public void Reset()
+    private void ResetWindowAccumulators()
     {
-        Array.Fill(_nfRing, -60.0f);
-        _nfIdx = 0;
-        _noiseFloorDb = -60.0f;
         _winSumSq = 0.0;
         _winPeak = 0.0f;
         _winSamples = 0;
         _winConfirmedSamples = 0;
         _winDoubleTalk = false;
+    }
+
+    private void ResetInactiveSubBlock(int sampleCount)
+    {
+        ResetWindowAccumulators();
+        _confirmCount = 0;
+        _softBelowCount = 0;
+        if (!_hasSeeded) _seedCount = 0;
+        AdvanceIdleSilence(sampleCount / (float)SampleRate);
+        _fastPowerEnv *= MathF.Pow(1.0f - FastEnvAlpha, sampleCount);
+        _fastDuckHoldRemaining = 0;
+        _heldDuckTarget = 1.0f;
+    }
+
+    public void Reset()
+    {
+        Array.Fill(_nfRing, -60.0f);
+        _nfIdx = 0;
+        _noiseFloorDb = -60.0f;
+        ResetWindowAccumulators();
         _speechLevelDb = TargetSpeechDb;
         _baselineGainDb = 0.0f;
         _hasSeeded = false;
@@ -120,25 +137,12 @@ internal sealed class AcousticSpeechLeveler
     public void AdvancePureSilenceSubBlock(int sampleCount)
     {
         if (sampleCount <= 0) return;
-        float dt = sampleCount / (float)SampleRate;
-        _winSumSq = 0.0;
-        _winPeak = 0.0f;
-        _winSamples = 0;
-        _winConfirmedSamples = 0;
-        _winDoubleTalk = false;
-        _confirmCount = 0;
-        _softBelowCount = 0;
-        if (!_hasSeeded) _seedCount = 0;
-
-        AdvanceIdleSilence(dt);
+        ResetInactiveSubBlock(sampleCount);
 
         float makeupAlpha = TargetMakeupGain < CurrentMakeupGain ? MakeupDownAlpha : MakeupUpAlpha;
         float stepMakeup = 1.0f - MathF.Pow(1.0f - makeupAlpha, sampleCount);
         CurrentMakeupGain += stepMakeup * (TargetMakeupGain - CurrentMakeupGain);
 
-        _fastPowerEnv *= MathF.Pow(1.0f - FastEnvAlpha, sampleCount);
-        _fastDuckHoldRemaining = 0;
-        _heldDuckTarget = 1.0f;
         float stepDuck = 1.0f - MathF.Pow(1.0f - DuckReleaseAlpha, sampleCount);
         CurrentFastDuckGain += stepDuck * (1.0f - CurrentFastDuckGain);
         if (MathF.Abs(CurrentFastDuckGain - 1.0f) < 1e-4f)
@@ -161,18 +165,7 @@ internal sealed class AcousticSpeechLeveler
 
         if (isGatedBleed)
         {
-            _winSumSq = 0.0;
-            _winPeak = 0.0f;
-            _winSamples = 0;
-            _winConfirmedSamples = 0;
-            _winDoubleTalk = false;
-            _confirmCount = 0;
-            _softBelowCount = 0;
-            if (!_hasSeeded) _seedCount = 0;
-            AdvanceIdleSilence(subLen / (float)SampleRate);
-            _fastPowerEnv *= MathF.Pow(1.0f - FastEnvAlpha, subLen);
-            _fastDuckHoldRemaining = 0;
-            _heldDuckTarget = 1.0f;
+            ResetInactiveSubBlock(subLen);
             return 1.0f;
         }
 
@@ -187,11 +180,7 @@ internal sealed class AcousticSpeechLeveler
             float meanSq = (float)(_winSumSq / _winSamples);
             bool winConfirmed = _winConfirmedSamples * 2 >= _winSamples;
             seededThisBlock = EvaluateWindow(meanSq, _winPeak, winConfirmed, _winDoubleTalk);
-            _winSumSq = 0.0;
-            _winPeak = 0.0f;
-            _winSamples = 0;
-            _winConfirmedSamples = 0;
-            _winDoubleTalk = false;
+            ResetWindowAccumulators();
         }
 
         float blockFastAlpha = 1.0f - MathF.Pow(1.0f - FastEnvAlpha, subLen);

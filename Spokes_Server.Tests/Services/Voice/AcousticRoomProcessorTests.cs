@@ -307,7 +307,7 @@ public class AcousticRoomProcessorTests
             useAsyncParticipantFrames: false,
             staggeredJoinMs: 0);
 
-        _output.WriteLine(AcousticRoomDiagnosticReportFormatter.FormatBenchmarkScenarioReport(result));
+        _output.WriteLine(AcousticBenchmarkReportHelper.FormatBenchmarkScenarioReport(result));
 
         Assert.True(result.LatencyErrorMs <= 2.5,
             $"Latency error {result.LatencyErrorMs:F2}ms exceeded 2.5ms threshold for groundTruth={groundTruthLagMs}ms (detected={result.DetectedDelayMs}ms)");
@@ -333,7 +333,7 @@ public class AcousticRoomProcessorTests
             useAsyncParticipantFrames: true,
             staggeredJoinMs: 1200);
 
-        _output.WriteLine(AcousticRoomDiagnosticReportFormatter.FormatBenchmarkScenarioReport(result));
+        _output.WriteLine(AcousticBenchmarkReportHelper.FormatBenchmarkScenarioReport(result));
 
         Assert.True(result.LatencyErrorMs <= 2.0, $"Expected staggered join latency error <= 2.0ms, got {result.LatencyErrorMs:F2}ms");
         Assert.True(result.BleedSuppressionErleDb >= 22.0, $"Expected staggered join ERLE >= 22dB, got {result.BleedSuppressionErleDb:F1}dB");
@@ -504,7 +504,7 @@ public class AcousticRoomProcessorTests
                 "User A and User B speak simultaneously after calibration; evaluates 50%-overlapped Hann STFT bleed scrubbing")
         };
 
-        string fullSuiteReport = AcousticRoomDiagnosticReportFormatter.FormatBenchmarkSuiteSummary(results);
+        string fullSuiteReport = AcousticBenchmarkReportHelper.FormatBenchmarkSuiteSummary(results);
         _output.WriteLine(fullSuiteReport);
 
         foreach (var r in results)

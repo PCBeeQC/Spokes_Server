@@ -97,6 +97,10 @@ public class ChatPickerController : SpokesControllerBase
         var items = result.Results
             .Select(r => new ChatPickerGifItem(r.Url, r.PreviewUrl, r.AspectRatio))
             .ToList();
+        if (items.Count > 0)
+        {
+            Response.Headers.CacheControl = "private, max-age=300";
+        }
         return Ok(new ChatPickerGifSearchResponse(items, result.HasMore, result.NextCursor ?? string.Empty, result.NewOffset));
     }
 
@@ -110,6 +114,7 @@ public class ChatPickerController : SpokesControllerBase
     {
         ChatPickerRecordOutcome.Recorded => Success(),
         ChatPickerRecordOutcome.Invalid => BadRequestError(invalidMessage, "INVALID_VALUE"),
+        ChatPickerRecordOutcome.Forbidden => ForbiddenError("Account is suspended or inactive.", "FORBIDDEN"),
         _ => NotFoundError("Member not found.")
     };
 }

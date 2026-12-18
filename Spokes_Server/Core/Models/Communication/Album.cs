@@ -28,6 +28,7 @@ public class Album : IDataEntity, IHasAssociatedFiles
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public bool IsEncrypted { get; set; } = true;
     public Dictionary<string, string> EncryptedAlbumKeys { get; set; } = [];
+    public AlbumQualityOverrides? QualityOverrides { get; set; }
     public List<AlbumMedia> Media { get; set; } = [];
 
     public IEnumerable<string> GetAssociatedFilePaths()
@@ -63,7 +64,13 @@ public class AlbumMedia : IHasAssociatedFiles
     public long FileSizeBytes { get; set; }
     public DateTime AddedAt { get; set; } = DateTime.UtcNow;
     public string AddedByUserId { get; set; } = string.Empty;
+    public string? AddedByGuestSessionId { get; set; }
+    public string? AddedByGuestName { get; set; }
+    public string? AddedByShareLinkId { get; set; }
     public bool HasServerThumbnail { get; set; }
+
+    [JsonIgnore]
+    public bool IsGuestUpload => !string.IsNullOrWhiteSpace(AddedByGuestSessionId);
     public int? ImageWidth { get; set; }
     public int? ImageHeight { get; set; }
     public double? DurationSeconds { get; set; }
@@ -159,5 +166,54 @@ public class AlbumMediaMetadata
         DateTakenUtc = DateTakenUtc,
         CaptionUpdatedAtUtc = CaptionUpdatedAtUtc,
         CaptionUpdatedByUserId = CaptionUpdatedByUserId
+    };
+}
+
+/// <summary>
+/// Optional per-album upload compression overrides. Any null property inherits the server-wide
+/// default from <see cref="Spokes_Server.Core.Configuration.AlbumConfig"/>.
+/// A value of <c>0</c> for dimensions or video bitrate explicitly means Original (no resizing / pass-through).
+/// </summary>
+public class AlbumQualityOverrides
+{
+    public int? MobilePhotoMaxDimension { get; set; }
+    public int? MobilePhotoQuality { get; set; }
+    public int? MobileVideoMaxDimension { get; set; }
+    public int? MobileVideoBitrate { get; set; }
+    public int? DesktopPhotoMaxDimension { get; set; }
+    public int? DesktopPhotoQuality { get; set; }
+
+    [JsonIgnore]
+    public bool HasAnyOverride =>
+        MobilePhotoMaxDimension.HasValue ||
+        MobilePhotoQuality.HasValue ||
+        MobileVideoMaxDimension.HasValue ||
+        MobileVideoBitrate.HasValue ||
+        DesktopPhotoMaxDimension.HasValue ||
+        DesktopPhotoQuality.HasValue;
+
+    public Spokes_Server.Core.Configuration.AlbumConfig ResolveEffective(Spokes_Server.Core.Configuration.AlbumConfig? serverDefaults)
+    {
+        var defaults = serverDefaults ?? new Spokes_Server.Core.Configuration.AlbumConfig();
+        return new Spokes_Server.Core.Configuration.AlbumConfig
+        {
+            Enabled = defaults.Enabled,
+            MobilePhotoMaxDimension = MobilePhotoMaxDimension ?? defaults.MobilePhotoMaxDimension,
+            MobilePhotoQuality = MobilePhotoQuality ?? defaults.MobilePhotoQuality,
+            MobileVideoMaxDimension = MobileVideoMaxDimension ?? defaults.MobileVideoMaxDimension,
+            MobileVideoBitrate = MobileVideoBitrate ?? defaults.MobileVideoBitrate,
+            DesktopPhotoMaxDimension = DesktopPhotoMaxDimension ?? defaults.DesktopPhotoMaxDimension,
+            DesktopPhotoQuality = DesktopPhotoQuality ?? defaults.DesktopPhotoQuality
+        };
+    }
+
+    public AlbumQualityOverrides Clone() => new()
+    {
+        MobilePhotoMaxDimension = MobilePhotoMaxDimension,
+        MobilePhotoQuality = MobilePhotoQuality,
+        MobileVideoMaxDimension = MobileVideoMaxDimension,
+        MobileVideoBitrate = MobileVideoBitrate,
+        DesktopPhotoMaxDimension = DesktopPhotoMaxDimension,
+        DesktopPhotoQuality = DesktopPhotoQuality
     };
 }

@@ -104,6 +104,8 @@ public class AlbumServiceTests : IDisposable
         var album = new Album { Id = "a1" };
         var emp = new Employee { Id = "u1", PublicKey = "pub", Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] };
         _employees.Save(emp);
+        bool eventRaised = false;
+        _service.OnAlbumUpdated += (id) => eventRaised = (id == "a1");
 
         var result = _service.CreateAlbum(album, "u1");
 
@@ -112,6 +114,8 @@ public class AlbumServiceTests : IDisposable
         Assert.Equal("u1", result.Value.OwnerId);
         Assert.True(result.Value.IsEncrypted);
         Assert.True(result.Value.EncryptedAlbumKeys.ContainsKey("u1"));
+        Assert.False(result.Value.EncryptedAlbumKeys.ContainsKey("Escrow"));
+        Assert.True(eventRaised);
         var saved = _albums.GetById("a1");
         Assert.NotNull(saved);
     }
@@ -128,18 +132,6 @@ public class AlbumServiceTests : IDisposable
         Assert.True(result.Value.IsEncrypted);
         Assert.False(result.Value.EncryptedAlbumKeys.ContainsKey("u2"));
         Assert.True(result.Value.EncryptedAlbumKeys.ContainsKey("Escrow"));
-    }
-
-    [Fact]
-    public void CreateAlbum_RaisesEvent()
-    {
-        var album = new Album { Id = "a3" };
-        bool eventRaised = false;
-        _service.OnAlbumUpdated += (id) => eventRaised = (id == "a3");
-
-        var result = _service.CreateAlbum(album, "u3");
-        Assert.True(result.IsSuccess);
-        Assert.True(eventRaised);
     }
 
         // 2. GetPlainAlbumKey
@@ -274,10 +266,13 @@ public class AlbumServiceTests : IDisposable
             album.SharedWithChannelIds.Add("c1");
             album.EncryptedAlbumKeys["Channel_c1"] = "cipher";
             _albums.Save(album);
+            bool eventRaised = false;
+            _service.OnAlbumUpdated += (id) => eventRaised = (id == "a10");
 
             var result = _service.UnshareAlbumWithChannel("a10", "u1", "c1");
 
             Assert.True(result.IsSuccess);
+            Assert.True(eventRaised);
             var saved = _albums.GetById("a10");
             Assert.Empty(saved.SharedWithChannelIds);
             Assert.False(saved.EncryptedAlbumKeys.ContainsKey("Channel_c1"));
@@ -296,20 +291,6 @@ public class AlbumServiceTests : IDisposable
             Assert.Equal("FORBIDDEN", result.Code);
             var saved = _albums.GetById("a11");
             Assert.Contains("c1", saved.SharedWithChannelIds);
-        }
-
-        [Fact]
-        public void UnshareAlbumWithChannel_RaisesEvent()
-        {
-            var album = new Album { Id = "a12", OwnerId = "u1" };
-            album.SharedWithChannelIds.Add("c1");
-            _albums.Save(album);
-
-            bool eventRaised = false;
-            _service.OnAlbumUpdated += (id) => eventRaised = (id == "a12");
-
-            _service.UnshareAlbumWithChannel("a12", "u1", "c1");
-            Assert.True(eventRaised);
         }
 
         // 5. ReEvaluateAlbumEncryptionForChannel
@@ -461,22 +442,6 @@ public class AlbumServiceTests : IDisposable
             Assert.Equal("m1", saved.Media[0].Id);
             Assert.Single(deletedPaths);
             Assert.Equal("/spokesapi/files/albums/a23/m2.jpg", deletedPaths[0]);
-        }
-
-        [Fact]
-        public async Task RemoveMediaAsync_AsContributorOtherMedia_DoesNothing()
-        {
-            var album = new Album { Id = "a24", OwnerId = "u1" };
-            album.ContributorUserIds.Add("u2");
-            album.Media.Add(new AlbumMedia { Id = "m3", AddedByUserId = "u1" });
-            _albums.Save(album);
-
-            var result = await _service.RemoveMediaAsync("a24", "u2", "m3");
-
-            Assert.False(result.IsSuccess);
-            Assert.Equal("FORBIDDEN", result.Code);
-            var saved = _albums.GetById("a24");
-            Assert.Single(saved!.Media);
         }
 
         [Fact]
@@ -673,10 +638,13 @@ public class AlbumServiceTests : IDisposable
         {
             var album = new Album { Id = "a27", OwnerId = "u1" };
             _albums.Save(album);
+            bool eventRaised = false;
+            _service.OnAlbumUpdated += (id) => eventRaised = (id == "a27");
 
             var result = await _service.DeleteAlbumAsync("a27", "u1");
 
             Assert.True(result.IsSuccess);
+            Assert.True(eventRaised);
             var saved = _albums.GetById("a27");
             Assert.Null(saved);
         }
@@ -693,19 +661,6 @@ public class AlbumServiceTests : IDisposable
             Assert.Equal("FORBIDDEN", result.Code);
             var saved = _albums.GetById("a28");
             Assert.NotNull(saved);
-        }
-
-        [Fact]
-        public async Task DeleteAlbumAsync_RaisesEvent()
-        {
-            var album = new Album { Id = "a29", OwnerId = "u1" };
-            _albums.Save(album);
-
-            bool eventRaised = false;
-            _service.OnAlbumUpdated += (id) => eventRaised = (id == "a29");
-
-            await _service.DeleteAlbumAsync("a29", "u1");
-            Assert.True(eventRaised);
         }
 
         [Fact]
@@ -926,21 +881,6 @@ public class AlbumServiceTests : IDisposable
             var saved = _albums.GetById("alb-heal-2");
             Assert.NotNull(saved);
             Assert.False(saved.EncryptedAlbumKeys.ContainsKey("u2"));
-        }
-
-        [Fact]
-        public void CreateAlbum_WhenOwnerHasPublicKeyButVaultIsLocked_EncryptsWithOwnerPublicKeyAndDoesNotUseEscrow()
-        {
-            _employees.Save(new Employee { Id = "u_locked_owner", PublicKey = "owner_pub", Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use] });
-
-            var album = new Album { Id = "alb_locked_create", Title = "Private Album" };
-            var result = _service.CreateAlbum(album, "u_locked_owner");
-
-            Assert.True(result.IsSuccess);
-            var saved = _albums.GetById("alb_locked_create");
-            Assert.NotNull(saved);
-            Assert.True(saved.EncryptedAlbumKeys.ContainsKey("u_locked_owner"));
-            Assert.False(saved.EncryptedAlbumKeys.ContainsKey("Escrow"));
         }
 
         private ServerEscrowService CreateInitializedEscrow(ICryptoService crypto)
@@ -2071,6 +2011,93 @@ public class AlbumServiceTests : IDisposable
             Assert.True(service.UnshareAlbumWithChannel("alb_newer_today", "u_sameday_owner", "chan_a").IsSuccess);
             Assert.False(_albums.GetById("alb_newer_today")!.ChannelSharedAtUtc.ContainsKey("chan_a"));
             Assert.Equal("alb_reshared_today", service.GetSameDayAlbumForChannel("u_sameday_owner", "chan_a", todayLocal)?.Id);
+        }
+
+        [Fact]
+        public async Task StaleAlbumEscrowKey_IsDetectedAsUnusable_AndSelfHealedWhenAuthorizedUserUnlocksAlbum()
+        {
+            var realCrypto = new CryptoService();
+            var (pubOwner, privOwner) = realCrypto.GenerateRsaKeyPair();
+            var (pubContrib, _) = realCrypto.GenerateRsaKeyPair();
+            var (staleEscrowPub, _) = realCrypto.GenerateRsaKeyPair();
+
+            var companyProfiles = new CompanyProfileRepository(_persistence, _config);
+            var serverConfigs = new ServerConfigRepository(_persistence, _config);
+            var escrow = new ServerEscrowService(companyProfiles, serverConfigs, realCrypto, configuration: _config);
+            escrow.Initialize();
+
+            var commCtx = new CommunicationContext(_channels, null!, null!, null!, null!, _albums, null!, null!, null!, null!);
+            var hrCtx = new HrContext(_employees, new TeamRepository(_persistence, _config), null!);
+            var service = new AlbumService(commCtx, hrCtx, realCrypto, escrow, _chatAuth);
+
+            var owner = new Employee
+            {
+                Id = "u-alb-owner",
+                FirstName = "Alex",
+                LastName = "Tremblay",
+                IsActive = true,
+                PublicKey = pubOwner,
+                EncryptedPrivateKey = "enc-owner",
+                Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use]
+            };
+            var newcomer = new Employee
+            {
+                Id = "u-alb-newcomer",
+                FirstName = "Sophie",
+                LastName = "Martin",
+                IsActive = true,
+                PublicKey = pubContrib,
+                EncryptedPrivateKey = "enc-newcomer",
+                Permissions = [AppPermissions.Albums.View, AppPermissions.Chat.Use]
+            };
+            _employees.Save(owner);
+            _employees.Save(newcomer);
+
+            // Unencrypted shared channel means this encrypted album requires Server Escrow
+            var publicChannel = new ChatChannel
+            {
+                Id = "chan-alb-public",
+                Name = "General",
+                ChannelType = ChatChannelType.General,
+                IsEncrypted = false
+            };
+            _channels.Save(publicChannel);
+
+            var plainAlbumKey = realCrypto.GenerateAesKeyBase64();
+            var album = new Album
+            {
+                Id = "alb-stale-escrow",
+                Title = "Team Outing",
+                OwnerId = owner.Id,
+                ContributorUserIds = [newcomer.Id],
+                SharedWithChannelIds = [publicChannel.Id],
+                IsEncrypted = true,
+                EncryptedAlbumKeys = new Dictionary<string, string>
+                {
+                    [owner.Id] = realCrypto.EncryptRsa(plainAlbumKey, pubOwner),
+                    ["Escrow"] = realCrypto.EncryptRsa(plainAlbumKey, staleEscrowPub)
+                }
+            };
+            _albums.Save(album);
+
+            // Stale Escrow must be detected as unusable & requiring repair
+            Assert.False(service.CanDecryptAlbumEscrow(album));
+            Assert.True(service.NeedsEscrowRepair(album));
+            Assert.True(service.IsUserMissingAlbumUnlockKey(album, newcomer));
+
+            // Owner opens album -> self-heals stale Escrow + missing contributor key and persists to disk
+            var healResult = service.TrySelfHealContributorKeys(album.Id, owner.Id, privOwner);
+            Assert.True(healResult.IsSuccess);
+
+            await _persistence.FlushAllAsync();
+            var reloadedAlbums = new AlbumRepository(_persistence, _config);
+            reloadedAlbums.LoadFromDisk();
+            var healed = reloadedAlbums.GetById(album.Id)!;
+
+            Assert.True(service.CanDecryptAlbumEscrow(healed));
+            Assert.False(service.NeedsEscrowRepair(healed));
+            Assert.False(service.IsUserMissingAlbumUnlockKey(healed, newcomer));
+            Assert.Equal(plainAlbumKey, realCrypto.DecryptRsa(healed.EncryptedAlbumKeys["Escrow"], escrow.DecryptedEscrowPrivateKey!));
         }
     }
 

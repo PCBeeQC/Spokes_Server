@@ -1,0 +1,115 @@
+@using Spokes_Server.Core.Models.Communication.Integrations
+@using Spokes_Server.Core.Services.Content
+@inject MarkdownSanitizerService Sanitizer
+
+@if (Embed != null)
+{
+    var borderColor = !string.IsNullOrWhiteSpace(Embed.ColorHex) ? Embed.ColorHex : "var(--mud-palette-primary)";
+    <div class="chat-embed-card" style="@($"border-left-color: {borderColor};")">
+        <div class="chat-embed-main">
+            <div class="chat-embed-body">
+                @if (Embed.Author != null && !string.IsNullOrWhiteSpace(Embed.Author.Name))
+                {
+                    <div class="chat-embed-author">
+                        @if (!string.IsNullOrWhiteSpace(Embed.Author.IconUrl))
+                        {
+                            <img src="@Embed.Author.IconUrl" alt="" class="chat-embed-author-icon" referrerpolicy="no-referrer" loading="lazy" />
+                        }
+                        @if (!string.IsNullOrWhiteSpace(Embed.Author.Url))
+                        {
+                            <a href="@Embed.Author.Url" target="_blank" rel="noopener noreferrer" class="chat-embed-author-name">@Embed.Author.Name</a>
+                        }
+                        else
+                        {
+                            <span class="chat-embed-author-name">@Embed.Author.Name</span>
+                        }
+                    </div>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(Embed.Title))
+                {
+                    <div class="chat-embed-title">
+                        @if (!string.IsNullOrWhiteSpace(Embed.Url))
+                        {
+                            <a href="@Embed.Url" target="_blank" rel="noopener noreferrer">@Embed.Title</a>
+                        }
+                        else
+                        {
+                            <span>@Embed.Title</span>
+                        }
+                    </div>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(Embed.Description))
+                {
+                    <div class="chat-embed-description markdown-body">
+                        @((MarkupString)Sanitizer.RenderSanitizedHtml(Embed.Description))
+                    </div>
+                }
+
+                @if (Embed.Fields != null && Embed.Fields.Count > 0)
+                {
+                    <div class="chat-embed-fields">
+                        @foreach (var field in Embed.Fields)
+                        {
+                            <div class="chat-embed-field @(field.Inline ? "is-inline" : "is-block")">
+                                @if (!string.IsNullOrWhiteSpace(field.Name))
+                                {
+                                    <div class="chat-embed-field-name">@field.Name</div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(field.Value))
+                                {
+                                    <div class="chat-embed-field-value markdown-body">
+                                        @((MarkupString)Sanitizer.RenderSanitizedHtml(field.Value))
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(Embed.ImageUrl))
+                {
+                    <div class="chat-embed-image-wrap">
+                        <a href="@Embed.ImageUrl" target="_blank" rel="noopener noreferrer">
+                            <img src="@Embed.ImageUrl" alt="@(Embed.Title ?? "Embed image")" class="chat-embed-image" referrerpolicy="no-referrer" loading="lazy" />
+                        </a>
+                    </div>
+                }
+
+                @if ((Embed.Footer != null && !string.IsNullOrWhiteSpace(Embed.Footer.Text)) || Embed.Timestamp.HasValue)
+                {
+                    <div class="chat-embed-footer">
+                        @if (!string.IsNullOrWhiteSpace(Embed.Footer?.IconUrl))
+                        {
+                            <img src="@Embed.Footer.IconUrl" alt="" class="chat-embed-footer-icon" referrerpolicy="no-referrer" loading="lazy" />
+                        }
+                        @if (!string.IsNullOrWhiteSpace(Embed.Footer?.Text))
+                        {
+                            <span>@Embed.Footer.Text</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(Embed.Footer?.Text) && Embed.Timestamp.HasValue)
+                        {
+                            <span>&middot;</span>
+                        }
+                        @if (Embed.Timestamp.HasValue)
+                        {
+                            <span>@Embed.Timestamp.Value.ToLocalTime().ToString("MMM dd, yyyy h:mm tt")</span>
+                        }
+                    </div>
+                }
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(Embed.ThumbnailUrl))
+            {
+                <div class="chat-embed-thumb-wrap">
+                    <img src="@Embed.ThumbnailUrl" alt="" class="chat-embed-thumb" referrerpolicy="no-referrer" loading="lazy" />
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public ChatMessageEmbed? Embed { get; set; }
+}

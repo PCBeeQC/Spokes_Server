@@ -41,10 +41,13 @@ public class ImageProcessingServiceTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
-    [Fact]
-    public void TryGenerateThumbnail_WithValidImage_GeneratesThumbnail()
+    [Theory]
+    [InlineData(200, 200, 200, 200)]
+    [InlineData(2000, 1000, 1280, 640)]
+    [InlineData(1000, 2000, 640, 1280)]
+    public void TryGenerateThumbnail_WithValidImage_PreservesOrScalesDimensions(int width, int height, int expectedWidth, int expectedHeight)
     {
-        using var stream = CreateTestImageStream(200, 200);
+        using var stream = CreateTestImageStream(width, height);
 
         var result = _service.TryGenerateThumbnail(stream, out var thumbStream);
 
@@ -54,44 +57,8 @@ public class ImageProcessingServiceTests
         {
             using var decoded = SKBitmap.Decode(thumbStream);
             Assert.NotNull(decoded);
-            Assert.Equal(200, decoded.Width);
-            Assert.Equal(200, decoded.Height);
-        }
-    }
-
-    [Fact]
-    public void TryGenerateThumbnail_WithLargeImage_ScalesDownToMaxDim()
-    {
-        using var stream = CreateTestImageStream(2000, 1000);
-
-        var result = _service.TryGenerateThumbnail(stream, out var thumbStream);
-
-        Assert.True(result);
-        Assert.NotNull(thumbStream);
-        using (thumbStream)
-        {
-            using var decoded = SKBitmap.Decode(thumbStream);
-            Assert.NotNull(decoded);
-            Assert.Equal(1280, decoded.Width);
-            Assert.Equal(640, decoded.Height);
-        }
-    }
-
-    [Fact]
-    public void TryGenerateThumbnail_WithPortraitLargeImage_ScalesDownToMaxDim()
-    {
-        using var stream = CreateTestImageStream(1000, 2000);
-
-        var result = _service.TryGenerateThumbnail(stream, out var thumbStream);
-
-        Assert.True(result);
-        Assert.NotNull(thumbStream);
-        using (thumbStream)
-        {
-            using var decoded = SKBitmap.Decode(thumbStream);
-            Assert.NotNull(decoded);
-            Assert.Equal(640, decoded.Width);
-            Assert.Equal(1280, decoded.Height);
+            Assert.Equal(expectedWidth, decoded.Width);
+            Assert.Equal(expectedHeight, decoded.Height);
         }
     }
 
@@ -128,79 +95,31 @@ public class ImageProcessingServiceTests
         Assert.Null(thumbStream);
     }
 
-    [Fact]
-    public void OptimizeImage_WithValidPngBelowMaxDimension_ReturnsPng()
+    [Theory]
+    [InlineData(100, 100, SKEncodedImageFormat.Png, 500, 100, 100, "image/png")]
+    [InlineData(1000, 500, SKEncodedImageFormat.Jpeg, 500, 500, 250, "image/jpeg")]
+    [InlineData(500, 1000, SKEncodedImageFormat.Jpeg, 500, 250, 500, "image/jpeg")]
+    [InlineData(800, 400, SKEncodedImageFormat.Png, 400, 400, 200, "image/png")]
+    [InlineData(200, 200, SKEncodedImageFormat.Jpeg, 500, 200, 200, "image/jpeg")]
+    public void OptimizeImage_WithValidImage_PreservesFormatAndResizesWhenAboveMaxDimension(
+        int width,
+        int height,
+        SKEncodedImageFormat format,
+        int maxDimension,
+        int expectedWidth,
+        int expectedHeight,
+        string expectedMimeType)
     {
-        var inputBytes = CreateTestImageBytes(100, 100, SKEncodedImageFormat.Png);
+        var inputBytes = CreateTestImageBytes(width, height, format);
 
-        var (resultBytes, mimeType) = _service.OptimizeImage(inputBytes, 500);
+        var (resultBytes, mimeType) = _service.OptimizeImage(inputBytes, maxDimension);
 
-        Assert.Equal("image/png", mimeType);
+        Assert.Equal(expectedMimeType, mimeType);
         Assert.NotNull(resultBytes);
         using var decoded = SKBitmap.Decode(resultBytes);
         Assert.NotNull(decoded);
-        Assert.Equal(100, decoded.Width);
-        Assert.Equal(100, decoded.Height);
-    }
-
-    [Fact]
-    public void OptimizeImage_WithValidJpegAboveMaxDimension_ResizesAndReturnsJpeg()
-    {
-        var inputBytes = CreateTestImageBytes(1000, 500, SKEncodedImageFormat.Jpeg);
-
-        var (resultBytes, mimeType) = _service.OptimizeImage(inputBytes, 500);
-
-        Assert.Equal("image/jpeg", mimeType);
-        Assert.NotNull(resultBytes);
-        using var decoded = SKBitmap.Decode(resultBytes);
-        Assert.NotNull(decoded);
-        Assert.Equal(500, decoded.Width);
-        Assert.Equal(250, decoded.Height);
-    }
-
-    [Fact]
-    public void OptimizeImage_WithPortraitAboveMaxDimension_ResizesPreservingAspect()
-    {
-        var inputBytes = CreateTestImageBytes(500, 1000, SKEncodedImageFormat.Jpeg);
-
-        var (resultBytes, mimeType) = _service.OptimizeImage(inputBytes, 500);
-
-        Assert.Equal("image/jpeg", mimeType);
-        Assert.NotNull(resultBytes);
-        using var decoded = SKBitmap.Decode(resultBytes);
-        Assert.NotNull(decoded);
-        Assert.Equal(250, decoded.Width);
-        Assert.Equal(500, decoded.Height);
-    }
-
-    [Fact]
-    public void OptimizeImage_WithValidPngAboveMaxDimension_ResizesAndReturnsPng()
-    {
-        var inputBytes = CreateTestImageBytes(800, 400, SKEncodedImageFormat.Png);
-
-        var (resultBytes, mimeType) = _service.OptimizeImage(inputBytes, 400);
-
-        Assert.Equal("image/png", mimeType);
-        Assert.NotNull(resultBytes);
-        using var decoded = SKBitmap.Decode(resultBytes);
-        Assert.NotNull(decoded);
-        Assert.Equal(400, decoded.Width);
-        Assert.Equal(200, decoded.Height);
-    }
-
-    [Fact]
-    public void OptimizeImage_WithValidJpegBelowMaxDimension_ReturnsJpeg()
-    {
-        var inputBytes = CreateTestImageBytes(200, 200, SKEncodedImageFormat.Jpeg);
-
-        var (resultBytes, mimeType) = _service.OptimizeImage(inputBytes, 500);
-
-        Assert.Equal("image/jpeg", mimeType);
-        Assert.NotNull(resultBytes);
-        using var decoded = SKBitmap.Decode(resultBytes);
-        Assert.NotNull(decoded);
-        Assert.Equal(200, decoded.Width);
-        Assert.Equal(200, decoded.Height);
+        Assert.Equal(expectedWidth, decoded.Width);
+        Assert.Equal(expectedHeight, decoded.Height);
     }
 
     [Fact]

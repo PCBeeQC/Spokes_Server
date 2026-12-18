@@ -15,7 +15,7 @@ public class SpokesRequestClassifierTests
     [InlineData("/banned", true)]
     [InlineData("/", false)]
     [InlineData("/chat", false)]
-    [InlineData("/session-expired", false)]
+    [InlineData("/session-expired", true)]
     [InlineData("/access-denied", false)]
     [InlineData("/authentication/logout", false)]
     [InlineData("/authentication/login-other", false)]

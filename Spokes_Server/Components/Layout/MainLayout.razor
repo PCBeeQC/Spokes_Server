@@ -57,6 +57,8 @@
     {
         StartupTimings.AddChatTransition($"Server: RenderTree MainLayout[{_diagTag}] #{++_diagRenderCount} (_isChatChannelOpen={_isChatChannelOpen}, _drawerOpen={_drawerOpen})");
     }
+    @if (!_isStandalonePage)
+    {
     <MudAppBar Class="@($"py-n2{(_isChatChannelOpen ? " hide-appbar-mobile" : "")}")" Elevation="1" Dense="true">
         <MudIconButton id="nav-drawer-toggle-btn" Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start"
             OnClick="@((e) => DrawerToggle())" />
@@ -186,7 +188,7 @@
         }
     </MudAppBar>
 
-    <MudDrawer id="nav-drawer" Open="@_drawerOpen" OpenChanged="OnDrawerOpenChanged" ClipMode="DrawerClipMode.Always" Variant="@_drawerVariant" Elevation="1" Class="@((_isLoaded ? "" : "mobile-preload-hide") + (_drawerOpen ? " is-nav-drawer-open" : " is-nav-drawer-closed"))">
+    <MudDrawer id="nav-drawer" Open="@_drawerOpen" OpenChanged="OnDrawerOpenChanged" ClipMode="DrawerClipMode.Always" Variant="@_drawerVariant" Elevation="1" Class="@((_isLoaded ? "" : "mobile-preload-hide") + (_drawerOpen ? " is-nav-drawer-open" : ""))">
         @if (Db.CompanyProfile.Get()?.Edition == "Family")
         {
             <NavMenu_Friend />
@@ -218,8 +220,9 @@
             }
         </MudPaper>
     </MudDrawer>
+    }
 
-    <MudMainContent Class="@($"d-flex flex-column{(_isChatChannelOpen ? " chat-channel-open" : "")} print-layout")">
+    <MudMainContent Class="@($"d-flex flex-column{(_isChatChannelOpen ? " chat-channel-open" : "")}{(_isStandalonePage ? " standalone-page-content" : "")} print-layout")">
         @if (_currentUser != null && (_currentUser.IsAdmin || _currentUser.HasPermission(AppPermissions.Admin.ManageSettings)))
         {
             var storageStatus = StorageHealth.Status;
@@ -336,6 +339,7 @@
     private bool _pushPromptEvaluated = false;
     private bool _isChatPage;
     private bool _isChatChannelOpen;
+    private bool _isStandalonePage;
     private string _lastRoutePath = string.Empty;
     private bool _hideLicenseBanner = false;
     private bool IsReadOnlyOrRestricted => _currentUser == null || !_currentUser.IsActive || _currentUser.IsBanned || _currentUser.IsSuspended;
@@ -382,6 +386,7 @@
         _isChatPage = IsChatPageUrl(Nav.Uri);
         _isChatChannelOpen = IsChatChannelUrl(Nav.Uri);
         _lastRoutePath = ExtractNormalizedPath(Nav.Uri);
+        _isStandalonePage = IsStandalonePageRoute(_lastRoutePath);
         Nav.LocationChanged += HandleLocationChanged;
         CircuitContext.OnChatChannelOpenChanged += HandleChatChannelOpenChanged;
         
@@ -633,6 +638,9 @@
     private static bool IsAlbumsRoute(string normalizedPath) =>
         normalizedPath == "/albums" || normalizedPath.StartsWith("/albums/", StringComparison.Ordinal);
 
+    private static bool IsStandalonePageRoute(string normalizedPath) =>
+        normalizedPath.StartsWith("/albums/event/", StringComparison.Ordinal);
+
     private void HandleLocationChanged(object? sender, LocationChangedEventArgs e)
     {
         var previousPath = _lastRoutePath;
@@ -642,10 +650,12 @@
 
         var newIsChatPage = IsChatPageUrl(e.Location);
         var newIsChatChannelOpen = IsChatChannelUrl(e.Location);
-        bool layoutStateChanged = _isChatChannelOpen != newIsChatChannelOpen;
+        var newIsStandalonePage = IsStandalonePageRoute(nextPath);
+        bool layoutStateChanged = _isChatChannelOpen != newIsChatChannelOpen || _isStandalonePage != newIsStandalonePage;
         bool wasChatPage = _isChatPage;
         _isChatPage = newIsChatPage;
         _isChatChannelOpen = newIsChatChannelOpen;
+        _isStandalonePage = newIsStandalonePage;
         if (StartupTimings.IsChatProfilerEnabled)
         {
             StartupTimings.AddChatTransition($"Server: MainLayout[{_diagTag}].HandleLocationChanged (_isChatChannelOpen={_isChatChannelOpen}, changed={layoutStateChanged}, intercepted={e.IsNavigationIntercepted}, location={new Uri(e.Location).PathAndQuery})");
@@ -820,6 +830,8 @@
 
             if (_currentUser is { IsActive: true, IsBanned: false })
             {
+                await HandleSocialLinkRedirectFeedbackAsync();
+
                 if (!string.IsNullOrEmpty(_currentSessionId))
                 {
                     var currentSession = Db.DeviceSessions.GetById(_currentSessionId);
@@ -1363,7 +1375,6 @@
 {
 { x => x.Employee, _currentUser }
 };
-        var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Small, FullWidth = true };
         var dialog = await DialogService.ShowAsync<EditProfileDialog>("Edit Profile", parameters);
         var result = await dialog.Result;
 
@@ -1388,6 +1399,61 @@
             FullWidth = true
         };
         await DialogService.ShowAsync<UserSettingsDialog>("", parameters, options);
+    }
+
+    private async Task HandleSocialLinkRedirectFeedbackAsync()
+    {
+        try
+        {
+            var uri = new Uri(Nav.Uri);
+            if (string.IsNullOrEmpty(uri.Query)) return;
+
+            var parsed = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+            if (!parsed.TryGetValue("social_link", out var statusVals)) return;
+
+            var status = statusVals.ToString();
+            var providerId = parsed.TryGetValue("provider", out var provVals) ? provVals.ToString() : string.Empty;
+            var providerName = Spokes_Server.Core.Configuration.SocialAuthProviders.GetDisplayName(providerId);
+
+            if (string.Equals(status, "success", StringComparison.OrdinalIgnoreCase))
+            {
+                Snackbar.Add(string.Format(Loc["{0} account linked to your profile."].Value, providerName), Severity.Success);
+            }
+            else if (string.Equals(status, "error", StringComparison.OrdinalIgnoreCase))
+            {
+                var reason = parsed.TryGetValue("reason", out var reasonVals) ? reasonVals.ToString().ToLowerInvariant() : string.Empty;
+                if (!string.Equals(reason, "provider_cancelled", StringComparison.OrdinalIgnoreCase))
+                {
+                    var errMsg = reason switch
+                    {
+                        "already_linked_other_user" => string.Format(Loc["This {0} account is already linked to another user on this server."].Value, providerName),
+                        "session_mismatch" => Loc["Your session changed before linking finished. Please try again."].Value,
+                        "license_expired" => Loc["Social login is currently unavailable because this server's Spokes Pass has expired."].Value,
+                        "server_url_unconfigured" => Loc["Linking social accounts requires an administrator to configure Server Public URL in System Setup."].Value,
+                        "self_link_disabled" => Loc["Self-service social account linking is disabled by your server administrator."].Value,
+                        "demo_mode" => Loc["Linking and unlinking sign-in accounts is disabled in Demo Mode."].Value,
+                        _ => Loc["Unable to link sign-in account. Please try again."].Value
+                    };
+                    Snackbar.Add(errMsg, Severity.Error);
+                }
+            }
+
+            // Strip query params cleanly without reloading the Blazor circuit
+            var remaining = parsed
+                .Where(kv => !string.Equals(kv.Key, "social_link", StringComparison.OrdinalIgnoreCase) &&
+                             !string.Equals(kv.Key, "provider", StringComparison.OrdinalIgnoreCase) &&
+                             !string.Equals(kv.Key, "reason", StringComparison.OrdinalIgnoreCase))
+                .ToDictionary(kv => kv.Key, kv => (string?)kv.Value.ToString());
+
+            var cleanPath = remaining.Count > 0
+                ? Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(uri.AbsolutePath, remaining)
+                : uri.AbsolutePath;
+            await JS.InvokeVoidSafeAsync("window.history.replaceState", null, "", cleanPath);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "[MainLayout] Failed processing social_link query feedback");
+        }
     }
 
     // --- Presence Connection Registration ---
@@ -1464,6 +1530,7 @@
         CircuitContext.DeviceType = deviceType;
         CircuitContext.HasPushEnabled = initialHasPushEnabled;
         CircuitContext.IsCapacitorApp = isCapacitorApp;
+        CircuitContext.SupportsDesktopExternalAuth = isDesktopClient && (clientInit?.SupportsDesktopExternalAuth == true);
         CircuitContext.IsIdle = false;
 
         if (_isDisposed || !CircuitContext.CanRegisterPresence)
@@ -1530,7 +1597,6 @@
             var currentSession = !string.IsNullOrEmpty(_currentSessionId) ? Db.DeviceSessions.GetById(_currentSessionId) : null;
             bool isDesktopClient = (clientInit?.IsDesktopApp == true) || _isDesktopSession;
             bool isNativeApp = !isDesktopClient && ((clientInit?.IsCapacitorApp == true) || _isCapacitorApp);
-            bool isCapacitorApp = _isCapacitorApp;
             var deviceType = CircuitContext.DeviceType;
             bool isExplicitlyDisabled = currentSession?.PushExplicitlyDisabled == true;
 
@@ -1918,9 +1984,9 @@
 
     private sealed class LayoutClientInitResult
     {
-        public string Platform { get; set; } = "web";
         public bool IsCapacitorApp { get; set; }
         public bool IsDesktopApp { get; set; }
+        public bool SupportsDesktopExternalAuth { get; set; }
         public string DeviceType { get; set; } = global::Spokes_Server.Core.Models.Core.DeviceType.Desktop;
         public bool? IsFocused { get; set; }
         public Dictionary<string, object>? ExistingSubscription { get; set; }

@@ -495,9 +495,9 @@ public sealed class ChatAlbumPollSlideshowAndVaultSecurityTests : IDisposable
     [Fact]
     public void ChatCategories_EnforcePermissionsPinArchiveAndAbortDeleteOnLockedEncryptedChannel()
     {
-        var manager = SaveEmployee("mgr-110", permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.EditAllPublicChannels]);
+        var manager = SaveEmployee("mgr-110", permissions: [AppPermissions.Chat.Use, AppPermissions.Silos.ManageAll]);
         var plainUser = SaveEmployee("plain-110", permissions: AppPermissions.Chat.Use);
-        var suspendedMgr = SaveEmployee("susp-110", isSuspended: true, permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.EditAllPublicChannels]);
+        var suspendedMgr = SaveEmployee("susp-110", isSuspended: true, permissions: [AppPermissions.Chat.Use, AppPermissions.Silos.ManageAll]);
 
         var sysArchive = new ChatCategory { Id = "sys_archive", Name = "Archive", DisplayOrder = 10000, IsSystem = true };
         var sysPublic = new ChatCategory { Id = "sys_public", Name = "Public", DisplayOrder = -600, IsSystem = true };

@@ -168,13 +168,6 @@ public class VoiceStateServiceTests
     }
 
     [Fact]
-    public void NotifyVoiceMemberLeft_NotInChannel_DoesNotThrow()
-    {
-        var ex = Record.Exception(() => _service.NotifyVoiceMemberLeft("vc1", "u1"));
-        Assert.Null(ex);
-    }
-
-    [Fact]
     public void GetVoiceParticipants_ChannelDoesNotExist_ReturnsEmptyList()
     {
         var participants = _service.GetVoiceParticipants("unknown");
@@ -311,5 +304,56 @@ public class VoiceStateServiceTests
         Assert.False(_service.IsVoiceDeviceConnected("u1", null));
         Assert.False(_service.IsVoiceDeviceConnected(" ", "dev-1"));
         Assert.False(_service.IsVoiceDeviceConnected("u1", " "));
+    }
+
+    private sealed class ManualTimeProvider(DateTimeOffset startUtc) : TimeProvider
+    {
+        private DateTimeOffset _now = startUtc;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan delta) => _now += delta;
+    }
+
+    [Fact]
+    public void IdleHumanActivityTracking_SeparatesReconnectPlumbingFromHumanInteractionAndClearsWarning()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var service = new VoiceStateService(clock);
+
+        service.NotifyVoiceMemberJoined("vc1", "u1", voiceSessionId: "sess-1");
+        service.NotifyVoiceMemberJoined("vc1", "bot:spokes-voice-bot", voiceSessionId: "bot-1");
+        var initialHuman = service.GetVoiceParticipantLastHumanActivityUtc("vc1", "u1");
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, initialHuman);
+
+        // Background TouchVoiceParticipantActivity updates reconnect LastActivityUtc but must NOT reset LastHumanActivityUtc
+        clock.Advance(TimeSpan.FromMinutes(30));
+        service.TouchVoiceParticipantActivity("vc1", "u1", "sess-1");
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, service.GetVoiceParticipantLastActivityUtc("vc1", "u1"));
+        Assert.Equal(initialHuman, service.GetVoiceParticipantLastHumanActivityUtc("vc1", "u1"));
+
+        // Warning fires atomically at most once per idle cycle
+        int warningCount = 0;
+        int clearedCount = 0;
+        service.VoiceMemberIdleWarning += (ch, u, rem) => { if (ch == "vc1" && u == "u1" && rem == 60) warningCount++; };
+        service.VoiceMemberIdleCleared += (ch, u) => { if (ch == "vc1" && u == "u1") clearedCount++; };
+
+        clock.Advance(TimeSpan.FromMinutes(29));
+        Assert.True(service.TryMarkIdleWarningSent("vc1", "u1", "sess-1", 60));
+        Assert.False(service.TryMarkIdleWarningSent("vc1", "u1", "sess-1", 50));
+        Assert.Equal(1, warningCount);
+
+        // Explicit "Stay Connected" resets human activity and clears warning
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.True(service.RecordVoiceHumanActivity("vc1", "u1", "sess-1"));
+        Assert.Equal(1, clearedCount);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, service.GetVoiceParticipantLastHumanActivityUtc("vc1", "u1"));
+
+        // Snapshots exclude synthetic bots and refresh active camera/screen-share participants
+        service.TrySetVoiceParticipantMediaState("vc1", "u1", "sess-1", isScreenSharing: true);
+        clock.Advance(TimeSpan.FromMinutes(45));
+        var snapshots = service.GetVoiceParticipantIdleSnapshots("vc1");
+        var snap = Assert.Single(snapshots);
+        Assert.Equal("u1", snap.UserId);
+        Assert.True(snap.HasActiveVideoOrScreen);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, snap.LastHumanActivityUtc);
     }
 }

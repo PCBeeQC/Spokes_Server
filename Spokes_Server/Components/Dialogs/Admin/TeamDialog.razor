@@ -1,15 +1,34 @@
+@using Spokes_Server.Core.Models.Core
 @inject AppLabelService AppLabels
+@inject ISnackbar Snackbar
 
 <MudDialog>
     <DialogContent>
-        <MudForm @ref="form" @bind-IsValid="@success">
+        <MudForm @ref="form">
             <MudGrid>
                 <MudItem xs="12" sm="6">
                     <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Team.Name" Label="@string.Format(Loc["{0} Name"].Value, AppLabels.Team)" Required="true" />
                 </MudItem>
                 <MudItem xs="12" sm="6">
-                    <MudColorPicker Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" Label="@string.Format(Loc["{0} Color"].Value, AppLabels.Team)" @bind-Text="Team.Color" Style="@($"color: {Team.Color};")" />
+                    <MudColorPicker Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" ShowAlpha="false" Label="@string.Format(Loc["{0} Color"].Value, AppLabels.Team)" @bind-Text="Team.Color" Style="@($"color: {HexColorHelper.NormalizeOrDefault(Team.Color, Colors.DeepPurple.Default)};")" />
                 </MudItem>
+                @if (AvailableSilos.Count > 1 && !LockSilo)
+                {
+                    <MudItem xs="12">
+                        <MudSelect T="string"
+                                   Label="@Loc["Silo"]"
+                                   Value="@SelectedSiloId"
+                                   ValueChanged="OnSiloChanged"
+                                   Variant="Variant.Outlined"
+                                   Margin="Margin.Dense"
+                                   ShrinkLabel="true">
+                            @foreach (var silo in AvailableSilos)
+                            {
+                                <MudSelectItem T="string" Value="@silo.Id">@silo.Name</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </MudItem>
+                }
                 <MudItem xs="12">
                     <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Team.Description" Label="@Loc["Description"]" />
                 </MudItem>
@@ -20,25 +39,27 @@
                     }
                     else
                     {
-                        <EmployeeAutocomplete Employees="@Employees"
-                                              ValueId="@Team.LeaderId"
-                                              ValueIdChanged="@(id => Team.LeaderId = id ?? string.Empty)"
-                                              Label="@string.Format(Loc["{0} Leader"].Value, AppLabels.Team)"
-                                              Variant="Variant.Outlined"
-                                              Margin="Margin.Dense"
-                                              ShrinkLabel="true"
-                                              Clearable="true" />
+                        <UserSelect Employees="@ScopedEmployees"
+                                    ValueId="@Team.LeaderId"
+                                    ValueIdChanged="@(id => Team.LeaderId = id ?? string.Empty)"
+                                    Label="@string.Format(Loc["{0} Leader"].Value, AppLabels.Team)"
+                                    Variant="Variant.Outlined"
+                                    Margin="Margin.Dense"
+                                    ShrinkLabel="true"
+                                    Clearable="true" />
                     }
                 </MudItem>
 
                 <!-- Member Picker -->
                 <MudItem xs="12">
                     <MudText Typo="Typo.subtitle2" Class="mb-1">@string.Format(Loc["{0} Members"].Value, AppLabels.Team)</MudText>
-                    <EmployeeMultiPicker Employees="@Employees"
-                                         @bind-SelectedUserIds="SelectedMemberIds"
-                                         ExcludeCurrentUser="false"
-                                         ChipColor="Color.Default"
-                                         Label="@Loc["Add Member"]" />
+                    <UserSelect MultiSelection="true"
+                                Employees="@ScopedEmployees"
+                                SelectedUserIds="@SelectedMemberIds"
+                                SelectedUserIdsChanged="@(ids => SelectedMemberIds = ids.ToList())"
+                                ExcludeCurrentUser="false"
+                                ChipColor="Color.Default"
+                                Label="@Loc["Add Member"]" />
                 </MudItem>
 
             </MudGrid>
@@ -54,17 +75,61 @@
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
     [Parameter] public Team Team { get; set; } = default!;
     [Parameter] public List<Employee> Employees { get; set; } = [];
+    [Parameter] public List<Silo> AvailableSilos { get; set; } = [];
+    [Parameter] public bool LockSilo { get; set; }
     [Parameter] public bool LockLeader { get; set; }
     [Parameter] public string LockedLeaderLabel { get; set; } = string.Empty;
 
     private MudForm form = default!;
-    private bool success;
     private List<string> SelectedMemberIds { get; set; } = [];
+    private string? SelectedSiloId { get; set; }
+
+    private List<Employee> ScopedEmployees
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(SelectedSiloId) || AvailableSilos.Count == 0)
+            {
+                return Employees;
+            }
+            var silo = AvailableSilos.FirstOrDefault(s => s.Id == SelectedSiloId);
+            return silo == null ? Employees : Employees.Where(e => silo.IsMember(e.Id)).ToList();
+        }
+    }
 
     protected override void OnInitialized()
     {
-        // Initialize members who are currently in this team
-        SelectedMemberIds = Employees.Where(e => e.TeamId == Team.Id).Select(e => e.Id).ToList();
+        if (AvailableSilos.Count > 0)
+        {
+            var normalized = SiloConstants.NormalizeSiloId(Team.SiloId);
+            SelectedSiloId = AvailableSilos.Any(s => s.Id == normalized)
+                ? normalized
+                : AvailableSilos[0].Id;
+            Team.SiloId = SelectedSiloId;
+        }
+
+        // Initialize members from Team.MemberIds union Employee.TeamId
+        var set = new HashSet<string>(Team.MemberIds ?? [], StringComparer.OrdinalIgnoreCase);
+        foreach (var emp in Employees.Where(e => string.Equals(e.TeamId, Team.Id, StringComparison.OrdinalIgnoreCase)))
+        {
+            set.Add(emp.Id);
+        }
+        SelectedMemberIds = set.ToList();
+    }
+
+    private void OnSiloChanged(string? siloId)
+    {
+        SelectedSiloId = siloId;
+        Team.SiloId = siloId;
+        var silo = AvailableSilos.FirstOrDefault(s => s.Id == siloId);
+        if (silo != null)
+        {
+            SelectedMemberIds = SelectedMemberIds.Where(id => silo.IsMember(id)).ToList();
+            if (!string.IsNullOrEmpty(Team.LeaderId) && !silo.IsMember(Team.LeaderId))
+            {
+                Team.LeaderId = string.Empty;
+            }
+        }
     }
 
     private void Cancel() => MudDialog.Cancel();
@@ -72,14 +137,20 @@
     private async Task Submit()
     {
         await form.ValidateAsync();
-        if (success)
+        if (!form.IsValid)
         {
-            MudDialog.Close(DialogResult.Ok(new TeamDialogResult 
-            { 
-                Team = Team, 
-                MemberIds = SelectedMemberIds.ToList() 
-            }));
+            Snackbar.Add(Loc["Please check the highlighted fields before saving."].Value, Severity.Warning);
+            return;
         }
+
+        Team.Color = HexColorHelper.NormalizeOrNull(Team.Color) ?? string.Empty;
+        Team.SiloId = SelectedSiloId ?? Team.SiloId;
+        Team.MemberIds = SelectedMemberIds.Distinct(StringComparer.Ordinal).ToList();
+        MudDialog.Close(DialogResult.Ok(new TeamDialogResult
+        {
+            Team = Team,
+            MemberIds = SelectedMemberIds.ToList()
+        }));
     }
 
     public class TeamDialogResult

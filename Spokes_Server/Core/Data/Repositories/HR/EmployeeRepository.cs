@@ -1,9 +1,7 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Security;
 
@@ -58,65 +56,15 @@ public class EmployeeRepository : JsonRepository<Employee>
 
     protected override void QueueSaveWrite(Employee item) => QueueEncryptedWrite(item);
 
-    public override void LoadFromDisk()
+    protected override Employee? DeserializeLoadedFile(string filePath, string json, out bool needsMigrationWrite)
     {
-        lock (_loadLock)
-        {
-            if (!Directory.Exists(_basePath))
-            {
-                RawCache.Clear();
-                _isLoaded = true;
-                RaiseOnLoaded();
-                return;
-            }
+        needsMigrationWrite = false;
+        var rootNode = JsonNode.Parse(json)?.AsObject();
+        if (rootNode == null) return null;
 
-            string[] files = [];
-            try
-            {
-                files = Directory.GetFiles(_basePath, _searchPattern, SearchOption.AllDirectories);
-            }
-            catch (IOException ex)
-            {
-                _logger?.LogError(ex, "[EmployeeRepository] Failed to read files from {BasePath}", _basePath);
-                return;
-            }
-
-            var itemsToResave = new List<Employee>();
-            RawCache.Clear();
-            foreach (var file in files)
-            {
-                try
-                {
-                    var json = File.ReadAllText(file);
-                    var rootNode = JsonNode.Parse(json)?.AsObject();
-                    if (rootNode == null) continue;
-
-                    var employeeIdHint = rootNode["Id"]?.GetValue<string>() ?? file;
-                    bool needsMigrationWrite = DecryptLoadedJson(rootNode, employeeIdHint);
-
-                    var emp = rootNode.Deserialize<Employee>();
-                    if (emp == null) continue;
-
-                    RawCache[emp.Id] = emp;
-                    if (needsMigrationWrite)
-                    {
-                        itemsToResave.Add(emp);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger?.LogWarning(ex, "[EmployeeRepository] Failed to deserialize {File}", file);
-                }
-            }
-
-            _isLoaded = true;
-            foreach (var emp in itemsToResave)
-            {
-                QueueEncryptedWrite(emp);
-            }
-
-            RaiseOnLoaded();
-        }
+        var employeeIdHint = rootNode["Id"]?.GetValue<string>() ?? filePath;
+        needsMigrationWrite = DecryptLoadedJson(rootNode, employeeIdHint);
+        return rootNode.Deserialize<Employee>();
     }
 
     private bool DecryptLoadedJson(JsonObject rootNode, string employeeId)

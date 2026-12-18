@@ -2,10 +2,6 @@
 
 <MudDialog>
     <DialogContent>
-        @if (!string.IsNullOrWhiteSpace(AlertText))
-        {
-            <MudAlert Severity="@AlertSeverity" Dense="true" Class="mb-3">@AlertText</MudAlert>
-        }
         <MudText>@(ContentText == "Are you sure?" ? Loc["Are you sure?"].Value : ContentText)</MudText>
         @if (ShowReasonInput)
         {
@@ -43,8 +39,6 @@
     [Parameter] public string? CancelText { get; set; }
     [Parameter] public Color Color { get; set; } = Color.Primary;
     [Parameter] public Func<Task>? OnConfirmAsync { get; set; }
-    [Parameter] public string? AlertText { get; set; }
-    [Parameter] public Severity AlertSeverity { get; set; } = Severity.Warning;
     [Parameter] public bool ShowReasonInput { get; set; }
     [Parameter] public bool ReasonRequired { get; set; }
     [Parameter] public string? ReasonLabel { get; set; }

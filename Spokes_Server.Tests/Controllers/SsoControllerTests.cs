@@ -184,23 +184,15 @@ public class SsoControllerTests : TestDataTestBase
         Assert.Equal("INVALID_REFERER", failure.Code);
     }
 
-    [Fact]
-    public async Task MobileBootstrap_WithNullOrEmptyToken_RedirectsToMobileLogin()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("invalid-token-xyz")]
+    public async Task MobileBootstrap_WithMissingOrInvalidToken_RedirectsToMobileLogin(string? token)
     {
         var controller = CreateController();
 
-        var result = await controller.MobileBootstrap(null, "dev123", "/dashboard");
-
-        var redirect = Assert.IsType<RedirectResult>(result);
-        Assert.StartsWith("/mobile-login?returnUrl=", redirect.Url);
-    }
-
-    [Fact]
-    public async Task MobileBootstrap_WithInvalidToken_RedirectsToMobileLogin()
-    {
-        var controller = CreateController();
-
-        var result = await controller.MobileBootstrap("invalid-token-xyz", "dev123", "/dashboard");
+        var result = await controller.MobileBootstrap(token, "dev123", "/dashboard");
 
         var redirect = Assert.IsType<RedirectResult>(result);
         Assert.StartsWith("/mobile-login?returnUrl=", redirect.Url);
@@ -293,10 +285,11 @@ public class SsoControllerTests : TestDataTestBase
     {
         var (employee, rawToken, session) = SeedActiveEmployeeWithSession("device-auto");
         var context = new DefaultHttpContext();
-        context.Request.Headers.Cookie = $"Spokes_Refresh={rawToken}";
+        context.Request.Headers.Cookie = $"Spokes_Refresh={rawToken}; Spokes_Device=device-auto";
         var controller = CreateController(httpContext: context);
 
-        var result = await controller.LoginAuto("/accounting", "device-auto", null);
+        // Even with a spoofed cross-site ?deviceId query param, cookie-bound Spokes_Device succeeds
+        var result = await controller.LoginAuto("/accounting", "spoofed-query-device", null);
 
         var redirect = Assert.IsType<RedirectResult>(result);
         Assert.Equal("/accounting", redirect.Url);
@@ -333,7 +326,7 @@ public class SsoControllerTests : TestDataTestBase
         var result = await controller.LoginAuto("/accounting", null, null);
 
         var redirect = Assert.IsType<RedirectResult>(result);
-        Assert.Equal("/session-expired?returnUrl=%2Faccounting", redirect.Url);
+        Assert.Equal("/session-expired?reason=cookie_loop&returnUrl=%2Faccounting", redirect.Url);
     }
 
     [Fact]
@@ -387,7 +380,7 @@ public class SsoControllerTests : TestDataTestBase
         var result = await controller.LoginAuto("/projects", null, "1");
 
         var redirect = Assert.IsType<RedirectResult>(result);
-        Assert.Equal("/session-expired?returnUrl=%2Fprojects", redirect.Url);
+        Assert.Equal("/session-expired?reason=sso_error&returnUrl=%2Fprojects", redirect.Url);
     }
 
     [Fact]
@@ -518,36 +511,41 @@ public class SsoControllerTests : TestDataTestBase
     #region Logout Tests
 
     [Fact]
-    public async Task Logout_StandardClient_InitiatesHandoffAndReturnsSignOut()
+    public async Task Logout_StandardClient_RevokesActiveSessionAndRedirectsToLogin()
     {
-        var (employee, _, session) = SeedActiveEmployeeWithSession();
+        var (_, rawToken, session) = SeedActiveEmployeeWithSession();
         var context = new DefaultHttpContext();
-        context.Request.Headers.Cookie = $"Spokes_Refresh={session.Id}";
+        context.Request.Headers["Origin"] = "http://localhost:5000";
+        context.Request.Headers.Cookie = $"Spokes_Refresh={rawToken}; Spokes_Device={session.DeviceId}";
         var controller = CreateController(httpContext: context);
 
         var result = await controller.Logout();
 
-        // Standard desktop client initiates IdP sign-out
-        Assert.NotNull(result);
+        var redirect = Assert.IsType<RedirectResult>(result);
+        Assert.Equal("/authentication/login", redirect.Url);
+        Assert.NotNull(_db.DeviceSessions.GetById(session.Id)?.RevokedAt);
     }
 
     [Fact]
-    public async Task Logout_MobileClient_InitiatesMobileLogoutHandoff()
+    public async Task Logout_MobileClient_RevokesActiveSessionAndReturnsMobileLogoutHtml()
     {
-        var (employee, _, session) = SeedActiveEmployeeWithSession();
+        var (_, rawToken, session) = SeedActiveEmployeeWithSession();
         var context = new DefaultHttpContext();
+        context.Request.Headers["Origin"] = "http://localhost:5000";
+        context.Request.Headers.Cookie = $"Spokes_Refresh={rawToken}; Spokes_Device={session.DeviceId}";
         context.Request.ContentType = "application/x-www-form-urlencoded";
-        var formCollection = new FormCollection(new Dictionary<string, Microsoft.Extensions.Primitives.StringValues>
+        context.Request.Form = new FormCollection(new Dictionary<string, Microsoft.Extensions.Primitives.StringValues>
         {
             ["client"] = "mobile"
         });
-        context.Request.Form = formCollection;
-
         var controller = CreateController(httpContext: context);
 
         var result = await controller.Logout();
 
-        Assert.NotNull(result);
+        var content = Assert.IsType<ContentResult>(result);
+        Assert.Equal("text/html", content.ContentType);
+        Assert.Contains("/js/spokes-mobile-sso.js", content.Content);
+        Assert.NotNull(_db.DeviceSessions.GetById(session.Id)?.RevokedAt);
     }
 
     #endregion

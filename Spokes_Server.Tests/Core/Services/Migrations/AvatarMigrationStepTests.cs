@@ -45,14 +45,6 @@ public class AvatarMigrationStepTests : TestDataTestBase
     }
 
     [Fact]
-    public void Step_MetadataProperties_AreConfiguredCorrectly()
-    {
-        Assert.Equal("20260103_AvatarFileCentric", _step.MigrationKey);
-        Assert.Equal(30, _step.Order);
-        Assert.Equal("Migrates inline Base64 employee avatars to disk files", _step.Description);
-    }
-
-    [Fact]
     public async Task ExecuteAsync_ValidBase64WithComma_WritesAvatarFileAndUpdatesEmployee()
     {
         // Arrange

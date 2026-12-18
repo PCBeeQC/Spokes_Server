@@ -9,6 +9,7 @@ public class ChannelPreviewSummary
     public string MessageId { get; set; } = string.Empty;
     public string ChannelId { get; set; } = string.Empty;
     public string SenderId { get; set; } = string.Empty;
+    public string? SenderDisplayName { get; set; }
     public DateTime SentAt { get; set; }
     public string? PreviewText { get; set; }
     public bool IsEncrypted { get; set; }

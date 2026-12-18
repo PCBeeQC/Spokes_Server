@@ -255,7 +255,6 @@ export function initLongPress(containerOrId, dotNetHelper) {
     let preventClickWaitingForRelease = false;
     let pressingRow = null;
     let pressingTarget = null;
-    let pressingReactionEmoji = null;
     let startX = null;
     let startY = null;
     let moved = false;
@@ -271,34 +270,45 @@ export function initLongPress(containerOrId, dotNetHelper) {
             document.removeEventListener('click', preventClickHandler, true);
             preventClickHandler = null;
         }
+        if (preventClickFreshTouchHandler) {
+            document.removeEventListener('touchstart', preventClickFreshTouchHandler, true);
+            document.removeEventListener('pointerdown', preventClickFreshTouchHandler, true);
+            preventClickFreshTouchHandler = null;
+        }
         preventClickRoot = null;
         preventClickWaitingForRelease = false;
     };
+
+    let preventClickFreshTouchHandler = null;
 
     const armPreventClick = (rootEl) => {
         clearPreventClick();
         if (!rootEl) return;
         preventClickRoot = rootEl;
         preventClickWaitingForRelease = true;
+
+        // Suppress ANY synthesized click (regardless of target!) while the long-press finger is
+        // still held down or immediately after release — because the action sheet mounts under the
+        // finger and a slight shift before liftoff would otherwise tap an emoji reaction immediately.
         preventClickHandler = (ev) => {
-            const clickTarget = resolveClosestTarget(ev.target);
-            const isInsidePressedTarget = Boolean(
-                preventClickRoot &&
-                clickTarget &&
-                (clickTarget === preventClickRoot ||
-                    (typeof preventClickRoot.contains === 'function' && preventClickRoot.contains(clickTarget)))
-            );
-            if (isInsidePressedTarget) {
-                ev.stopPropagation();
-                ev.preventDefault();
+            ev.stopPropagation();
+            ev.preventDefault();
+            if (!preventClickWaitingForRelease) {
                 clearPreventClick();
-                return;
             }
-            // Click landed outside the long-pressed element (e.g. inside the opened dialog or action sheet):
-            // allow it through and clear stale suppression immediately.
-            clearPreventClick();
         };
+
+        // Once the long-press touch has released, any brand-new touchstart/pointerdown starts a
+        // fresh intentional gesture and immediately disarms the stale click suppressor.
+        preventClickFreshTouchHandler = () => {
+            if (!preventClickWaitingForRelease) {
+                clearPreventClick();
+            }
+        };
+
         document.addEventListener('click', preventClickHandler, true);
+        document.addEventListener('touchstart', preventClickFreshTouchHandler, true);
+        document.addEventListener('pointerdown', preventClickFreshTouchHandler, true);
         // Safety cap in case touchend never fires (e.g. OS gesture / modal takeover).
         preventClickTimer = setTimeout(clearPreventClick, LONG_PRESS_MAX_SUPPRESS_MS);
     };
@@ -352,7 +362,6 @@ export function initLongPress(containerOrId, dotNetHelper) {
             pressingTarget = null;
         }
         pressingRow = null;
-        pressingReactionEmoji = null;
         startX = null;
         startY = null;
         moved = false;
@@ -413,7 +422,6 @@ export function initLongPress(containerOrId, dotNetHelper) {
 
         pressingRow = row;
         pressingTarget = activeTarget;
-        pressingReactionEmoji = activeReactionEmoji;
         moved = false;
         triggered = false;
         const touch = e.touches && e.touches[0];
@@ -561,7 +569,6 @@ let readReceiptFocusHandler = null;
 let readReceiptTimeoutId = null;
 let pendingSeenIds = new Set();
 let pendingSeenFlushTimer = null;
-let pendingSeenChannelId = null;
 const READ_RECEIPT_COALESCE_MS = 350;
 
 function clearPendingSeenBatch() {
@@ -570,7 +577,6 @@ function clearPendingSeenBatch() {
         pendingSeenFlushTimer = null;
     }
     pendingSeenIds.clear();
-    pendingSeenChannelId = null;
 }
 
 function isWindowActivelyViewed() {
@@ -637,7 +643,6 @@ export function initReadReceiptObserver(containerOrId, dotNetHelper) {
         });
 
         if (addedAny && !window._blazorDisconnected) {
-            pendingSeenChannelId = boundChannelId;
             if (pendingSeenFlushTimer) {
                 clearTimeout(pendingSeenFlushTimer);
             }

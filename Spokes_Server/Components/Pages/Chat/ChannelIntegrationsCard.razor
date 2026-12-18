@@ -1,0 +1,296 @@
+@using Spokes_Server.Components.Dialogs.Communication.Integrations
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Communication.Integrations
+@using Spokes_Server.Core.Services.Communication.Integrations
+@inject Database Db
+@inject IntegrationManagementService Integrations
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+
+@if (Channel != null && Channel.ChannelType != ChatChannelType.Direct && Channel.ChannelType != ChatChannelType.Group)
+{
+    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+        <div class="d-flex align-center justify-space-between px-3 py-2">
+            <div class="d-flex align-center">
+                <MudIcon Icon="@Icons.Material.Filled.SmartToy" Size="Size.Small" Class="mr-2" />
+                <MudText Typo="Typo.subtitle2">@Loc["Bots & Webhooks"]</MudText>
+            </div>
+            @if (!Channel.IsEncrypted && !Channel.IsArchived)
+            {
+                <MudTooltip Text="@Loc["Copy Matrix Room ID"]">
+                    <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Size="Size.Small" OnClick="CopyMatrixRoomIdAsync" />
+                </MudTooltip>
+            }
+        </div>
+        <MudDivider />
+        <div class="px-3 py-2 d-flex flex-column gap-3">
+            @if (Channel.IsEncrypted)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Icon="@Icons.Material.Filled.Lock">
+                    @Loc["External bots and webhooks require an unencrypted channel."]
+                </MudAlert>
+            }
+            else
+            {
+                @* ─── Incoming Webhooks ─── *@
+                <div>
+                    <div class="d-flex align-center justify-space-between mb-1">
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);"><b>@Loc["Incoming Webhooks"]</b></MudText>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                   StartIcon="@Icons.Material.Filled.Add" Disabled="@Channel.IsArchived" OnClick="CreateWebhookAsync">
+                            @Loc["Add"]
+                        </MudButton>
+                    </div>
+
+                    @if (_webhooks.Count == 0)
+                    {
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@Loc["No webhooks yet. Add one for Discord, Slack, or GitHub/Gitea alerts."]</MudText>
+                    }
+                    else
+                    {
+                        <MudStack Spacing="1">
+                            @foreach (var wh in _webhooks)
+                            {
+                                <div class="d-flex align-center justify-space-between gap-1 pa-1 rounded" style="background: var(--mud-palette-background-gray);">
+                                    <div class="d-flex align-center gap-2 min-w-0 pl-1">
+                                        <IntegrationAvatar Webhook="@wh" Size="Size.Small" Style="width: 28px; height: 28px; flex-shrink: 0;" />
+                                        <div class="min-w-0">
+                                            <MudText Typo="Typo.body2" Class="text-truncate"><b>@wh.Name</b></MudText>
+                                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@wh.TokenPrefix&hellip;</MudText>
+                                        </div>
+                                    </div>
+                                    <div class="d-flex align-center flex-shrink-0">
+                                        <MudTooltip Text="@Loc["Edit"]">
+                                            <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" Disabled="@Channel.IsArchived" OnClick="@(() => EditWebhookAsync(wh))" />
+                                        </MudTooltip>
+                                        <MudTooltip Text="@Loc["Send Test Message"]">
+                                            <MudIconButton Icon="@Icons.Material.Filled.Send" Size="Size.Small" Color="Color.Info" OnClick="@(() => SendTestMessageAsync(wh))" />
+                                        </MudTooltip>
+                                        <MudTooltip Text="@Loc["Rotate Token & View URLs"]">
+                                            <MudIconButton Icon="@Icons.Material.Filled.Key" Size="Size.Small" Color="Color.Warning" OnClick="@(() => RotateWebhookAsync(wh))" />
+                                        </MudTooltip>
+                                        <MudTooltip Text="@Loc["Delete"]">
+                                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteWebhookAsync(wh))" />
+                                        </MudTooltip>
+                                    </div>
+                                </div>
+                            }
+                        </MudStack>
+                    }
+                </div>
+
+                <MudDivider />
+
+                @* ─── Assigned Bots ─── *@
+                <div>
+                    <MudText Typo="Typo.caption" Class="d-block mb-1" Style="color: var(--mud-palette-text-secondary);"><b>@Loc["Assigned Bots"]</b></MudText>
+                    @if (_assignedBots.Count > 0)
+                    {
+                        <div class="d-flex flex-wrap gap-1 mb-2">
+                            @foreach (var bot in _assignedBots)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined"
+                                         OnClose="@(() => UnassignBot(bot))">
+                                    @bot.DisplayName (@@@bot.Handle)
+                                </MudChip>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption" Class="d-block mb-2" Style="color: var(--mud-palette-text-secondary);">@Loc["No bots assigned to this channel."]</MudText>
+                    }
+
+                    @if (_unassignedBots.Count > 0 && !Channel.IsArchived)
+                    {
+                        <div class="d-flex align-center gap-1" @key="@($"bot-select-{Channel.Id}-{_assignedBots.Count}")">
+                            <MudSelect T="string" @bind-Value="_botToAddId" Dense="true" Margin="Margin.Dense"
+                                       Variant="Variant.Outlined" Placeholder="@Loc["Add a bot..."]" Class="flex-grow-1">
+                                @foreach (var bot in _unassignedBots)
+                                {
+                                    <MudSelectItem T="string" Value="@bot.Id">@bot.DisplayName (@@@bot.Handle)</MudSelectItem>
+                                }
+                            </MudSelect>
+                            <MudIconButton Icon="@Icons.Material.Filled.AddCircle" Color="Color.Primary" Size="Size.Small"
+                                           Disabled="@string.IsNullOrEmpty(_botToAddId)" OnClick="AssignSelectedBot"
+                                           aria-label="@Loc["Assign bot"]" />
+                        </div>
+                    }
+                    else if (!Channel.IsArchived)
+                    {
+                        <MudText Typo="Typo.caption" Class="d-block" Style="color: var(--mud-palette-text-secondary);">
+                            @GetNoAssignableBotsHint()
+                        </MudText>
+                    }
+                </div>
+            }
+        </div>
+    </MudPaper>
+}
+
+@code {
+    [Parameter] public ChatChannel? Channel { get; set; }
+    [Parameter] public string CurrentUserId { get; set; } = string.Empty;
+    [Parameter] public int RefreshVersion { get; set; }
+    [Parameter] public EventCallback OnBotsChanged { get; set; }
+
+    private List<ChannelWebhook> _webhooks = [];
+    private List<BotIntegration> _assignedBots = [];
+    private List<BotIntegration> _unassignedBots = [];
+    private int _totalEnabledBotsCount;
+    private string? _botToAddId;
+    private string? _lastChannelId;
+    private int _lastRefreshVersion = -1;
+
+    protected override void OnParametersSet()
+    {
+        if (Channel?.Id != _lastChannelId || RefreshVersion != _lastRefreshVersion)
+        {
+            _lastChannelId = Channel?.Id;
+            _lastRefreshVersion = RefreshVersion;
+            Reload();
+        }
+    }
+
+    private void Reload()
+    {
+        if (Channel == null) return;
+        _webhooks = Db.ChannelWebhooks?.GetByChannel(Channel.Id) ?? [];
+        var allEnabledBots = Db.BotIntegrations?.GetAllOrdered().Where(b => b.IsEnabled).ToList() ?? [];
+        _totalEnabledBotsCount = allEnabledBots.Count;
+        _assignedBots = allEnabledBots.Where(b => b.AllowedChannelIds.Contains(Channel.Id)).ToList();
+        _unassignedBots = Integrations.GetAssignableBotsForChannel(Channel, CurrentUserId);
+        _botToAddId = null;
+    }
+
+    private string GetNoAssignableBotsHint()
+    {
+        if (_totalEnabledBotsCount == 0)
+            return Loc["No enabled bots exist on this server yet."].Value;
+        if (_assignedBots.Count >= _totalEnabledBotsCount)
+            return Loc["All enabled bots are already assigned to this channel."].Value;
+        return Loc["No other bots are enabled for channel-manager assignment. An administrator can assign them or allow channel manager assignment in Bot settings."].Value;
+    }
+
+    private async Task CopyMatrixRoomIdAsync()
+    {
+        if (Channel == null) return;
+        var roomId = Integrations.FormatMatrixRoomId(Channel.Id, Nav.BaseUri);
+        await JS.InvokeVoidSafeAsync("navigator.clipboard.writeText", roomId);
+        Snackbar.Add(string.Format(Loc["Matrix Room ID copied: {0}"].Value, roomId), Severity.Success);
+    }
+
+    private async Task CreateWebhookAsync()
+    {
+        if (Channel == null) return;
+        var parameters = new DialogParameters
+        {
+            ["ChannelId"] = Channel.Id,
+            ["CurrentUserId"] = CurrentUserId
+        };
+        var dialog = await DialogService.ShowAsync<ChannelWebhookDialog>(Loc["Create Incoming Webhook"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        Reload();
+    }
+
+    private async Task EditWebhookAsync(ChannelWebhook wh)
+    {
+        if (Channel == null) return;
+        var parameters = new DialogParameters
+        {
+            ["ChannelId"] = wh.ChannelId,
+            ["CurrentUserId"] = CurrentUserId,
+            ["ExistingWebhook"] = wh
+        };
+        var dialog = await DialogService.ShowAsync<ChannelWebhookDialog>(Loc["Edit Incoming Webhook"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        Reload();
+        if (result is { Canceled: false })
+        {
+            await OnBotsChanged.InvokeAsync();
+        }
+    }
+
+    private async Task RotateWebhookAsync(ChannelWebhook wh)
+    {
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Rotate Webhook Token"].Value,
+            string.Format(Loc["Rotate token for '{0}'? Existing URLs using the old token will stop working."].Value, wh.Name),
+            yesText: Loc["Rotate"].Value,
+            cancelText: Loc["Cancel"].Value);
+        if (confirmed != true) return;
+
+        var res = Integrations.RotateWebhookToken(wh.Id, CurrentUserId);
+        if (!res.IsSuccess || res.Value == null)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to rotate webhook token."].Value, Severity.Error);
+            return;
+        }
+
+        var parameters = new DialogParameters
+        {
+            ["ChannelId"] = wh.ChannelId,
+            ["CurrentUserId"] = CurrentUserId,
+            ["ExistingWebhook"] = res.Value.Webhook,
+            ["InitialPlaintextToken"] = res.Value.PlaintextToken
+        };
+        var dialog = await DialogService.ShowAsync<ChannelWebhookDialog>(Loc["Webhook Credentials"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        Reload();
+    }
+
+    private async Task SendTestMessageAsync(ChannelWebhook wh)
+    {
+        var res = await Integrations.SendTestWebhookMessageAsync(wh.Id, CurrentUserId);
+        if (res.IsSuccess)
+            Snackbar.Add(Loc["Test webhook message sent!"].Value, Severity.Success);
+        else
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to send test message."].Value, Severity.Error);
+    }
+
+    private async Task DeleteWebhookAsync(ChannelWebhook wh)
+    {
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Delete Incoming Webhook"].Value,
+            string.Format(Loc["Delete webhook '{0}'?"].Value, wh.Name),
+            yesText: Loc["Delete"].Value,
+            cancelText: Loc["Cancel"].Value);
+        if (confirmed != true) return;
+
+        var res = Integrations.DeleteChannelWebhook(wh.Id, CurrentUserId);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete webhook."].Value, Severity.Error);
+            return;
+        }
+        Reload();
+    }
+
+    private async Task AssignSelectedBot()
+    {
+        if (Channel == null || string.IsNullOrEmpty(_botToAddId)) return;
+        var res = Integrations.SetBotChannelAssignment(_botToAddId, Channel.Id, assign: true, CurrentUserId);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to assign bot."].Value, Severity.Error);
+            return;
+        }
+        Reload();
+        await OnBotsChanged.InvokeAsync();
+    }
+
+    private async Task UnassignBot(BotIntegration bot)
+    {
+        if (Channel == null) return;
+        var res = Integrations.SetBotChannelAssignment(bot.Id, Channel.Id, assign: false, CurrentUserId);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to unassign bot."].Value, Severity.Error);
+            return;
+        }
+        Reload();
+        await OnBotsChanged.InvokeAsync();
+    }
+}

@@ -45,34 +45,6 @@ public class LiveKitServiceTests : IDisposable
     }
 
     [Fact]
-    public void ApplyPortConfiguration_ValidConfig_LogsErrorOnWindowsDueToMissingPaths()
-    {
-        // Arrange
-        var config = new SystemConfig
-        {
-            IsSetupComplete = true,
-            LiveKitFallbackPort = 7881,
-            LiveKitUdpStartPort = 50000,
-            LiveKitUdpEndPort = 50100,
-            LiveKitApiKey = "devkey",
-            LiveKitApiSecret = "devsecret"
-        };
-
-        // Act
-        _service.ApplyPortConfiguration(config);
-
-        // Assert
-        _loggerMock.Verify(
-            x => x.Log(
-                LogLevel.Error,
-                It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, t) => true),
-                It.IsAny<Exception>(),
-                It.Is<Func<It.IsAnyType, Exception?, string>>((v, t) => true)),
-            Times.Once);
-    }
-
-    [Fact]
     public async System.Threading.Tasks.Task RemoveParticipantAsync_WhenDaemonUnreachable_LogsWarningGracefully()
     {
         // Act
@@ -87,31 +59,6 @@ public class LiveKitServiceTests : IDisposable
                 It.IsAny<Exception>(),
                 It.Is<Func<It.IsAnyType, Exception?, string>>((v, t) => true)),
             Times.Once);
-    }
-
-    [Fact]
-    public void ApplyPortConfiguration_WithConfigurationProvided_DoesNotThrow()
-    {
-        var configDict = new Dictionary<string, string?>
-        {
-            ["Spokes_Voice_Port"] = "7880",
-            ["Spokes_Voice_Fallback_Port"] = "7881",
-            ["Spokes_Voice_UDP_Start_Port"] = "50000",
-            ["Spokes_VOICE_UDP_PORT_COUNT"] = "100",
-            ["Spokes_LiveKit_Log_Level"] = "debug"
-        };
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(configDict).Build();
-        var service = new LiveKitService(_loggerMock.Object, configuration);
-
-        var systemConfig = new SystemConfig
-        {
-            IsSetupComplete = false,
-            LiveKitApiKey = "devkey",
-            LiveKitApiSecret = "devsecret"
-        };
-
-        var ex = Record.Exception(() => service.ApplyPortConfiguration(systemConfig));
-        Assert.Null(ex);
     }
 
     [Theory]

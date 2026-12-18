@@ -27,22 +27,37 @@
                             (perm == AppPermissions.Admin.ManageUsers || perm == AppPermissions.Admin.ManageSettings);
                         bool callerCanGrant = CallerIsEffectiveAdmin || CallerPermissions.Contains(perm);
                         bool permFeatureEnabled = AppPermissions.IsPermissionFeatureEnabled(perm, CompanyProfile);
-                        bool inherited = InheritedPermissions?.Contains(perm) ?? false;
-                        bool hasIt = inherited || SelectedPermissions.Contains(perm);
+                        bool inherited = InheritedPermissions?.Contains(perm, StringComparer.OrdinalIgnoreCase) ?? false;
+                        bool hasIt = inherited || SelectedPermissions.Contains(perm, StringComparer.OrdinalIgnoreCase);
                         bool disabled = DisableAll || (isAdminOnlyPerm && !CallerIsEffectiveAdmin) || !callerCanGrant || inherited || !permFeatureEnabled;
                         string baseDesc = PermissionLocalizationHelper.GetLocalizedDescription(perm, Loc, AppLabels, PermissionCatalog);
-                        string tooltipText = permFeatureEnabled
-                            ? baseDesc
-                            : $"{baseDesc} ({Loc["Enable this feature in Settings → Features to manage its permissions."].Value})";
+                        string tooltipText = !permFeatureEnabled
+                            ? $"{baseDesc} ({Loc["Enable this feature in Settings → Features to manage its permissions."].Value})"
+                            : inherited
+                                ? $"{baseDesc} ({Loc["Inherited from an assigned permission group."].Value})"
+                                : baseDesc;
 
                         <MudTooltip Text="@tooltipText" Delay="300" Placement="Placement.Top">
-                            <MudCheckBox T="bool"
-                                         Value="@hasIt"
-                                         ValueChanged="@(v => OnPermissionToggled.InvokeAsync((perm, v)))"
-                                         Label="@GetShortPermName(category.Key, perm)"
-                                         Dense="true"
-                                         Color="Color.Primary"
-                                         Disabled="@disabled" />
+                            <div class="d-flex align-center flex-wrap gap-1">
+                                <MudCheckBox T="bool"
+                                             Value="@hasIt"
+                                             ValueChanged="@(v => OnPermissionToggled.InvokeAsync((perm, v)))"
+                                             Label="@GetShortPermName(category.Key, perm)"
+                                             Dense="true"
+                                             Color="Color.Primary"
+                                             Disabled="@disabled" />
+                                @if (inherited)
+                                {
+                                    <MudChip T="string"
+                                             Size="Size.Small"
+                                             Variant="Variant.Outlined"
+                                             Color="Color.Default"
+                                             Class="ma-0"
+                                             Style="height: 20px; font-size: 0.7rem; color: var(--mud-palette-text-secondary);">
+                                        @Loc["From role"]
+                                    </MudChip>
+                                }
+                            </div>
                         </MudTooltip>
                     }
                 </div>

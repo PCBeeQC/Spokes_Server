@@ -12,6 +12,8 @@ public interface IUiNotificationPresenter
 {
     void ShowChatNotification(InAppNotification notification);
     void ShowModerationAlert(string reporterName, string reason);
+    void ShowJoinRequestAlert(string requesterName, string targetName, string? siloId = null);
+    void ShowSiloCreationRequestAlert(string requesterName, string requestedSiloName);
     void ShowCalendarNotification(CalendarNotificationModel notification);
     void ShowComponentNotification<TComponent>(Dictionary<string, object> parameters, int visibleStateDuration, string navigateUrl)
         where TComponent : IComponent;

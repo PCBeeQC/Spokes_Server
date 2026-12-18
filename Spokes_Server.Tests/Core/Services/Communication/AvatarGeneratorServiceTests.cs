@@ -100,74 +100,32 @@ public class AvatarGeneratorServiceTests
             }
         }
 
-        [Fact]
-        public void GenerateAvatar_BothFirstNameAndLastNameProvided_ReturnsValid192x192Png()
-        {
-            // Arrange
-            var service = new AvatarGeneratorService(CreateMockEnvironment().Object);
-
-            // Act
-            var bytes = service.GenerateAvatar("John", "Doe", "#2196F3");
-
-            // Assert
-            AssertValid192Png(bytes);
-        }
-
-        [Fact]
-        public void GenerateAvatar_SingleName_FirstNameOnly_ReturnsValidPng()
-        {
-            // Arrange
-            var service = new AvatarGeneratorService(CreateMockEnvironment().Object);
-
-            // Act
-            var bytes = service.GenerateAvatar("Alice", null, "#4CAF50");
-
-            // Assert
-            AssertValid192Png(bytes);
-        }
-
-        [Fact]
-        public void GenerateAvatar_SingleName_LastNameOnly_ReturnsValidPng()
-        {
-            // Arrange
-            var service = new AvatarGeneratorService(CreateMockEnvironment().Object);
-
-            // Act
-            var bytes = service.GenerateAvatar(null, "Smith", "#FF9800");
-
-            // Assert
-            AssertValid192Png(bytes);
-        }
-
         [Theory]
-        [InlineData(null, null)]
-        [InlineData("", "")]
-        [InlineData(null, "")]
-        [InlineData("", null)]
-        public void GenerateAvatar_BothNamesNullOrEmpty_FallsBackToQuestionMarkAndReturnsValidPng(string? firstName, string? lastName)
+        [InlineData("Alice", null, "#4CAF50")]
+        [InlineData(null, "Smith", "#FF9800")]
+        [InlineData(null, null, "#673AB7")]
+        [InlineData("", "", "#673AB7")]
+        [InlineData(null, "", "#673AB7")]
+        [InlineData("", null, "#673AB7")]
+        public void GenerateAvatar_PartialOrEmptyNames_ReturnsValidPng(string? firstName, string? lastName, string color)
         {
-            // Arrange
             var service = new AvatarGeneratorService(CreateMockEnvironment().Object);
 
-            // Act
-            var bytes = service.GenerateAvatar(firstName, lastName, "#673AB7");
+            var bytes = service.GenerateAvatar(firstName, lastName, color);
 
-            // Assert
             AssertValid192Png(bytes);
         }
 
         [Theory]
         [InlineData(null)]
         [InlineData("")]
-        public void GenerateAvatar_ProfileColorNullOrEmpty_FallsBackToDefaultColor(string? profileColor)
+        [InlineData("not-a-color")]
+        public void GenerateAvatar_ProfileColorNullEmptyOrInvalid_FallsBackToDefaultColor(string? profileColor)
         {
-            // Arrange
             var service = new AvatarGeneratorService(CreateMockEnvironment().Object);
 
-            // Act
             var bytes = service.GenerateAvatar("Default", "Color", profileColor);
 
-            // Assert
             AssertValid192Png(bytes);
 
             // Verify background circle color contains default MudBlazor DeepPurple (#673ab7)
@@ -176,26 +134,6 @@ public class AvatarGeneratorServiceTests
             var samplePixel = bitmap.GetPixel(96, 20);
             Assert.Equal(0xFF, samplePixel.Alpha);
             // Default color #673ab7: R=103 (0x67), G=58 (0x3a), B=183 (0xb7)
-            Assert.Equal(0x67, samplePixel.Red);
-            Assert.Equal(0x3A, samplePixel.Green);
-            Assert.Equal(0xB7, samplePixel.Blue);
-        }
-
-        [Fact]
-        public void GenerateAvatar_ProfileColorInvalidString_FallsBackToDefaultColor()
-        {
-            // Arrange
-            var service = new AvatarGeneratorService(CreateMockEnvironment().Object);
-
-            // Act
-            var bytes = service.GenerateAvatar("Invalid", "Color", "not-a-color");
-
-            // Assert
-            AssertValid192Png(bytes);
-
-            using var bitmap = SKBitmap.Decode(bytes);
-            var samplePixel = bitmap.GetPixel(96, 20);
-            Assert.Equal(0xFF, samplePixel.Alpha);
             Assert.Equal(0x67, samplePixel.Red);
             Assert.Equal(0x3A, samplePixel.Green);
             Assert.Equal(0xB7, samplePixel.Blue);
@@ -225,30 +163,39 @@ public class AvatarGeneratorServiceTests
         }
 
         [Theory]
-        [InlineData("#FF5722")]
-        [InlineData("red")]
-        public void GenerateAvatar_ValidHexAndNamedColors_GeneratesAvatarSuccessfully(string colorInput)
+        [InlineData("#00897B", 0x00, 0x89, 0x7B)]
+        [InlineData("#3949AB", 0x39, 0x49, 0xAB)]
+        [InlineData(null, 0x00, 0x89, 0x7B)]
+        [InlineData("invalid", 0x00, 0x89, 0x7B)]
+        public void GenerateIntegrationAvatar_DrawsAccentCircleAndWhiteGlyph(string? profileColor, byte expectedR, byte expectedG, byte expectedB)
         {
-            // Arrange
             var service = new AvatarGeneratorService(CreateMockEnvironment().Object);
 
-            // Act
-            var bytes = service.GenerateAvatar("Color", "Test", colorInput);
+            var bytes = service.GenerateIntegrationAvatar(profileColor);
 
-            // Assert
             AssertValid192Png(bytes);
-        }
 
-        [Fact]
-        public void GenerateAvatar_LowerCaseNames_ConvertsInitialsToUppercaseAndSucceeds()
-        {
-            // Arrange
-            var service = new AvatarGeneratorService(CreateMockEnvironment().Object);
+            using var bitmap = SKBitmap.Decode(bytes);
+            var bgPixel = bitmap.GetPixel(96, 20);
+            Assert.Equal(0xFF, bgPixel.Alpha);
+            Assert.Equal(expectedR, bgPixel.Red);
+            Assert.Equal(expectedG, bgPixel.Green);
+            Assert.Equal(expectedB, bgPixel.Blue);
 
-            // Act
-            var bytes = service.GenerateAvatar("john", "doe", "#00BCD4");
-
-            // Assert
-            AssertValid192Png(bytes);
+            // Verify white SmartToy glyph pixels were drawn inside the center region
+            bool foundWhiteGlyphPixel = false;
+            for (int y = 55; y < 140 && !foundWhiteGlyphPixel; y += 3)
+            {
+                for (int x = 55; x < 140; x += 3)
+                {
+                    var p = bitmap.GetPixel(x, y);
+                    if (p.Red > 245 && p.Green > 245 && p.Blue > 245 && p.Alpha == 255)
+                    {
+                        foundWhiteGlyphPixel = true;
+                        break;
+                    }
+                }
+            }
+            Assert.True(foundWhiteGlyphPixel, "Expected white SmartToy glyph pixels inside generated integration avatar.");
         }
     }

@@ -1,8 +1,10 @@
 @using Spokes_Server.Core.Services.Security
 @using Spokes_Server.Core.Configuration
 @using Spokes_Server.Core.Data.Repositories.HR
+@using Spokes_Server.Core.Models.Communication.Integrations
 @inject IUserPrivacyService PrivacyService
 @inject EmployeeRepository EmployeeRepo
+@inject Database Db
 @inject ISnackbar Snackbar
 
 <MudDialog>
@@ -22,9 +24,16 @@
                 </div>
                 <MudDivider />
                 <div class="px-4 py-4 d-flex flex-column gap-3">
-                    <EmployeeAutocomplete Label="@Loc["Select people"]" Margin="Margin.Dense"
-                                          Employees="@Employees" ExcludedIds="@_selectedEmployees.Select(e => e.Id)"
-                                          ValueChanged="AddEmployee" ResetOnSelect="true" Class="ma-0" />
+                    <UserSelect MultiSelection="true"
+                                Label="@Loc["Select people"]"
+                                Margin="Margin.Dense"
+                                Employees="@Employees"
+                                CurrentUserId="@CurrentUserId"
+                                SelectedUserIds="@_selectedUserIds"
+                                SelectedUserIdsChanged="@(ids => _selectedUserIds = ids.ToList())"
+                                ChipColor="Color.Primary"
+                                ChipVariant="Variant.Filled"
+                                Class="ma-0" />
 
                     @if (_canDiscoverOutOfBand)
                     {
@@ -46,18 +55,37 @@
                             <MudText Typo="Typo.caption" Color="Color.Error" Class="mt-n2">@_lookupError</MudText>
                         }
                     }
-
-                    @if (_selectedEmployees.Any())
-                    {
-                        <div class="d-flex flex-wrap gap-2 mt-2">
-                            @foreach (var emp in _selectedEmployees)
-                            {
-                                <EmployeeChip Employee="@emp" Color="Color.Primary" Variant="Variant.Filled" OnClose="@(() => RemoveEmployee(emp))" Size="Size.Small" />
-                            }
-                        </div>
-                    }
                 </div>
             </MudPaper>
+
+            @* --- Bots Direct Message Section --- *@
+            @if (_dmBots.Count > 0)
+            {
+                <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                    <div class="d-flex align-center px-4 py-3">
+                        <MudIcon Icon="@Icons.Material.Filled.SmartToy" Size="Size.Small" Class="mr-2 flex-shrink-0" />
+                        <MudText Typo="Typo.subtitle2">@Loc["Chat with a Bot"]</MudText>
+                    </div>
+                    <MudDivider />
+                    <div class="px-4 py-3 d-flex flex-column gap-2">
+                        @foreach (var bot in _dmBots)
+                        {
+                            <div class="d-flex align-center justify-space-between gap-2">
+                                <div class="d-flex align-center gap-2 min-w-0">
+                                    <IntegrationAvatar Bot="@bot" Size="Size.Small" Style="flex-shrink: 0;" />
+                                    <div class="min-w-0">
+                                        <MudText Typo="Typo.body2"><b>@bot.DisplayName</b></MudText>
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@@@bot.Handle</MudText>
+                                    </div>
+                                </div>
+                                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" OnClick="@(() => StartBotDm(bot))">
+                                    @Loc["Message"]
+                                </MudButton>
+                            </div>
+                        }
+                    </div>
+                </MudPaper>
+            }
 
             @* --- Encryption Card --- *@
             <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
@@ -83,7 +111,7 @@
     <DialogActions>
         <MudSpacer />
         <MudButton OnClick="Cancel">@Loc["Cancel"]</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit" Disabled="!_selectedEmployees.Any()">
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit" Disabled="@(_selectedUserIds.Count == 0)">
             @Loc["Start Chat"]
         </MudButton>
     </DialogActions>
@@ -95,7 +123,7 @@
     [Parameter] public List<Employee> Employees { get; set; } = [];
     [Parameter] public string? CurrentUserId { get; set; }
 
-    private List<Employee> _selectedEmployees = [];
+    private List<string> _selectedUserIds = [];
     private bool _isEncrypted;
 
     private bool _canDiscoverOutOfBand;
@@ -104,6 +132,7 @@
     private string? _lookupError;
     private bool _isLookingUp;
     private Employee? _currentEmployee;
+    private List<BotIntegration> _dmBots = [];
 
     protected override void OnInitialized()
     {
@@ -117,7 +146,14 @@
         {
             _currentEmployee = EmployeeRepo.GetById(CurrentUserId);
         }
+
+        if (Db.CompanyProfile?.Get()?.IsBotsAndIntegrationsEnabled == true)
+        {
+            _dmBots = Db.BotIntegrations?.GetDirectMessageBots(enabledOnly: true) ?? [];
+        }
     }
+
+    private void StartBotDm(BotIntegration bot) => MudDialog.Close(DialogResult.Ok($"bot:{bot.Id}"));
 
     private async Task LookupAndAddContact()
     {
@@ -156,23 +192,27 @@
 
     private void AddEmployee(Employee? employee)
     {
-        if (employee != null && !_selectedEmployees.Any(e => e.Id == employee.Id))
+        if (employee != null)
         {
-            _selectedEmployees.Add(employee);
+            if (!Employees.Any(e => string.Equals(e.Id, employee.Id, StringComparison.OrdinalIgnoreCase)))
+            {
+                Employees.Add(employee);
+            }
+            if (!_selectedUserIds.Contains(employee.Id, StringComparer.OrdinalIgnoreCase))
+            {
+                _selectedUserIds.Add(employee.Id);
+            }
         }
         StateHasChanged();
     }
-
-    private void RemoveEmployee(Employee employee) => _selectedEmployees.RemoveAll(e => e.Id == employee.Id);
 
     private void Cancel() => MudDialog.Cancel();
 
     private void Submit()
     {
-        if (_selectedEmployees.Any())
+        if (_selectedUserIds.Count > 0)
         {
-            var userIds = _selectedEmployees.Select(e => e.Id).ToList();
-            MudDialog.Close(DialogResult.Ok((userIds, _isEncrypted)));
+            MudDialog.Close(DialogResult.Ok((_selectedUserIds.ToList(), _isEncrypted)));
         }
     }
 }

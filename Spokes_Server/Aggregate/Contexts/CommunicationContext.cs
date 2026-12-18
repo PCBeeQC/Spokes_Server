@@ -19,7 +19,11 @@ public class CommunicationContext : ISpokesDataContext
     public virtual AlbumRepository Albums { get; }
     public virtual PhysicalVoiceRoomRepository PhysicalVoiceRooms { get; }
     public virtual ChatPollRepository ChatPolls { get; }
+    public virtual ArrivalCheckInRepository ArrivalCheckIns { get; }
     public virtual MeetingRoomRepository MeetingRooms { get; }
+    public virtual ChannelWebhookRepository ChannelWebhooks { get; }
+    public virtual BotIntegrationRepository BotIntegrations { get; }
+    public virtual OutgoingWebhookRepository OutgoingWebhooks { get; }
 
     protected CommunicationContext()
     {
@@ -31,7 +35,11 @@ public class CommunicationContext : ISpokesDataContext
         Albums = null!;
         PhysicalVoiceRooms = null!;
         ChatPolls = null!;
+        ArrivalCheckIns = null!;
         MeetingRooms = null!;
+        ChannelWebhooks = null!;
+        BotIntegrations = null!;
+        OutgoingWebhooks = null!;
     }
 
     [ActivatorUtilitiesConstructor]
@@ -45,7 +53,11 @@ public class CommunicationContext : ISpokesDataContext
         CompanyProfileRepository? companyProfile = null,
         PhysicalVoiceRoomRepository? physicalVoiceRooms = null,
         ChatPollRepository? chatPolls = null,
-        MeetingRoomRepository? meetingRooms = null)
+        ArrivalCheckInRepository? arrivalCheckIns = null,
+        MeetingRoomRepository? meetingRooms = null,
+        ChannelWebhookRepository? channelWebhooks = null,
+        BotIntegrationRepository? botIntegrations = null,
+        OutgoingWebhookRepository? outgoingWebhooks = null)
     {
         ChatChannels = chatChannels;
         ChatCategories = chatCategories;
@@ -55,15 +67,21 @@ public class CommunicationContext : ISpokesDataContext
         Albums = albums;
         PhysicalVoiceRooms = physicalVoiceRooms!;
         ChatPolls = chatPolls!;
+        ArrivalCheckIns = arrivalCheckIns!;
         MeetingRooms = meetingRooms!;
+        ChannelWebhooks = channelWebhooks!;
+        BotIntegrations = botIntegrations!;
+        OutgoingWebhooks = outgoingWebhooks!;
         _companyProfile = companyProfile;
     }
 
     public virtual ChatConfig GetChatConfig() => _companyProfile?.GetChat() ?? new ChatConfig();
     public virtual PushConfig GetPushConfig() => _companyProfile?.GetPush() ?? new PushConfig();
+    public virtual IntegrationsConfig GetIntegrationsConfig() => _companyProfile?.Get()?.Integrations ?? new IntegrationsConfig();
 
     public virtual ChatConfig ChatConfig => GetChatConfig();
     public virtual PushConfig PushConfig => GetPushConfig();
+    public virtual IntegrationsConfig IntegrationsConfig => GetIntegrationsConfig();
 
     public virtual void Initialize()
     {
@@ -76,7 +94,11 @@ public class CommunicationContext : ISpokesDataContext
             () => Albums.LoadFromDisk(),
             () => PhysicalVoiceRooms?.LoadFromDisk(),
             () => ChatPolls?.LoadFromDisk(),
-            () => MeetingRooms?.LoadFromDisk()
+            () => ArrivalCheckIns?.LoadFromDisk(),
+            () => MeetingRooms?.LoadFromDisk(),
+            () => ChannelWebhooks?.LoadFromDisk(),
+            () => BotIntegrations?.LoadFromDisk(),
+            () => OutgoingWebhooks?.LoadFromDisk()
         );
 
         ChatChannels.GetOrCreateDefaultGeneral();

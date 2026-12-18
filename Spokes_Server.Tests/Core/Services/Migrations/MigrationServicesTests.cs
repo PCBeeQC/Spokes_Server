@@ -353,6 +353,7 @@ public class MigrationServicesTests : TestDataTestBase
         Assert.Equal(
             [
                 "AvatarMigrationStep",
+                "CalendarEventChannelShareMigrationStep",
                 "EmployeeChannelOrderMigrationStep",
                 "LegacyChatAttachmentRouteMigrationStep",
                 "LegacyOidcSubMigrationStep",

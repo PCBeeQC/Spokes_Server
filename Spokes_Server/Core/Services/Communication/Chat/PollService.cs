@@ -39,6 +39,7 @@ public class PollService
     private readonly IDataProtectionProvider? _dataProtectionProvider;
     private readonly CoreContext? _coreContext;
     private readonly ServerEscrowService? _escrowService;
+    private readonly IUserPrivacyService? _privacyService;
     private readonly object _ballotSecretLock = new();
     private byte[]? _ballotSecret;
     private readonly ConcurrentDictionary<string, object> _pollLocks = new();
@@ -56,7 +57,8 @@ public class PollService
         IDataProtectionProvider? dataProtectionProvider = null,
         CoreContext? coreContext = null,
         IChatProjectAccessProvider? projectAccess = null,
-        ServerEscrowService? escrowService = null)
+        ServerEscrowService? escrowService = null,
+        IUserPrivacyService? privacyService = null)
     {
         ArgumentNullException.ThrowIfNull(communicationContext);
         ArgumentNullException.ThrowIfNull(hrContext);
@@ -68,7 +70,7 @@ public class PollService
         _chatAuth = chatAuth ?? new ChatAuthorizationService(
             communicationContext,
             hrContext,
-            privacyService: null,
+            privacyService: privacyService,
             projectAccess: projectAccess);
         _chatState = chatState ?? new ChatStateService();
         _crypto = crypto ?? new CryptoService();
@@ -77,6 +79,7 @@ public class PollService
         _dataProtectionProvider = dataProtectionProvider;
         _coreContext = coreContext;
         _escrowService = escrowService;
+        _privacyService = privacyService;
     }
 
     private byte[] GetOrCreateAnonymousBallotSecret()
@@ -307,9 +310,18 @@ public class PollService
             }
 
             bool isInCurrentChannel = poll.IsInChannel(currentChannelId);
-            if (!isInCurrentChannel && !CanUserCrossPostPoll(poll, user))
+            if (!isInCurrentChannel)
             {
-                continue;
+                if (!CanUserCrossPostPoll(poll, user))
+                {
+                    continue;
+                }
+
+                if (_privacyService != null &&
+                    !_privacyService.CanShareContentToChannel(GetPollChannelIds(poll), currentChannelId))
+                {
+                    continue;
+                }
             }
 
             if (isInCurrentChannel && !CanUserAccessPollInChannel(poll, user, currentChannelId))
@@ -386,7 +398,7 @@ public class PollService
         }
 
         var originChannel = _channels.GetById(poll.ChannelId);
-        if (originChannel == null || !_chatAuth.CanUserAccessChannel(originChannel, user))
+        if (originChannel == null || originChannel.IsArchived || !_chatAuth.CanUserAccessChannel(originChannel, user))
         {
             return false;
         }
@@ -402,7 +414,7 @@ public class PollService
             return false;
         }
 
-        return user.IsAdmin || user.HasPermission(AppPermissions.Chat.Moderator);
+        return _chatAuth.CanUserModerateChannel(originChannel, user);
     }
 
     public bool CanUserModifyPoll(ChatPoll? poll, Employee? user)
@@ -413,7 +425,7 @@ public class PollService
         }
 
         var channel = _channels.GetById(poll.ChannelId);
-        if (channel == null || !_chatAuth.CanUserAccessChannel(channel, user))
+        if (channel == null || channel.IsArchived || !_chatAuth.CanUserAccessChannel(channel, user))
         {
             return false;
         }
@@ -433,13 +445,12 @@ public class PollService
             return true;
         }
 
-        if (!user.HasPermission(AppPermissions.Chat.Moderator))
+        if (!_chatAuth.CanUserModerateChannel(channel, user))
         {
             return false;
         }
 
-        var creator = string.IsNullOrWhiteSpace(poll.CreatorId) ? null : _employees.GetById(poll.CreatorId);
-        return creator != null && Spokes_Server.Core.Services.Identity.UserService.CanModerateUserTarget(user, creator);
+        return _chatAuth.CanUserModerateChannelAuthor(user, poll.CreatorId, channel);
     }
 
     public bool CanUserEditPoll(ChatPoll? poll, Employee? user, string? viewingChannelId = null)
@@ -1105,6 +1116,21 @@ public class PollService
             return SpokesResult<ChatPoll>.Failure($"Poll '{pollId}' not found.", "NOT_FOUND");
         }
 
+        var originChannel = _channels.GetById(poll.ChannelId);
+        if (originChannel == null || originChannel.IsArchived)
+        {
+            return SpokesResult<ChatPoll>.Failure("Cannot vote on a poll in an archived channel.", "CHANNEL_ARCHIVED");
+        }
+
+        if (!string.IsNullOrEmpty(viewingChannelId))
+        {
+            var viewingChannel = _channels.GetById(viewingChannelId);
+            if (viewingChannel == null || viewingChannel.IsArchived)
+            {
+                return SpokesResult<ChatPoll>.Failure("Cannot vote on a poll in an archived channel.", "CHANNEL_ARCHIVED");
+            }
+        }
+
         if (!CanUserAccessPollInChannel(poll, user, viewingChannelId))
         {
             return SpokesResult<ChatPoll>.Failure("User is not authorized to vote in this channel.", "FORBIDDEN");
@@ -1205,7 +1231,11 @@ public class PollService
         }
 
         var originChannel = _channels.GetById(poll.ChannelId);
-        bool requiresEncryption = poll.IsEncrypted || (originChannel?.IsEncrypted == true && poll.SharedWithChannelIds.Count == 0);
+        if (originChannel == null || originChannel.IsArchived || channel.IsArchived)
+        {
+            return SpokesResult<ChatPoll>.Failure("Cannot add options to a poll in an archived channel.", "CHANNEL_ARCHIVED");
+        }
+        bool requiresEncryption = poll.IsEncrypted || (originChannel.IsEncrypted && poll.SharedWithChannelIds.Count == 0);
         string? encryptionKey = null;
         if (requiresEncryption)
         {
@@ -1381,6 +1411,12 @@ public class PollService
             return SpokesResult.Failure($"Channel '{targetChannelId}' not found.", "NOT_FOUND");
         }
 
+        var originChannelForArchiveCheck = _channels.GetById(poll.ChannelId);
+        if (originChannelForArchiveCheck == null || originChannelForArchiveCheck.IsArchived || targetChannel.IsArchived)
+        {
+            return SpokesResult.Failure("Cannot cross-post a poll from or to an archived channel.", "CHANNEL_ARCHIVED");
+        }
+
         lock (GetPollLock(pollId))
         {
             poll = _polls.GetById(pollId) ?? poll;
@@ -1408,6 +1444,12 @@ public class PollService
             if (!_chatAuth.CanUserAccessChannel(targetChannel, user) || !_chatAuth.CanUserPostToChannel(targetChannel, user))
             {
                 return SpokesResult.Failure($"User '{currentUserId}' is not authorized to post to channel '{targetChannelId}'.", "FORBIDDEN");
+            }
+
+            if (_privacyService != null &&
+                !_privacyService.CanShareContentToChannel(GetPollChannelIds(poll), targetChannelId))
+            {
+                return SpokesResult.Failure("Cross-silo sharing of polls is disabled in Silo Privacy settings.", "FORBIDDEN");
             }
 
             if (poll.IsEncrypted)

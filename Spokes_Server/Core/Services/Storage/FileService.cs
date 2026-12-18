@@ -18,6 +18,16 @@ public interface IFileService
 {
     Task<string> UploadStreamAsync(string category, string contextId, Stream stream, string fileName, string? encryptionKey = null, string? predefinedSafeName = null);
     Task<string> UploadThumbnailAsync(string category, string contextId, Stream thumbStream, string baseFileName, string? encryptionKey = null, bool small = false);
+    async Task<bool> TryCreateThumbnailNewAsync(string category, string contextId, Stream thumbStream, string baseFileName, string? encryptionKey = null, bool small = false)
+    {
+        var thumbFileName = FileService.GetThumbnailFileName(baseFileName, small);
+        if (FileExists(category, contextId, thumbFileName))
+        {
+            return false;
+        }
+        await UploadThumbnailAsync(category, contextId, thumbStream, baseFileName, encryptionKey, small);
+        return true;
+    }
     string GenerateSafeName(string originalFileName);
     Task<bool> DeleteAsync(string? fileIdentifier);
     Task<int> DeleteAssociatedFilesAsync(object? target);
@@ -36,6 +46,8 @@ public interface IFileService
     string GetAttachmentPhysicalPath(string channelId, string fileName, bool thumb = false);
     string GetEmailAttachmentPhysicalPath(string employeeId, string messageId, string attachmentId);
     string GetAvatarPhysicalPath(string employeeId, string fileName);
+    string GetIntegrationAvatarPhysicalPath(string integrationSenderId, string fileName);
+    void DeleteIntegrationAvatarDirectory(string integrationSenderId);
     Task EncryptFileAsync(string physicalPath, string encryptionKey, CancellationToken cancellationToken = default);
     Task DecryptFileAsync(string physicalPath, string encryptionKey, CancellationToken cancellationToken = default);
     bool IsFileEncrypted(string physicalPath, string? expectedKey = null);
@@ -78,6 +90,21 @@ public class FileService : IFileService
         return await UploadStreamAsync(category, contextId, thumbStream, thumbFileName, encryptionKey, predefinedSafeName: thumbFileName);
     }
 
+    public async Task<bool> TryCreateThumbnailNewAsync(string category, string contextId, Stream thumbStream, string baseFileName, string? encryptionKey = null, bool small = false)
+    {
+        var thumbFileName = GetThumbnailFileName(baseFileName, small);
+        ValidatePathSegment(thumbFileName, nameof(baseFileName));
+        try
+        {
+            await UploadStreamCoreAsync(category, contextId, thumbStream, thumbFileName, encryptionKey, predefinedSafeName: thumbFileName, fileMode: FileMode.CreateNew);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
     public string GenerateSafeName(string originalFileName)
     {
         var sanitizedFileName = Path.GetFileName(originalFileName);
@@ -85,7 +112,17 @@ public class FileService : IFileService
         return $"{DateTime.Now.Ticks}_{Guid.NewGuid().ToString()[..8]}{extension}";
     }
 
-    public async Task<string> UploadStreamAsync(string category, string contextId, Stream stream, string fileName, string? encryptionKey = null, string? predefinedSafeName = null)
+    public Task<string> UploadStreamAsync(string category, string contextId, Stream stream, string fileName, string? encryptionKey = null, string? predefinedSafeName = null) =>
+        UploadStreamCoreAsync(category, contextId, stream, fileName, encryptionKey, predefinedSafeName, FileMode.Create);
+
+    private async Task<string> UploadStreamCoreAsync(
+        string category,
+        string contextId,
+        Stream stream,
+        string fileName,
+        string? encryptionKey,
+        string? predefinedSafeName,
+        FileMode fileMode)
     {
         try
         {
@@ -117,7 +154,7 @@ public class FileService : IFileService
                 }
 
                 var rawDiskBytes = diskBuffer.ToArray();
-                await using (var fileStream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true))
+                await using (var fileStream = new FileStream(fullPath, fileMode, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true))
                 {
                     await fileStream.WriteAsync(rawDiskBytes);
                 }
@@ -126,7 +163,7 @@ public class FileService : IFileService
             }
             else
             {
-                await using (var fileStream = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true))
+                await using (var fileStream = new FileStream(fullPath, fileMode, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true))
                 {
                     if (!string.IsNullOrEmpty(encryptionKey))
                     {
@@ -341,9 +378,9 @@ public class FileService : IFileService
 
         var parts = clean[prefix.Length..].Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 3 ||
-            !IsValidPathSegment(parts[0]) ||
-            !IsValidPathSegment(parts[1]) ||
-            !IsValidPathSegment(parts[2]))
+            !FileHelper.IsValidPathSegment(parts[0]) ||
+            !FileHelper.IsValidPathSegment(parts[1]) ||
+            !FileHelper.IsValidPathSegment(parts[2]))
         {
             return null;
         }
@@ -427,8 +464,8 @@ public class FileService : IFileService
     {
         safeName = string.Empty;
         if (string.IsNullOrWhiteSpace(fileIdentifier) ||
-            !IsValidPathSegment(expectedCategory) ||
-            !IsValidPathSegment(expectedContextId))
+            !FileHelper.IsValidPathSegment(expectedCategory) ||
+            !FileHelper.IsValidPathSegment(expectedContextId))
         {
             return false;
         }
@@ -444,7 +481,7 @@ public class FileService : IFileService
         if (parts.Length != 3 ||
             !parts[0].Equals(expectedCategory, StringComparison.OrdinalIgnoreCase) ||
             !parts[1].Equals(expectedContextId, StringComparison.OrdinalIgnoreCase) ||
-            !IsValidPathSegment(parts[2]))
+            !FileHelper.IsValidPathSegment(parts[2]))
         {
             return false;
         }
@@ -718,9 +755,51 @@ public class FileService : IFileService
         return filePath;
     }
 
+    public string GetIntegrationAvatarPhysicalPath(string integrationSenderId, string fileName)
+    {
+        ValidatePathSegment(integrationSenderId, nameof(integrationSenderId));
+        ValidatePathSegment(fileName, nameof(fileName));
+
+        var safeFileName = Path.GetFileName(fileName);
+        var baseDirPath = Path.GetFullPath(Path.Combine(_baseDataPath, "Integrations", "Avatars", integrationSenderId));
+        var filePath = Path.GetFullPath(Path.Combine(baseDirPath, safeFileName));
+        if (!filePath.StartsWith(baseDirPath, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Invalid path traversal detected");
+        }
+        return filePath;
+    }
+
+    public void DeleteIntegrationAvatarDirectory(string integrationSenderId)
+    {
+        if (!FileHelper.IsValidPathSegment(integrationSenderId))
+        {
+            return;
+        }
+
+        try
+        {
+            var rootDir = Path.GetFullPath(Path.Combine(_baseDataPath, "Integrations", "Avatars"));
+            var targetDir = Path.GetFullPath(Path.Combine(rootDir, Path.GetFileName(integrationSenderId)));
+            if (!targetDir.StartsWith(rootDir, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (Directory.Exists(targetDir))
+            {
+                Directory.Delete(targetDir, recursive: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to delete integration avatar directory for {IntegrationSenderId}", integrationSenderId);
+        }
+    }
+
     public void CleanTempContext(string contextId)
     {
-        if (!IsValidPathSegment(contextId))
+        if (!FileHelper.IsValidPathSegment(contextId))
         {
             return;
         }
@@ -754,10 +833,32 @@ public class FileService : IFileService
                 try
                 {
                     var dirInfo = new DirectoryInfo(dir);
-                    if (dirInfo.LastWriteTimeUtc < threshold)
+                    int deletedFiles = 0;
+                    foreach (var file in dirInfo.EnumerateFiles("*", SearchOption.AllDirectories))
+                    {
+                        try
+                        {
+                            if (file.LastWriteTimeUtc < threshold)
+                            {
+                                file.Delete();
+                                deletedFiles++;
+                            }
+                        }
+                        catch (Exception fileEx)
+                        {
+                            _logger.LogDebug(fileEx, "Failed to purge stale temp file {File}", file.FullName);
+                        }
+                    }
+
+                    if (!dirInfo.EnumerateFileSystemInfos().Any() &&
+                        (deletedFiles > 0 || dirInfo.LastWriteTimeUtc < threshold))
                     {
                         dirInfo.Delete(recursive: true);
                         _logger.LogInformation("Purged stale temp upload directory: {Dir}", dir);
+                    }
+                    else if (deletedFiles > 0)
+                    {
+                        _logger.LogInformation("Purged {Count} stale temp file(s) in {Dir}", deletedFiles, dir);
                     }
                 }
                 catch (Exception ex)
@@ -782,6 +883,4 @@ public class FileService : IFileService
             throw new ArgumentException($"Invalid path parameter: {paramName}", paramName);
         }
     }
-
-    private static bool IsValidPathSegment(string? segment) => FileHelper.IsValidPathSegment(segment);
 }

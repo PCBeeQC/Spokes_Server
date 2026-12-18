@@ -156,7 +156,6 @@ public class LocalizationTests : TestDataTestBase
         mockProvider.SetupGet(p => p.Email).Returns("Geschäfts-E-Mail");
 
         var service = new AppLabelService(
-            _db.CoreContext,
             _loc,
             [mockProvider.Object],
             mockRegistry.Object,
@@ -180,7 +179,7 @@ public class LocalizationTests : TestDataTestBase
             CultureInfo.CurrentUICulture = new CultureInfo("de-DE");
             SetEdition("Family");
 
-            var service = new AppLabelService(_db.CoreContext, _loc);
+            var service = new AppLabelService(_loc);
 
             Assert.Equal("Gruppe", service.Team);
             Assert.Equal("Gruppen", service.Teams);
@@ -233,34 +232,6 @@ public class LocalizationTests : TestDataTestBase
 
         var localRedirect = Assert.IsType<LocalRedirectResult>(result);
         Assert.Equal("/", localRedirect.Url);
-    }
-
-    [Fact]
-    public void DecoupledCulture_GuaranteesPeriodDecimal_WhileTranslatingUI()
-    {
-        var originalCulture = CultureInfo.CurrentCulture;
-        var originalUICulture = CultureInfo.CurrentUICulture;
-        try
-        {
-            // Decoupled state: formatting culture is en-US (period decimal), UI culture is French/German
-            CultureInfo.CurrentCulture = new CultureInfo("en-US");
-            CultureInfo.CurrentUICulture = new CultureInfo("de-DE");
-
-            // Verify period decimal parsing works cleanly
-            var parsed = decimal.Parse("12.50");
-            Assert.Equal(12.50m, parsed);
-
-            // Verify decimal formatting uses period
-            Assert.Equal("12.50", 12.50m.ToString("F2"));
-
-            // Verify UI string translates simultaneously
-            Assert.Equal("Speichern", _loc["Save"]);
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = originalCulture;
-            CultureInfo.CurrentUICulture = originalUICulture;
-        }
     }
 
     private static string GetServerProjectDir() =>

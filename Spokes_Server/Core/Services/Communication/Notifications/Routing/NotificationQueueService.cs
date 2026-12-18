@@ -59,6 +59,8 @@ public abstract class NotificationQueueItemBase
     public string? SourceEmailFolderPath { get => Request.SourceEmailFolderPath; set => Request.SourceEmailFolderPath = value; }
     public string? SourceEmailMessageId { get => Request.SourceEmailMessageId; set => Request.SourceEmailMessageId = value; }
     public string? SourceReportId { get => Request.SourceReportId; set => Request.SourceReportId = value; }
+    public string? SourceJoinRequestId { get => Request.SourceJoinRequestId; set => Request.SourceJoinRequestId = value; }
+    public string? SourceSiloCreationRequestId { get => Request.SourceSiloCreationRequestId; set => Request.SourceSiloCreationRequestId = value; }
     public string? SourceEventId { get => Request.SourceEventId; set => Request.SourceEventId = value; }
 
     protected static PushNotificationRequest CloneRequest(
@@ -95,6 +97,8 @@ public abstract class NotificationQueueItemBase
             SourceEmailFolderPath = source.SourceEmailFolderPath,
             SourceEmailMessageId = source.SourceEmailMessageId,
             SourceReportId = source.SourceReportId,
+            SourceJoinRequestId = source.SourceJoinRequestId,
+            SourceSiloCreationRequestId = source.SourceSiloCreationRequestId,
             SourceEventId = source.SourceEventId
         };
 }
@@ -157,7 +161,21 @@ public class DelayedMobileNotification : NotificationQueueItemBase
         cloned.SourceEmailAccountId = string.IsNullOrEmpty(resolvedAccountId) ? request.SourceEmailAccountId : resolvedAccountId;
         cloned.SourceEmailFolderPath = string.IsNullOrEmpty(resolvedFolderPath) ? request.SourceEmailFolderPath : resolvedFolderPath;
         cloned.SourceEmailMessageId = request.SourceEmailMessageId ?? (string.Equals(type, "Email", StringComparison.OrdinalIgnoreCase) ? messageId : null);
-        cloned.SourceReportId = request.SourceReportId ?? (string.Equals(type, "Moderation", StringComparison.OrdinalIgnoreCase) ? messageId : null);
+        bool isModerationDelayed = string.Equals(type, "Moderation", StringComparison.OrdinalIgnoreCase);
+        cloned.SourceJoinRequestId = request.SourceJoinRequestId
+            ?? (isModerationDelayed && ModerationNotificationTags.TryExtractJoinRequestId(messageId, out var parsedJoinId)
+                ? parsedJoinId
+                : null);
+        cloned.SourceSiloCreationRequestId = request.SourceSiloCreationRequestId
+            ?? (isModerationDelayed && ModerationNotificationTags.TryExtractSiloCreationRequestId(messageId, out var parsedSiloReqId)
+                ? parsedSiloReqId
+                : null);
+        cloned.SourceReportId = request.SourceReportId
+            ?? (isModerationDelayed
+                && string.IsNullOrEmpty(cloned.SourceJoinRequestId)
+                && string.IsNullOrEmpty(cloned.SourceSiloCreationRequestId)
+                ? messageId
+                : null);
         cloned.SourceEventId = request.SourceEventId ?? (string.Equals(type, "Calendar", StringComparison.OrdinalIgnoreCase) ? channelId : null);
         Request = cloned;
 
@@ -342,14 +360,51 @@ public class NotificationQueueService
         }
     }
 
+    private const string EncryptedPreviewPlaceholder = "New encrypted message";
+
+    private static string ResolveRedactedBody(NotificationQueueItemBase item) =>
+        !string.IsNullOrWhiteSpace(item.MaskedBody) ? item.MaskedBody : EncryptedPreviewPlaceholder;
+
+    private static T SanitizeForPersistenceCore<T>(T item, Func<T, T> createCopy)
+        where T : NotificationQueueItemBase
+    {
+        if (!item.IsEncrypted)
+        {
+            return item;
+        }
+
+        var copy = createCopy(item);
+        copy.Id = item.Id;
+        copy.QueuedAtUtc = item.QueuedAtUtc;
+        copy.RetryCount = item.RetryCount;
+        copy.LeasedUntilUtc = item.LeasedUntilUtc;
+        copy.Body = ResolveRedactedBody(item);
+        return copy;
+    }
+
+    private static QueuedNotification SanitizeForPersistence(QueuedNotification item) =>
+        SanitizeForPersistenceCore(item, static src => new QueuedNotification(src.Request));
+
+    private static DelayedMobileNotification SanitizeForPersistence(DelayedMobileNotification item) =>
+        SanitizeForPersistenceCore(item, static src => new DelayedMobileNotification(
+            src.Request,
+            src.MessageId,
+            src.ChannelId,
+            src.Type,
+            accountId: src.AccountId,
+            folderPath: src.FolderPath)
+        {
+            ProcessAtUtc = src.ProcessAtUtc
+        });
+
     private void PersistSnapshotLocked()
     {
         var snapshot = new NotificationQueueSnapshot
         {
-            QueuedNotifications = _queue.ToDictionary(k => k.Key, v => v.Value.ToList()),
-            DelayedMobileNotifications = _delayedMobileQueue.Values.ToList(),
-            DeadLetterNotifications = _deadLetterQueue.ToList(),
-            DeadLetterMobileNotifications = _deadLetterMobileQueue.ToList()
+            QueuedNotifications = _queue.ToDictionary(k => k.Key, v => v.Value.Select(SanitizeForPersistence).ToList()),
+            DelayedMobileNotifications = _delayedMobileQueue.Values.Select(SanitizeForPersistence).ToList(),
+            DeadLetterNotifications = _deadLetterQueue.Select(SanitizeForPersistence).ToList(),
+            DeadLetterMobileNotifications = _deadLetterMobileQueue.Select(SanitizeForPersistence).ToList()
         };
 
         var encryptedEnvelopeBytes = _encryptionService.EncryptJsonEnvelopeToUtf8Bytes(snapshot);
@@ -560,6 +615,10 @@ public class NotificationQueueService
             foreach (var dead in deadLettered)
             {
                 list.Remove(dead);
+                if (dead.IsEncrypted)
+                {
+                    dead.Body = ResolveRedactedBody(dead);
+                }
                 _deadLetterQueue.Add(dead);
             }
 
@@ -758,6 +817,10 @@ public class NotificationQueueService
                 if (item.RetryCount >= MaxDeliveryRetries)
                 {
                     _delayedMobileQueue.Remove(id);
+                    if (item.IsEncrypted)
+                    {
+                        item.Body = ResolveRedactedBody(item);
+                    }
                     _deadLetterMobileQueue.Add(item);
                     _logger.LogWarning("Delayed mobile push {Id} for user {UserId} exceeded max retries ({Max}); moving to dead-letter store: {Message}",
                         id, item.UserId, MaxDeliveryRetries, exception?.Message ?? "Delivery failed");
@@ -828,16 +891,72 @@ public class NotificationQueueService
     {
         if (string.IsNullOrWhiteSpace(reportId)) return 0;
 
+        var reportTag = ModerationNotificationTags.ForReport(reportId);
         return PurgeNotificationsLocked(
             q => (userId == null || string.Equals(q.UserId, userId, StringComparison.OrdinalIgnoreCase))
                 && (string.Equals(q.SourceReportId, reportId, StringComparison.OrdinalIgnoreCase)
                     || (string.Equals(q.Category, "moderation", StringComparison.OrdinalIgnoreCase)
-                        && (string.Equals(q.ThreadId, $"mod-{reportId}", StringComparison.OrdinalIgnoreCase)
-                            || string.Equals(q.Tag, $"mod-{reportId}", StringComparison.OrdinalIgnoreCase)))),
+                        && (string.Equals(q.ThreadId, reportTag, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(q.Tag, reportTag, StringComparison.OrdinalIgnoreCase)))),
             m => (userId == null || string.Equals(m.UserId, userId, StringComparison.OrdinalIgnoreCase))
                 && (string.Equals(m.SourceReportId, reportId, StringComparison.OrdinalIgnoreCase)
-                    || (string.Equals(m.Type, "Moderation", StringComparison.OrdinalIgnoreCase) && string.Equals(m.MessageId, reportId, StringComparison.OrdinalIgnoreCase))),
+                    || (string.Equals(m.Type, "Moderation", StringComparison.OrdinalIgnoreCase)
+                        && string.IsNullOrEmpty(m.SourceJoinRequestId)
+                        && string.IsNullOrEmpty(m.SourceSiloCreationRequestId)
+                        && string.Equals(m.MessageId, reportId, StringComparison.OrdinalIgnoreCase))),
             userId == null ? $"moderation report {reportId}" : $"moderation report {reportId} for user {userId}");
+    }
+
+    /// <summary>
+    /// Proactively purges queued, delayed mobile, and dead-letter notifications for a resolved server or silo join request.
+    /// Matches both canonical <c>mod-join-{id}</c> and legacy <c>silo-req-{id}</c> identifiers for upgrade safety.
+    /// </summary>
+    public int PurgeForJoinRequest(string requestId, string? userId = null)
+    {
+        if (string.IsNullOrWhiteSpace(requestId)) return 0;
+
+        var canonicalTag = ModerationNotificationTags.ForJoinRequest(requestId);
+        var legacyTag = $"{ModerationNotificationTags.LegacyJoinRequestPrefix}{requestId}";
+        return PurgeNotificationsLocked(
+            q => (userId == null || string.Equals(q.UserId, userId, StringComparison.OrdinalIgnoreCase))
+                && (string.Equals(q.SourceJoinRequestId, requestId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(q.SourceReportId, legacyTag, StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(q.Category, "moderation", StringComparison.OrdinalIgnoreCase)
+                        && (string.Equals(q.ThreadId, canonicalTag, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(q.Tag, canonicalTag, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(q.ThreadId, legacyTag, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(q.Tag, legacyTag, StringComparison.OrdinalIgnoreCase)))),
+            m => (userId == null || string.Equals(m.UserId, userId, StringComparison.OrdinalIgnoreCase))
+                && (string.Equals(m.SourceJoinRequestId, requestId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(m.SourceReportId, legacyTag, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(m.Tag, canonicalTag, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(m.Tag, legacyTag, StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(m.Type, "Moderation", StringComparison.OrdinalIgnoreCase)
+                        && (string.Equals(m.MessageId, canonicalTag, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(m.MessageId, legacyTag, StringComparison.OrdinalIgnoreCase)))),
+            userId == null ? $"join request {requestId}" : $"join request {requestId} for user {userId}");
+    }
+
+    /// <summary>
+    /// Proactively purges queued, delayed mobile, and dead-letter notifications for a resolved silo creation request.
+    /// </summary>
+    public int PurgeForSiloCreationRequest(string requestId, string? userId = null)
+    {
+        if (string.IsNullOrWhiteSpace(requestId)) return 0;
+
+        var canonicalTag = ModerationNotificationTags.ForSiloCreationRequest(requestId);
+        return PurgeNotificationsLocked(
+            q => (userId == null || string.Equals(q.UserId, userId, StringComparison.OrdinalIgnoreCase))
+                && (string.Equals(q.SourceSiloCreationRequestId, requestId, StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(q.Category, "moderation", StringComparison.OrdinalIgnoreCase)
+                        && (string.Equals(q.ThreadId, canonicalTag, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(q.Tag, canonicalTag, StringComparison.OrdinalIgnoreCase)))),
+            m => (userId == null || string.Equals(m.UserId, userId, StringComparison.OrdinalIgnoreCase))
+                && (string.Equals(m.SourceSiloCreationRequestId, requestId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(m.Tag, canonicalTag, StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(m.Type, "Moderation", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(m.MessageId, canonicalTag, StringComparison.OrdinalIgnoreCase))),
+            userId == null ? $"silo creation request {requestId}" : $"silo creation request {requestId} for user {userId}");
     }
 
     /// <summary>

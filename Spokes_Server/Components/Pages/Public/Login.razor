@@ -1,116 +1,927 @@
 @page "/authentication/login"
+@page "/mobile-login"
+@page "/join/{Token}"
 @layout LoginLayout
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.DataProtection
 @using Spokes_Server.Components.Layout
+@using Spokes_Server.Controllers
+@using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
 @using Spokes_Server.Core.Security
+@using Spokes_Server.Core.Services.Identity
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Core.Services.UI
 @attribute [AllowAnonymous]
 @inject NavigationManager Nav
 @inject Database Db
+@inject SocialAuthService SocialAuthService
+@inject ISiloJoinService SiloJoinService
+@inject IDataProtectionProvider DataProtection
+@inject UserService UserService
+@inject AuthenticationStateProvider AuthStateProvider
+@inject QrCodeService QrCodeService
 
-<MudContainer MaxWidth="MaxWidth.False" Class="d-flex align-center justify-center mud-width-full"
-    Style="height: 100vh; background-color: #f4f6f8;">
+<PageTitle>@PageTitleText</PageTitle>
 
-    <MudPaper Elevation="3" Class="pa-8 d-flex flex-column align-center" Width="100%" MaxWidth="400px">
+@if (ShowLocalTurnstile || ShowIosSmartBanner)
+{
+    <HeadContent>
+        @if (ShowIosSmartBanner)
+        {
+            <meta name="apple-itunes-app" content="@($"app-id=6763387907, app-argument={MobileDeepLinkUrl}")" />
+        }
+        @if (ShowLocalTurnstile)
+        {
+            <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+        }
+    </HeadContent>
+}
 
-        <div class="d-flex justify-center mb-6">
-            @if (Profile?.HasCustomLogo == true)
+<div id="spokes-login-root"
+     data-return-url="@SafeReturnUrl"
+     data-invite-token="@(_validatedInviteToken ?? string.Empty)"
+     data-local-turnstile="@(ShowLocalTurnstile ? "1" : "0")"
+     data-turnstile-pass="@(_social.IsLocalTurnstileActive && _hasValidTurnstilePass ? "1" : "0")"
+     data-turnstile-checking="@Loc["Completing security check..."].Value"
+     data-turnstile-expired="@Loc["Security check expired. Refreshing..."].Value"
+     data-turnstile-error="@Loc["Security check could not load. Please disable ad blockers or refresh the page."].Value"
+     class="spokes-login-shell">
+    <div class="spokes-login-card">
+        @* --- Branding Header --- *@
+        <div class="spokes-login-header">
+            @if (_profile?.HasCustomLogo == true)
             {
-                <MudImage Src="@($"/spokesapi/Media/Logo?v={Profile.LogoVersion}")" Height="80" ObjectFit="ObjectFit.Contain" />
+                <img src="@($"/spokesapi/Media/Logo?v={_profile.LogoVersion}")"
+                     alt="@ServerDisplayName"
+                     class="spokes-login-logo" />
+            }
+            else if (_profile?.HasCustomIcon == true)
+            {
+                <img src="@($"/spokesapi/Media/Icon?v={_profile.IconVersion}")"
+                     alt="@ServerDisplayName"
+                     class="spokes-login-icon" />
             }
             else
             {
-                <MudAvatar Color="Color.Primary" Style="height: 80px; width: 80px; font-size: 2rem;">
-                    @(!string.IsNullOrEmpty(Profile?.CompanyName) ? Profile.CompanyName[..1] : "M")
-                </MudAvatar>
+                <div class="spokes-login-avatar" style="@(_inviteSilo != null ? $"background: {SiloAccent};" : null)">
+                    @((_inviteSilo?.Name ?? ServerDisplayName)[..1].ToUpperInvariant())
+                </div>
+            }
+
+            <h1 class="spokes-login-title">@ServerDisplayName</h1>
+            @if (!_isInvalidInvite && _signedInEmployee == null)
+            {
+                <p class="spokes-login-subtitle">@WelcomeSubtitleText</p>
+            }
+
+            @if (_activeInviteBanner != null && !_isInvalidInvite && _signedInEmployee == null)
+            {
+                <div class="spokes-login-invite-pill">
+                    @if (_inviteSilo != null)
+                    {
+                        <svg viewBox="0 0 24 24" style="width: 14px; height: 14px; fill: @SiloAccent; flex-shrink: 0;" aria-hidden="true">
+                            @((MarkupString)SiloConstants.ResolveIcon(_inviteSilo.Icon))
+                        </svg>
+                    }
+                    else
+                    {
+                        <span class="spokes-login-invite-dot"></span>
+                    }
+                    <span>@_activeInviteBanner</span>
+                </div>
             }
         </div>
 
-        <MudText Typo="Typo.h4" Align="Align.Center" GutterBottom="true">@Profile?.CompanyName</MudText>
-        <MudText Typo="Typo.body1" Align="Align.Center" Color="Color.Secondary" Class="mb-8">
-            @Loc["Please sign in to access the management portal."]
-        </MudText>
-
-        <form id="sso-login-form" method="get" action="/sso/login" data-enhance-nav="false" class="mud-width-full">
-            <input type="hidden" id="sso-login-device-id" name="deviceId" value="" />
-            <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
-            <MudButton id="sso-login-btn" ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary"
-                Size="Size.Large" FullWidth="true" StartIcon="@Icons.Material.Filled.Login" Class="py-3">
-                @Loc["Connect with SSO"]
-            </MudButton>
-        </form>
-
-        <MudText Typo="Typo.caption" Color="Color.Default" Class="mt-8">
-            &copy; @DateTime.Now.Year @Profile?.CompanyName
-        </MudText>
-
-    </MudPaper>
-</MudContainer>
-
-<script>
-    (function () {
-        const form = document.getElementById('sso-login-form');
-        const deviceInput = document.getElementById('sso-login-device-id');
-        if (!form || !deviceInput) return;
-
-        let submitting = false;
-        window.addEventListener('pageshow', function () {
-            submitting = false;
-        });
-
-        form.addEventListener('submit', async function (ev) {
-            if (submitting || deviceInput.value) return;
-            if (window.pushNotifications && typeof window.pushNotifications.getDeviceId === 'function') {
-                ev.preventDefault();
-                submitting = true;
-                try {
-                    const deviceId = await window.pushNotifications.getDeviceId();
-                    if (deviceId) {
-                        deviceInput.value = deviceId;
-                    }
-                } catch (e) { }
-                form.submit();
+        @* --- Branch 1: Invalid / Expired Invite Link --- *@
+        @if (_isInvalidInvite)
+        {
+            <div class="spokes-invite-state">
+                <h2 class="spokes-invite-heading">@Loc["This invite link is no longer active"]</h2>
+                <p class="spokes-invite-body">
+                    @Loc["The link may have expired, been revoked by a manager, or reached its maximum number of uses."]
+                </p>
+                <a href="/authentication/login" class="spokes-btn spokes-btn-outline spokes-invite-action-mt">
+                    @Loc["Go to Sign In"]
+                </a>
+            </div>
+        }
+        @* --- Branch 2: Already Signed-In Member Visiting /join/{Token} --- *@
+        else if (IsJoinRoute && _signedInEmployee != null && _inviteLink != null)
+        {
+            if (_inviteSilo == null)
+            {
+                <div class="spokes-invite-state">
+                    <div class="spokes-status-badge spokes-status-badge-success">@Loc["Already a Member"]</div>
+                    <h2 class="spokes-invite-heading">@ServerDisplayName</h2>
+                    <p class="spokes-invite-body">
+                        @string.Format(Loc["You are already signed in to {0}."].Value, ServerDisplayName)
+                    </p>
+                    <a href="/chat" class="spokes-btn spokes-btn-primary spokes-invite-action-mt">
+                        @Loc["Open Chat"]
+                    </a>
+                </div>
             }
-        });
-    })();
-</script>
+            else if (_isAlreadySiloMember)
+            {
+                <div class="spokes-invite-state">
+                    <div class="spokes-status-badge spokes-status-badge-success">@Loc["Already a Member"]</div>
+                    <h2 class="spokes-invite-heading">@_inviteSilo.Name</h2>
+                    <p class="spokes-invite-body">
+                        @string.Format(Loc["You already belong to {0}."].Value, _inviteSilo.Name)
+                    </p>
+                    <a href="/chat" class="spokes-btn spokes-btn-primary spokes-invite-action-mt" style="background: @SiloAccent;">
+                        @Loc["Open Chat"]
+                    </a>
+                </div>
+            }
+            else if (string.Equals(Status, "pending", StringComparison.OrdinalIgnoreCase) || _hasPendingSiloRequest)
+            {
+                <div class="spokes-invite-state">
+                    <div class="spokes-status-badge spokes-status-badge-warning">@Loc["Pending Approval"]</div>
+                    <h2 class="spokes-invite-heading">@_inviteSilo.Name</h2>
+                    <p class="spokes-invite-body">
+                        @string.Format(Loc["Your request to join {0} has been sent to the silo managers. You will gain access as soon as they approve it."].Value, _inviteSilo.Name)
+                    </p>
+                    <a href="/chat" class="spokes-btn spokes-btn-outline spokes-invite-action-mt">
+                        @Loc["Back to Spokes"]
+                    </a>
+                </div>
+            }
+            else
+            {
+                <div class="spokes-invite-state spokes-invite-mb">
+                    <div class="spokes-login-invite-pill" style="margin-top: 0; margin-bottom: 12px;">
+                        <svg viewBox="0 0 24 24" style="width: 14px; height: 14px; fill: @SiloAccent; flex-shrink: 0;" aria-hidden="true">
+                            @((MarkupString)SiloConstants.ResolveIcon(_inviteSilo.Icon))
+                        </svg>
+                        <span>@Loc["Silo Invitation"]</span>
+                    </div>
+                    <h2 class="spokes-invite-heading">@_inviteSilo.Name</h2>
+                    @if (!string.IsNullOrWhiteSpace(_inviteSilo.Description))
+                    {
+                        <p class="spokes-invite-body">@_inviteSilo.Description</p>
+                    }
+                    <p class="spokes-invite-signed-in">
+                        @string.Format(Loc["Signed in as {0}"].Value, _signedInEmployee.FullName)
+                    </p>
+                </div>
+
+                @if (string.Equals(Status, "error", StringComparison.OrdinalIgnoreCase))
+                {
+                    <div class="spokes-login-alert spokes-login-alert-error" role="alert">
+                        @Loc["Unable to complete your join request. Please try again."]
+                    </div>
+                }
+
+                <form id="spokes-invite-request-form"
+                      method="post"
+                      action="@($"/join/{Uri.EscapeDataString(Token!)}/request")"
+                      data-enhance-nav="false">
+                    <button type="submit" class="spokes-btn spokes-btn-primary" style="background: @SiloAccent;">
+                        @(_inviteLink.RequireApproval ? Loc["Request to Join"].Value : Loc["Join Silo"].Value)
+                    </button>
+                </form>
+            }
+        }
+        @* --- Branch 3: Unified Sign-In Experience (/authentication/login, /mobile-login, & unauthenticated /join/{Token}) --- *@
+        else
+        {
+            @* --- Error / Status Banners --- *@
+            @if (!string.IsNullOrWhiteSpace(_errorBanner))
+            {
+                <div class="spokes-login-alert spokes-login-alert-error" role="alert">
+                    @_errorBanner
+                </div>
+            }
+            else if (string.Equals(Unlocked, "1", StringComparison.Ordinal) && _gateSatisfied)
+            {
+                <div class="spokes-login-alert spokes-login-alert-success" role="status">
+                    @Loc["Passcode verified. Choose a sign-in provider below to continue."]
+                </div>
+            }
+
+            @* --- Mobile Browser App-First Onboarding Handoff (on /join/{Token} outside Capacitor) --- *@
+            @if (ShowMobileBrowserHandoff)
+            {
+                <div id="spokes-mobile-handoff-section">
+                    <div class="spokes-mobile-handoff">
+                        @if (UseSingleMobileHandoffButton)
+                        {
+                            <a id="spokes-mobile-continue-btn"
+                               href="@MobileUnifiedActionUrl"
+                               rel="noopener noreferrer"
+                               data-copy-on-tap="@(_isIosBrowser ? CopyOnTapInviteValue : null)"
+                               class="spokes-btn spokes-btn-primary"
+                               style="@(_inviteSilo != null ? $"background: {SiloAccent};" : null)">
+                                @Loc["Continue in Spokes App"]
+                            </a>
+                        }
+                        else
+                        {
+                            <a id="spokes-mobile-install-btn"
+                               href="@MobileStoreUrl"
+                               rel="noopener noreferrer"
+                               data-copy-on-tap="@(_isIosBrowser ? CopyOnTapInviteValue : null)"
+                               class="spokes-btn spokes-btn-primary"
+                               style="@(_inviteSilo != null ? $"background: {SiloAccent};" : null)">
+                                @Loc["Get Spokes on the App Store"]
+                            </a>
+
+                            <a id="spokes-mobile-open-app-btn" href="@MobileOpenAppUrl" class="spokes-btn spokes-btn-outline">
+                                @Loc["Already have Spokes? Open App"]
+                            </a>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(_inviteLink?.RelayShortCode))
+                        {
+                            <div id="spokes-join-code-row" class="spokes-join-code-row">
+                                <span class="spokes-join-code-val">@_inviteLink!.RelayShortCode</span>
+                                <button id="spokes-copy-invite-code-btn"
+                                        type="button"
+                                        data-code="@_inviteLink!.RelayShortCode"
+                                        data-copy-label="@Loc["Copy Code"].Value"
+                                        data-copied-label="@Loc["Copied!"].Value"
+                                        class="spokes-copy-code-btn">
+                                    @Loc["Copy Code"]
+                                </button>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="spokes-browser-fallback">
+                        <button id="spokes-mobile-web-signin-toggle"
+                                type="button"
+                                aria-expanded="false"
+                                class="spokes-link-btn">
+                            @Loc["Or sign in using this web browser"]
+                        </button>
+                    </div>
+                </div>
+            }
+
+            <div id="spokes-web-signin-section" style="@(ShowMobileBrowserHandoff ? "display: none;" : null)">
+                <div id="spokes-desktop-auth-banner" class="spokes-login-alert spokes-login-alert-info" role="status" aria-live="polite" style="display: none;">
+                    <span>@Loc["Complete sign-in in your browser..."]</span>
+                    <button id="spokes-desktop-auth-cancel" type="button" class="spokes-desktop-auth-cancel-btn">@Loc["Cancel"]</button>
+                </div>
+
+                @* --- Local Cloudflare Turnstile (gates entire local login page when active) --- *@
+                @if (ShowLocalTurnstile)
+                {
+                    <div class="spokes-turnstile-block">
+                        <div class="spokes-turnstile-wrap">
+                            <div class="cf-turnstile"
+                                 data-sitekey="@_social.LocalTurnstileSiteKey"
+                                 data-callback="onSpokesLocalTurnstileSuccess"
+                                 data-expired-callback="onSpokesLocalTurnstileExpired"
+                                 data-error-callback="onSpokesLocalTurnstileError"></div>
+                        </div>
+                        <div id="spokes-turnstile-status" class="spokes-turnstile-status" role="status" aria-live="polite">
+                            @Loc["Completing security check..."]
+                        </div>
+                    </div>
+                }
+
+                @* --- Primary Top Button (OIDC/Casdoor) --- *@
+                @if (ShowPrimaryButtonAtTop)
+                {
+                    <form id="sso-login-form" method="post" action="/sso/login" data-enhance-nav="false" class="spokes-primary-oidc-form">
+                        <input type="hidden" id="sso-login-device-id" name="deviceId" value="" />
+                        <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
+                        @if (!string.IsNullOrWhiteSpace(_validatedInviteToken))
+                        {
+                            <input type="hidden" name="inviteToken" value="@_validatedInviteToken" />
+                        }
+                        @if (ShowLocalTurnstile)
+                        {
+                            <input type="hidden" name="cf-turnstile-response" value="" />
+                        }
+                        <button id="sso-login-btn"
+                                type="submit"
+                                disabled="@ShowLocalTurnstile"
+                                data-turnstile-gated="1"
+                                class="spokes-btn spokes-btn-primary">
+                            <span>@PrimaryButtonText</span>
+                        </button>
+                    </form>
+                }
+
+                @* --- Spokes Pass Relayed Social Identity Providers --- *@
+                @if (ShowSocialSection)
+                {
+                    @if (ShowPrimaryButtonAtTop)
+                    {
+                        <div class="spokes-login-divider">
+                            <span>@Loc["or continue with"]</span>
+                        </div>
+                    }
+
+                    @if (_gateSatisfied)
+                    {
+                        <div class="spokes-social-stack" id="spokes-social-providers">
+                            @foreach (var providerId in _enabledProviders)
+                            {
+                                <form method="post"
+                                      action="@($"/sso/relay/start/{Uri.EscapeDataString(providerId)}")"
+                                      data-enhance-nav="false"
+                                      data-provider="@providerId"
+                                      class="spokes-social-start-form">
+                                    <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
+                                    <input type="hidden" name="deviceId" value="" />
+                                    <input type="hidden" name="returningMember" value="0" />
+                                    @if (!string.IsNullOrWhiteSpace(_validatedInviteToken))
+                                    {
+                                        <input type="hidden" name="inviteToken" value="@_validatedInviteToken" />
+                                    }
+                                    @if (ShowLocalTurnstile)
+                                    {
+                                        <input type="hidden" name="cf-turnstile-response" value="" />
+                                    }
+                                    <button type="submit"
+                                            disabled="@ShowLocalTurnstile"
+                                            data-turnstile-gated="1"
+                                            class="spokes-btn spokes-btn-social"
+                                            data-provider-btn="@providerId">
+                                        <span class="spokes-provider-icon" aria-hidden="true">@((MarkupString)GetProviderSvg(providerId))</span>
+                                        <span>@string.Format(Loc["Continue with {0}"].Value, SocialAuthProviders.GetDisplayName(providerId))</span>
+                                    </button>
+                                </form>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        @if (ShowAccessCodeForm)
+                        {
+                            <form id="spokes-unlock-code-form" method="post" action="/sso/unlock-code" data-enhance-nav="false" class="spokes-code-form">
+                                <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
+                                @if (ShowLocalTurnstile)
+                                {
+                                    <input type="hidden" name="cf-turnstile-response" value="" />
+                                }
+                                <label for="spokes-access-code-input" class="spokes-code-label">
+                                    @Loc["Have a sign-in passcode?"]
+                                </label>
+                                <div class="spokes-code-row">
+                                    <input id="spokes-access-code-input"
+                                           name="code"
+                                           type="text"
+                                           autocomplete="one-time-code"
+                                           placeholder="@Loc["Enter passcode (e.g. FAMILY-2026)"]"
+                                           required
+                                           class="spokes-code-input" />
+                                    <button id="spokes-unlock-code-btn"
+                                            type="submit"
+                                            disabled="@ShowLocalTurnstile"
+                                            data-turnstile-gated="1"
+                                            class="spokes-btn spokes-btn-secondary">
+                                        @Loc["Unlock"]
+                                    </button>
+                                </div>
+                                <p class="spokes-code-hint">
+                                    @(_social.GateMode == SocialAuthGateMode.InviteLinkOrCode
+                                        ? Loc["Enter a sign-in passcode or app join code, or open an invite link from a server administrator to unlock social sign-in."]
+                                        : Loc["Enter the sign-in passcode provided by your server administrator to unlock social sign-in."])
+                                </p>
+                            </form>
+                        }
+                        else
+                        {
+                            <div class="spokes-gate-notice">
+                                @Loc["New members need an invite link from a server administrator or silo manager to sign in with a social account."]
+                            </div>
+                        }
+
+                        @if (_social.AllowReturningMembersBypassGate)
+                        {
+                            <div class="spokes-returning-wrap">
+                                <button id="spokes-returning-toggle"
+                                        type="button"
+                                        aria-expanded="false"
+                                        class="spokes-link-btn">
+                                    @Loc["Already have an account? Sign in with a connected provider"]
+                                </button>
+
+                                <div id="spokes-returning-panel" style="display: none; margin-top: 12px;">
+                                    <div class="spokes-social-stack">
+                                        @foreach (var providerId in _enabledProviders)
+                                        {
+                                            <form method="post"
+                                                  action="@($"/sso/relay/start/{Uri.EscapeDataString(providerId)}")"
+                                                  data-enhance-nav="false"
+                                                  data-provider="@providerId"
+                                                  class="spokes-social-start-form">
+                                                <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
+                                                <input type="hidden" name="deviceId" value="" />
+                                                <input type="hidden" name="returningMember" value="1" />
+                                                @if (ShowLocalTurnstile)
+                                                {
+                                                    <input type="hidden" name="cf-turnstile-response" value="" />
+                                                }
+                                                <button type="submit"
+                                                        disabled="@ShowLocalTurnstile"
+                                                        data-turnstile-gated="1"
+                                                        class="spokes-btn spokes-btn-social"
+                                                        data-returning-provider-btn="@providerId">
+                                                    <span class="spokes-provider-icon" aria-hidden="true">@((MarkupString)GetProviderSvg(providerId))</span>
+                                                    <span>@string.Format(Loc["Sign in with {0}"].Value, SocialAuthProviders.GetDisplayName(providerId))</span>
+                                                </button>
+                                            </form>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    }
+                }
+
+                @* --- Demoted Primary Button Link (when PrimaryButtonMode == DemotedLink) --- *@
+                @if (_landing.PrimaryButtonMode == PrimaryLoginButtonMode.DemotedLink && !ForceAdminSsoRecovery && ShowSocialSection)
+                {
+                    <div class="spokes-demoted-wrap">
+                        <form method="post" action="/sso/login" data-enhance-nav="false" class="spokes-primary-oidc-form">
+                            <input type="hidden" name="deviceId" value="" />
+                            <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
+                            @if (!string.IsNullOrWhiteSpace(_validatedInviteToken))
+                            {
+                                <input type="hidden" name="inviteToken" value="@_validatedInviteToken" />
+                            }
+                            @if (ShowLocalTurnstile)
+                            {
+                                <input type="hidden" name="cf-turnstile-response" value="" />
+                            }
+                            <button type="submit"
+                                    disabled="@ShowLocalTurnstile"
+                                    data-turnstile-gated="1"
+                                    class="spokes-link-btn">
+                                @PrimaryButtonText
+                            </button>
+                        </form>
+                    </div>
+                }
+
+                @if (ShowMobileBrowserHandoff)
+                {
+                    <div class="spokes-browser-fallback">
+                        <button id="spokes-mobile-back-to-app-btn"
+                                type="button"
+                                class="spokes-link-btn">
+                            @Loc["Back to app download"]
+                        </button>
+                    </div>
+                }
+            </div>
+
+            @* --- Desktop "Joining on your phone? Scan QR code" (both /join/{Token} and /authentication/login) --- *@
+            @if (ShowDesktopPhoneQr)
+            {
+                <div class="spokes-desktop-qr-wrap">
+                    <button id="spokes-desktop-qr-toggle"
+                            type="button"
+                            aria-expanded="false"
+                            class="spokes-link-btn">
+                        @Loc["Joining on your phone? Scan QR code"]
+                    </button>
+                    <div id="spokes-desktop-qr-panel" class="spokes-desktop-qr-panel" style="display: none;">
+                        <div class="spokes-desktop-qr-box">
+                            <img src="@_desktopQrSvgUri" alt="@Loc["QR Code"]" style="width: 164px; height: 164px; display: block;" />
+                        </div>
+                        <span class="spokes-desktop-qr-caption">
+                            @(_inviteLink != null
+                                ? Loc["Scan with your phone's camera or the Spokes mobile app."]
+                                : Loc["Scan with the Spokes mobile app to connect to this server."])
+                        </span>
+                    </div>
+                </div>
+            }
+        }
+
+        <div class="spokes-login-footer">
+            @(!string.IsNullOrWhiteSpace(_landing.FooterText) ? _landing.FooterText : $"© {DateTime.Now.Year} {ServerDisplayName}")
+        </div>
+    </div>
+</div>
+
+<script src="@Assets["js/spokes-login.js"]" defer></script>
 
 @code {
-    [SupplyParameterFromQuery]
-    public string? ReturnUrl { get; set; }
+    private const string IosAppStoreUrl = "https://apps.apple.com/us/app/spokes/id6763387907";
+    private const string AndroidPlayStoreBaseUrl = "https://play.google.com/store/apps/details?id=com.pcbee.spokes";
 
-    [CascadingParameter]
-    private HttpContext? HttpContext { get; set; }
+    [Parameter] public string? Token { get; set; }
+    [SupplyParameterFromQuery] public string? ReturnUrl { get; set; }
+    [SupplyParameterFromQuery(Name = "auth_error")] public string? AuthError { get; set; }
+    [SupplyParameterFromQuery(Name = "sso_error")] public string? SsoError { get; set; }
+    [SupplyParameterFromQuery(Name = "no_auto")] public string? NoAuto { get; set; }
+    [SupplyParameterFromQuery(Name = "unlocked")] public string? Unlocked { get; set; }
+    [SupplyParameterFromQuery(Name = "admin_sso")] public string? AdminSso { get; set; }
+    [SupplyParameterFromQuery] public string? Status { get; set; }
+    [SupplyParameterFromQuery(Name = "client")] public string? Client { get; set; }
 
-    private CompanyProfile? Profile;
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+
+    private CompanyProfile? _profile;
+    private LandingPageConfig _landing = new();
+    private SocialAuthConfig _social = new();
+    private List<string> _enabledProviders = [];
+    private bool _socialLicensed;
+    private bool _gateSatisfied;
+    private bool _hasValidTurnstilePass;
+    private string? _activeInviteBanner;
+    private string? _errorBanner;
+
+    // Unified /join/{Token} & mobile handoff state
+    private SiloInviteLink? _inviteLink;
+    private Silo? _inviteSilo;
+    private string? _validatedInviteToken;
+    private bool _isInvalidInvite;
+    private Employee? _signedInEmployee;
+    private bool _isAlreadySiloMember;
+    private bool _hasPendingSiloRequest;
+    private bool _isCapacitorMobile;
+    private bool _isIosBrowser;
+    private bool _isAndroidBrowser;
+    private bool _isMobileBrowser;
+    private string _canonicalOrigin = string.Empty;
+    private string? _desktopQrSvgUri;
+
+    private bool IsJoinRoute => !string.IsNullOrWhiteSpace(Token);
+    private bool ForceAdminSsoRecovery => string.Equals(AdminSso, "1", StringComparison.Ordinal);
+
+    private string ServerDisplayName =>
+        string.IsNullOrWhiteSpace(_profile?.CompanyName) ? "Spokes" : _profile.CompanyName;
+
+    private string SiloAccent => SiloConstants.ResolveColor(_inviteSilo?.Color);
+
+    private string PageTitleText =>
+        _inviteSilo != null
+            ? $"{_inviteSilo.Name} — {ServerDisplayName}"
+            : $"{ServerDisplayName} — {Loc["Sign In"].Value}";
+
+    private string WelcomeSubtitleText
+    {
+        get
+        {
+            if (_inviteSilo != null && !string.IsNullOrWhiteSpace(_inviteSilo.Description))
+            {
+                return _inviteSilo.Description;
+            }
+            if (_inviteLink != null && _inviteSilo == null)
+            {
+                return string.Format(Loc["You have been invited to sign in to {0}."].Value, ServerDisplayName);
+            }
+            return !string.IsNullOrWhiteSpace(_landing.WelcomeSubtitle)
+                ? _landing.WelcomeSubtitle
+                : Loc["Please sign in to continue."].Value;
+        }
+    }
+
+    private string PrimaryButtonText =>
+        !string.IsNullOrWhiteSpace(_landing.PrimaryButtonLabel)
+            ? _landing.PrimaryButtonLabel
+            : Loc["Connect with SSO"].Value;
+
+    private bool ShowSocialSection =>
+        _social.Enabled && _socialLicensed && _enabledProviders.Count > 0;
+
+    private bool ShowLocalTurnstile =>
+        !_isInvalidInvite && _signedInEmployee == null && _social.IsLocalTurnstileActive && !_hasValidTurnstilePass;
+
+    private bool ShowAccessCodeForm => _social.IsAccessCodeGateActive;
+
+    private bool ShowPrimaryButtonAtTop
+    {
+        get
+        {
+            if (ForceAdminSsoRecovery) return true;
+            if (!ShowSocialSection) return true; // Never allow an empty lockout screen with zero login options
+            return _landing.PrimaryButtonMode == PrimaryLoginButtonMode.PrimaryIdp;
+        }
+    }
+
+    private bool ShowIosSmartBanner =>
+        _inviteLink != null && _signedInEmployee == null && _isIosBrowser && !_isCapacitorMobile;
+
+    private bool ShowMobileBrowserHandoff =>
+        _inviteLink != null && _signedInEmployee == null && _isMobileBrowser && !_isCapacitorMobile;
+
+    private bool UseSingleMobileHandoffButton =>
+        _isAndroidBrowser || (_isIosBrowser && !string.IsNullOrWhiteSpace(_inviteLink?.RelayShortCode));
+
+    private string MobileUnifiedActionUrl =>
+        _isAndroidBrowser
+            ? MobileOpenAppUrl
+            : $"https://join.spokes.sh/{Uri.EscapeDataString(_inviteLink!.RelayShortCode!)}?fallback=appstore";
+
+    private bool ShowDesktopPhoneQr =>
+        !_isInvalidInvite &&
+        _signedInEmployee == null &&
+        !_isMobileBrowser &&
+        !_isCapacitorMobile &&
+        !string.IsNullOrEmpty(_desktopQrSvgUri);
+
+    private string DirectInviteUrl =>
+        !string.IsNullOrWhiteSpace(_validatedInviteToken)
+            ? $"{_canonicalOrigin}/join/{Uri.EscapeDataString(_validatedInviteToken)}"
+            : _canonicalOrigin;
+
+    private string CopyOnTapInviteValue =>
+        !string.IsNullOrWhiteSpace(_inviteLink?.RelayShortCode)
+            ? _inviteLink!.RelayShortCode!
+            : DirectInviteUrl;
+
+    private string MobileDeepLinkUrl =>
+        !string.IsNullOrWhiteSpace(_inviteLink?.RelayShortCode)
+            ? $"spokes://join?code={Uri.EscapeDataString(_inviteLink!.RelayShortCode!)}"
+            : !string.IsNullOrWhiteSpace(_validatedInviteToken)
+                ? $"spokes://join?server={Uri.EscapeDataString(_canonicalOrigin)}&token={Uri.EscapeDataString(_validatedInviteToken)}"
+                : $"spokes://connect?server={Uri.EscapeDataString(_canonicalOrigin)}";
+
+    private string MobileOpenAppUrl
+    {
+        get
+        {
+            if (!_isAndroidBrowser)
+            {
+                return MobileDeepLinkUrl;
+            }
+
+            // Use Android Chrome's standard intent:// URI so the updated Spokes app launches reliably
+            // when installed and gracefully falls back to Google Play instead of silently doing nothing.
+            var intentTarget = MobileDeepLinkUrl.StartsWith("spokes://", StringComparison.OrdinalIgnoreCase)
+                ? MobileDeepLinkUrl["spokes://".Length..]
+                : "connect";
+            return $"intent://{intentTarget}#Intent;scheme=spokes;package=com.pcbee.spokes;S.browser_fallback_url={Uri.EscapeDataString(MobileStoreUrl)};end";
+        }
+    }
+
+    private string MobileStoreUrl
+    {
+        get
+        {
+            if (!_isAndroidBrowser)
+            {
+                return IosAppStoreUrl;
+            }
+
+            var referrerValue = !string.IsNullOrWhiteSpace(_inviteLink?.RelayShortCode)
+                ? $"spokes_invite={_inviteLink!.RelayShortCode!.Replace("-", string.Empty, StringComparison.Ordinal)}"
+                : $"spokes_url={DirectInviteUrl}";
+            return $"{AndroidPlayStoreBaseUrl}&referrer={Uri.EscapeDataString(referrerValue)}";
+        }
+    }
 
     private string SafeReturnUrl
     {
         get
         {
+            var fallback = !string.IsNullOrWhiteSpace(_validatedInviteToken)
+                ? $"/join/{Uri.EscapeDataString(_validatedInviteToken)}"
+                : "/";
+
             if (HttpContext != null)
             {
-                return RedirectHelper.GetSafeRedirectUrl(ReturnUrl, HttpContext, "/");
+                return RedirectHelper.GetSafeRedirectUrl(ReturnUrl, HttpContext, fallback);
             }
 
             var currentHost = Uri.TryCreate(Nav.BaseUri, UriKind.Absolute, out var baseUri) ? baseUri.Host : "localhost";
-            return RedirectHelper.GetSafeRedirectUrl(ReturnUrl, currentHost, "/");
+            return RedirectHelper.GetSafeRedirectUrl(ReturnUrl, currentHost, fallback);
         }
     }
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
-        Profile = Db.CompanyProfile.Get();
+        _profile = Db.CompanyProfile.Get();
+        _landing = _profile.Auth.LandingPage;
+        _social = _profile.Auth.SocialAuth;
+        _hasValidTurnstilePass = SocialAuthService.HasValidLocalTurnstilePass(HttpContext);
+        _socialLicensed = SocialAuthService.IsSocialLoginLicensedAndActive(out _);
 
-        if (HttpContext?.User?.Identity?.IsAuthenticated == true)
+        var configuredPublic = Db.SystemConfigs.Get()?.ServerPublicUrl;
+        _canonicalOrigin = !string.IsNullOrWhiteSpace(configuredPublic) && Uri.TryCreate(configuredPublic.Trim(), UriKind.Absolute, out var pubUri)
+            ? pubUri.GetLeftPart(UriPartial.Authority).TrimEnd('/')
+            : Nav.BaseUri.TrimEnd('/');
+
+        var ua = HttpContext?.Request.Headers.UserAgent.ToString() ?? string.Empty;
+        bool isMobileRoute = HttpContext?.Request.Path.StartsWithSegments("/mobile-login", StringComparison.OrdinalIgnoreCase) == true;
+        _isCapacitorMobile = isMobileRoute ||
+                             string.Equals(Client, "mobile", StringComparison.OrdinalIgnoreCase) ||
+                             ua.Contains("Capacitor", StringComparison.OrdinalIgnoreCase);
+        _isAndroidBrowser = !_isCapacitorMobile && ua.Contains("Android", StringComparison.OrdinalIgnoreCase);
+        _isIosBrowser = !_isCapacitorMobile &&
+                        (ua.Contains("iPhone", StringComparison.OrdinalIgnoreCase) ||
+                         ua.Contains("iPad", StringComparison.OrdinalIgnoreCase) ||
+                         ua.Contains("iPod", StringComparison.OrdinalIgnoreCase));
+        _isMobileBrowser = _isAndroidBrowser || _isIosBrowser;
+
+        if (IsJoinRoute)
         {
-            Nav.NavigateTo(SafeReturnUrl, forceLoad: true);
+            if (string.Equals(Status, "invalid", StringComparison.OrdinalIgnoreCase))
+            {
+                _isInvalidInvite = true;
+            }
+            else
+            {
+                var validation = SiloJoinService.ValidateInviteToken(Token);
+                if (validation.IsSuccess)
+                {
+                    (_inviteLink, _inviteSilo) = validation.Value;
+                    _validatedInviteToken = Token!.Trim();
+                }
+                else
+                {
+                    _isInvalidInvite = true;
+                }
+            }
+        }
+
+        var principal = HttpContext?.User;
+        if (principal?.Identity?.IsAuthenticated != true)
+        {
+            var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+            principal = authState.User;
+        }
+
+        bool isMemberAuthenticated = principal?.Identity?.IsAuthenticated == true &&
+                                     !string.Equals(principal.Identity.AuthenticationType, ExternalShareAuthConstants.SchemeName, StringComparison.Ordinal);
+
+        if (isMemberAuthenticated && IsJoinRoute)
+        {
+            _signedInEmployee = UserService.GetEmployee(principal!);
+            if (_signedInEmployee != null && _inviteSilo != null)
+            {
+                _isAlreadySiloMember = _inviteSilo.IsMember(_signedInEmployee.Id);
+                _hasPendingSiloRequest = Db.SiloJoinRequests?.FindPendingForEmployee(_inviteSilo.Id, _signedInEmployee.Id) != null;
+            }
+            if (_signedInEmployee != null || _isInvalidInvite)
+            {
+                return;
+            }
+        }
+
+        if (_isInvalidInvite)
+        {
             return;
         }
 
-        // If we haven't tried a silent SSO login yet, redirect immediately (HTTP 302 during Static SSR).
-        // This handles users navigating directly to the login page with an active IdP session.
-        if (HttpContext != null && !HttpContext.Request.Cookies.ContainsKey("Spokes_SSO_Attempt"))
+        _enabledProviders = await SocialAuthService.GetActiveSocialProvidersAsync();
+
+        if (!IsJoinRoute &&
+            HttpContext?.User?.Identity?.IsAuthenticated == true &&
+            !string.Equals(NoAuto, "1", StringComparison.Ordinal) &&
+            !string.Equals(SsoError, "1", StringComparison.Ordinal) &&
+            string.IsNullOrWhiteSpace(AuthError))
+        {
+            var hasEmployeeId = HttpContext.User.HasClaim(c => c.Type == "EmployeeId");
+            Nav.NavigateTo(hasEmployeeId ? SafeReturnUrl : "/access-pending", forceLoad: true);
+            return;
+        }
+
+        // Preserve zero-click silent SSO redirect on desktop /authentication/login whenever
+        // Social Login has no active providers and AutoRedirectWhenSocialDisabled is enabled.
+        // Never auto-redirect away from /join/{Token} so visitors always see the invite context & phone handoff.
+        bool shouldShowLandingPage = IsJoinRoute || _landing.ShouldShowLandingPage(_enabledProviders.Count, _social.IsLocalTurnstileActive);
+        if (HttpContext != null &&
+            !isMobileRoute &&
+            !shouldShowLandingPage &&
+            !string.Equals(NoAuto, "1", StringComparison.Ordinal) &&
+            !string.Equals(SsoError, "1", StringComparison.Ordinal) &&
+            string.IsNullOrWhiteSpace(AuthError) &&
+            !ForceAdminSsoRecovery &&
+            !HttpContext.Request.Cookies.ContainsKey("Spokes_SSO_Attempt"))
         {
             Nav.NavigateTo($"/sso/login/auto?returnUrl={Uri.EscapeDataString(SafeReturnUrl)}", forceLoad: true);
+            return;
+        }
+
+        EvaluateGateAndInviteContext();
+        ResolveErrorMessage();
+
+        if (!_isMobileBrowser && !_isCapacitorMobile && _signedInEmployee == null && !string.IsNullOrWhiteSpace(_canonicalOrigin))
+        {
+            var qrTarget = _inviteLink != null
+                ? (!string.IsNullOrWhiteSpace(_inviteLink.RelayShortCode)
+                    ? $"{RelayInviteService.DefaultJoinBaseUrl}/{Uri.EscapeDataString(_inviteLink.RelayShortCode)}"
+                    : DirectInviteUrl)
+                : $"spokes://connect?server={Uri.EscapeDataString(_canonicalOrigin)}";
+            _desktopQrSvgUri = QrCodeService.GenerateSvgDataUri(qrTarget);
         }
     }
+
+    private void EvaluateGateAndInviteContext()
+    {
+        bool hasInviteLink = false;
+        bool hasCode = false;
+
+        if (_inviteLink != null)
+        {
+            hasInviteLink = true;
+            if (_inviteSilo != null)
+            {
+                _activeInviteBanner = string.Format(Loc["Invited to {0}"].Value, _inviteSilo.Name);
+            }
+        }
+
+        if (HttpContext != null)
+        {
+            if (!hasInviteLink)
+            {
+                var pendingInvite = SiloInviteCookieHelper.TryReadPendingInviteCookie(HttpContext, DataProtection);
+                if (!string.IsNullOrWhiteSpace(pendingInvite))
+                {
+                    var validation = SiloJoinService.ValidateInviteToken(pendingInvite);
+                    if (validation.IsSuccess)
+                    {
+                        hasInviteLink = true;
+                        _validatedInviteToken ??= pendingInvite;
+                        var silo = validation.Value.Silo;
+                        if (silo != null)
+                        {
+                            _activeInviteBanner = string.Format(Loc["Invited to {0}"].Value, silo.Name);
+                        }
+                    }
+                }
+            }
+
+            var unlockGrant = SocialUnlockCookieHelper.TryReadUnlockGrant(HttpContext, DataProtection);
+            if (unlockGrant != null)
+            {
+                if (string.Equals(unlockGrant.Kind, "server_code", StringComparison.Ordinal) &&
+                    _social.IsServerAccessCodeGrantValid(unlockGrant.ServerCodeId))
+                {
+                    hasCode = true;
+                    _activeInviteBanner ??= Loc["Access Code Verified"].Value;
+                }
+                else if (string.Equals(unlockGrant.Kind, "invite_code", StringComparison.Ordinal) &&
+                         !string.IsNullOrWhiteSpace(unlockGrant.InviteToken))
+                {
+                    var validation = SiloJoinService.ValidateInviteToken(unlockGrant.InviteToken);
+                    if (validation.IsSuccess)
+                    {
+                        hasCode = true;
+                        hasInviteLink = true;
+                        _validatedInviteToken ??= unlockGrant.InviteToken;
+                        var silo = validation.Value.Silo;
+                        _activeInviteBanner ??= silo != null
+                            ? string.Format(Loc["Invited to {0}"].Value, silo.Name)
+                            : Loc["Access Code Verified"].Value;
+                    }
+                }
+            }
+        }
+
+        _gateSatisfied = _social.GateMode switch
+        {
+            SocialAuthGateMode.Open => true,
+            SocialAuthGateMode.CodeRequired => hasCode,
+            SocialAuthGateMode.InviteLinkRequired => hasInviteLink,
+            SocialAuthGateMode.InviteLinkOrCode => hasInviteLink || hasCode,
+            _ => true
+        };
+    }
+
+    private void ResolveErrorMessage()
+    {
+        if (string.Equals(SsoError, "1", StringComparison.Ordinal))
+        {
+            _errorBanner = Loc["Authentication failed. Please check your system configuration."].Value;
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(AuthError)) return;
+
+        _errorBanner = AuthError.Trim().ToLowerInvariant() switch
+        {
+            "invalid_code" => Loc["That access code is invalid or expired. Please try again."].Value,
+            "code_not_allowed" => Loc["Access code sign-in is not enabled on this server."].Value,
+            "invite_required" => Loc["An invite link or access code is required to sign in."].Value,
+            "account_not_found" => Loc["No existing account matched this login. New members require an invite link or access code."].Value,
+            "account_inactive" => Loc["Your account has been deactivated. Please contact an administrator."].Value,
+            "license_expired" => Loc["Social login is currently unavailable because this server's Spokes Pass has expired."].Value,
+            "server_url_unconfigured" => Loc["Social login requires an administrator to configure Server Public URL in System Setup."].Value,
+            "turnstile_failed" => Loc["Security verification failed. Please complete the check and try again."].Value,
+            "rate_limited" => Loc["Too many attempts. Please wait a few minutes and try again."].Value,
+            "provider_cancelled" => Loc["Sign-in was cancelled."].Value,
+            "provider_not_configured" => Loc["This social login provider is not configured on the Spokes Relay yet."].Value,
+            "provider_unavailable" => Loc["This sign-in provider is currently unavailable."].Value,
+            "relay_unavailable" => Loc["Spokes Relay is temporarily unreachable. Please try again shortly."].Value,
+            "exchange_failed" => Loc["Sign-in could not be completed with Spokes Relay. Please try again."].Value,
+            "state_invalid" => Loc["Your sign-in session expired. Please try again."].Value,
+            _ => Loc["Unable to complete sign-in. Please try again."].Value
+        };
+    }
+
+    private static string GetProviderSvg(string providerId) => providerId switch
+    {
+        SocialAuthProviders.Google => """<svg viewBox="0 0 24 24"><path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"/><path fill="#FBBC05" d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z"/><path fill="#EA4335" d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>""",
+        SocialAuthProviders.Apple => """<svg viewBox="0 0 24 24" fill="currentColor"><path d="M17.05 20.28c-.98.95-2.05.88-3.08.4-1.09-.5-2.08-.48-3.24 0-1.44.62-2.2.44-3.06-.4C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z"/></svg>""",
+        SocialAuthProviders.Facebook => """<svg viewBox="0 0 24 24"><path fill="#1877F2" d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>""",
+        SocialAuthProviders.Discord => """<svg viewBox="0 0 24 24"><path fill="#5865F2" d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>""",
+        SocialAuthProviders.Microsoft => """<svg viewBox="0 0 24 24"><path fill="#F25022" d="M1 1h10.5v10.5H1z"/><path fill="#7FBA00" d="M12.5 1H23v10.5H12.5z"/><path fill="#00A4EF" d="M1 12.5h10.5V23H1z"/><path fill="#FFB900" d="M12.5 12.5H23V23H12.5z"/></svg>""",
+        _ => string.Empty
+    };
 }

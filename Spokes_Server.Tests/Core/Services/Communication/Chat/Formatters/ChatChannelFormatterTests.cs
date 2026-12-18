@@ -68,138 +68,39 @@ public class ChatChannelFormatterTests
         Assert.Equal(expected, ChatChannelFormatter.IsSelfDirectMessage(channel, "user1"));
     }
 
-    [Fact]
-    public void GetDisplayName_SelfDirectMessage_ReturnsFullNameWithYouSuffix()
+    [Theory]
+    [InlineData(ChatChannelType.Direct, "Direct Message", new[] { "user1", "user1" }, "user1", "Alex Larsson (you)")]
+    [InlineData(ChatChannelType.Direct, "Direct Message", new[] { "user1" }, "user1", "Alex Larsson (you)")]
+    [InlineData(ChatChannelType.Direct, "Direct Message", new[] { "missing_user", "missing_user" }, "missing_user", "Unknown User (you)")]
+    [InlineData(ChatChannelType.Direct, "Direct Message", new[] { "user1", "user2" }, "user1", "Jane Doe")]
+    [InlineData(ChatChannelType.Direct, "Direct Message", new[] { "user1", "user2" }, "user2", "Alex Larsson")]
+    [InlineData(ChatChannelType.Group, "Project Alpha Chat", new[] { "user1", "user2", "user3" }, "user1", "Project Alpha Chat")]
+    [InlineData(ChatChannelType.Group, "", new[] { "user1", "user2", "user3" }, "user1", "Jane, Bob")]
+    [InlineData(ChatChannelType.Group, "", new[] { "user1", "user2", "user3", "user4", "user5" }, "user1", "Jane, Bob, Alice +1")]
+    [InlineData(ChatChannelType.General, "announcements", new string[0], "user1", "announcements")]
+    [InlineData(ChatChannelType.Direct, "Direct Message", new[] { "user1", "user2", "user3", "user4" }, "user1", "Jane, Bob, Alice")]
+    [InlineData(ChatChannelType.Direct, "Legacy Team Chat", new[] { "user1", "user2", "user3" }, "user1", "Legacy Team Chat")]
+    [InlineData(ChatChannelType.Direct, "", new[] { "user1", "unknown1", "unknown2" }, "user1", "Direct Message")]
+    [InlineData(ChatChannelType.Group, "", new[] { "user1", "unknown1" }, "user1", "Group Chat")]
+    [InlineData(ChatChannelType.General, "   ", new string[0], "user1", "Unnamed Channel")]
+    [InlineData(ChatChannelType.Direct, "Direct Message", new string[0], "user1", "Unknown User")]
+    public void GetDisplayName_ResolvesExpectedDisplayName(
+        string channelType,
+        string name,
+        string[] participantIds,
+        string viewerId,
+        string expected)
     {
         var channel = new ChatChannel
         {
-            Name = "Direct Message",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user1", "user1" }
+            Name = name,
+            ChannelType = channelType,
+            ParticipantIds = participantIds.ToList()
         };
 
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
+        var displayName = ChatChannelFormatter.GetDisplayName(channel, viewerId, LookupEmployee);
 
-        Assert.Equal("Alex Larsson (you)", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_SelfDirectMessage_SingleParticipant_ReturnsFullNameWithYouSuffix()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "Direct Message",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user1" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Alex Larsson (you)", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_SelfDirectMessage_WhenEmployeeNotFound_ReturnsUnknownUserWithSuffix()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "Direct Message",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "missing_user", "missing_user" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "missing_user", _ => null);
-
-        Assert.Equal("Unknown User (you)", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_StandardDM_ViewedByUser1_ReturnsOtherUserFullName()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "Direct Message",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user1", "user2" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Jane Doe", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_StandardDM_ViewedByUser2_ReturnsOtherUserFullName()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "Direct Message",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user1", "user2" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user2", LookupEmployee);
-
-        Assert.Equal("Alex Larsson", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_GroupChat_WithCustomName_ReturnsCustomName()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "Project Alpha Chat",
-            ChannelType = ChatChannelType.Group,
-            ParticipantIds = new List<string> { "user1", "user2", "user3" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Project Alpha Chat", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_GroupChat_WithoutName_ReturnsCommaSeparatedFirstNames()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "",
-            ChannelType = ChatChannelType.Group,
-            ParticipantIds = new List<string> { "user1", "user2", "user3" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Jane, Bob", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_GroupChat_MoreThanThreeOthers_AppendsOverflowCount()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "",
-            ChannelType = ChatChannelType.Group,
-            ParticipantIds = new List<string> { "user1", "user2", "user3", "user4", "user5" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Jane, Bob, Alice +1", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_GeneralChannel_ReturnsChannelName()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "announcements",
-            ChannelType = ChatChannelType.General
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("announcements", displayName);
+        Assert.Equal(expected, displayName);
     }
 
     [Fact]
@@ -272,95 +173,6 @@ public class ChatChannelFormatterTests
         };
 
         var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", (IEnumerable<Employee>?)null);
-
-        Assert.Equal("Unknown User", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_LegacyGroupDirectMessage_MoreThanTwoParticipants()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "Direct Message",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user1", "user2", "user3", "user4" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Jane, Bob, Alice", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_LegacyGroupDirectMessage_WithCustomName_ReturnsCustomName()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "Legacy Team Chat",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user1", "user2", "user3" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Legacy Team Chat", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_LegacyGroupDirectMessage_WhenNoEmployeesMatch_ReturnsDirectMessage()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user1", "unknown1", "unknown2" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Direct Message", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_GroupChat_WithoutName_WhenNoEmployeesMatch_ReturnsGroupChat()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "",
-            ChannelType = ChatChannelType.Group,
-            ParticipantIds = new List<string> { "user1", "unknown1" }
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Group Chat", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_GeneralChannel_WithoutName_ReturnsUnnamedChannel()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "   ",
-            ChannelType = ChatChannelType.General
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
-
-        Assert.Equal("Unnamed Channel", displayName);
-    }
-
-    [Fact]
-    public void GetDisplayName_DirectMessage_WithNoParticipants_ReturnsUnknownUser()
-    {
-        var channel = new ChatChannel
-        {
-            Name = "Direct Message",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string>()
-        };
-
-        var displayName = ChatChannelFormatter.GetDisplayName(channel, "user1", LookupEmployee);
 
         Assert.Equal("Unknown User", displayName);
     }

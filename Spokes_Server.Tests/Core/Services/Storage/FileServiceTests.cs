@@ -91,21 +91,6 @@ public class FileServiceTests : IDisposable
         }
 
         [Fact]
-        public async Task Upload_SanitizesInputs_ToPreventTraversal()
-        {
-            var content = "Trapped?";
-            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(content));
-
-            // Attempt traversal in category
-            await Assert.ThrowsAsync<ArgumentException>(() =>
-                _service.UploadStreamAsync("../secrets", "ctx", stream, "test.txt"));
-
-            // Attempt traversal in contextId
-            await Assert.ThrowsAsync<ArgumentException>(() =>
-                _service.UploadStreamAsync("cat", "ctx/../sub", stream, "test.txt"));
-        }
-
-        [Fact]
         public void GetPhysicalPath_RejectsTraversalAndSeparators_AllowsEmptyFileName()
         {
             Assert.Throws<ArgumentException>(() => _service.GetPhysicalPath("cat/../traversal", "ctx", "file.txt"));
@@ -200,6 +185,8 @@ public class FileServiceTests : IDisposable
         [InlineData("valid-cat", "ctx*")]
         [InlineData("valid-cat", "ctx?")]
         [InlineData("valid-cat", "ctx/..")]
+        [InlineData("../secrets", "ctx")]
+        [InlineData("cat", "ctx/../sub")]
         public async Task UploadStreamAsync_InvalidCategoryOrContextId_ThrowsArgumentException(string? category, string? contextId)
         {
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes("test"));

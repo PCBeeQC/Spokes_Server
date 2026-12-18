@@ -150,6 +150,40 @@ public sealed class VoiceClientBootstrapInfo
     public string DeviceId { get; set; } = string.Empty;
     public string DeviceName { get; set; } = string.Empty;
     public string SavedNoiseFilter { get; set; } = string.Empty;
+    public string VoiceInputMode { get; set; } = "voiceActivity";
+    public string PttKeybindLabel { get; set; } = string.Empty;
+    public int PttReleaseDelayMs { get; set; } = 200;
+}
+
+public sealed class DesktopPttBindingDto
+{
+    public List<string> Codes { get; set; } = [];
+    public string DisplayLabel { get; set; } = string.Empty;
+}
+
+public sealed class DesktopPttConfigDto
+{
+    public string InputMode { get; set; } = "voiceActivity";
+    public DesktopPttBindingDto? Binding { get; set; }
+    public int ReleaseDelayMs { get; set; } = 200;
+}
+
+public sealed class DesktopPttStateDto
+{
+    public bool Supported { get; set; }
+    public string Platform { get; set; } = string.Empty;
+    public string Backend { get; set; } = "unsupported";
+    public string PermissionStatus { get; set; } = "unknown";
+    public string? WarningCode { get; set; }
+    public string InputMode { get; set; } = "voiceActivity";
+    public DesktopPttBindingDto? Binding { get; set; }
+    public int ReleaseDelayMs { get; set; } = 200;
+}
+
+public sealed class DesktopPttCaptureEventDto
+{
+    public string Status { get; set; } = "cancelled"; // "preview" | "captured" | "cancelled"
+    public DesktopPttBindingDto? Binding { get; set; }
 }
 
 public static class VoiceConnectingStageExtensions

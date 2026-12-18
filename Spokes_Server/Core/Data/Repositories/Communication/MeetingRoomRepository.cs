@@ -23,16 +23,6 @@ public class MeetingRoomRepository : JsonRepository<MeetingRoom>
             .ToList();
     }
 
-    public virtual List<MeetingRoom> GetByHost(string hostEmployeeId)
-    {
-        if (string.IsNullOrWhiteSpace(hostEmployeeId)) return [];
-        EnsureLoaded();
-        return _cache.Values
-            .Where(m => string.Equals(m.HostEmployeeId, hostEmployeeId, StringComparison.Ordinal))
-            .OrderByDescending(m => m.CreatedAtUtc)
-            .ToList();
-    }
-
     protected override string GetFilePath(MeetingRoom item) =>
         Path.Combine(_basePath, $"{item.Id}.json");
 }

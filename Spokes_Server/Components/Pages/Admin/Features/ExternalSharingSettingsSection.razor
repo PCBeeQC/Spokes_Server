@@ -1,0 +1,88 @@
+@using Spokes_Server.Components.Shared.ExternalShare
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@inject IEnumerable<IExternalShareResourceProvider> ShareProviders
+
+<MudStack Spacing="4">
+    <FeatureSettingsCard Title="@Loc["External Sharing & Guest Links"]"
+                         Icon="@Icons.Material.Filled.Share"
+                         Description="@Loc["Control whether members can generate public share links (such as guest meetings, albums, and voice channel invites). Disabling immediately blocks all existing share links and disconnects active guests."]"
+                         @bind-IsEnabled="Profile.ExternalShare.Enabled">
+        <MudStack Spacing="3">
+            <SettingsSwitchRow Title="@Loc["Allow Guest Meeting Links"]"
+                               Description="@(Profile.Meetings.Enabled ? Loc["Allow members with permission to generate external guest links for standalone meetings."].Value : Loc["Enable Meetings in Other Features to allow guest meeting links."].Value)"
+                               Disabled="@(!Profile.Meetings.Enabled)"
+                               Value="@GuestMeetingLinksEnabled"
+                               ValueChanged="@(v => Profile.ExternalShare.EnabledResourceTypes[ExternalShareCapabilities.ResourceTypeMeeting] = v)" />
+
+            <SettingsSwitchRow Title="@Loc["Allow Voice Channel Guest Invites"]"
+                               Description="@Loc["Allow members to generate guest drop-in links for existing voice channels (guests only join audio/video and never see channel text history)."]"
+                               @bind-Value="Profile.ExternalShare.AllowGuestVoiceChannelInvites" />
+
+            @foreach (var provider in ExtraShareProviders)
+            {
+                var resourceKey = provider.ResourceType;
+                var isAlbumProvider = string.Equals(resourceKey, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase);
+                var isDisabled = isAlbumProvider && !Profile.Albums.Enabled;
+                var toggleDescription = isDisabled
+                    ? Loc["Enable Albums in Features to allow external album links."].Value
+                    : provider.SettingsToggleDescription;
+                <SettingsSwitchRow @key="resourceKey"
+                                   Title="@provider.SettingsToggleTitle"
+                                   Description="@toggleDescription"
+                                   Disabled="@isDisabled"
+                                   Value="@IsResourceTypeEnabled(resourceKey)"
+                                   ValueChanged="@(v => Profile.ExternalShare.EnabledResourceTypes[resourceKey] = v)" />
+            }
+
+            <MudDivider />
+
+            <MudGrid Spacing="2" Class="align-start">
+                <MudItem xs="12" sm="6">
+                    <LinkLifetimePicker Duration="@Profile.ExternalShare.MaxLinkLifetime"
+                                        Label="@Loc["Max Link Lifetime"]"
+                                        HelperText="@Loc["Upper limit enforced when members create new external links. Choose Never for no server limit."]"
+                                        AllowNever="true" />
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudText Typo="Typo.body2" Style="font-weight: 500;" Class="mb-1">@Loc["Max Concurrent Guest Sessions"]</MudText>
+                    <SpokesNumericField @bind-Value="Profile.ExternalShare.MaxConcurrentExternalCircuits"
+                                     Variant="Variant.Outlined"
+                                     Margin="Margin.Dense"
+                                     Min="1"
+                                     Max="500"
+                                     HelperText="@Loc["Protects server memory on small self-hosted instances."]" />
+                </MudItem>
+            </MudGrid>
+
+            <MudDivider />
+
+            <ActiveSharedLinksPanel CurrentUser="@CurrentUser" ShowAllUsers="true" />
+        </MudStack>
+    </FeatureSettingsCard>
+</MudStack>
+
+@code {
+    [Parameter] public CompanyProfile Profile { get; set; } = new();
+    [Parameter] public Employee? CurrentUser { get; set; }
+
+    private bool GuestMeetingLinksEnabled =>
+        Profile.ExternalShare.EnabledResourceTypes.TryGetValue(ExternalShareCapabilities.ResourceTypeMeeting, out var enabled) &&
+        enabled;
+
+    private IEnumerable<IExternalShareResourceProvider> ExtraShareProviders =>
+        ShareProviders
+            .Where(p => p.ShowInExternalShareSettings && !string.Equals(p.ResourceType, ExternalShareCapabilities.ResourceTypeMeeting, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(p => p.ResourceType, StringComparer.OrdinalIgnoreCase);
+
+    private bool IsResourceTypeEnabled(string resourceType)
+    {
+        if (Profile.ExternalShare.EnabledResourceTypes.TryGetValue(resourceType, out var enabled))
+        {
+            return enabled;
+        }
+
+        return string.Equals(resourceType, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase);
+    }
+}

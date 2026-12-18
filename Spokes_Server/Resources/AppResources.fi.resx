@@ -398,19 +398,9 @@
     <value>{0} / {1}</value>
 
   </data>
-  <data name="{0} people" xml:space="preserve">
-
-    <value>{0} henkilöä</value>
-
-  </data>
   <data name="{0} permission(s)" xml:space="preserve">
 
     <value>{0} käyttöoikeus(ta)</value>
-
-  </data>
-  <data name="{0} person" xml:space="preserve">
-
-    <value>{0} henkilö</value>
 
   </data>
   <data name="{0} Profile" xml:space="preserve">
@@ -761,11 +751,6 @@
   <data name="Album deleted" xml:space="preserve">
 
     <value>Albumi poistettu</value>
-
-  </data>
-  <data name="Album Shared With" xml:space="preserve">
-
-    <value>Albumi jaettu seuraaville</value>
 
   </data>
   <data name="Albums shared with you by other members will appear here." xml:space="preserve">
@@ -1238,16 +1223,6 @@
     <value>Vaihda tarjoaja</value>
 
   </data>
-  <data name="Channel" xml:space="preserve">
-
-    <value>Kanava</value>
-
-  </data>
-  <data name="Channel access removed." xml:space="preserve">
-
-    <value>Kanavan käyttöoikeus poistettu.</value>
-
-  </data>
   <data name="Channel archived" xml:space="preserve">
 
     <value>Kanava arkistoitu</value>
@@ -1288,11 +1263,6 @@
     <value>Kanava on nyt julkinen kaikille jäsenille</value>
 
   </data>
-  <data name="Channel is now restricted. You can add specific teams and members." xml:space="preserve">
-
-    <value>Kanava on nyt rajoitettu. Voit lisätä tiettyjä ryhmiä ja jäseniä.</value>
-
-  </data>
   <data name="Channel Name" xml:space="preserve">
 
     <value>Kanavan nimi</value>
@@ -1316,11 +1286,6 @@
   <data name="Chat Reactions" xml:space="preserve">
 
     <value>Chat-reaktiot</value>
-
-  </data>
-  <data name="Chat Settings" xml:space="preserve">
-
-    <value>Chat-asetukset</value>
 
   </data>
   <data name="Checking for locally stored credentials" xml:space="preserve">
@@ -1466,11 +1431,6 @@
   <data name="Contributors updated" xml:space="preserve">
 
     <value>Osallistujat päivitetty</value>
-
-  </data>
-  <data name="Control how {0} can discover and contact one another on this {1}." xml:space="preserve">
-
-    <value>Määritä, miten {0} voivat löytää toisensa ja ottaa yhteyttä toisiinsa tässä ympäristössä ({1}).</value>
 
   </data>
   <data name="Copied to clipboard" xml:space="preserve">
@@ -2238,11 +2198,6 @@
     <value>Push-ilmoitusten tilaaminen epäonnistui.</value>
 
   </data>
-  <data name="Failed to unshare channel." xml:space="preserve">
-
-    <value>Kanavan jaon poisto epäonnistui.</value>
-
-  </data>
   <data name="Failed to update calendar categories." xml:space="preserve">
 
     <value>Kalenterikategorioiden päivittäminen epäonnistui.</value>
@@ -2426,11 +2381,6 @@
   <data name="Identity" xml:space="preserve">
 
     <value>Identiteetti</value>
-
-  </data>
-  <data name="Identity Provider" xml:space="preserve">
-
-    <value>Identiteetintarjoaja</value>
 
   </data>
   <data name="Identity Provider settings saved. A server restart is required for changes to take effect." xml:space="preserve">
@@ -2683,11 +2633,6 @@
     <value>Lokipäivämäärä</value>
 
   </data>
-  <data name="Log In" xml:space="preserve">
-
-    <value>Kirjaudu sisään</value>
-
-  </data>
   <data name="Log Out" xml:space="preserve">
 
     <value>Kirjaudu ulos</value>
@@ -2788,11 +2733,6 @@
     <value>Media poistettu</value>
 
   </data>
-  <data name="Members with Access" xml:space="preserve">
-
-    <value>Jäsenet, joilla on pääsy</value>
-
-  </data>
   <data name="Memo" xml:space="preserve">
 
     <value>Äänimuistio</value>
@@ -2806,11 +2746,6 @@
   <data name="Message" xml:space="preserve">
 
     <value>Lähetä viesti</value>
-
-  </data>
-  <data name="Message deleted globally." xml:space="preserve">
-
-    <value>Viesti poistettu kaikkialta.</value>
 
   </data>
   <data name="Message reported successfully." xml:space="preserve">
@@ -2853,11 +2788,6 @@
     <value>Mobiili</value>
 
   </data>
-  <data name="Mobile Login" xml:space="preserve">
-
-    <value>Mobiilikirjautuminen</value>
-
-  </data>
   <data name="Mobile Notifications Paused" xml:space="preserve">
 
     <value>Mobiili-ilmoitukset keskeytetty</value>
@@ -2881,11 +2811,6 @@
   <data name="Moderation Dashboard" xml:space="preserve">
 
     <value>Moderoinnin hallintapaneeli</value>
-
-  </data>
-  <data name="Modify Default Order" xml:space="preserve">
-
-    <value>Muokkaa oletusjärjestystä</value>
 
   </data>
   <data name="Mon" xml:space="preserve">
@@ -3243,11 +3168,6 @@
     <value>Vanhemmat varmuuskopiot poistetaan automaattisesti</value>
 
   </data>
-  <data name="Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes." xml:space="preserve">
-
-    <value>Kun järjestelmänvalvoja on yhdistänyt OpenID-tilisi profiiliisi ({0}), saat täyden käyttöoikeuden Spokes-palveluun.</value>
-
-  </data>
   <data name="Online" xml:space="preserve">
 
     <value>Paikalla</value>
@@ -3286,11 +3206,6 @@
   <data name="Only when you're @mentioned" xml:space="preserve">
 
     <value>Vain kun sinut @mainitaan</value>
-
-  </data>
-  <data name="Only you will see this event unless shared with {0} or other people." xml:space="preserve">
-
-    <value>Vain sinä näet tämän tapahtuman, ellei sitä jaeta muiden henkilöiden tai kohteen {0} kanssa.</value>
 
   </data>
   <data name="Open" xml:space="preserve">
@@ -3378,11 +3293,6 @@
     <value>Käyttöoikeudet</value>
 
   </data>
-  <data name="Permissions Count" xml:space="preserve">
-
-    <value>Käyttöoikeuksien määrä</value>
-
-  </data>
   <data name="person" xml:space="preserve">
 
     <value>henkilö</value>
@@ -3441,11 +3351,6 @@
   <data name="Please select a reason for reporting this message." xml:space="preserve">
 
     <value>Valitse syy tämän viestin ilmiantamiseen.</value>
-
-  </data>
-  <data name="Please sign in to access the management portal." xml:space="preserve">
-
-    <value>Kirjaudu sisään käyttääksesi hallintaportaalia.</value>
 
   </data>
   <data name="Preview" xml:space="preserve">
@@ -3628,16 +3533,6 @@
     <value>Syy: {0}</value>
 
   </data>
-  <data name="Reattach to Default" xml:space="preserve">
-
-    <value>Palauta oletukseen</value>
-
-  </data>
-  <data name="Receive notifications when a user reports a message." xml:space="preserve">
-
-    <value>Vastaanota ilmoituksia, kun käyttäjä ilmiantaa viestin.</value>
-
-  </data>
   <data name="Receive notifications when another user reacts to your messages." xml:space="preserve">
 
     <value>Vastaanota ilmoituksia, kun toinen käyttäjä reagoi viesteihisi.</value>
@@ -3751,11 +3646,6 @@
   <data name="Rename" xml:space="preserve">
 
     <value>Nimeä uudelleen</value>
-
-  </data>
-  <data name="Reorder Channels" xml:space="preserve">
-
-    <value>Järjestä kanavat uudelleen</value>
 
   </data>
   <data name="Reply" xml:space="preserve">
@@ -3923,11 +3813,6 @@
     <value>Tallenna asetukset</value>
 
   </data>
-  <data name="Save Order" xml:space="preserve">
-
-    <value>Tallenna järjestys</value>
-
-  </data>
   <data name="Save Settings" xml:space="preserve">
 
     <value>Tallenna asetukset</value>
@@ -4001,11 +3886,6 @@
   <data name="Search messages" xml:space="preserve">
 
     <value>Hae viesteistä</value>
-
-  </data>
-  <data name="Search Reports..." xml:space="preserve">
-
-    <value>Hae ilmoituksia...</value>
 
   </data>
   <data name="Search..." xml:space="preserve">
@@ -4181,11 +4061,6 @@
   <data name="Shared Calendar Alerts" xml:space="preserve">
 
     <value>Jaetun kalenterin ilmoitukset</value>
-
-  </data>
-  <data name="Shared Channels" xml:space="preserve">
-
-    <value>Jaetut kanavat</value>
 
   </data>
   <data name="Shared event reminders updated" xml:space="preserve">
@@ -4506,11 +4381,6 @@
   <data name="This album is no longer available." xml:space="preserve">
 
     <value>Tämä albumi ei ole enää saatavilla.</value>
-
-  </data>
-  <data name="This album is not shared with any channels." xml:space="preserve">
-
-    <value>Tätä albumia ei ole jaettu millekään kanavalle.</value>
 
   </data>
   <data name="this category" xml:space="preserve">
@@ -4863,11 +4733,6 @@
     <value>Käyttäjä estetty. Hänen viestinsä on piilotettu.</value>
 
   </data>
-  <data name="User Privacy &amp; Discovery" xml:space="preserve">
-
-    <value>Käyttäjien tietosuoja ja löydettävyys</value>
-
-  </data>
   <data name="User suspended." xml:space="preserve">
 
     <value>Käyttäjä jäädytetty.</value>
@@ -5048,11 +4913,6 @@
     <value>Viikkoa ennen</value>
 
   </data>
-  <data name="Welcome back. Please log in to continue." xml:space="preserve">
-
-    <value>Tervetuloa takaisin. Kirjaudu sisään jatkaaksesi.</value>
-
-  </data>
   <data name="Welcome to Spokes! Before we begin, please review and accept our End User License Agreement." xml:space="preserve">
 
     <value>Tervetuloa käyttämään Spokes-sovellusta! Ennen kuin aloitamme, tutustu loppukäyttäjän lisenssisopimukseen ja hyväksy se.</value>
@@ -5218,11 +5078,6 @@
     <value>Koko {0}</value>
 
   </data>
-  <data name="{0}-wide events are restricted to administrators by server privacy policy." xml:space="preserve">
-
-    <value>Palvelimen tietosuojakäytännön mukaan koko kohteen {0} tapahtumat on rajoitettu järjestelmänvalvojille.</value>
-
-  </data>
   <data name="A restricted channel must have at least one {0} or {1}. Switch access type to Public if you want everyone to access." xml:space="preserve">
 
     <value>Rajoitetulla kanavalla on oltava vähintään yksi {0} tai {1}. Vaihda käyttöoikeustyypiksi Julkinen, jos haluat sallia pääsyn kaikille.</value>
@@ -5236,21 +5091,6 @@
   <data name="Add Contact" xml:space="preserve">
 
     <value>Lisää yhteystieto</value>
-
-  </data>
-  <data name="Admin Visibility" xml:space="preserve">
-
-    <value>Ylläpitäjien näkyvyys</value>
-
-  </data>
-  <data name="All (Everyone visible)" xml:space="preserve">
-
-    <value>Kaikki (kaikki näkyvissä)</value>
-
-  </data>
-  <data name="All Admins Discoverable" xml:space="preserve">
-
-    <value>Kaikki ylläpitäjät löydettävissä</value>
 
   </data>
   <data name="Are you sure you want to delete the {0} '{1}'? This action cannot be undone. Any OpenID accounts linked to this {0} will be unlinked." xml:space="preserve">
@@ -5268,11 +5108,6 @@
     <value>Haluatko varmasti poistaa henkilön {0} yhteystiedoistasi? Ette voi enää lähettää toisillenne viestejä ettekä nähdä toisianne, ellette lisää toisianne uudelleen.</value>
 
   </data>
-  <data name="Base Network Scope" xml:space="preserve">
-
-    <value>Verkon peruslaajuus</value>
-
-  </data>
   <data name="Contact added successfully!" xml:space="preserve">
 
     <value>Yhteystieto lisätty onnistuneesti!</value>
@@ -5286,21 +5121,6 @@
   <data name="Contacts Only" xml:space="preserve">
 
     <value>Vain yhteystiedot</value>
-
-  </data>
-  <data name="Custom Configuration" xml:space="preserve">
-
-    <value>Mukautettu määritys</value>
-
-  </data>
-  <data name="Designated Admins Only" xml:space="preserve">
-
-    <value>Vain nimetyt ylläpitäjät</value>
-
-  </data>
-  <data name="Designated Support Admins" xml:space="preserve">
-
-    <value>Nimetyt tukiylläpitäjät</value>
 
   </data>
   <data name="Disabled" xml:space="preserve">
@@ -5321,11 +5141,6 @@
   <data name="Exact Email Only" xml:space="preserve">
 
     <value>Vain tarkka sähköpostiosoite</value>
-
-  </data>
-  <data name="Hidden (Follows base scope)" xml:space="preserve">
-
-    <value>Piilotettu (noudattaa peruslaajuutta)</value>
 
   </data>
   <data name="Link to this {0}" xml:space="preserve">
@@ -5363,34 +5178,14 @@
     <value>Tähän kohteeseen ({0}) ei ole linkitetty OpenID-tilejä.</value>
 
   </data>
-  <data name="None (Isolated)" xml:space="preserve">
-
-    <value>Ei mitään (eristetty)</value>
-
-  </data>
   <data name="Open Partial Search" xml:space="preserve">
 
     <value>Avoin osittainen haku</value>
 
   </data>
-  <data name="Out-of-Band Discovery Method" xml:space="preserve">
-
-    <value>Perusverkon ulkopuolinen hakutapa</value>
-
-  </data>
   <data name="Phone Number" xml:space="preserve">
 
     <value>Puhelinnumero</value>
-
-  </data>
-  <data name="Privacy Preset" xml:space="preserve">
-
-    <value>Tietosuojan esiasetus</value>
-
-  </data>
-  <data name="Private Contacts Only (No directory; connect via exact credentials)" xml:space="preserve">
-
-    <value>Vain yksityiset yhteystiedot (ei hakemistoa; yhteys tarkoilla tiedoilla)</value>
 
   </data>
   <data name="Remove Contact" xml:space="preserve">
@@ -5403,19 +5198,9 @@
     <value>{0} poistettu yhteystiedoista.</value>
 
   </data>
-  <data name="Same {0} Only" xml:space="preserve">
-
-    <value>Vain sama {0}</value>
-
-  </data>
   <data name="Search Contacts..." xml:space="preserve">
 
     <value>Hae yhteystiedoista...</value>
-
-  </data>
-  <data name="This event is marked &lt;strong&gt;{0}-Wide&lt;/strong&gt; and will appear on all {0} calendars. You can still tag specific attendees or {1} below." xml:space="preserve">
-
-    <value>Tämä tapahtuma on merkitty tilaan &lt;strong&gt;Koko {0}&lt;/strong&gt;, ja se näkyy kaikissa kohteen {0} kalentereissa. Voit silti merkitä tiettyjä osallistujia tai kohteita ({1}) alla.</value>
 
   </data>
   <data name="User is already in your contacts." xml:space="preserve">
@@ -5523,16 +5308,6 @@
     <value>Pois käytöstä (ei julkisia kanavia)</value>
 
   </data>
-  <data name="Public channels on this server are restricted to announcements only. Only authorized users or teams can post." xml:space="preserve">
-
-    <value>Tämän palvelimen julkiset kanavat on rajoitettu vain ilmoituksille. Vain valtuutetut käyttäjät tai tiimit voivat lähettää viestejä.</value>
-
-  </data>
-  <data name="Public Channels Policy" xml:space="preserve">
-
-    <value>Julkisten kanavien käytäntö</value>
-
-  </data>
   <data name="User identities are hidden in this channel." xml:space="preserve">
 
     <value>Käyttäjien henkilöllisyydet on piilotettu tällä kanavalla.</value>
@@ -5543,139 +5318,9 @@
     <value>Julkisten kanavien on oltava vain ilmoituksille palvelimen käytännön mukaisesti.</value>
 
   </data>
-  <data name="Channel Audience" xml:space="preserve">
-
-    <value>Kanavan yleisö</value>
-
-  </data>
   <data name="Public Audience" xml:space="preserve">
 
     <value>Julkinen yleisö</value>
-
-  </data>
-  <data name="Public Channel" xml:space="preserve">
-
-    <value>Julkinen kanava</value>
-
-  </data>
-  <data name="This album is shared with an announcement or public channel and is accessible to all members with channel access." xml:space="preserve">
-
-    <value>Tämä albumi on jaettu ilmoitus- tai julkiselle kanavalle, ja sitä voivat käyttää kaikki jäsenet, joilla on pääsy kanavalle.</value>
-
-  </data>
-  <data name="Active Preset:" xml:space="preserve">
-
-    <value>Käytössä oleva esiasetus:</value>
-
-  </data>
-  <data name="Calendar &amp; Media Sharing" xml:space="preserve">
-
-    <value>Kalenterin ja median jakaminen</value>
-
-  </data>
-  <data name="Control event creation permissions and photo album audience visibility." xml:space="preserve">
-
-    <value>Hallitse tapahtumien luontioikeuksia ja valokuva-albumien näkyvyyttä.</value>
-
-  </data>
-  <data name="Custom Configuration Active" xml:space="preserve">
-
-    <value>Mukautettu määritys käytössä</value>
-
-  </data>
-  <data name="Customize Settings" xml:space="preserve">
-
-    <value>Mukauta asetuksia</value>
-
-  </data>
-  <data name="Individual privacy, channel, and discovery policies can be customized below." xml:space="preserve">
-
-    <value>Yksittäisiä tietosuoja-, kanava- ja hakukäytäntöjä voidaan mukauttaa alla.</value>
-
-  </data>
-  <data name="Manage public channel posting, member roster privacy, and broadcast announcement reactions." xml:space="preserve">
-
-    <value>Hallitse julkisten kanavien lähetysoikeuksia, jäsenluettelon yksityisyyttä ja ilmoituskanavien reaktioita.</value>
-
-  </data>
-  <data name="Private Contacts Only" xml:space="preserve">
-
-    <value>Vain yksityiset yhteystiedot</value>
-
-  </data>
-  <data name="Public Channels &amp; Chat" xml:space="preserve">
-
-    <value>Julkiset kanavat ja chat</value>
-
-  </data>
-  <data name="Select administrators who will appear in the directory as reachable support contacts." xml:space="preserve">
-
-    <value>Valitse ylläpitäjät, jotka näkyvät hakemistossa tavoitettavina tukiyhteyshenkilöinä.</value>
-
-  </data>
-  <data name="Staff &amp; Support Access" xml:space="preserve">
-
-    <value>Henkilöstö ja tuki</value>
-
-  </data>
-  <data name="Stealth / Support Only" xml:space="preserve">
-
-    <value>Piilotettu / vain tuki</value>
-
-  </data>
-  <data name="{0} + Exact Discovery" xml:space="preserve">
-
-    <value>{0} + tarkka haku</value>
-
-  </data>
-  <data name="{0} + Exact Discovery ({1} silo with exact email or full name lookup)" xml:space="preserve">
-
-    <value>{0} + tarkka haku (eristetty taso: {1}, haku tarkalla sähköpostiosoitteella tai koko nimellä)</value>
-
-  </data>
-  <data name="{0} are isolated from each other and can only discover and contact designated administrators for support." xml:space="preserve">
-
-    <value>{0} on eristetty toisistaan, ja he voivat löytää ja ottaa yhteyttä vain nimettyihin ylläpitäjiin tukea varten.</value>
-
-  </data>
-  <data name="{0} are scoped to shared {1}, but can connect across {2} by searching exact emails or full names." xml:space="preserve">
-
-    <value>{0} on rajattu yhteisiin yksiköihin ({1}), mutta he voivat ottaa yhteyttä muihin yksiköihin ({2}) hakemalla tarkkaa sähköpostiosoitetta tai koko nimeä.</value>
-
-  </data>
-  <data name="{0} are strictly scoped to shared {1}. Directory browsing and out-of-band discovery are disabled." xml:space="preserve">
-
-    <value>{0} on rajattu tiukasti yhteisiin yksiköihin ({1}). Hakemiston selaus ja ulkopuolinen haku on poistettu käytöstä.</value>
-
-  </data>
-  <data name="{0} directory and public channels are disabled. {1} only see and reach explicit private contacts." xml:space="preserve">
-
-    <value>Hakemisto ({0}) ja julkiset kanavat on poistettu käytöstä. {1} näkevät ja tavoittavat vain erikseen lisätyt yksityiset yhteystiedot.</value>
-
-  </data>
-  <data name="{0} Silo" xml:space="preserve">
-
-    <value>{0} (siilo)</value>
-
-  </data>
-  <data name="{0} Silo (Isolated to members within shared {1})" xml:space="preserve">
-
-    <value>{0} (siilo – eristetty saman yksikön ({1}) jäsenille)</value>
-
-  </data>
-  <data name="All {0} are discoverable across the {1} with open search and directory browsing." xml:space="preserve">
-
-    <value>Kaikki {0} ovat löydettävissä laajuudella {1} avoimella haulla ja hakemistoselauksella.</value>
-
-  </data>
-  <data name="Allow {0} Directory Browsing" xml:space="preserve">
-
-    <value>Salli hakemiston selaus ({0})</value>
-
-  </data>
-  <data name="Allow Regular {0} to Create {1}-Wide Calendar Events" xml:space="preserve">
-
-    <value>Salli tavallisten käyttäjien ({0}) luoda yleisiä kalenteritapahtumia ({1})</value>
 
   </data>
   <data name="Allowed (All {0} can post &amp; chat)" xml:space="preserve">
@@ -5683,54 +5328,9 @@
     <value>Sallittu (kaikki {0} voivat lähettää ja keskustella)</value>
 
   </data>
-  <data name="Allowed (Standard with {0} names)" xml:space="preserve">
-
-    <value>Sallittu (vakio, käyttäjän ({0}) nimi näkyy)</value>
-
-  </data>
-  <data name="Announcement Only (Staff post, {0} read)" xml:space="preserve">
-
-    <value>Vain ilmoitukset (ylläpito julkaisee, {0} lukevat)</value>
-
-  </data>
-  <data name="Configure default {0} visibility and how {1} find and connect with one another." xml:space="preserve">
-
-    <value>Määritä oletusnäkyvyys ({0}) ja se, miten {1} löytävät toisensa ja ottavat yhteyttä.</value>
-
-  </data>
   <data name="Control whether announcement reactions display {0} names or anonymous counts." xml:space="preserve">
 
     <value>Hallitse, näytetäänkö ilmoitusreaktioissa käyttäjän ({0}) nimi vai nimettömät määrät.</value>
-
-  </data>
-  <data name="Controls whether staff can be discovered even when {0} discovery is restricted." xml:space="preserve">
-
-    <value>Määrittää, voidaanko henkilöstö löytää silloinkin, kun haku ({0}) on rajoitettu.</value>
-
-  </data>
-  <data name="Default visibility boundary for {0}." xml:space="preserve">
-
-    <value>Oletusnäkyvyysraja kohteelle {0}.</value>
-
-  </data>
-  <data name="Define who can participate in public {0} channels." xml:space="preserve">
-
-    <value>Määritä, ketkä voivat osallistua julkisille kanaville ({0}).</value>
-
-  </data>
-  <data name="Determine if {0} can find administrators and contact support when discovery is limited." xml:space="preserve">
-
-    <value>Määritä, voivatko {0} löytää ylläpitäjät ja ottaa yhteyttä tukeen, kun haku on rajoitettu.</value>
-
-  </data>
-  <data name="Directory &amp; {0} Discovery" xml:space="preserve">
-
-    <value>Hakemisto ja haku ({0})</value>
-
-  </data>
-  <data name="Enable {0} to browse the {1} directory." xml:space="preserve">
-
-    <value>Salli kohderyhmän {0} selata hakemistoa ({1}).</value>
 
   </data>
   <data name="Hide Public Channel {0} List" xml:space="preserve">
@@ -5738,39 +5338,9 @@
     <value>Piilota julkisen kanavan luettelo ({0})</value>
 
   </data>
-  <data name="Hides viewer and shared {0} lists on photo albums linked to public channels." xml:space="preserve">
-
-    <value>Piilottaa katsoja- ja jakoluettelot ({0}) julkisiin kanaviin linkitetyissä valokuva-albumeissa.</value>
-
-  </data>
-  <data name="How {0} find people outside their base network." xml:space="preserve">
-
-    <value>Miten {0} löytävät henkilöitä perusverkkonsa ulkopuolelta.</value>
-
-  </data>
-  <data name="Open (Standard {0} directory and search)" xml:space="preserve">
-
-    <value>Avoin (vakiohakemisto ja -haku: {0})</value>
-
-  </data>
-  <data name="Prevents non-admin {0} from viewing the complete roster in public channels." xml:space="preserve">
-
-    <value>Estää muita kuin ylläpitäjiä ({0}) näkemästä koko jäsenluetteloa julkisilla kanavilla.</value>
-
-  </data>
   <data name="Restrict Album {0} List on Public Channels" xml:space="preserve">
 
     <value>Rajoita albumin luetteloa ({0}) julkisilla kanavilla</value>
-
-  </data>
-  <data name="Stealth / Support Only ({0} can only see and reach staff)" xml:space="preserve">
-
-    <value>Piilotettu / vain tuki ({0} näkevät ja tavoittavat vain henkilöstön)</value>
-
-  </data>
-  <data name="When enabled, standard {0} can schedule events visible on the {1} calendar." xml:space="preserve">
-
-    <value>Kun tämä on käytössä, tavalliset {0} voivat ajastaa tapahtumia, jotka näkyvät yleisessä kalenterissa ({1}).</value>
 
   </data>
   <data name="Detecting device status..." xml:space="preserve">
@@ -5996,11 +5566,6 @@
   <data name="Configure real-time exception transmission and debugging options." xml:space="preserve">
 
     <value>Määritä reaaliaikainen poikkeusten lähetys ja virheenkorjausasetukset.</value>
-
-  </data>
-  <data name="Configure the system's global identity provider (Built-in Casdoor or External OIDC)." xml:space="preserve">
-
-    <value>Määritä järjestelmän yleinen tunnistautumispalvelu (sisäänrakennettu Casdoor tai ulkoinen OIDC).</value>
 
   </data>
   <data name="File Storage &amp; Uploads" xml:space="preserve">
@@ -7158,11 +6723,6 @@
     <value>Suojattu sisältö</value>
 
   </data>
-  <data name="Some selected contributors have not yet set up their Secure Vault. They will be prompted to set up their vault before they can view or contribute media." xml:space="preserve">
-
-    <value>Osa valituista osallistujista ei ole vielä ottanut Suojattua holvia käyttöön. Heitä pyydetään ottamaan holvi käyttöön, ennen kuin he voivat katsella tai lisätä mediaa.</value>
-
-  </data>
   <data name="This album is end-to-end encrypted. Enter your vault password to unlock your vault and view photos." xml:space="preserve">
 
     <value>Tämä albumi on päästä päähän salattu. Anna holvin salasana avataksesi holvin ja tarkastellaksesi kuvia.</value>
@@ -8238,11 +7798,6 @@
     <value>Kaikki ({0})</value>
 
   </data>
-  <data name="Are you sure you want to permanently remove all resolved and dismissed reports?" xml:space="preserve">
-
-    <value>Haluatko varmasti poistaa pysyvästi kaikki ratkaistut ja ohitetut ilmoitukset?</value>
-
-  </data>
   <data name="Clear History" xml:space="preserve">
 
     <value>Tyhjennä historia</value>
@@ -8283,11 +7838,6 @@
     <value>Käyttäjän tilan päivittäminen epäonnistui.</value>
 
   </data>
-  <data name="History ({0})" xml:space="preserve">
-
-    <value>Historia ({0})</value>
-
-  </data>
   <data name="Moderation history cleared." xml:space="preserve">
 
     <value>Moderointihistoria tyhjennetty.</value>
@@ -8301,11 +7851,6 @@
   <data name="No Moderation History" xml:space="preserve">
 
     <value>Ei moderointihistoriaa</value>
-
-  </data>
-  <data name="Open ({0})" xml:space="preserve">
-
-    <value>Avoimet ({0})</value>
 
   </data>
   <data name="Report removed from history." xml:space="preserve">
@@ -8928,11 +8473,6 @@
     <value>+{0} lisää</value>
 
   </data>
-  <data name="No users to display." xml:space="preserve">
-
-    <value>Ei näytettäviä käyttäjiä.</value>
-
-  </data>
   <data name="People" xml:space="preserve">
 
     <value>Henkilöt</value>
@@ -8956,11 +8496,6 @@
   <data name="Channel Configuration" xml:space="preserve">
 
     <value>Kanavan asetukset</value>
-
-  </data>
-  <data name="Channel Details" xml:space="preserve">
-
-    <value>Kanavan tiedot</value>
 
   </data>
   <data name="Only affects you" xml:space="preserve">
@@ -9793,11 +9328,6 @@
     <value>Kokouksen lukituksen päivittäminen epäonnistui.</value>
 
   </data>
-  <data name="Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room." xml:space="preserve">
-
-    <value>Käytä lyhytkoodia (esim. abcd-efgh) — vaatii pääsykoodin tai odotushuoneen.</value>
-
-  </data>
   <data name="Waiting Room (Lobby)" xml:space="preserve">
 
     <value>Odotushuone (aula)</value>
@@ -9908,19 +9438,9 @@
     <value>Ei käytettävissä salatuilla puhekanavilla.</value>
 
   </data>
-  <data name="Apps &amp; Features" xml:space="preserve">
-
-    <value>Sovellukset ja ominaisuudet</value>
-
-  </data>
   <data name="Collapse" xml:space="preserve">
 
     <value>Tiivistä</value>
-
-  </data>
-  <data name="Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests." xml:space="preserve">
-
-    <value>Hallitse, voivatko jäsenet luoda julkisia jakolinkkejä (kuten vieraskokouksia ja äänikanavakutsuja) käyttäjille, joilla ei ole tiliä. Poistaminen käytöstä estää välittömästi kaikki olemassa olevat jakolinkit ja katkaisee aktiivisten vieraiden yhteyden.</value>
 
   </data>
   <data name="Disabled in Features" xml:space="preserve">
@@ -9951,11 +9471,6 @@
   <data name="Meetings are currently disabled" xml:space="preserve">
 
     <value>Kokoukset eivät ole tällä hetkellä käytössä</value>
-
-  </data>
-  <data name="Server Administration" xml:space="preserve">
-
-    <value>Palvelimen hallinta</value>
 
   </data>
   <data name="{0} - Shared by {1}" xml:space="preserve">
@@ -10063,16 +9578,6 @@
     <value>Sallii kalenterin käytön.</value>
 
   </data>
-  <data name="Allows creating new chat channels." xml:space="preserve">
-
-    <value>Sallii uusien chat-kanavien luomisen.</value>
-
-  </data>
-  <data name="Allows editing all public channels, even if not the creator." xml:space="preserve">
-
-    <value>Sallii kaikkien julkisten kanavien muokkaamisen, vaikka ei olisi niiden luoja.</value>
-
-  </data>
   <data name="Allows using the {0} chat." xml:space="preserve">
 
     <value>Sallii kohteen {0} chatin käytön.</value>
@@ -10081,11 +9586,6 @@
   <data name="Allows viewing and interacting with albums." xml:space="preserve">
 
     <value>Sallii albumien katselun ja käytön.</value>
-
-  </data>
-  <data name="Allows viewing archived chat channels." xml:space="preserve">
-
-    <value>Sallii arkistoitujen chat-kanavien katselun.</value>
 
   </data>
   <data name="Auto-Login User Pool" xml:space="preserve">
@@ -10533,16 +10033,6 @@
     <value>Kansion nimi</value>
 
   </data>
-  <data name="Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}." xml:space="preserve">
-
-    <value>Uusimpaan versioon päivittäminen lukitsee palvelimesi. Nykyinen lisenssisi ei salli päivityksiä version {0} jälkeen. Voit joko pysyä versiossa {0} niin kauan kuin haluat tai ostaa uuden lisenssin osoitteesta {1}.</value>
-
-  </data>
-  <data name="Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}." xml:space="preserve">
-
-    <value>Uusimpaan versioon päivittäminen lukitsee palvelimesi. Demopalvelimesi ei salli päivityksiä version {0} jälkeen. Voit joko pysyä versiossa {0} niin kauan kuin haluat tai ostaa lisenssin osoitteesta {1}.</value>
-
-  </data>
   <data name="Change Landing Page" xml:space="preserve">
 
     <value>Vaihda aloitussivua</value>
@@ -10708,11 +10198,6 @@
     <value>Ota käyttöön erilliset video- ja äänikokoukset. Käytöstä poisto piilottaa Kokoukset navigoinnista, päättää käynnissä olevat kokoukset ja poistaa kokousten käyttöoikeudet käytöstä vaikuttamatta äänikanaviin.</value>
 
   </data>
-  <data name="Enable the Meetings feature below to allow guest meeting links." xml:space="preserve">
-
-    <value>Ota Kokoukset-ominaisuus käyttöön alla, jotta voit sallia vieraslinkit kokouksiin.</value>
-
-  </data>
   <data name="End the meeting automatically {0} minutes after everyone leaves." xml:space="preserve">
 
     <value>Lopeta kokous automaattisesti {0} minuutin kuluttua siitä, kun kaikki ovat poistuneet.</value>
@@ -10798,11 +10283,6 @@
     <value>Vuotta</value>
 
   </data>
-  <data name="Allows creating and revoking your own guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Sallii omien vieraskutsulinkkien luomisen ja peruuttamisen käytettävissä olevilla äänikanavilla.</value>
-
-  </data>
   <data name="Allows creating temporary standalone meetings and managing meetings you host." xml:space="preserve">
 
     <value>Sallii väliaikaisten erillisten kokousten luomisen ja isännöimiesi kokousten hallinnan.</value>
@@ -10811,16 +10291,6 @@
   <data name="Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}." xml:space="preserve">
 
     <value>Sallii kaikkien erillisten kokousten hallinnan, lukitsemisen, päättämisen ja linkkien peruuttamisen kohteessa {0}.</value>
-
-  </data>
-  <data name="Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links)." xml:space="preserve">
-
-    <value>Sallii chat-kanavien moderoinnin (esim. ilmiannettujen viestien poistamisen ja äänikanavien kutsulinkkien hallinnan).</value>
-
-  </data>
-  <data name="Allows viewing and copying active guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Sallii aktiivisten vieraskutsulinkkien katselun ja kopioinnin käytettävissä olevilla äänikanavilla.</value>
 
   </data>
   <data name="Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links." xml:space="preserve">

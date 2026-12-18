@@ -1,4 +1,7 @@
 using System;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Core.Data.Repositories.Core;
@@ -13,7 +16,9 @@ public class ServerEscrowService
     private readonly ICryptoService _crypto;
     private readonly ILogger<ServerEscrowService>? _logger;
     private readonly IConfiguration? _configuration;
+    private const int MaxDecryptabilityCacheEntries = 4096;
     private readonly object _initLock = new();
+    private readonly ConcurrentDictionary<string, bool> _escrowCipherDecryptableCache = new(StringComparer.Ordinal);
     private bool _isInitialized;
     private string? _masterPassword;
     private string? _escrowPublicKey;
@@ -32,6 +37,7 @@ public class ServerEscrowService
             {
                 _escrowPublicKey = value;
                 _isInitialized = true;
+                _escrowCipherDecryptableCache.Clear();
             }
         }
     }
@@ -49,6 +55,7 @@ public class ServerEscrowService
             {
                 _decryptedEscrowPrivateKey = value;
                 _isInitialized = true;
+                _escrowCipherDecryptableCache.Clear();
             }
         }
     }
@@ -84,6 +91,7 @@ public class ServerEscrowService
     {
         lock (_initLock)
         {
+            _escrowCipherDecryptableCache.Clear();
             InitializeEscrowInternal();
             _isInitialized = true;
         }
@@ -135,6 +143,81 @@ public class ServerEscrowService
             throw new InvalidOperationException("Server escrow public key is not initialized or unavailable.");
         }
         return _escrowPublicKey;
+    }
+
+    /// <summary>
+    /// Checks in O(1) (after first verification per unique ciphertext) whether the server's active escrow
+    /// private key can decrypt <paramref name="cipherText"/>. Returns false when escrow is unavailable or
+    /// when <paramref name="cipherText"/> was wrapped under a stale/mismatched keypair.
+    /// </summary>
+    public virtual bool CanDecryptEscrowCiphertext(string? cipherText)
+    {
+        EnsureInitialized();
+        if (string.IsNullOrEmpty(cipherText) || string.IsNullOrEmpty(_escrowPublicKey) || string.IsNullOrEmpty(_decryptedEscrowPrivateKey))
+        {
+            return false;
+        }
+
+        var cacheKey = ComputeCipherCacheKey(cipherText);
+        if (_escrowCipherDecryptableCache.TryGetValue(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
+        return TryDecryptEscrowCiphertext(cipherText, out _);
+    }
+
+    /// <summary>
+    /// Attempts to decrypt <paramref name="cipherText"/> with the server's active escrow private key,
+    /// caching the decryptability outcome so repeated render/access checks remain O(1).
+    /// </summary>
+    public virtual bool TryDecryptEscrowCiphertext(string? cipherText, out string plainText)
+    {
+        plainText = string.Empty;
+        EnsureInitialized();
+        if (string.IsNullOrEmpty(cipherText) || string.IsNullOrEmpty(_escrowPublicKey) || string.IsNullOrEmpty(_decryptedEscrowPrivateKey))
+        {
+            return false;
+        }
+
+        var cacheKey = ComputeCipherCacheKey(cipherText);
+        if (_escrowCipherDecryptableCache.TryGetValue(cacheKey, out var cached) && !cached)
+        {
+            return false;
+        }
+
+        try
+        {
+            var decrypted = _crypto.DecryptRsa(cipherText, _decryptedEscrowPrivateKey);
+            if (!string.IsNullOrEmpty(decrypted))
+            {
+                CacheDecryptability(cacheKey, true);
+                plainText = decrypted;
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "[Escrow] Escrow ciphertext could not be decrypted with the current server escrow private key.");
+        }
+
+        CacheDecryptability(cacheKey, false);
+        return false;
+    }
+
+    private void CacheDecryptability(string cacheKey, bool isDecryptable)
+    {
+        if (_escrowCipherDecryptableCache.Count >= MaxDecryptabilityCacheEntries)
+        {
+            _escrowCipherDecryptableCache.Clear();
+        }
+        _escrowCipherDecryptableCache[cacheKey] = isDecryptable;
+    }
+
+    private static string ComputeCipherCacheKey(string cipherText)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(cipherText));
+        return Convert.ToHexString(hash);
     }
 
     private void InitializeEscrow(string? envPassword, string? jsonPassword, CompanyProfile profile)

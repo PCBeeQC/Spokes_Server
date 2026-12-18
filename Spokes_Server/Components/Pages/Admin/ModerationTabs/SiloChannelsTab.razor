@@ -1,0 +1,694 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Components.Dialogs.Communication.Chat
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject IChatService ChatService
+@inject ChatSecurityService ChatSecurityService
+@inject ScopedKeystoreService ScopedKeystore
+@inject Database Db
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject IStringLocalizer<AppResources> Loc
+
+@if (TargetSilo == null)
+{
+    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">
+        @Loc["Select a specific silo above to manage its channels and categories."]
+    </MudAlert>
+}
+else
+{
+    <SettingsCard Title="@Loc["Channels & Categories"]"
+                  Icon="@Icons.Material.Filled.Forum"
+                  Description="@Loc["Create channels, organize categories, and set the default sidebar order for this silo."]">
+        <SubtitleContent>
+            @if (ShowSiloChip)
+            {
+                <SiloChip Silo="@TargetSilo" Style="margin-left: 0;" />
+            }
+        </SubtitleContent>
+        <HeaderActions>
+            <div class="d-flex gap-2 flex-nowrap w-100">
+                <MudButton Variant="Variant.Outlined"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.Category"
+                           Class="flex-grow-1 flex-sm-grow-0"
+                           Style="white-space: nowrap;"
+                           OnClick="OpenManageCategoriesAsync">
+                    @Loc["Categories"]
+                </MudButton>
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.Add"
+                           Class="flex-grow-1 flex-sm-grow-0"
+                           Style="white-space: nowrap;"
+                           OnClick="@(() => OpenCreateChannelAsync(null))">
+                    @Loc["New Channel"]
+                </MudButton>
+            </div>
+        </HeaderActions>
+        <ChildContent>
+            @if (_groups.Count == 0 && _archivedChannels.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                    @Loc["No channels in this silo yet."]
+                </MudText>
+            }
+            else
+            {
+                <MudStack Spacing="3">
+                    @for (int gIdx = 0; gIdx < _groups.Count; gIdx++)
+                    {
+                        var group = _groups[gIdx];
+                        var isFirstGroup = gIdx == 0;
+                        var isLastGroup = gIdx == _groups.Count - 1;
+                        var canDeleteCat = group.Category != null && !group.Category.IsSystem && !group.Category.IsSiloDefault;
+
+                        <MudPaper @key="group.Key" Outlined="true" Class="rounded-lg overflow-hidden">
+                            <div class="d-flex align-center justify-space-between gap-2 px-3 py-2"
+                                 style="background: var(--mud-palette-background-gray); border-bottom: 1px solid var(--mud-palette-lines-default);">
+                                <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                    <MudIcon Icon="@Icons.Material.Filled.Folder" Size="Size.Small" Style="color: var(--mud-palette-text-secondary);" />
+                                    <MudText Typo="Typo.overline" Style="font-weight: 700; letter-spacing: 0.06em;" Class="text-truncate">
+                                        @group.DisplayName
+                                    </MudText>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Class="ma-0" Style="height: 20px; font-size: 0.7rem;">
+                                        @group.Channels.Count
+                                    </MudChip>
+                                </div>
+
+                                <div class="d-flex align-center gap-1 flex-shrink-0">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Add"
+                                                   Size="Size.Small"
+                                                   title="@Loc["Add channel to category"]"
+                                                   OnClick="@(() => OpenCreateChannelAsync(group.Category?.Id))" />
+                                    @if (group.Category != null && _groups.Count > 1)
+                                    {
+                                        <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowUp"
+                                                       Size="Size.Small"
+                                                       Disabled="@isFirstGroup"
+                                                       title="@Loc["Move category up"]"
+                                                       OnClick="@(() => MoveCategory(group.Category, -1))" />
+                                        <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowDown"
+                                                       Size="Size.Small"
+                                                       Disabled="@isLastGroup"
+                                                       title="@Loc["Move category down"]"
+                                                       OnClick="@(() => MoveCategory(group.Category, 1))" />
+                                    }
+                                    @if (canDeleteCat && group.Category != null)
+                                    {
+                                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline"
+                                                       Size="Size.Small"
+                                                       Color="Color.Error"
+                                                       title="@Loc["Delete Category"]"
+                                                       OnClick="@(() => DeleteCategoryAsync(group.Category))" />
+                                    }
+                                </div>
+                            </div>
+
+                            @if (group.Channels.Count == 0)
+                            {
+                                <div class="px-4 py-3">
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                        @Loc["No channels in this category."]
+                                    </MudText>
+                                </div>
+                            }
+                            else
+                            {
+                                <MudList T="string" Dense="true" Class="py-1">
+                                    @for (int i = 0; i < group.Channels.Count; i++)
+                                    {
+                                        var ch = group.Channels[i];
+                                        var isFirst = i == 0;
+                                        var isLast = i == group.Channels.Count - 1;
+                                        var channelIcon = !string.IsNullOrWhiteSpace(ch.Icon)
+                                            ? ch.Icon
+                                            : (ch.IsVoiceChannel ? Icons.Material.Filled.VolumeUp : Icons.Material.Filled.Tag);
+
+                                        <MudListItem @key="ch.Id" T="string">
+                                            <div class="d-flex align-center justify-space-between gap-2 w-100">
+                                                <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                                    <MudIcon Icon="@channelIcon" Size="Size.Small" Class="flex-shrink-0" Style="color: var(--mud-palette-text-secondary);" />
+                                                    <div style="min-width: 0;">
+                                                        <MudText Typo="Typo.body2" Style="font-weight: 600;" Class="text-truncate">@ch.Name</MudText>
+                                                        @if (!string.IsNullOrWhiteSpace(ch.Description))
+                                                        {
+                                                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="text-truncate d-block">@ch.Description</MudText>
+                                                        }
+                                                    </div>
+                                                </div>
+
+                                                <div class="d-flex align-center gap-1 flex-shrink-0">
+                                                    @if (_siloCategories.Count > 1)
+                                                    {
+                                                        <MudMenu Icon="@Icons.Material.Filled.DriveFileMove"
+                                                                 Size="Size.Small"
+                                                                 Dense="true"
+                                                                 AriaLabel="@Loc["Move to category"]"
+                                                                 AnchorOrigin="Origin.BottomRight"
+                                                                 TransformOrigin="Origin.TopRight">
+                                                            <MudText Typo="Typo.overline" Class="px-3 pt-1 d-block" Style="color: var(--mud-palette-text-secondary);">
+                                                                @Loc["Move to category"]
+                                                            </MudText>
+                                                            @foreach (var destCat in _siloCategories)
+                                                            {
+                                                                var isCurrent = string.Equals(ResolveEffectiveCategoryId(ch), destCat.Id, StringComparison.Ordinal);
+                                                                <MudMenuItem Disabled="@isCurrent"
+                                                                             Icon="@(isCurrent ? Icons.Material.Filled.Check : Icons.Material.Filled.Folder)"
+                                                                             OnClick="@(() => MoveChannelToCategory(ch, destCat.Id))">
+                                                                    @FormatCategoryDisplayName(destCat)
+                                                                </MudMenuItem>
+                                                            }
+                                                        </MudMenu>
+                                                    }
+                                                    <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowUp"
+                                                                   Size="Size.Small"
+                                                                   Disabled="@isFirst"
+                                                                   title="@Loc["Move up"]"
+                                                                   OnClick="@(() => MoveChannelInGroup(group, ch, -1))" />
+                                                    <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowDown"
+                                                                   Size="Size.Small"
+                                                                   Disabled="@isLast"
+                                                                   title="@Loc["Move down"]"
+                                                                   OnClick="@(() => MoveChannelInGroup(group, ch, 1))" />
+                                                    <MudIconButton Icon="@Icons.Material.Filled.Edit"
+                                                                   Size="Size.Small"
+                                                                   title="@Loc["Edit"]"
+                                                                   OnClick="@(() => OpenEditChannelAsync(ch))" />
+                                                    @if (!ch.IsDefaultGeneral)
+                                                    {
+                                                        <MudIconButton Icon="@Icons.Material.Filled.Archive"
+                                                                       Size="Size.Small"
+                                                                       title="@Loc["Archive"]"
+                                                                       OnClick="@(() => ArchiveChannelAsync(ch, true))" />
+                                                        <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                                                       Size="Size.Small"
+                                                                       Color="Color.Error"
+                                                                       title="@Loc["Delete"]"
+                                                                       OnClick="@(() => DeleteChannelAsync(ch))" />
+                                                    }
+                                                </div>
+                                            </div>
+                                        </MudListItem>
+                                    }
+                                </MudList>
+                            }
+                        </MudPaper>
+                    }
+
+                    @if (_archivedChannels.Count > 0)
+                    {
+                        <MudPaper Outlined="true" Class="rounded-lg overflow-hidden">
+                            <div class="d-flex align-center gap-2 px-3 py-2"
+                                 style="background: var(--mud-palette-background-gray); border-bottom: 1px solid var(--mud-palette-lines-default);">
+                                <MudIcon Icon="@Icons.Material.Filled.Archive" Size="Size.Small" Style="color: var(--mud-palette-text-secondary);" />
+                                <MudText Typo="Typo.overline" Style="font-weight: 700; letter-spacing: 0.06em;">@Loc["Archived"]</MudText>
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Class="ma-0" Style="height: 20px; font-size: 0.7rem;">
+                                    @_archivedChannels.Count
+                                </MudChip>
+                            </div>
+                            <MudList T="string" Dense="true" Class="py-1">
+                                @foreach (var ch in _archivedChannels)
+                                {
+                                    <MudListItem @key="ch.Id" T="string">
+                                        <div class="d-flex align-center justify-space-between gap-2 w-100">
+                                            <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                                <MudIcon Icon="@(ch.IsVoiceChannel ? Icons.Material.Filled.VolumeUp : Icons.Material.Filled.Tag)" Size="Size.Small" Style="color: var(--mud-palette-text-secondary);" />
+                                                <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);" Class="text-truncate">@ch.Name</MudText>
+                                            </div>
+                                            <div class="d-flex align-center gap-1 flex-shrink-0">
+                                                <MudIconButton Icon="@Icons.Material.Filled.Unarchive"
+                                                               Size="Size.Small"
+                                                               Color="Color.Primary"
+                                                               title="@Loc["Unarchive"]"
+                                                               OnClick="@(() => ArchiveChannelAsync(ch, false))" />
+                                                @if (!ch.IsDefaultGeneral)
+                                                {
+                                                    <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                                                   Size="Size.Small"
+                                                                   Color="Color.Error"
+                                                                   title="@Loc["Delete"]"
+                                                                   OnClick="@(() => DeleteChannelAsync(ch))" />
+                                                }
+                                            </div>
+                                        </div>
+                                    </MudListItem>
+                                }
+                            </MudList>
+                        </MudPaper>
+                    }
+                </MudStack>
+            }
+        </ChildContent>
+    </SettingsCard>
+}
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public Silo? TargetSilo { get; set; }
+    [Parameter] public string SearchQuery { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public bool ShowSiloChip { get; set; } = true;
+
+    private sealed record CategoryGroup(string Key, ChatCategory? Category, string DisplayName, List<ChatChannel> Channels);
+
+    private List<ChatCategory> _siloCategories = [];
+    private List<CategoryGroup> _groups = [];
+    private List<ChatChannel> _archivedChannels = [];
+
+    protected override void OnParametersSet()
+    {
+        LoadData();
+    }
+
+    private void LoadData()
+    {
+        if (TargetSilo == null)
+        {
+            _siloCategories = [];
+            _groups = [];
+            _archivedChannels = [];
+            return;
+        }
+
+        var defaultCatId = TargetSilo.DefaultCategoryId;
+        var allCats = ChatService.GetCategories();
+        _siloCategories = allCats
+            .Where(c => string.Equals(c.SiloId, TargetSilo.Id, StringComparison.Ordinal) ||
+                        string.Equals(c.Id, defaultCatId, StringComparison.Ordinal))
+            .OrderBy(c => c.DisplayOrder)
+            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var channelQuery = Db.ChatChannels.GetAll()
+            .Where(c => (c.ChannelType == ChatChannelType.General || c.ChannelType == ChatChannelType.Team) &&
+                        string.Equals(SiloConstants.NormalizeSiloId(c.SiloId), TargetSilo.Id, StringComparison.Ordinal));
+
+        if (!string.IsNullOrWhiteSpace(SearchQuery))
+        {
+            var q = SearchQuery.Trim();
+            channelQuery = channelQuery.Where(c => c.Name.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var allMatching = channelQuery
+            .OrderBy(c => c.DisplayOrder)
+            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var activeChannels = allMatching.Where(c => !c.IsArchived).ToList();
+        _archivedChannels = allMatching.Where(c => c.IsArchived).ToList();
+
+        var buckets = new Dictionary<string, List<ChatChannel>>(StringComparer.Ordinal);
+        foreach (var cat in _siloCategories)
+        {
+            buckets[cat.Id] = [];
+        }
+
+        var fallbackCatId = _siloCategories.FirstOrDefault(c => string.Equals(c.Id, defaultCatId, StringComparison.Ordinal))?.Id
+            ?? _siloCategories.FirstOrDefault()?.Id
+            ?? defaultCatId;
+
+        foreach (var ch in activeChannels)
+        {
+            var targetId = ResolveEffectiveCategoryId(ch, fallbackCatId, buckets);
+            if (!buckets.TryGetValue(targetId, out var list))
+            {
+                list = [];
+                buckets[targetId] = list;
+            }
+            list.Add(ch);
+        }
+
+        var groups = new List<CategoryGroup>();
+        bool isFiltering = !string.IsNullOrWhiteSpace(SearchQuery);
+        foreach (var cat in _siloCategories)
+        {
+            var list = buckets.TryGetValue(cat.Id, out var found) ? found : [];
+            if (isFiltering && list.Count == 0) continue;
+            groups.Add(new CategoryGroup(cat.Id, cat, FormatCategoryDisplayName(cat), list));
+        }
+
+        // Catch any orphaned channels whose category isn't in _siloCategories
+        foreach (var kvp in buckets)
+        {
+            if (_siloCategories.Any(c => string.Equals(c.Id, kvp.Key, StringComparison.Ordinal))) continue;
+            if (kvp.Value.Count == 0) continue;
+            groups.Add(new CategoryGroup(kvp.Key, null, Loc["PUBLIC"].Value, kvp.Value));
+        }
+
+        _groups = groups;
+    }
+
+    private string ResolveEffectiveCategoryId(ChatChannel ch)
+    {
+        var defaultCatId = TargetSilo?.DefaultCategoryId ?? SiloConstants.DefaultSiloCategoryId;
+        if (!string.IsNullOrWhiteSpace(ch.CategoryId) && _siloCategories.Any(c => string.Equals(c.Id, ch.CategoryId, StringComparison.Ordinal)))
+        {
+            return ch.CategoryId;
+        }
+        return _siloCategories.FirstOrDefault(c => string.Equals(c.Id, defaultCatId, StringComparison.Ordinal))?.Id ?? defaultCatId;
+    }
+
+    private static string ResolveEffectiveCategoryId(ChatChannel ch, string fallbackCatId, Dictionary<string, List<ChatChannel>> buckets)
+    {
+        if (!string.IsNullOrWhiteSpace(ch.CategoryId) && buckets.ContainsKey(ch.CategoryId))
+        {
+            return ch.CategoryId;
+        }
+        return fallbackCatId;
+    }
+
+    private string FormatCategoryDisplayName(ChatCategory cat)
+    {
+        if (cat.IsSiloDefault || string.Equals(cat.Id, SiloConstants.DefaultSiloCategoryId, StringComparison.Ordinal))
+        {
+            return Loc["PUBLIC"].Value;
+        }
+        return cat.Name;
+    }
+
+    private async Task OpenManageCategoriesAsync()
+    {
+        if (CurrentUser == null || TargetSilo == null) return;
+        var parameters = new DialogParameters
+        {
+            [nameof(ManageCategoriesDialog.CurrentUserId)] = CurrentUser.Id,
+            [nameof(ManageCategoriesDialog.InitialSiloId)] = TargetSilo.Id,
+            [nameof(ManageCategoriesDialog.LockSiloScope)] = true
+        };
+        var dialog = await DialogService.ShowAsync<ManageCategoriesDialog>(Loc["Manage Categories"].Value, parameters);
+        await dialog.Result;
+        LoadData();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task OpenCreateChannelAsync(string? initialCategoryId)
+    {
+        if (CurrentUser == null || TargetSilo == null) return;
+        var siloTeams = Db.Teams.GetTeamsForSilo(TargetSilo.Id);
+        var siloMembers = Db.Employees.GetAll()
+            .Where(e => e.IsActive && !e.IsBanned && TargetSilo.IsMember(e.Id))
+            .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var parameters = new DialogParameters
+        {
+            [nameof(CreateChannelDialog.AllTeams)] = siloTeams,
+            [nameof(CreateChannelDialog.AllEmployees)] = siloMembers,
+            [nameof(CreateChannelDialog.InitialSiloId)] = TargetSilo.Id,
+            [nameof(CreateChannelDialog.CanManageCategories)] = true,
+            [nameof(CreateChannelDialog.CurrentUser)] = CurrentUser
+        };
+        if (!string.IsNullOrWhiteSpace(initialCategoryId))
+        {
+            parameters[nameof(CreateChannelDialog.InitialCategoryId)] = initialCategoryId;
+        }
+
+        var dialog = await DialogService.ShowAsync<CreateChannelDialog>(Loc["Create New Channel"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: CreateChannelDialog.ChannelCreationResult data })
+        {
+            try
+            {
+                var channel = new ChatChannel
+                {
+                    Name = data.Name,
+                    Description = data.Description,
+                    Icon = data.Icon,
+                    CategoryId = string.IsNullOrWhiteSpace(data.CategoryId) ? initialCategoryId : data.CategoryId,
+                    SiloId = TargetSilo.Id,
+                    ChannelType = data.Type,
+                    LinkedEntityId = data.LinkedEntityId,
+                    AllowedTeamIds = data.AllowedTeamIds ?? [],
+                    ParticipantIds = data.ParticipantIds ?? [],
+                    CreatedById = CurrentUser.Id,
+                    IsVoiceChannel = data.IsVoiceChannel,
+                    AudioBitrateKbps = data.AudioBitrateKbps,
+                    IsAnnouncementOnly = data.IsAnnouncementOnly,
+                    AllowedPostUserIds = data.AllowedPostUserIds ?? [],
+                    AllowedPostTeamIds = data.AllowedPostTeamIds ?? [],
+                    DefaultNotificationLevel = data.DefaultNotificationLevel
+                };
+                ChatService.CreateChannel(channel);
+                Snackbar.Add(string.Format(Loc["Created channel '{0}'."].Value, channel.Name), Severity.Success);
+                LoadData();
+                await OnChanged.InvokeAsync();
+            }
+            catch (Exception ex)
+            {
+                Snackbar.Add(ex.Message, Severity.Error);
+            }
+        }
+    }
+
+    private async Task OpenEditChannelAsync(ChatChannel ch)
+    {
+        if (CurrentUser == null || TargetSilo == null) return;
+        if (ch.IsEncrypted && !ScopedKeystore.IsUnlocked)
+        {
+            Snackbar.Add(Loc["Unlock secure chat to modify this channel."].Value, Severity.Warning);
+            return;
+        }
+
+        var siloTeams = Db.Teams.GetTeamsForSilo(TargetSilo.Id);
+        var siloMembers = Db.Employees.GetAll()
+            .Where(e => e.IsActive && !e.IsBanned && TargetSilo.IsMember(e.Id))
+            .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var parameters = new DialogParameters
+        {
+            [nameof(CreateChannelDialog.AllTeams)] = siloTeams,
+            [nameof(CreateChannelDialog.AllEmployees)] = siloMembers,
+            [nameof(CreateChannelDialog.ExistingChannel)] = ch,
+            [nameof(CreateChannelDialog.InitialSiloId)] = TargetSilo.Id,
+            [nameof(CreateChannelDialog.CanManageCategories)] = true,
+            [nameof(CreateChannelDialog.CurrentUser)] = CurrentUser
+        };
+
+        var dialog = await DialogService.ShowAsync<CreateChannelDialog>(
+            Loc["Edit Channel"].Value,
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: CreateChannelDialog.ChannelCreationResult data })
+        {
+            var isEncryptionChanging = ch.IsEncrypted != data.IsEncrypted;
+            if (isEncryptionChanging && !ScopedKeystore.IsUnlocked)
+            {
+                var msg = data.IsEncrypted
+                    ? Loc["Your vault must be unlocked to enable encryption."].Value
+                    : Loc["Your vault must be unlocked to disable encryption."].Value;
+                Snackbar.Add(msg, Severity.Error);
+                return;
+            }
+
+            var clone = ch.Clone();
+            clone.Name = data.Name;
+            clone.Description = data.Description;
+            clone.Icon = data.Icon;
+            clone.CategoryId = data.CategoryId;
+            if (!string.Equals(ch.ChannelType, ChatChannelType.Project, StringComparison.Ordinal))
+            {
+                clone.ChannelType = data.Type;
+                clone.LinkedEntityId = data.LinkedEntityId;
+            }
+            clone.AllowedTeamIds = data.AllowedTeamIds ?? [];
+            clone.ParticipantIds = data.ParticipantIds ?? [];
+            clone.IsArchived = data.IsArchived;
+            clone.IsVoiceChannel = data.IsVoiceChannel;
+            clone.AudioBitrateKbps = data.AudioBitrateKbps;
+            clone.IsAnnouncementOnly = data.IsAnnouncementOnly;
+            clone.AllowedPostUserIds = data.AllowedPostUserIds ?? [];
+            clone.AllowedPostTeamIds = data.AllowedPostTeamIds ?? [];
+            clone.DefaultNotificationLevel = data.DefaultNotificationLevel;
+
+            if (isEncryptionChanging && data.IsEncrypted)
+            {
+                try
+                {
+                    ChatSecurityService.ValidateChannelEncryptionPrerequisites(clone, ScopedKeystore.GetPrivateKey());
+                }
+                catch (Exception ex)
+                {
+                    Snackbar.Add(ex.Message, Severity.Error);
+                    return;
+                }
+            }
+
+            var res = ChatService.UpdateChannel(clone, CurrentUser.Id, ScopedKeystore.IsUnlocked);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update channel"].Value, Severity.Error);
+                return;
+            }
+
+            if (isEncryptionChanging)
+            {
+                try
+                {
+                    await ChatSecurityService.ToggleChannelEncryptionAsync(clone.Id, data.IsEncrypted, CurrentUser.Id, ScopedKeystore.GetPrivateKey());
+                }
+                catch (Exception ex)
+                {
+                    Snackbar.Add(ex.Message, Severity.Error);
+                    return;
+                }
+            }
+
+            Snackbar.Add(string.Format(Loc["Updated channel '{0}'."].Value, clone.Name), Severity.Success);
+            LoadData();
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    private async Task ArchiveChannelAsync(ChatChannel ch, bool archive)
+    {
+        if (CurrentUser == null || (archive && ch.IsDefaultGeneral)) return;
+        if (ch.IsEncrypted && !ScopedKeystore.IsUnlocked)
+        {
+            Snackbar.Add(Loc["Unlock secure chat to modify this channel."].Value, Severity.Warning);
+            return;
+        }
+
+        if (archive)
+        {
+            var confirmed = await DialogService.ShowMessageBoxAsync(
+                Loc["Archive Channel?"].Value,
+                string.Format(Loc["Archive '#{0}'? Members will no longer be able to post in it until unarchived."].Value, ch.Name),
+                yesText: Loc["Archive"].Value,
+                cancelText: Loc["Cancel"].Value);
+            if (confirmed != true) return;
+        }
+
+        var res = ChatService.ArchiveChannel(ch.Id, archive, CurrentUser.Id, ScopedKeystore.IsUnlocked);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update channel"].Value, Severity.Error);
+            return;
+        }
+
+        Snackbar.Add(
+            archive
+                ? string.Format(Loc["Archived channel '{0}'."].Value, ch.Name)
+                : string.Format(Loc["Unarchived channel '{0}'."].Value, ch.Name),
+            Severity.Success);
+        LoadData();
+        await OnChanged.InvokeAsync();
+    }
+
+    private void MoveChannelInGroup(CategoryGroup group, ChatChannel ch, int delta)
+    {
+        if (CurrentUser == null) return;
+        int idx = group.Channels.IndexOf(ch);
+        int swapIdx = idx + delta;
+        if (idx < 0 || swapIdx < 0 || swapIdx >= group.Channels.Count) return;
+
+        var reordered = group.Channels.ToList();
+        (reordered[idx], reordered[swapIdx]) = (reordered[swapIdx], reordered[idx]);
+
+        var orders = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < reordered.Count; i++)
+        {
+            orders[reordered[i].Id] = i;
+        }
+
+        var res = ChatService.UpdateChannelOrders(orders, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to reorder channels."].Value, Severity.Error);
+            return;
+        }
+
+        LoadData();
+    }
+
+    private void MoveChannelToCategory(ChatChannel ch, string targetCategoryId)
+    {
+        if (CurrentUser == null || TargetSilo == null) return;
+        var clone = ch.Clone();
+        clone.CategoryId = targetCategoryId;
+        var res = ChatService.UpdateChannel(clone, CurrentUser.Id, ScopedKeystore.IsUnlocked);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to move channel."].Value, Severity.Error);
+            return;
+        }
+
+        LoadData();
+    }
+
+    private void MoveCategory(ChatCategory cat, int delta)
+    {
+        if (CurrentUser == null) return;
+        int idx = _siloCategories.FindIndex(c => string.Equals(c.Id, cat.Id, StringComparison.Ordinal));
+        int swapIdx = idx + delta;
+        if (idx < 0 || swapIdx < 0 || swapIdx >= _siloCategories.Count) return;
+
+        var reordered = _siloCategories.ToList();
+        (reordered[idx], reordered[swapIdx]) = (reordered[swapIdx], reordered[idx]);
+
+        var orders = ChatSidebarCategoryResolver.BuildSlotPreservingCategoryOrders(_siloCategories, reordered);
+
+        var res = ChatService.UpdateCategoryOrders(orders, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to reorder categories."].Value, Severity.Error);
+            return;
+        }
+
+        LoadData();
+    }
+
+    private async Task DeleteCategoryAsync(ChatCategory cat)
+    {
+        if (CurrentUser == null || cat.IsSystem || cat.IsSiloDefault) return;
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Delete Category?"].Value,
+            string.Format(Loc["Delete category '{0}'? Channels inside it will move back to Public."].Value, cat.Name),
+            yesText: Loc["Delete"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmed == true)
+        {
+            var res = ChatService.DeleteCategory(cat.Id, CurrentUser.Id);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete category."].Value, Severity.Error);
+                return;
+            }
+            LoadData();
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    private async Task DeleteChannelAsync(ChatChannel ch)
+    {
+        if (CurrentUser == null || ch.IsDefaultGeneral) return;
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Delete Channel?"].Value,
+            string.Format(Loc["Permanently delete '#{0}' and all its messages?"].Value, ch.Name),
+            yesText: Loc["Delete"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmed == true)
+        {
+            var res = ChatService.DeleteChannel(ch.Id, CurrentUser.Id, ScopedKeystore.IsUnlocked);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete channel."].Value, Severity.Error);
+                return;
+            }
+            Snackbar.Add(string.Format(Loc["Deleted channel '{0}'."].Value, ch.Name), Severity.Success);
+            LoadData();
+            await OnChanged.InvokeAsync();
+        }
+    }
+}

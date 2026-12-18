@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Hosting;
@@ -27,6 +28,36 @@ public class GlobalExceptionFilter : IExceptionFilter
             context.Result = new ObjectResult(SpokesResult.Failure(domainEx.Message, domainEx.ErrorCode))
             {
                 StatusCode = 400
+            };
+
+            context.ExceptionHandled = true;
+            return;
+        }
+
+        if (context.Exception is BadHttpRequestException badHttpEx)
+        {
+            var statusCode = badHttpEx.StatusCode is >= 400 and < 500
+                ? badHttpEx.StatusCode
+                : StatusCodes.Status400BadRequest;
+
+            var errorCode = statusCode == StatusCodes.Status413PayloadTooLarge
+                ? "PAYLOAD_TOO_LARGE"
+                : "BAD_REQUEST";
+
+            var message = _env.IsDevelopment()
+                ? badHttpEx.Message
+                : statusCode switch
+                {
+                    StatusCodes.Status413PayloadTooLarge => "Request body too large.",
+                    StatusCodes.Status408RequestTimeout => "Request timed out.",
+                    _ => "Bad request."
+                };
+
+            _logger.LogWarning(badHttpEx, "Bad HTTP request in API Controller: {StatusCode} - {Message}", statusCode, badHttpEx.Message);
+
+            context.Result = new ObjectResult(SpokesResult.Failure(message, errorCode))
+            {
+                StatusCode = statusCode
             };
 
             context.ExceptionHandled = true;

@@ -112,7 +112,10 @@ public class TempFileCleanupBackgroundServiceTests
             var service = new TempFileCleanupBackgroundService(
                 _mockFileService.Object,
                 _mockLogger.Object,
-                mockMaint.Object);
+                TimeSpan.FromHours(1),
+                TimeProvider.System,
+                mockMaint.Object,
+                initialDelay: TimeSpan.Zero);
 
             await service.StartAsync(cts.Token);
             await service.WaitForIterationAsync(cts.Token);
@@ -125,6 +128,142 @@ public class TempFileCleanupBackgroundServiceTests
         finally
         {
             if (Directory.Exists(tempRoot)) try { Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithInitialDelay_WaitsBeforeRunningFirstSweep()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(5), TempFileCleanupBackgroundService.DefaultInitialDelay);
+
+        var timeProvider = new ManualTimeProvider();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var service = new TempFileCleanupBackgroundService(
+            _mockFileService.Object,
+            _mockLogger.Object,
+            TimeSpan.FromHours(1),
+            timeProvider,
+            storageMaintenance: null,
+            initialDelay: TempFileCleanupBackgroundService.DefaultInitialDelay);
+
+        await service.StartAsync(cts.Token);
+        await timeProvider.WaitForPendingTimerAsync(cts.Token);
+
+        // Before 5 minutes elapse, no purge should run
+        timeProvider.Advance(TimeSpan.FromMinutes(4) + TimeSpan.FromSeconds(59));
+        await Task.Delay(25, cts.Token);
+        Assert.Equal(0, service.CompletedIterations);
+        _mockFileService.Verify(f => f.PurgeStaleTempFiles(null), Times.Never());
+
+        // Advancing past 5 minutes triggers the first cleanup iteration
+        timeProvider.Advance(TimeSpan.FromSeconds(2));
+        await service.WaitForIterationAsync(cts.Token);
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Equal(1, service.CompletedIterations);
+        _mockFileService.Verify(f => f.PurgeStaleTempFiles(null), Times.Once());
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private readonly object _sync = new();
+        private readonly List<ManualTimer> _timers = [];
+        private readonly TaskCompletionSource _timerCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private DateTimeOffset _now = new(2026, 12, 10, 12, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_sync) return _now;
+        }
+
+        public Task WaitForPendingTimerAsync(CancellationToken cancellationToken) =>
+            _timerCreated.Task.WaitAsync(cancellationToken);
+
+        public void Advance(TimeSpan delta)
+        {
+            List<ManualTimer> due;
+            lock (_sync)
+            {
+                _now += delta;
+                due = [];
+                for (var i = _timers.Count - 1; i >= 0; i--)
+                {
+                    if (_timers[i].DueAt <= _now)
+                    {
+                        due.Add(_timers[i]);
+                        _timers.RemoveAt(i);
+                    }
+                }
+            }
+
+            foreach (var timer in due)
+            {
+                timer.Fire();
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ManualTimer(this, callback, state, GetUtcNow() + dueTime);
+            lock (_sync)
+            {
+                if (dueTime != Timeout.InfiniteTimeSpan)
+                {
+                    _timers.Add(timer);
+                }
+            }
+            _timerCreated.TrySetResult();
+            return timer;
+        }
+
+        private void Remove(ManualTimer timer)
+        {
+            lock (_sync) _timers.Remove(timer);
+        }
+
+        private sealed class ManualTimer : ITimer
+        {
+            private readonly ManualTimeProvider _owner;
+            private readonly TimerCallback _callback;
+            private readonly object? _state;
+            private bool _disposed;
+
+            public DateTimeOffset DueAt { get; private set; }
+
+            public ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state, DateTimeOffset dueAt)
+            {
+                _owner = owner;
+                _callback = callback;
+                _state = state;
+                DueAt = dueAt;
+            }
+
+            public void Fire()
+            {
+                if (!_disposed)
+                {
+                    _callback(_state);
+                }
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                if (_disposed) return false;
+                DueAt = _owner.GetUtcNow() + dueTime;
+                return true;
+            }
+
+            public void Dispose()
+            {
+                _disposed = true;
+                _owner.Remove(this);
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
         }
     }
 }

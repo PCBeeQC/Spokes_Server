@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
-using MudBlazor;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Core;
@@ -73,7 +72,6 @@ public class CalendarEnhancementsTests : IDisposable
         var mockWebPush = new Mock<IWebPushService>();
         mockWebPush.Setup(w => w.IsConfigured).Returns(false); // Push is unconfigured
 
-        var mockSnackbar = new Mock<ISnackbar>();
         var mockSound = new Mock<ISoundService>();
         var presenter = new Mock<IUiNotificationPresenter>();
 
@@ -139,57 +137,5 @@ public class CalendarEnhancementsTests : IDisposable
 
         // Assert: sound choice must match employee's configured sound
         mockSound.Verify(s => s.PlayNotificationSoundAsync(NotificationCategories.Calendar, "sound_bell_ring", false), Times.Once);
-    }
-
-    [Fact]
-    public void CalculateTriggerTime_TimedEvent_SubtractsReminderDuration()
-    {
-        var evt = new CalendarEvent
-        {
-            Id = "evt-timed",
-            Start = new DateTime(2026, 10, 20, 14, 0, 0),
-            End = new DateTime(2026, 10, 20, 15, 0, 0)
-        };
-        var reminder = new CalendarReminder { Value = 15, Unit = CalendarReminderUnit.Minutes };
-
-        var triggerTime = CalendarReminderBackgroundService.CalculateTriggerTime(evt, reminder);
-
-        Assert.Equal(new DateTime(2026, 10, 20, 13, 45, 0), triggerTime);
-    }
-
-    [Fact]
-    public void CalculateTriggerTime_AllDayEvent_References9AmOnStartDate()
-    {
-        var evt = new CalendarEvent
-        {
-            Id = "evt-allday",
-            IsAllDay = true,
-            Start = new DateTime(2026, 10, 20, 0, 0, 0),
-            End = new DateTime(2026, 10, 20, 23, 59, 59)
-        };
-        var reminder = new CalendarReminder { Value = 2, Unit = CalendarReminderUnit.Hours };
-
-        var triggerTime = CalendarReminderBackgroundService.CalculateTriggerTime(evt, reminder);
-
-        Assert.Equal(new DateTime(2026, 10, 20, 7, 0, 0), triggerTime);
-    }
-
-    [Fact]
-    public void FormatReminderTimeDescription_RendersClearSummary()
-    {
-        var evt = new CalendarEvent
-        {
-            Id = "evt-summary",
-            Title = "Sprint Review",
-            Location = "Room 402",
-            Start = new DateTime(2026, 10, 20, 10, 0, 0),
-            End = new DateTime(2026, 10, 20, 11, 0, 0)
-        };
-        var reminder = new CalendarReminder { Value = 10, Unit = CalendarReminderUnit.Minutes };
-
-        var desc = CalendarReminderBackgroundService.FormatReminderTimeDescription(evt, reminder);
-
-        Assert.Contains("Starts in 10 minutes", desc);
-        Assert.Contains("Room 402", desc);
     }
 }

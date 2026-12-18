@@ -17,6 +17,18 @@ public class Team : IDataEntity
     public string LeaderId { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string Color { get; set; } = "#1E88E5"; // Default Blue
+
+    /// <summary>
+    /// Owning parent Silo ID. Legacy null values resolve to the default silo.
+    /// </summary>
+    public string? SiloId { get; set; }
+
+    /// <summary>
+    /// Explicit member Employee IDs belonging to this group/team, enabling users to hold
+    /// memberships in groups across multiple silos while preserving <see cref="Employee.TeamId"/>
+    /// as the primary HR team for Business Edition.
+    /// </summary>
+    public List<string> MemberIds { get; set; } = [];
 }
 
 

@@ -13,7 +13,6 @@ public class BackupConfig
     public bool BackupsEnabled { get; set; }
     public int BackupRetentionCount { get; set; } = 5;
     public string BackupTimeLocal { get; set; } = "03:00"; // HH:mm Local
-    public bool BackupEmployeeEmails { get; set; }
 
     /// <summary>
     /// When enabled, backup archives are encrypted with the server's master password (SPOKES_MASTER_PASSWORD)

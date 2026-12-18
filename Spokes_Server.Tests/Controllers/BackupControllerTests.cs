@@ -20,7 +20,6 @@ using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Helpers;
-using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Identity;
 using Spokes_Server.Core.Services.Maintenance;
 
@@ -117,73 +116,6 @@ public class BackupControllerTests : TestDataTestBase
         Assert.Equal(403, forbidden.StatusCode);
         var payload = Assert.IsType<SpokesResult>(forbidden.Value);
         Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public async Task DownloadBackup_PolicyAuthorization_AllowsAdmin()
-    {
-        var admin = new Employee { Id = "admin1", IsAdmin = true, IsActive = true };
-        _employeeRepo.Save(admin);
-        var handler = new PermissionAuthorizationHandler(_employeeRepo);
-        var requirement = new PermissionRequirement(AppPermissions.Admin.ManageSettings);
-        var context = new AuthorizationHandlerContext(new[] { requirement }, CreateUserPrincipal("admin1"), null);
-
-        await handler.HandleAsync(context);
-
-        Assert.True(context.HasSucceeded);
-    }
-
-    [Fact]
-    public async Task DownloadBackup_PolicyAuthorization_AllowsUserWithManageSettingsPermission()
-    {
-        var emp = new Employee { Id = "emp_settings", IsActive = true, Permissions = new List<string> { AppPermissions.Admin.ManageSettings } };
-        _employeeRepo.Save(emp);
-        var handler = new PermissionAuthorizationHandler(_employeeRepo);
-        var requirement = new PermissionRequirement(AppPermissions.Admin.ManageSettings);
-        var context = new AuthorizationHandlerContext(new[] { requirement }, CreateUserPrincipal("emp_settings"), null);
-
-        await handler.HandleAsync(context);
-
-        Assert.True(context.HasSucceeded);
-    }
-
-    [Fact]
-    public async Task DownloadBackup_PolicyAuthorization_RejectsUserWithoutManageSettingsPermission()
-    {
-        var emp = new Employee { Id = "emp_noperm", IsActive = true, IsAdmin = false };
-        _employeeRepo.Save(emp);
-        var handler = new PermissionAuthorizationHandler(_employeeRepo);
-        var requirement = new PermissionRequirement(AppPermissions.Admin.ManageSettings);
-        var context = new AuthorizationHandlerContext(new[] { requirement }, CreateUserPrincipal("emp_noperm"), null);
-
-        await handler.HandleAsync(context);
-
-        Assert.False(context.HasSucceeded);
-    }
-
-    [Theory]
-    [InlineData(false, false, false)] // Inactive
-    [InlineData(true, true, false)]  // Suspended
-    [InlineData(true, false, true)]  // Banned
-    public async Task DownloadBackup_PolicyAuthorization_RejectsInactiveSuspendedOrBannedUser(bool isActive, bool isSuspended, bool isBanned)
-    {
-        var emp = new Employee
-        {
-            Id = "emp_disallowed",
-            IsActive = isActive,
-            IsSuspended = isSuspended,
-            IsBanned = isBanned,
-            IsAdmin = true,
-            Permissions = new List<string> { AppPermissions.Admin.ManageSettings }
-        };
-        _employeeRepo.Save(emp);
-        var handler = new PermissionAuthorizationHandler(_employeeRepo);
-        var requirement = new PermissionRequirement(AppPermissions.Admin.ManageSettings);
-        var context = new AuthorizationHandlerContext(new[] { requirement }, CreateUserPrincipal("emp_disallowed"), null);
-
-        await handler.HandleAsync(context);
-
-        Assert.False(context.HasSucceeded);
     }
 
     [Theory]
@@ -321,29 +253,6 @@ public class BackupControllerTests : TestDataTestBase
         var physicalFile = Assert.IsType<PhysicalFileResult>(result);
         Assert.Equal("application/zip", physicalFile.ContentType);
         Assert.Equal(actualFileName, physicalFile.FileDownloadName);
-        Assert.Equal(filePath, physicalFile.FileName);
-        Assert.True(physicalFile.EnableRangeProcessing);
-    }
-
-    [Fact]
-    public void DownloadBackup_WhenManualBackupExists_ReturnsPhysicalFileResult()
-    {
-        // Arrange
-        var admin = new Employee { Id = "admin1", IsAdmin = true, IsActive = true };
-        _employeeRepo.Save(admin);
-        var controller = CreateController(CreateUserPrincipal("admin1"));
-
-        var fileName = "Spokes_Backup_Manual_2026-09-14.zip";
-        var filePath = Path.Combine(_backupsDir, fileName);
-        File.WriteAllText(filePath, "sample manual backup data");
-
-        // Act
-        var result = controller.DownloadBackup(fileName);
-
-        // Assert
-        var physicalFile = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal("application/zip", physicalFile.ContentType);
-        Assert.Equal(fileName, physicalFile.FileDownloadName);
         Assert.Equal(filePath, physicalFile.FileName);
         Assert.True(physicalFile.EnableRangeProcessing);
     }

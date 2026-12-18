@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
@@ -52,6 +53,7 @@ public class SessionService
     public event Action<string>? OnSessionRevoked;
     public event Action<string>? OnSessionBanned;
     public event Action<string>? OnSessionVaultRevoked;
+    public event Action<string>? OnUserVaultLocked;
     public event Action<string, bool>? OnUserSuspensionChanged;
 
     [ActivatorUtilitiesConstructor]
@@ -169,7 +171,16 @@ public class SessionService
         string employeeId,
         string? deviceId = null,
         bool issueCookie = true,
-        string? idToken = null)
+        string? idToken = null) =>
+        CreateSession(context, employeeId, deviceId, issueCookie, idToken, authProvider: "oidc");
+
+    public virtual (DeviceSession Session, string? RawToken) CreateSession(
+        HttpContext context,
+        string employeeId,
+        string? deviceId,
+        bool issueCookie,
+        string? idToken,
+        string authProvider)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(employeeId);
         string? rawToken = null;
@@ -207,54 +218,64 @@ public class SessionService
                 ? employeeSessions.Where(s => !string.IsNullOrEmpty(s.DeviceId) && string.Equals(s.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)).ToList()
                 : [];
 
-            if (matchingSessions.Count == 0 && !string.IsNullOrEmpty(deviceId))
-            {
-                // If no exact match, check for a legacy dev_ session to adopt.
-                // NEVER adopt unbound desktop sessions (where DeviceId is null or empty).
-                var expectedDeviceType = isMobileDevice ? DeviceType.Mobile : DeviceType.Desktop;
-                var legacySession = employeeSessions.FirstOrDefault(s =>
-                    !string.IsNullOrEmpty(s.DeviceId)
-                    && s.DeviceId.StartsWith("dev_", StringComparison.OrdinalIgnoreCase)
-                    && s.IsCapacitor == isCapacitor
-                    && string.Equals(s.DeviceType, expectedDeviceType, StringComparison.OrdinalIgnoreCase));
-                if (legacySession != null)
-                {
-                    matchingSessions.Add(legacySession);
-                }
-            }
-
+            List<string> revokedSessionIds = [];
             if (matchingSessions.Count > 0)
             {
-                deviceSession = matchingSessions[0];
-                var effectiveIsCapacitor = isCapacitor || deviceSession.IsCapacitorApp;
-                var effectiveIsMobile = isMobileDevice || effectiveIsCapacitor || string.Equals(deviceSession.DeviceType, DeviceType.Mobile, StringComparison.OrdinalIgnoreCase);
+                var priorSession = matchingSessions[0];
+                var effectiveIsCapacitor = isCapacitor || priorSession.IsCapacitorApp;
+                var effectiveIsMobile = isMobileDevice || effectiveIsCapacitor || string.Equals(priorSession.DeviceType, DeviceType.Mobile, StringComparison.OrdinalIgnoreCase);
 
-                deviceSession.TokenHash = tokenHash;
-                deviceSession.DeviceInfo = effectiveIsCapacitor && !deviceInfo.Contains("(App)", StringComparison.OrdinalIgnoreCase)
-                    ? $"{deviceInfo} (App)"
-                    : deviceInfo;
-                deviceSession.DeviceId = deviceId; // Ensure adopted session receives the modernized device ID
-                if (effectiveIsMobile)
-                {
-                    deviceSession.DeviceType = DeviceType.Mobile;
-                }
-                if (effectiveIsCapacitor)
-                {
-                    deviceSession.IsCapacitor = true;
-                }
-                deviceSession.ExpiresAt = DateTime.UtcNow.AddDays(90);
-                deviceSession.LastSeenAt = DateTime.UtcNow;
-                if (!string.IsNullOrEmpty(idToken)) deviceSession.IdToken = idToken;
+                // Carry forward existing push routing across same-device re-logins while rotating Session.Id and vault nonce
+                var carriedEndpoint = priorSession.PushEndpoint;
+                var carriedP256dh = priorSession.PushP256dh;
+                var carriedAuth = priorSession.PushAuth;
+                var carriedSubType = priorSession.PushSubscriptionType;
+                var carriedPubKey = priorSession.PushPublicKey;
+                var carriedPushEnabled = priorSession.PushEnabled;
+                var carriedPushExplicitlyDisabled = priorSession.PushExplicitlyDisabled;
+                var carriedPushSubscribedAt = priorSession.PushSubscribedAt;
+                var carriedPushUserAgent = priorSession.PushUserAgent;
+                var carriedDeviceName = priorSession.DeviceName;
 
-                // Preserve existing push credentials across same-device re-logins and legacy dev_ migrations
+                var revokeTime = DateTime.UtcNow;
+                foreach (var oldSession in matchingSessions)
+                {
+                    oldSession.RevokedAt = revokeTime;
+                    oldSession.RotateVaultNonce(hasVaultCookie: false);
+                    _deviceSessions.ClearPushFields(oldSession, explicitlyDisabled: false);
+                    revokedSessionIds.Add(oldSession.Id);
+                }
+
+                var resolvedProvider = string.IsNullOrWhiteSpace(authProvider) ? "oidc" : authProvider.Trim().ToLowerInvariant();
+                deviceSession = new DeviceSession
+                {
+                    EmployeeId = employeeId,
+                    TokenHash = tokenHash,
+                    DeviceInfo = effectiveIsCapacitor && !deviceInfo.Contains("(App)", StringComparison.OrdinalIgnoreCase)
+                        ? $"{deviceInfo} (App)"
+                        : deviceInfo,
+                    DeviceId = deviceId,
+                    DeviceName = carriedDeviceName,
+                    IsCapacitor = effectiveIsCapacitor,
+                    DeviceType = effectiveIsMobile ? DeviceType.Mobile : DeviceType.Desktop,
+                    AuthProvider = resolvedProvider,
+                    IdToken = !string.IsNullOrEmpty(idToken)
+                        ? idToken
+                        : (string.Equals(resolvedProvider, "oidc", StringComparison.OrdinalIgnoreCase) ? priorSession.IdToken : null),
+                    PushEndpoint = carriedEndpoint,
+                    PushP256dh = carriedP256dh,
+                    PushAuth = carriedAuth,
+                    PushSubscriptionType = carriedSubType,
+                    PushPublicKey = carriedPubKey,
+                    PushEnabled = carriedPushEnabled,
+                    PushExplicitlyDisabled = carriedPushExplicitlyDisabled,
+                    PushSubscribedAt = carriedPushSubscribedAt,
+                    PushUserAgent = carriedPushUserAgent,
+                    CreatedAt = DateTime.UtcNow,
+                    ExpiresAt = DateTime.UtcNow.AddDays(90),
+                    LastSeenAt = DateTime.UtcNow
+                };
                 _deviceSessions.Save(deviceSession);
-
-                // Revoke any duplicates that were created previously
-                foreach (var duplicate in matchingSessions.Skip(1))
-                {
-                    duplicate.RevokedAt = DateTime.UtcNow;
-                    _deviceSessions.Save(duplicate);
-                }
             }
             else
             {
@@ -266,12 +287,22 @@ public class SessionService
                     DeviceId = deviceId,
                     IsCapacitor = isCapacitor,
                     DeviceType = isMobileDevice ? DeviceType.Mobile : DeviceType.Desktop,
+                    AuthProvider = string.IsNullOrWhiteSpace(authProvider) ? "oidc" : authProvider.Trim().ToLowerInvariant(),
                     CreatedAt = DateTime.UtcNow,
                     ExpiresAt = DateTime.UtcNow.AddDays(90),
                     LastSeenAt = DateTime.UtcNow
                 };
                 if (!string.IsNullOrEmpty(idToken)) deviceSession.IdToken = idToken;
                 _deviceSessions.Save(deviceSession);
+            }
+
+            if (revokedSessionIds.Count > 0)
+            {
+                foreach (var oldId in revokedSessionIds)
+                {
+                    TriggerRemoteVaultLock(oldId);
+                }
+                EvictGlobalKeystoreIfNoUnlockedSessions(employeeId, lockedDeviceSessionId: revokedSessionIds[0]);
             }
         }
 
@@ -576,6 +607,7 @@ public class SessionService
         _globalKeystore?.LockVault(employeeId);
         _fileTokenService?.InvalidateUserEncryptedTokens(employeeId);
         _slideshowSessions?.EndSessionsForUser(employeeId);
+        OnUserVaultLocked?.Invoke(employeeId);
     }
 
     /// <summary>
@@ -900,13 +932,32 @@ public class SessionService
             idToken = session.IdToken;
         }
 
+        // 4b. Never send an expired JWT as id_token_hint: Casdoor's /api/logout rejects expired or
+        // purged tokens with a raw JSON error ("Token not found, invalid accessToken") instead of
+        // redirecting back to post_logout_redirect_uri.
+        if (!string.IsNullOrEmpty(idToken) && IsJwtExpired(idToken))
+        {
+            _logger?.LogInformation("[Logout] Stored id_token is expired; skipping IdP end-session redirect to avoid stale token rejection.");
+            idToken = null;
+            if (session != null && !string.IsNullOrEmpty(session.IdToken))
+            {
+                session.IdToken = null;
+                _deviceSessions.Save(session);
+            }
+        }
+
         // 5. Determine whether client is mobile
         var isMobile = isMobileExplicit ?? DeviceDetectionHelper.IsMobileClient(context);
 
-        // 6. Handle missing id_token case
-        if (string.IsNullOrEmpty(idToken))
+        // 6. Handle missing id_token or non-OIDC (relayed social) session case
+        bool isRelayedSocialSession = session != null &&
+            !string.IsNullOrWhiteSpace(session.AuthProvider) &&
+            !string.Equals(session.AuthProvider, "oidc", StringComparison.OrdinalIgnoreCase);
+
+        if (isRelayedSocialSession || string.IsNullOrEmpty(idToken))
         {
-            _logger?.LogInformation("[Logout] Skipping IdP logout because id_token is missing. Redirecting locally.");
+            _logger?.LogInformation("[Logout] Skipping IdP end-session logout ({Reason}). Redirecting locally.",
+                isRelayedSocialSession ? $"relayed social session ({session!.AuthProvider})" : "id_token missing");
             if (hasAuthService)
             {
                 await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
@@ -918,7 +969,7 @@ public class SessionService
                 return LogoutHandoffResult.MobileLocal(serverBaseUrl);
             }
 
-            return LogoutHandoffResult.LocalRedirect("/sso/login");
+            return LogoutHandoffResult.LocalRedirect("/authentication/login");
         }
 
         // 7. Handle mobile client with id_token
@@ -966,5 +1017,55 @@ public class SessionService
         }
 
         return LogoutHandoffResult.SignOut(redirectUri);
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="jwt"/> is a three-segment JWT containing a numeric <c>exp</c>
+    /// claim that has already elapsed relative to <paramref name="nowUtc"/>.
+    /// Non-JWT/opaque tokens and tokens without an <c>exp</c> claim return false.
+    /// </summary>
+    public static bool IsJwtExpired(string? jwt, DateTimeOffset? nowUtc = null)
+    {
+        if (string.IsNullOrWhiteSpace(jwt)) return false;
+
+        var parts = jwt.Trim().Split('.');
+        if (parts.Length != 3 || string.IsNullOrWhiteSpace(parts[1])) return false;
+
+        try
+        {
+            var payloadSegment = parts[1].Replace('-', '+').Replace('_', '/');
+            var padding = payloadSegment.Length % 4;
+            if (padding == 2) payloadSegment += "==";
+            else if (padding == 3) payloadSegment += "=";
+            else if (padding == 1) return false;
+
+            var payloadBytes = Convert.FromBase64String(payloadSegment);
+            using var doc = JsonDocument.Parse(payloadBytes);
+            if (!doc.RootElement.TryGetProperty("exp", out var expProp))
+            {
+                return false;
+            }
+
+            long expUnix;
+            if (expProp.ValueKind == JsonValueKind.Number && expProp.TryGetInt64(out var numVal))
+            {
+                expUnix = numVal;
+            }
+            else if (expProp.ValueKind == JsonValueKind.String && long.TryParse(expProp.GetString(), out var strVal))
+            {
+                expUnix = strVal;
+            }
+            else
+            {
+                return false;
+            }
+
+            var referenceUnix = (nowUtc ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds();
+            return expUnix <= referenceUnix;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

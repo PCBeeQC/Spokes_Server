@@ -1310,4 +1310,551 @@ public class ChatSecurityServiceTests : IDisposable
         Assert.Empty(reloaded.EncryptedChannelKeys);
         Assert.Empty(reloaded.EncryptedEpochKeys);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EvaluateChannelVaultStatus_NewUserWithoutVaultPassword_ReturnsNeedsVaultSetup(bool escrowEnabled)
+    {
+        var newUser = new Employee
+        {
+            Id = "emp-new-no-vault",
+            IsActive = true,
+            EncryptedPrivateKey = null,
+            PublicKey = null,
+            Permissions = [AppPermissions.Chat.Use]
+        };
+
+        var channel = new ChatChannel
+        {
+            Id = "chan-public-enc",
+            Name = "Announcements",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = true,
+            EncryptedChannelKeys = escrowEnabled
+                ? new Dictionary<string, string> { ["ServerMaster"] = "escrow-wrapped" }
+                : new Dictionary<string, string> { ["emp-admin"] = "admin-wrapped" }
+        };
+
+        _escrowService.EscrowPublicKey = escrowEnabled ? "escrow-pub" : null;
+        _escrowService.DecryptedEscrowPrivateKey = escrowEnabled ? "escrow-priv" : null;
+
+        var status = _service.EvaluateChannelVaultStatus(channel, newUser, isVaultUnlocked: false);
+
+        Assert.Equal(ChatChannelVaultStatus.NeedsVaultSetup, status);
+    }
+
+    [Fact]
+    public void EvaluateChannelVaultStatus_EscrowedPublicChannel_UserWithLockedVaultAndNoPersonalKey_ReturnsLockedNeedsUnlock()
+    {
+        var user = new Employee
+        {
+            Id = "emp-silo-newcomer",
+            IsActive = true,
+            EncryptedPrivateKey = "enc-priv-key",
+            PublicKey = "pub-key",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+
+        var channel = new ChatChannel
+        {
+            Id = "chan-escrow-locked",
+            Name = "Announcements",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = true,
+            EncryptedChannelKeys = new Dictionary<string, string> { ["ServerMaster"] = "escrow-wrapped" }
+        };
+
+        _escrowService.EscrowPublicKey = "escrow-pub";
+        _escrowService.DecryptedEscrowPrivateKey = "escrow-priv";
+
+        Assert.Equal(ChatChannelVaultStatus.LockedNeedsUnlock, _service.EvaluateChannelVaultStatus(channel, user, isVaultUnlocked: false));
+    }
+
+    [Fact]
+    public void EvaluateChannelVaultStatus_UnauthorizedUser_ReturnsNotOnAccessList()
+    {
+        var user = new Employee
+        {
+            Id = "emp-outsider",
+            IsActive = true,
+            EncryptedPrivateKey = null,
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        var channel = new ChatChannel
+        {
+            Id = "chan-private-silo",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = true,
+            EncryptedChannelKeys = new Dictionary<string, string> { ["ServerMaster"] = "escrow-wrapped" }
+        };
+
+        _mockChatAuth.Setup(a => a.CanUserAccessChannel(channel, user)).Returns(false);
+
+        Assert.Equal(ChatChannelVaultStatus.NotOnAccessList, _service.EvaluateChannelVaultStatus(channel, user, isVaultUnlocked: false));
+    }
+
+    [Fact]
+    public async Task EvaluateChannelVaultStatus_NonEscrowedServer_TransitionsFromWaitingForKeySyncToReadyAfterOpportunisticShare()
+    {
+        var user = new Employee
+        {
+            Id = "emp-no-escrow",
+            IsActive = true,
+            EncryptedPrivateKey = "enc-priv",
+            PublicKey = "pub-no-escrow",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(user);
+
+        var channel = new ChatChannel
+        {
+            Id = "chan-no-escrow",
+            Name = "No Escrow Public",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = true,
+            EncryptedChannelKeys = new Dictionary<string, string> { ["emp-existing"] = "existing-wrapped" }
+        };
+        _channels.Save(channel);
+
+        _escrowService.EscrowPublicKey = null;
+        _escrowService.DecryptedEscrowPrivateKey = null;
+
+        Assert.Equal(ChatChannelVaultStatus.WaitingForKeySync, _service.EvaluateChannelVaultStatus(channel, user, isVaultUnlocked: true));
+
+        // Existing member opens channel and opportunistically shares key
+        await _service.ShareKeyOpportunisticallyAsync(channel.Id, "plain-aes-key", expectedEpoch: 0);
+
+        var updated = _channels.GetById(channel.Id)!;
+        Assert.Equal(ChatChannelVaultStatus.Ready, _service.EvaluateChannelVaultStatus(updated, user, isVaultUnlocked: true));
+    }
+
+    [Fact]
+    public async Task EnsureUserChannelKeyFromEscrowAsync_ClaimsAllHistoricalEpochsAndPersistsToDisk()
+    {
+        var realCrypto = new CryptoService();
+        var (pubUser, privUser) = realCrypto.GenerateRsaKeyPair();
+
+        var profile = _companyProfiles.Get();
+        profile.PublicChannelMasterPassword = "TestMasterPassword-2026!";
+        _companyProfiles.Save(profile);
+
+        var escrowService = new ServerEscrowService(_companyProfiles, new ServerConfigRepository(_persistence, _config), realCrypto, configuration: _config);
+        escrowService.Initialize();
+
+        var user = new Employee
+        {
+            Id = "emp-multi-epoch-claim",
+            FirstName = "Alex",
+            LastName = "Tremblay",
+            IsActive = true,
+            EncryptedPrivateKey = "enc-priv",
+            PublicKey = pubUser,
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(user);
+
+        var keyEpoch0 = realCrypto.GenerateAesKeyBase64();
+        var keyEpoch1 = realCrypto.GenerateAesKeyBase64();
+        var wrapped0 = realCrypto.EncryptRsa(keyEpoch0, escrowService.EscrowPublicKey!);
+        var wrapped1 = realCrypto.EncryptRsa(keyEpoch1, escrowService.EscrowPublicKey!);
+
+        var channel = new ChatChannel
+        {
+            Id = "chan-multi-epoch-escrow",
+            Name = "Announcements",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = true,
+            CurrentKeyEpoch = 1,
+            EncryptedChannelKeys = new Dictionary<string, string> { ["ServerMaster"] = wrapped1 },
+            EncryptedEpochKeys = new Dictionary<int, Dictionary<string, string>>
+            {
+                [0] = new Dictionary<string, string> { ["ServerMaster"] = wrapped0 },
+                [1] = new Dictionary<string, string> { ["ServerMaster"] = wrapped1 }
+            }
+        };
+        _channels.Save(channel);
+
+        var chatState = new ChatStateService();
+        ChatChannel? notified = null;
+        chatState.ChannelUpdated += ch => notified = ch;
+
+        var albumService = new AlbumService(
+            new CommunicationContext(_channels, null!, _messages, null!, null!, _albums, null!, null!, null!, null!),
+            new HrContext(_employees, null!, null!),
+            realCrypto,
+            escrowService,
+            _mockChatAuth.Object);
+
+        using var service = new ChatSecurityService(
+            _employees,
+            _channels,
+            _messages,
+            escrowService,
+            realCrypto,
+            albumService,
+            chatState,
+            _mockChatAuth.Object,
+            _mockFileService.Object,
+            new Mock<ILogger<ChatSecurityService>>().Object);
+
+        var hasKey = await service.EnsureUserChannelKeyFromEscrowAsync(channel.Id, user.Id);
+
+        Assert.True(hasKey);
+        Assert.NotNull(notified);
+
+        // Flush background persistence and reload fresh repository from disk to prove persistence (Rule 2A)
+        await _persistence.FlushAllAsync();
+        var reloadedRepo = new ChatChannelRepository(_persistence, _config);
+        reloadedRepo.LoadFromDisk();
+        var persisted = reloadedRepo.GetById(channel.Id)!;
+        Assert.True(persisted.TryGetEncryptedKeyForEpoch(0, user.Id, out var userWrap0));
+        Assert.True(persisted.TryGetEncryptedKeyForEpoch(1, user.Id, out var userWrap1));
+        Assert.Equal(keyEpoch0, realCrypto.DecryptRsa(userWrap0!, privUser));
+        Assert.Equal(keyEpoch1, realCrypto.DecryptRsa(userWrap1!, privUser));
+    }
+
+    [Fact]
+    public async Task EnsureUserChannelKeyFromEscrowAsync_RefusesDirectGroupUnauthorizedAndSuspendedUsers()
+    {
+        var activeUser = new Employee
+        {
+            Id = "emp-active-dm",
+            IsActive = true,
+            EncryptedPrivateKey = "enc-priv",
+            PublicKey = "pub-active",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        var suspendedUser = new Employee
+        {
+            Id = "emp-suspended",
+            IsActive = true,
+            IsSuspended = true,
+            EncryptedPrivateKey = "enc-priv",
+            PublicKey = "pub-susp",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(activeUser);
+        _employees.Save(suspendedUser);
+
+        var dmChannel = new ChatChannel
+        {
+            Id = "chan-dm-refuse",
+            ChannelType = ChatChannelType.Direct,
+            IsEncrypted = true,
+            ParticipantIds = [activeUser.Id, "emp-other"],
+            EncryptedChannelKeys = new Dictionary<string, string> { ["ServerMaster"] = "escrow-dm" }
+        };
+        var publicChannel = new ChatChannel
+        {
+            Id = "chan-pub-refuse",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = true,
+            EncryptedChannelKeys = new Dictionary<string, string> { ["ServerMaster"] = "escrow-pub" }
+        };
+        _channels.Save(dmChannel);
+        _channels.Save(publicChannel);
+
+        _escrowService.EscrowPublicKey = "escrow-pub";
+        _escrowService.DecryptedEscrowPrivateKey = "escrow-priv";
+
+        // DM channel must never claim from escrow
+        Assert.False(await _service.EnsureUserChannelKeyFromEscrowAsync(dmChannel.Id, activeUser.Id));
+        Assert.False(_channels.GetById(dmChannel.Id)!.HasAnyEpochKey(activeUser.Id));
+
+        // Suspended user must not claim from escrow
+        Assert.False(await _service.EnsureUserChannelKeyFromEscrowAsync(publicChannel.Id, suspendedUser.Id));
+        Assert.False(_channels.GetById(publicChannel.Id)!.HasAnyEpochKey(suspendedUser.Id));
+
+        // Unauthorized user must not claim from escrow
+        _mockChatAuth.Setup(a => a.CanUserAccessChannel(It.Is<ChatChannel>(c => c.Id == publicChannel.Id), activeUser)).Returns(false);
+        Assert.False(await _service.EnsureUserChannelKeyFromEscrowAsync(publicChannel.Id, activeUser.Id));
+        Assert.False(_channels.GetById(publicChannel.Id)!.HasAnyEpochKey(activeUser.Id));
+    }
+
+    [Fact]
+    public async Task SiloMembershipChanged_ProactivelyClaimsAllEscrowedEpochsAndPersistsToDisk()
+    {
+        var realCrypto = new CryptoService();
+        var (pubUser, privUser) = realCrypto.GenerateRsaKeyPair();
+
+        var profile = _companyProfiles.Get();
+        profile.PublicChannelMasterPassword = "SiloHookMasterPassword-2026!";
+        _companyProfiles.Save(profile);
+
+        var escrowService = new ServerEscrowService(_companyProfiles, new ServerConfigRepository(_persistence, _config), realCrypto, configuration: _config);
+        escrowService.Initialize();
+
+        var user = new Employee
+        {
+            Id = "emp-silo-hook",
+            FirstName = "Sophie",
+            LastName = "Martin",
+            IsActive = true,
+            EncryptedPrivateKey = "enc-priv",
+            PublicKey = pubUser,
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(user);
+
+        var key0 = realCrypto.GenerateAesKeyBase64();
+        var key1 = realCrypto.GenerateAesKeyBase64();
+        var channel = new ChatChannel
+        {
+            Id = "chan-silo-hook",
+            Name = "Silo Announcements",
+            ChannelType = ChatChannelType.General,
+            SiloId = "silo-alpha",
+            IsEncrypted = true,
+            CurrentKeyEpoch = 1,
+            EncryptedChannelKeys = new Dictionary<string, string>
+            {
+                ["ServerMaster"] = realCrypto.EncryptRsa(key1, escrowService.EscrowPublicKey!)
+            },
+            EncryptedEpochKeys = new Dictionary<int, Dictionary<string, string>>
+            {
+                [0] = new Dictionary<string, string> { ["ServerMaster"] = realCrypto.EncryptRsa(key0, escrowService.EscrowPublicKey!) },
+                [1] = new Dictionary<string, string> { ["ServerMaster"] = realCrypto.EncryptRsa(key1, escrowService.EscrowPublicKey!) }
+            }
+        };
+        _channels.Save(channel);
+
+        var siloState = new Spokes_Server.Core.Services.Silos.SiloStateService();
+        var albumService = new AlbumService(
+            new CommunicationContext(_channels, null!, _messages, null!, null!, _albums, null!, null!, null!, null!),
+            new HrContext(_employees, null!, null!),
+            realCrypto,
+            escrowService,
+            _mockChatAuth.Object);
+
+        using var service = new ChatSecurityService(
+            _employees,
+            _channels,
+            _messages,
+            escrowService,
+            realCrypto,
+            albumService,
+            _chatState,
+            _mockChatAuth.Object,
+            _mockFileService.Object,
+            new Mock<ILogger<ChatSecurityService>>().Object,
+            siloState: siloState);
+
+        // Act: simulate admin adding user to silo-alpha
+        siloState.NotifyMembershipChanged("silo-alpha", user.Id);
+
+        // Assert: keys for both epochs are claimed and persisted on disk immediately
+        await _persistence.FlushAllAsync();
+        var reloadedRepo = new ChatChannelRepository(_persistence, _config);
+        reloadedRepo.LoadFromDisk();
+        var persisted = reloadedRepo.GetById(channel.Id)!;
+        Assert.True(persisted.TryGetEncryptedKeyForEpoch(0, user.Id, out var wrap0));
+        Assert.True(persisted.TryGetEncryptedKeyForEpoch(1, user.Id, out var wrap1));
+        Assert.Equal(key0, realCrypto.DecryptRsa(wrap0!, privUser));
+        Assert.Equal(key1, realCrypto.DecryptRsa(wrap1!, privUser));
+    }
+
+    [Fact]
+    public async Task StaleServerMasterCiphertext_ReturnsWaitingForKeySync_AndSelfHealsAllEpochsWhenAnotherMemberOpensChannel()
+    {
+        var realCrypto = new CryptoService();
+        var (pubExisting, privExisting) = realCrypto.GenerateRsaKeyPair();
+        var (pubNewcomer1, privNewcomer1) = realCrypto.GenerateRsaKeyPair();
+        var (pubNewcomer2, privNewcomer2) = realCrypto.GenerateRsaKeyPair();
+        var (staleEscrowPub, _) = realCrypto.GenerateRsaKeyPair();
+
+        var escrowService = new ServerEscrowService(_companyProfiles, new ServerConfigRepository(_persistence, _config), realCrypto, configuration: _config);
+        escrowService.Initialize();
+
+        var existingMember = new Employee
+        {
+            Id = "emp-existing-heal",
+            FirstName = "Alex",
+            LastName = "Tremblay",
+            IsActive = true,
+            EncryptedPrivateKey = "enc-priv-existing",
+            PublicKey = pubExisting,
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        var newcomer1 = new Employee
+        {
+            Id = "emp-newcomer-1",
+            FirstName = "Sophie",
+            LastName = "Martin",
+            IsActive = true,
+            EncryptedPrivateKey = "enc-priv-n1",
+            PublicKey = pubNewcomer1,
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(existingMember);
+        _employees.Save(newcomer1);
+
+        var key0 = realCrypto.GenerateAesKeyBase64();
+        var key1 = realCrypto.GenerateAesKeyBase64();
+        var channel = new ChatChannel
+        {
+            Id = "chan-stale-escrow",
+            Name = "Public Announcements",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = true,
+            CurrentKeyEpoch = 1,
+            EncryptedChannelKeys = new Dictionary<string, string>
+            {
+                [existingMember.Id] = realCrypto.EncryptRsa(key1, pubExisting),
+                ["ServerMaster"] = realCrypto.EncryptRsa(key1, staleEscrowPub)
+            },
+            EncryptedEpochKeys = new Dictionary<int, Dictionary<string, string>>
+            {
+                [0] = new Dictionary<string, string>
+                {
+                    [existingMember.Id] = realCrypto.EncryptRsa(key0, pubExisting),
+                    ["ServerMaster"] = realCrypto.EncryptRsa(key0, staleEscrowPub)
+                },
+                [1] = new Dictionary<string, string>
+                {
+                    [existingMember.Id] = realCrypto.EncryptRsa(key1, pubExisting),
+                    ["ServerMaster"] = realCrypto.EncryptRsa(key1, staleEscrowPub)
+                }
+            }
+        };
+        _channels.Save(channel);
+
+        var albumService = new AlbumService(
+            new CommunicationContext(_channels, null!, _messages, null!, null!, _albums, null!, null!, null!, null!),
+            new HrContext(_employees, null!, null!),
+            realCrypto,
+            escrowService,
+            _mockChatAuth.Object);
+
+        using var service = new ChatSecurityService(
+            _employees,
+            _channels,
+            _messages,
+            escrowService,
+            realCrypto,
+            albumService,
+            _chatState,
+            _mockChatAuth.Object,
+            _mockFileService.Object,
+            new Mock<ILogger<ChatSecurityService>>().Object);
+
+        // Stale ServerMaster must NOT claim to be usable or trap unlocked vault on LockedNeedsUnlock / ClaimingEscrowKey
+        Assert.False(service.CanClaimChannelFromEscrow(channel, newcomer1));
+        Assert.Equal(ChatChannelVaultStatus.WaitingForKeySync, service.EvaluateChannelVaultStatus(channel, newcomer1, isVaultUnlocked: true, isClaimingEscrow: false));
+        Assert.Equal(ChatChannelVaultStatus.WaitingForKeySync, service.EvaluateChannelVaultStatus(channel, newcomer1, isVaultUnlocked: true, isClaimingEscrow: true));
+        Assert.False(await service.EnsureUserChannelKeyFromEscrowAsync(channel.Id, newcomer1.Id));
+
+        // Existing member opens channel -> self-heals ServerMaster on BOTH epoch 0 and epoch 1 + shares with newcomer1
+        await service.ShareKeysOpportunisticallyAsync(
+            channel.Id,
+            new Dictionary<int, string> { [0] = key0, [1] = key1 },
+            expectedCurrentEpoch: 1,
+            requestingUserId: existingMember.Id);
+
+        await _persistence.FlushAllAsync();
+        var reloadedRepo = new ChatChannelRepository(_persistence, _config);
+        reloadedRepo.LoadFromDisk();
+        var healedChannel = reloadedRepo.GetById(channel.Id)!;
+
+        // Newcomer 1 received both epochs directly
+        Assert.Equal(ChatChannelVaultStatus.Ready, service.EvaluateChannelVaultStatus(healedChannel, newcomer1, isVaultUnlocked: true));
+        Assert.True(healedChannel.TryGetEncryptedKeyForEpoch(0, newcomer1.Id, out var n1Epoch0));
+        Assert.True(healedChannel.TryGetEncryptedKeyForEpoch(1, newcomer1.Id, out var n1Epoch1));
+        Assert.Equal(key0, realCrypto.DecryptRsa(n1Epoch0!, privNewcomer1));
+        Assert.Equal(key1, realCrypto.DecryptRsa(n1Epoch1!, privNewcomer1));
+
+        // A subsequent brand-new user can now claim BOTH epochs straight from the self-healed ServerMaster escrow without anyone else online
+        var newcomer2 = new Employee
+        {
+            Id = "emp-newcomer-2",
+            FirstName = "Claire",
+            LastName = "Lavoie",
+            IsActive = true,
+            EncryptedPrivateKey = "enc-priv-n2",
+            PublicKey = pubNewcomer2,
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(newcomer2);
+
+        Assert.True(service.CanClaimChannelFromEscrow(healedChannel, newcomer2));
+        Assert.Equal(ChatChannelVaultStatus.ClaimingEscrowKey, service.EvaluateChannelVaultStatus(healedChannel, newcomer2, isVaultUnlocked: true, isClaimingEscrow: true));
+        Assert.Equal(ChatChannelVaultStatus.WaitingForKeySync, service.EvaluateChannelVaultStatus(healedChannel, newcomer2, isVaultUnlocked: true, isClaimingEscrow: false));
+
+        Assert.True(await service.EnsureUserChannelKeyFromEscrowAsync(channel.Id, newcomer2.Id));
+        var claimedChannel = _channels.GetById(channel.Id)!;
+        Assert.Equal(ChatChannelVaultStatus.Ready, service.EvaluateChannelVaultStatus(claimedChannel, newcomer2, isVaultUnlocked: true));
+        Assert.True(claimedChannel.TryGetEncryptedKeyForEpoch(0, newcomer2.Id, out var n2Epoch0));
+        Assert.True(claimedChannel.TryGetEncryptedKeyForEpoch(1, newcomer2.Id, out var n2Epoch1));
+        Assert.Equal(key0, realCrypto.DecryptRsa(n2Epoch0!, privNewcomer2));
+        Assert.Equal(key1, realCrypto.DecryptRsa(n2Epoch1!, privNewcomer2));
+    }
+
+    [Fact]
+    public async Task EnsureUserChannelKeyFromEscrowAsync_NormalizesDesyncedEncryptedChannelKeysAndEpochMap()
+    {
+        var realCrypto = new CryptoService();
+        var (pubUser, privUser) = realCrypto.GenerateRsaKeyPair();
+
+        var escrowService = new ServerEscrowService(_companyProfiles, new ServerConfigRepository(_persistence, _config), realCrypto, configuration: _config);
+        escrowService.Initialize();
+
+        var user = new Employee
+        {
+            Id = "emp-desync-user",
+            FirstName = "Marc",
+            LastName = "Bouchard",
+            IsActive = true,
+            EncryptedPrivateKey = "enc-priv-marc",
+            PublicKey = pubUser,
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        _employees.Save(user);
+
+        var aesKey = realCrypto.GenerateAesKeyBase64();
+        var channel = new ChatChannel
+        {
+            Id = "chan-desync-escrow",
+            Name = "Legacy General",
+            ChannelType = ChatChannelType.General,
+            IsEncrypted = true,
+            CurrentKeyEpoch = 0,
+            EncryptedChannelKeys = new Dictionary<string, string>
+            {
+                ["ServerMaster"] = realCrypto.EncryptRsa(aesKey, escrowService.EscrowPublicKey!)
+            },
+            // Epoch 0 map already exists, but is missing ServerMaster (legacy desync)
+            EncryptedEpochKeys = new Dictionary<int, Dictionary<string, string>>
+            {
+                [0] = new Dictionary<string, string> { ["emp-owner"] = "owner-cipher" }
+            }
+        };
+        _channels.Save(channel);
+
+        var albumService = new AlbumService(
+            new CommunicationContext(_channels, null!, _messages, null!, null!, _albums, null!, null!, null!, null!),
+            new HrContext(_employees, null!, null!),
+            realCrypto,
+            escrowService,
+            _mockChatAuth.Object);
+
+        using var service = new ChatSecurityService(
+            _employees,
+            _channels,
+            _messages,
+            escrowService,
+            realCrypto,
+            albumService,
+            _chatState,
+            _mockChatAuth.Object,
+            _mockFileService.Object,
+            new Mock<ILogger<ChatSecurityService>>().Object);
+
+        Assert.True(service.CanClaimChannelFromEscrow(channel, user));
+        Assert.True(await service.EnsureUserChannelKeyFromEscrowAsync(channel.Id, user.Id));
+
+        var updated = _channels.GetById(channel.Id)!;
+        Assert.True(updated.TryGetEncryptedKeyForEpoch(0, user.Id, out var wrapped));
+        Assert.Equal(aesKey, realCrypto.DecryptRsa(wrapped!, privUser));
+        Assert.True(updated.EncryptedEpochKeys[0].ContainsKey("ServerMaster"));
+    }
 }

@@ -31,11 +31,10 @@
 @if (ShouldRenderBar && VoiceService.IsInVoiceCall)
 {
     var channelName = IsStageDocked ? string.Empty : ResolveVoiceRoomTitle(VoiceService.CurrentChannelId);
-    var isDemo = Config.GetValue<bool>("Spokes_DemoMode");
     
     <div class="global-voice-bar-root @(IsStageDocked ? "is-stage-docked" : "")">
         <div class="voice-call-panel px-4 py-1 d-flex align-center justify-space-between">
-            @if (isDemo)
+            @if (IsDemoMode)
             {
                 @if (IsStageDocked)
                 {
@@ -95,6 +94,21 @@
                     </div>
                 }
                 <div class="d-flex gap-2 align-center">
+                    @if (VoiceService.IsPushToTalkMode && !VoiceService.IsMuted)
+                    {
+                        var hasPttKey = !string.IsNullOrWhiteSpace(VoiceService.PttKeybindLabel);
+                        <MudChip T="string"
+                                 Size="Size.Small"
+                                 Variant="Variant.Outlined"
+                                 Color="@(hasPttKey ? Color.Inherit : Color.Warning)"
+                                 Icon="@Icons.Material.Filled.Keyboard"
+                                 Class="d-none d-md-inline-flex ma-0 px-2"
+                                 Style="height: 24px; font-size: 0.72rem; cursor: pointer; border-color: rgba(255, 255, 255, 0.35);"
+                                 OnClick="OpenVoiceSettings"
+                                 title="@(hasPttKey ? string.Format(Loc["Push-to-Talk active ({0}). Click to configure."].Value, VoiceService.PttKeybindLabel) : Loc["Push-to-Talk active (no keybind set). Click to configure."].Value)">
+                            @(hasPttKey ? string.Format(Loc["PTT: {0}"].Value, VoiceService.PttKeybindLabel) : Loc["PTT: Not Set"].Value)
+                        </MudChip>
+                    }
                     <MudIconButton Icon="@(VoiceService.IsMuted ? Icons.Material.Filled.MicOff : Icons.Material.Filled.Mic)" 
                                    Color="@(VoiceService.IsMuted ? Color.Error : Color.Success)" 
                                    OnClick="() => VoiceService.ToggleMuteAsync()" Size="Size.Small"
@@ -645,10 +659,24 @@ else if (ShouldRenderBar && VoiceService.IsConnecting)
         _ = SafeInvokeAsync(() => { });
     }
 
-    private string GetMuteTooltipText() =>
-        VoiceService.IsHardwareMuted && !VoiceService.IsSoftwareMuted
-            ? Loc["Muted by hardware switch"].Value
-            : (VoiceService.IsMuted ? Loc["Unmute"].Value : Loc["Mute"].Value);
+    private string GetMuteTooltipText()
+    {
+        if (VoiceService.IsHardwareMuted && !VoiceService.IsSoftwareMuted)
+        {
+            return Loc["Muted by hardware switch"].Value;
+        }
+        if (VoiceService.IsMuted)
+        {
+            return Loc["Unmute"].Value;
+        }
+        if (VoiceService.IsPushToTalkMode)
+        {
+            return !string.IsNullOrWhiteSpace(VoiceService.PttKeybindLabel)
+                ? string.Format(Loc["Mute (Push-to-Talk: {0})"].Value, VoiceService.PttKeybindLabel)
+                : Loc["Mute (Push-to-Talk)"].Value;
+        }
+        return Loc["Mute"].Value;
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -904,8 +932,7 @@ else if (ShouldRenderBar && VoiceService.IsConnecting)
 
     private async Task Disconnect()
     {
-        var isDemo = Config.GetValue<bool>("Spokes_DemoMode");
-        if (isDemo)
+        if (IsDemoMode)
         {
             DemoVoiceAdapter.DisconnectMock();
         }

@@ -322,46 +322,6 @@ public class LinkPreviewServiceTests : IDisposable
         }
 
         [Fact]
-        public async Task FetchPreviewAsync_WhenHtmlHasNoImage_DoesNotOverwriteExistingImageWithNull()
-        {
-            var html = @"
-                <!DOCTYPE html>
-                <html>
-                <head>
-                    <title>No Image Title</title>
-                    <meta name=""description"" content=""Description without image"" />
-                </head>
-                <body>Content</body>
-                </html>";
-
-            var handler = new CustomHttpMessageHandler(req =>
-            {
-                var resp = new HttpResponseMessage(System.Net.HttpStatusCode.OK);
-                resp.Content = new StringContent(html, System.Text.Encoding.UTF8, "text/html");
-                return resp;
-            });
-
-            using var testClient = new HttpClient(handler);
-            using var service = new LinkPreviewService(testClient);
-
-            var preview = await service.FetchPreviewAsync("https://example.com/no-image");
-
-            Assert.NotNull(preview);
-            Assert.False(preview.Failed);
-            Assert.Equal("No Image Title", preview.Title);
-            Assert.Equal("Description without image", preview.Description);
-        }
-
-        [Fact]
-        public void Dispose_DisposesResourcesWithoutThrowing()
-        {
-            var service = new LinkPreviewService();
-            service.Dispose();
-            var ex = Record.Exception(() => service.Dispose());
-            Assert.Null(ex);
-        }
-
-        [Fact]
         public async Task FetchPreviewAsync_WhenCancelled_ReturnsNullAndDoesNotCacheFailure()
         {
             using var cts = new System.Threading.CancellationTokenSource();

@@ -24,9 +24,16 @@ public class ChatReadState : IDataEntity
 
     /// <summary>
     /// Notification level for this channel: "All", "Mentions", or "None".
-    /// Null means use the default for the channel type.
+    /// Null means use the channel/server default.
     /// </summary>
     public string? NotificationLevel { get; set; }
+
+    /// <summary>
+    /// Tracks whether the user explicitly chose a custom notification preference for this channel.
+    /// False = inheriting channel/server default; True = explicit user override;
+    /// Null = legacy read-state file written before per-channel defaults were introduced.
+    /// </summary>
+    public bool? IsCustomNotificationLevel { get; set; }
 
     public static string CreateId(string userId, string channelId) => $"{userId}_{channelId}";
 
@@ -51,4 +58,17 @@ public static class ChatNotificationLevel
     public const string All = "All";
     public const string Mentions = "Mentions";
     public const string None = "None";
+
+    public static bool IsValid(string? level) =>
+        string.Equals(level, All, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(level, Mentions, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(level, None, StringComparison.OrdinalIgnoreCase);
+
+    public static string? Normalize(string? level)
+    {
+        if (string.Equals(level, All, StringComparison.OrdinalIgnoreCase)) return All;
+        if (string.Equals(level, Mentions, StringComparison.OrdinalIgnoreCase)) return Mentions;
+        if (string.Equals(level, None, StringComparison.OrdinalIgnoreCase)) return None;
+        return null;
+    }
 }

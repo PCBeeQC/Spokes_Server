@@ -9,12 +9,11 @@ import {
     registerPipVideoTrack,
     unregisterPipVideoTrack,
     updatePipSpeakingParticipants,
+    setPipLocalPttTransmitting,
     updatePipCallState,
     resetPipOnCallEnd,
     setInAppPipActive as setPipInAppActive,
-    syncInAppPipElements,
     toggleOsPip as togglePipOsWindow,
-    closeOsPip as closePipOsWindow,
     isOsPipSupported as checkOsPipSupported,
     isStageSuppressedByExternalPip
 } from './voicePip.js';
@@ -33,6 +32,8 @@ import {
     isHumanMicrophonePublication,
     getRemoteParticipantsIterable,
     isEffectiveLocalMicMuted,
+    isLocalMicGateOpen,
+    isLocalPttActivelyTransmitting,
     reportLocalSpeakingState,
     resetLocalSpeakingState,
     isNativePlatform,
@@ -499,7 +500,7 @@ function notifyHostVoiceState(active, isMuted = false) {
     } catch (e) {}
 
     if (isActive) {
-        pushDirectRoomControlsUpdate({ isMuted: muted });
+        pushDirectRoomControlsUpdate({ isMuted: !isLocalMicGateOpen() });
     } else {
         stopDirectRoomAudioInternal();
     }
@@ -726,6 +727,293 @@ function getActiveRawMicCaptureSource() {
 const resolveSelectedSpeakerLabelForDirectAudio = () =>
     resolveSelectedAudioDeviceLabel('spokes_active_speaker_id', 'cachedSpeakerDevices', getAvailableSpeakers);
 
+function getDesktopPttBridge() {
+    if (typeof window === 'undefined') return null;
+    const bridge = window.SpokesBridge?.pushToTalk;
+    return bridge && typeof bridge === 'object' ? bridge : null;
+}
+
+function getActiveLocalChannelAndUserId() {
+    const channelId = voiceState.activeVoiceChannelId
+        || (typeof voiceState.currentRoom?.name === 'string' && voiceState.currentRoom.name.startsWith('channel-')
+            ? voiceState.currentRoom.name.slice('channel-'.length)
+            : (voiceState.currentRoom?.name || ''));
+    const localId = voiceState.currentRoom?.localParticipant?.identity || voiceState.nativeLocalIdentity || '';
+    return { channelId, localId };
+}
+
+function findActiveLocalMicPublication() {
+    if (!voiceState.currentRoom?.localParticipant) return null;
+    const screenAudioSrc = window.LivekitClient?.Track?.Source?.ScreenShareAudio;
+    const pubs = toArray(voiceState.currentRoom.localParticipant.audioTrackPublications);
+    return pubs.find(p => p && (p.audioTrack || p.track) && p.source !== screenAudioSrc) || null;
+}
+
+function syncLocalPttSpeakingHighlight() {
+    const pttActive = Boolean(voiceState.currentRoom && isLocalPttActivelyTransmitting());
+    const { channelId, localId } = getActiveLocalChannelAndUserId();
+    if (typeof window !== 'undefined' &&
+        window.spokesVoiceSpeaking &&
+        typeof window.spokesVoiceSpeaking.setLocalPttTransmitting === 'function') {
+        window.spokesVoiceSpeaking.setLocalPttTransmitting(channelId, localId, pttActive);
+    }
+    setPipLocalPttTransmitting(pttActive);
+}
+
+/**
+ * Single canonical owner of local microphone transmit gating across:
+ *  - Manual Hard Mute & Hardware Mute (rawTrack disabled, WASM denoiser muted, processedTrack disabled)
+ *  - Push-to-Talk Standby (rawTrack + AI denoiser stay warm/calibrated; post-denoiser GainNode smoothly closed to 0)
+ *  - Active Transmission (click-free 4 ms fade-in, Direct LAN atomic unmute, local green PTT outline)
+ */
+export function syncLocalMicTransmitGate({ immediate = false } = {}) {
+    const hardMuted = isEffectiveLocalMicMuted();
+    const gateOpen = isLocalMicGateOpen();
+
+    const processor = voiceState.activeLocalAudioProcessor;
+    if (processor) {
+        if (typeof processor.setMuted === 'function') {
+            try { processor.setMuted(hardMuted); } catch (_) {}
+        }
+        if (typeof processor.setTransmitGate === 'function') {
+            try { processor.setTransmitGate(gateOpen, immediate || hardMuted); } catch (_) {}
+        }
+    }
+
+    const micPub = findActiveLocalMicPublication();
+    const micTrack = micPub?.audioTrack || micPub?.track || null;
+    if (micTrack) {
+        const rawTrack = getRawCaptureMediaStreamTrack(micTrack);
+        const procTrack = micTrack?.processor?.processedTrack || null;
+        if (procTrack) {
+            if (rawTrack && typeof rawTrack.enabled === 'boolean') {
+                rawTrack.enabled = !hardMuted;
+            }
+            if (typeof procTrack.enabled === 'boolean') {
+                procTrack.enabled = !hardMuted;
+            }
+        } else if (rawTrack && typeof rawTrack.enabled === 'boolean') {
+            rawTrack.enabled = gateOpen;
+        } else if (micTrack.mediaStreamTrack && typeof micTrack.mediaStreamTrack.enabled === 'boolean') {
+            micTrack.mediaStreamTrack.enabled = gateOpen;
+        }
+    }
+
+    if (!gateOpen) {
+        if (_localMicVadEntry) {
+            _localMicVadEntry.isSpeaking = false;
+            _localMicVadEntry.consecutiveActiveFrames = 0;
+        }
+        reportLocalSpeakingState(false);
+    }
+
+    syncLocalPttSpeakingHighlight();
+    if (voiceState.directSessionActive) {
+        pushDirectRoomControlsUpdate({ isMuted: !gateOpen });
+    }
+}
+
+function applyDesktopPttConfig(config, notifyDotNet = false) {
+    if (!config || typeof config !== 'object') return;
+    const nextMode = config.inputMode === 'pushToTalk' ? 'pushToTalk' : 'voiceActivity';
+    const nextDelay = typeof config.releaseDelayMs === 'number' && Number.isFinite(config.releaseDelayMs)
+        ? Math.max(0, Math.min(1000, Math.round(config.releaseDelayMs)))
+        : 200;
+    const nextLabel = config.binding && typeof config.binding.displayLabel === 'string'
+        ? config.binding.displayLabel
+        : '';
+
+    const modeChanged = voiceState.inputMode !== nextMode;
+    voiceState.inputMode = nextMode;
+    voiceState.pttReleaseDelayMs = nextDelay;
+    voiceState.pttBindingLabel = nextLabel;
+
+    if (nextMode !== 'pushToTalk' || !nextLabel) {
+        voiceState.pttPressed = false;
+        voiceState.pttTransmitting = false;
+    }
+
+    if (voiceState.currentRoom) {
+        syncLocalMicTransmitGate({ immediate: modeChanged });
+    } else {
+        syncLocalPttSpeakingHighlight();
+    }
+
+    if (notifyDotNet && voiceState.dotnetHelper) {
+        invokeDotNetSafe('OnDesktopPttConfigChanged', {
+            inputMode: nextMode,
+            binding: config.binding ? { codes: config.binding.codes || [], displayLabel: nextLabel } : null,
+            releaseDelayMs: nextDelay
+        });
+    }
+}
+
+let _pttSubscriptionsInstalled = false;
+
+function ensureDesktopPttBridgeSubscriptions() {
+    if (_pttSubscriptionsInstalled) return;
+    const bridge = getDesktopPttBridge();
+    if (!bridge) return;
+    _pttSubscriptionsInstalled = true;
+
+    try {
+        if (typeof bridge.onStateChanged === 'function') {
+            const unsubState = bridge.onStateChanged((st) => {
+                voiceState.pttPressed = Boolean(st?.pressed);
+                voiceState.pttTransmitting = Boolean(st?.transmitting);
+                if (voiceState.currentRoom) {
+                    syncLocalMicTransmitGate({ immediate: false });
+                } else {
+                    syncLocalPttSpeakingHighlight();
+                }
+            });
+            if (typeof unsubState === 'function') voiceState.pttBridgeUnsubs.push(unsubState);
+        }
+        if (typeof bridge.onConfigChanged === 'function') {
+            const unsubCfg = bridge.onConfigChanged((cfg) => {
+                applyDesktopPttConfig(cfg, true);
+            });
+            if (typeof unsubCfg === 'function') voiceState.pttBridgeUnsubs.push(unsubCfg);
+        }
+        if (typeof bridge.onKeybindCaptured === 'function') {
+            const unsubCap = bridge.onKeybindCaptured((ev) => {
+                if (voiceState.dotnetHelper) {
+                    invokeDotNetSafe('OnDesktopPttKeybindCaptured', {
+                        status: ev?.status || 'cancelled',
+                        binding: ev?.binding
+                            ? { codes: ev.binding.codes || [], displayLabel: ev.binding.displayLabel || '' }
+                            : null
+                    });
+                }
+            });
+            if (typeof unsubCap === 'function') voiceState.pttBridgeUnsubs.push(unsubCap);
+        }
+    } catch (e) {
+        console.warn('[Voice] Failed to subscribe to Desktop PTT bridge:', e);
+    }
+}
+
+async function hydrateDesktopPttConfigAsync() {
+    ensureDesktopPttBridgeSubscriptions();
+    const bridge = getDesktopPttBridge();
+    if (!bridge || typeof bridge.getConfig !== 'function') return null;
+    try {
+        const cfg = await bridge.getConfig();
+        if (cfg) {
+            applyDesktopPttConfig(cfg, false);
+        }
+        return cfg;
+    } catch (e) {
+        console.warn('[Voice] hydrateDesktopPttConfigAsync failed:', e);
+        return null;
+    }
+}
+
+export async function getDesktopPttState() {
+    ensureDesktopPttBridgeSubscriptions();
+    const bridge = getDesktopPttBridge();
+    if (!bridge) {
+        return {
+            supported: false,
+            platform: 'web',
+            backend: 'unsupported',
+            permissionStatus: 'unknown',
+            warningCode: null,
+            inputMode: 'voiceActivity',
+            binding: null,
+            releaseDelayMs: 200
+        };
+    }
+    try {
+        const [cfg, caps] = await Promise.all([
+            typeof bridge.getConfig === 'function' ? bridge.getConfig() : null,
+            typeof bridge.getCapabilities === 'function' ? bridge.getCapabilities() : null
+        ]);
+        if (cfg) {
+            applyDesktopPttConfig(cfg, false);
+        }
+        return {
+            supported: Boolean(caps?.supported),
+            platform: caps?.platform || 'desktop',
+            backend: caps?.backend || 'unsupported',
+            permissionStatus: caps?.permissionStatus || 'unknown',
+            warningCode: caps?.warningCode || null,
+            inputMode: cfg?.inputMode === 'pushToTalk' ? 'pushToTalk' : 'voiceActivity',
+            binding: cfg?.binding
+                ? { codes: cfg.binding.codes || [], displayLabel: cfg.binding.displayLabel || '' }
+                : null,
+            releaseDelayMs: typeof cfg?.releaseDelayMs === 'number' ? cfg.releaseDelayMs : 200
+        };
+    } catch (e) {
+        console.warn('[Voice] getDesktopPttState failed:', e);
+        return {
+            supported: false,
+            platform: 'desktop',
+            backend: 'unsupported',
+            permissionStatus: 'unknown',
+            warningCode: null,
+            inputMode: voiceState.inputMode,
+            binding: null,
+            releaseDelayMs: voiceState.pttReleaseDelayMs
+        };
+    }
+}
+
+export async function setDesktopPttConfig(patch) {
+    ensureDesktopPttBridgeSubscriptions();
+    const bridge = getDesktopPttBridge();
+    if (!bridge || typeof bridge.setConfig !== 'function') return null;
+    try {
+        const updated = await bridge.setConfig(patch || {});
+        if (updated) {
+            applyDesktopPttConfig(updated, false);
+        }
+        return updated;
+    } catch (e) {
+        console.warn('[Voice] setDesktopPttConfig failed:', e);
+        return null;
+    }
+}
+
+export async function requestDesktopPttPermission() {
+    const bridge = getDesktopPttBridge();
+    if (!bridge || typeof bridge.requestPermission !== 'function') return false;
+    try {
+        return Boolean(await bridge.requestPermission());
+    } catch {
+        return false;
+    }
+}
+
+export async function openDesktopPttPermissionSettings() {
+    const bridge = getDesktopPttBridge();
+    if (!bridge || typeof bridge.openPermissionSettings !== 'function') return false;
+    try {
+        return Boolean(await bridge.openPermissionSettings());
+    } catch {
+        return false;
+    }
+}
+
+export async function startDesktopPttKeybindCapture() {
+    ensureDesktopPttBridgeSubscriptions();
+    const bridge = getDesktopPttBridge();
+    if (!bridge || typeof bridge.startKeybindCapture !== 'function') return false;
+    try {
+        return Boolean(await bridge.startKeybindCapture());
+    } catch {
+        return false;
+    }
+}
+
+export async function stopDesktopPttKeybindCapture() {
+    const bridge = getDesktopPttBridge();
+    if (!bridge || typeof bridge.stopKeybindCapture !== 'function') return;
+    try {
+        await bridge.stopKeybindCapture();
+    } catch {}
+}
+
 export async function getClientVoiceBootstrap() {
     const native = isNativePlatform();
     const nativePlatform = native ? getNativePlatform() : '';
@@ -733,6 +1021,7 @@ export async function getClientVoiceBootstrap() {
     const isIOS = isAppleMobileDevice();
     const directSupported = await isDesktopDirectRoomSupported();
     const identity = getOrCreatePhysicalDeviceIdentity();
+    const pttConfig = await hydrateDesktopPttConfigAsync();
     let savedNoiseFilter = 'rnnoise';
     try {
         const storedFilter = localStorage.getItem('spokes_noise_filter');
@@ -749,7 +1038,10 @@ export async function getClientVoiceBootstrap() {
         isDesktopDirectRoomSupported: directSupported,
         deviceId: identity?.deviceId || '',
         deviceName: identity?.deviceName || '',
-        savedNoiseFilter
+        savedNoiseFilter,
+        voiceInputMode: pttConfig?.inputMode === 'pushToTalk' ? 'pushToTalk' : 'voiceActivity',
+        pttKeybindLabel: pttConfig?.binding?.displayLabel || '',
+        pttReleaseDelayMs: typeof pttConfig?.releaseDelayMs === 'number' ? pttConfig.releaseDelayMs : 200
     };
 }
 
@@ -1701,7 +1993,12 @@ export async function connectToVoice(token, url, helper, audioBitrateKbps = 64, 
 
         voiceState.isLocalSoftwareMuted = initialMuted;
         voiceState.isLocalHardwareMuted = false;
+        voiceState.pttPressed = false;
+        voiceState.pttTransmitting = false;
         voiceState.micOperationSeq = 0;
+
+        // Hydrate Desktop PTT config before microphone warmup so PTT mode starts silently gated on join.
+        await hydrateDesktopPttConfigAsync();
 
         // Overlap mic capture + WASM denoiser warmup with LiveKit room signaling/ICE negotiation
         // on desktop/web clients, while deferring track.setProcessor(processor) attachment until
@@ -1872,20 +2169,7 @@ function bindLocalHardwareMuteMonitor(livekitTrack) {
         if (voiceState.isLocalHardwareMuted === next) return Promise.resolve();
         voiceState.isLocalHardwareMuted = next;
 
-        try {
-            const procTrack = livekitTrack?.processor?.processedTrack;
-            if (procTrack && typeof procTrack.enabled === 'boolean') {
-                procTrack.enabled = !next && !voiceState.isLocalSoftwareMuted;
-            }
-        } catch (e) {}
-
-        if (isEffectiveLocalMicMuted()) {
-            if (_localMicVadEntry) {
-                _localMicVadEntry.isSpeaking = false;
-                _localMicVadEntry.consecutiveActiveFrames = 0;
-            }
-            reportLocalSpeakingState(false);
-        }
+        syncLocalMicTransmitGate({ immediate: true });
         notifyHostVoiceState(Boolean(voiceState.currentRoom), isEffectiveLocalMicMuted());
         scheduleRoomSnapshotSync();
 
@@ -2110,7 +2394,9 @@ async function prepareLocalMicTrackAndProcessor(noiseFilter, preResolvedDeviceId
         const [resolvedCtx, loadedProcessor] = await Promise.all([
             getCaptureAudioContext().catch(() => null),
             noiseManager.getProcessor(filter, {
-                autoGainEnabled: isEffectiveSenderAutoGainEnabled()
+                autoGainEnabled: isEffectiveSenderAutoGainEnabled(),
+                initialTransmitGateOpen: isLocalMicGateOpen(),
+                initialMuted: isEffectiveLocalMicMuted()
             })
         ]);
         captureCtx = resolvedCtx;
@@ -2186,6 +2472,10 @@ async function publishConfiguredLocalMicTrack(track, opSeq = voiceState.micOpera
         return false;
     }
     await bindLocalHardwareMuteMonitor(track);
+    // Apply transmit gate BEFORE publishing so joining in Push-to-Talk mode never leaks ambient audio.
+    if (!track.processor?.processedTrack && track.mediaStreamTrack && typeof track.mediaStreamTrack.enabled === 'boolean') {
+        track.mediaStreamTrack.enabled = isLocalMicGateOpen();
+    }
     markVoiceDiag('Voice: publishMicTrack Start');
     await voiceState.currentRoom.localParticipant.publishTrack(track, {
         dtx: false,
@@ -2204,6 +2494,7 @@ async function publishConfiguredLocalMicTrack(track, opSeq = voiceState.micOpera
         await unpublishAndStopAllLocalMicTracks();
         return false;
     }
+    syncLocalMicTransmitGate({ immediate: true });
     if (voiceState.directSessionActive) {
         syncDirectCaptureSource(true);
     }
@@ -2302,6 +2593,9 @@ function teardownLocalRoomState() {
     voiceState.activeLocalAudioProcessor = null;
     voiceState.isLocalSoftwareMuted = false;
     voiceState.isLocalHardwareMuted = false;
+    voiceState.pttPressed = false;
+    voiceState.pttTransmitting = false;
+    syncLocalPttSpeakingHighlight();
     voiceState.localCameraDesired = false;
     voiceState.mutedRemoteScreenAudio.clear();
     voiceState.coLocatedProcessedUsers.clear();
@@ -2344,7 +2638,14 @@ export async function reinitializeMicrophone() {
         return;
     }
     if (!voiceState.currentRoom || !voiceState.currentRoom.localParticipant) return;
-    if (voiceState.isLocalSoftwareMuted) return;
+    if (voiceState.isLocalSoftwareMuted) {
+        // Tear down the warm muted track so the next Unmute initializes with the newly chosen noise filter.
+        cleanupLocalHardwareMuteMonitor();
+        voiceState.activeLocalAudioProcessor = null;
+        unregisterLocalMicVad(false);
+        await unpublishAndStopAllLocalMicTracks(true);
+        return;
+    }
 
     try {
         cleanupLocalHardwareMuteMonitor();
@@ -2406,14 +2707,68 @@ export async function setMicrophoneEnabled(enabled, prePreparedPromise = null) {
     try {
         if (!enabled) {
             cancelActiveMicPrep();
+            const existingPub = findActiveLocalMicPublication();
+            const existingTrack = existingPub?.audioTrack || existingPub?.track || null;
+            const existingRaw = getRawCaptureMediaStreamTrack(existingTrack);
+            const hasLivePublishedTrack = Boolean(existingTrack && existingRaw && existingRaw.readyState === 'live');
+
+            if (hasLivePublishedTrack) {
+                // Unified Instant Live Mute: keep mic capture + denoiser + LiveKit track warm (no SDP
+                // renegotiation, no Bluetooth HFP/A2DP dropout, no VoiceBot resubscribe churn) while
+                // enforcing multi-layer zero-leak silence (rawTrack.enabled=false, WASM muted, GainNode=0,
+                // processedTrack.enabled=false, LiveKit MuteTrack signal, Direct LAN atomic isMuted=true).
+                syncLocalMicTransmitGate({ immediate: true });
+                if (typeof existingTrack.mute === 'function') {
+                    try { await existingTrack.mute(); } catch (_) {}
+                }
+                syncLocalMicTransmitGate({ immediate: true });
+                reportLocalSpeakingState(false);
+                invokeDotNetSafe('OnLocalMuted', true);
+                scheduleRoomSnapshotSync();
+                return;
+            }
+
+            // No live published track yet (e.g., joined muted or clicked Mute during initial connect prep)
             cleanupLocalHardwareMuteMonitor();
             voiceState.activeLocalAudioProcessor = null;
             unregisterLocalMicVad();
             syncDirectCaptureSource(false);
-
-            // Unpublish existing tracks and explicitly stop underlying MediaStreamTracks
             await unpublishAndStopAllLocalMicTracks();
             return;
+        }
+
+        // Fast-path Instant Live Unmute (< 5 ms) when mic track is already published and live
+        const existingPub = findActiveLocalMicPublication();
+        const existingTrack = existingPub?.audioTrack || existingPub?.track || null;
+        const existingRaw = getRawCaptureMediaStreamTrack(existingTrack);
+        if (existingTrack && existingRaw && existingRaw.readyState === 'live') {
+            if (voiceState.activeLocalAudioProcessor && typeof voiceState.activeLocalAudioProcessor.setMuted === 'function') {
+                try { voiceState.activeLocalAudioProcessor.setMuted(false); } catch (_) {}
+            }
+            flushLocalCaptureFifoIfAvailable();
+            if (typeof existingTrack.unmute === 'function') {
+                try { await existingTrack.unmute(); } catch (_) {}
+            }
+            if (isMicEnableAborted()) return;
+            syncLocalMicTransmitGate({ immediate: false });
+            syncLocalCaptureAutoGainState({ allowWebRtcTrackUpdate: true });
+            const vadTrack = existingTrack.processor?.processedTrack || existingTrack.mediaStreamTrack;
+            const localId = voiceState.currentRoom?.localParticipant?.identity;
+            if (!_localMicVadEntry && localId && vadTrack) {
+                registerLocalMicVad(localId, vadTrack, existingRaw);
+            }
+            invokeDotNetSafe('OnLocalMuted', false);
+            scheduleRoomSnapshotSync();
+            return;
+        }
+
+        // Fallback: first unmute after joining muted, or underlying hardware track ended while muted (e.g. USB unplug / sleep)
+        if (existingPub) {
+            cleanupLocalHardwareMuteMonitor();
+            voiceState.activeLocalAudioProcessor = null;
+            unregisterLocalMicVad(false);
+            await unpublishAndStopAllLocalMicTracks(true);
+            if (isMicEnableAborted()) return;
         }
 
         voiceState.activeLocalAudioProcessor = null;
@@ -3106,6 +3461,7 @@ export async function switchActiveMicrophone(deviceId) {
                 if (micPub?.track) {
                     boundActiveTrack = true;
                     await bindLocalHardwareMuteMonitor(micPub.track);
+                    syncLocalMicTransmitGate({ immediate: true });
                     const vadTrack = micPub.track.processor?.processedTrack || micPub.track.mediaStreamTrack;
                     const rawTrack = getRawCaptureMediaStreamTrack(micPub.track);
                     if (voiceState.currentRoom.localParticipant.identity && vadTrack) {
@@ -3360,7 +3716,10 @@ export async function playTestSpeakerSound(deviceId) {
                 console.warn('[Voice] Failed to set sinkId on test audio:', e);
             }
         }
-        audio.volume = 1.0;
+        const calibratedGain = typeof window.SoundManager?.computeGain === 'function'
+            ? window.SoundManager.computeGain('spokesnotif1', 100)
+            : Math.pow(10, -10 / 20);
+        audio.volume = Math.max(0.05, Math.min(1.0, calibratedGain));
         await audio.play();
     } catch(e) {
         console.warn('[Voice] playTestSpeakerSound failed, falling back to SoundManager:', e);
@@ -3929,6 +4288,7 @@ function handleLocalTrackPublished(publication, participant) {
                     return;
                 }
                 bindLocalHardwareMuteMonitor(publication.track);
+                syncLocalMicTransmitGate({ immediate: true });
                 const mediaStreamTrack = publication.track.processor?.processedTrack || publication.track.mediaStreamTrack;
                 const rawTrack = getRawCaptureMediaStreamTrack(publication.track);
                 if (participant && participant.identity && mediaStreamTrack) {
@@ -4041,7 +4401,7 @@ function stopVADLoop() {
 function evaluateLocalMicVad(item, now, sensMult) {
     const raw = item.rawTrack || item.track;
     const ignoreTrackMutedFlag = isNativePlatform() || isAppleMobileDevice();
-    if (isEffectiveLocalMicMuted()
+    if (!isLocalMicGateOpen()
         || !item.track?.enabled
         || item.track?.readyState === 'ended'
         || (!ignoreTrackMutedFlag && item.track?.muted)
@@ -4118,9 +4478,7 @@ function vadLoopTick() {
     const raw = _localMicVadEntry.rawTrack || _localMicVadEntry.track;
     if (voiceState.isLocalHardwareMuted && raw && raw.muted === false && raw.readyState === 'live') {
         voiceState.isLocalHardwareMuted = false;
-        if (_localMicVadEntry.track && typeof _localMicVadEntry.track.enabled === 'boolean') {
-            _localMicVadEntry.track.enabled = !voiceState.isLocalSoftwareMuted;
-        }
+        syncLocalMicTransmitGate({ immediate: false });
         notifyHostVoiceState(Boolean(voiceState.currentRoom), isEffectiveLocalMicMuted());
         scheduleRoomSnapshotSync();
         voiceState.dotnetHelper?.invokeMethodAsync('OnLocalHardwareMuteChanged', false)?.catch?.(() => {});
@@ -4170,18 +4528,11 @@ function handleDisconnect(reason, sourceRoom = null) {
 
     if (voiceState.dotnetHelper) {
         try {
-            if (reasonName === 'DUPLICATE_IDENTITY') {
-                const p = voiceState.dotnetHelper.invokeMethodAsync('OnRoomDisconnectedWithReason', reasonName);
-                if (p && typeof p.catch === 'function') {
-                    p.catch(() => {
-                        try { voiceState.dotnetHelper?.invokeMethodAsync?.('OnRoomDisconnected')?.catch?.(() => {}); } catch (e) {}
-                    });
-                }
-            } else {
-                const p = voiceState.dotnetHelper.invokeMethodAsync('OnRoomDisconnected');
-                if (p && typeof p.catch === 'function') {
-                    p.catch(() => {});
-                }
+            const p = voiceState.dotnetHelper.invokeMethodAsync('OnRoomDisconnectedWithReason', reasonName);
+            if (p && typeof p.catch === 'function') {
+                p.catch(() => {
+                    try { voiceState.dotnetHelper?.invokeMethodAsync?.('OnRoomDisconnected')?.catch?.(() => {}); } catch (e) {}
+                });
             }
         } catch(e) {}
     }
@@ -4534,16 +4885,8 @@ export function setInAppPipActive(active) {
     setPipInAppActive(Boolean(active));
 }
 
-export function refreshInAppPip() {
-    syncInAppPipElements();
-}
-
 export async function toggleOsPip() {
     return await togglePipOsWindow();
-}
-
-export function closeOsPip() {
-    closePipOsWindow();
 }
 
 export function isOsPipSupported() {

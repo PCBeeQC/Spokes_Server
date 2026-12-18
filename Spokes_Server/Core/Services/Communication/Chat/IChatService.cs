@@ -26,9 +26,11 @@ public interface IChatService
     Task StartTypingAsync(string userId, string channelId, CancellationToken cancellationToken = default);
     Task StopTypingAsync(string userId, string channelId, CancellationToken cancellationToken = default);
     Task<SpokesResult> AdminDeleteMessageAsync(string messageId, string requestingUserId, CancellationToken cancellationToken = default);
+    Task<SpokesResult<ChatMessage>> ReinstateModerationDeletedMessageAsync(string messageId, string requestingUserId, CancellationToken cancellationToken = default);
+    Task<SpokesResult> PermanentlyScrubModerationDeletedMessageAsync(string messageId, CancellationToken cancellationToken = default);
     ChatChannel CreateDirectMessageChannel(string initiatorUserId, string targetUserId);
     ChatChannel CreateGroupDirectMessageChannel(string initiatorUserId, List<string> targetUserIds);
-    ChatChannel CreateTeamChannel(string initiatorUserId, List<string> teamIds);
+    ChatChannel CreateTeamChannel(string initiatorUserId, List<string> teamIds, string? defaultNotificationLevel = null);
     ChatChannel CreateChannel(ChatChannel channel);
     SpokesResult UpdateChannel(ChatChannel channel, string requestingUserId, bool isSessionUnlocked = true);
     SpokesResult DeleteChannel(string channelId, string requestingUserId, bool isSessionUnlocked = true);
@@ -36,8 +38,14 @@ public interface IChatService
     SpokesResult UpdateChannelOrders(Dictionary<string, int> channelOrders, string requestingUserId);
     List<ChatCategory> GetCategories();
     int GetCategoryChannelCount(string categoryId, string requestingUserId);
-    SpokesResult<ChatCategory> CreateCategory(string name, string requestingUserId);
+    SpokesResult<ChatCategory> CreateCategory(string name, string requestingUserId, string? siloId = null);
     SpokesResult UpdateCategoryOrders(Dictionary<string, int> categoryOrders, string requestingUserId);
+    SpokesResult SavePersonalSidebarOrder(
+        string userId,
+        Dictionary<string, int>? customSiloOrder = null,
+        Dictionary<string, int>? customCategoryOrder = null,
+        Dictionary<string, int>? customChannelOrder = null);
+    SpokesResult ResetPersonalSidebarOrder(string userId);
     SpokesResult DeleteCategory(string categoryId, string requestingUserId, bool isSessionUnlocked = true);
     SpokesResult LeaveGroupChannel(string channelId, string requestingUserId);
 }

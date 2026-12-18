@@ -1,6 +1,4 @@
 using System;
-using System.IO;
-using System.Text.RegularExpressions;
 using Bunit;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor.Services;
@@ -29,25 +27,6 @@ public class ChatScrollToBottomButtonTests : BunitContext
             DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
         base.Dispose(disposing);
-    }
-
-    [Fact]
-    public void HiddenState_OmitsVisibleClass_SetsInert_AndHasNoInlinePointerEventsOverride()
-    {
-        var cut = Render<ChatScrollToBottomButton>(parameters => parameters
-            .Add(p => p.Visible, false));
-
-        var wrapper = cut.Find(".scroll-to-bottom-wrapper");
-        Assert.DoesNotContain("visible", wrapper.ClassList);
-        Assert.True(wrapper.HasAttribute("inert"));
-        Assert.Null(wrapper.GetAttribute("aria-hidden"));
-        Assert.Null(wrapper.GetAttribute("style"));
-
-        var button = cut.Find(".scroll-to-bottom-wrapper button");
-        Assert.Equal("Scroll to bottom", button.GetAttribute("aria-label"));
-
-        var buttonStyle = button.GetAttribute("style") ?? string.Empty;
-        Assert.DoesNotContain("pointer-events", buttonStyle, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

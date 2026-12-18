@@ -58,6 +58,11 @@ public class NotificationQueueBackgroundServiceTests : IDisposable
         services.AddSingleton(new EmployeeRepository(_persistence, _config));
         services.AddSingleton(new ChatReadStateRepository(_persistence, _config, companyRepo));
         services.AddSingleton(new ChatMessageRepository(_persistence, _config, companyRepo));
+        services.AddSingleton(new ReportedMessageRepository(_persistence, _config));
+        services.AddSingleton(new SiloRepository(_persistence, _config));
+        services.AddSingleton(new SiloJoinRequestRepository(_persistence, _config));
+        services.AddSingleton(new SiloCreationRequestRepository(_persistence, _config));
+        services.AddSingleton(new OpenIdAccountRepository(_persistence, _config));
         services.AddSingleton(new ChatStateService());
         services.AddSingleton(new VoiceStateService());
         services.AddSingleton<PresenceStateService>();
@@ -484,5 +489,191 @@ public class NotificationQueueBackgroundServiceTests : IDisposable
 
         Assert.Empty(_queue.GetQueuedUserIds());
         _webPushMock.Verify(x => x.SendNotificationDirectAsync(It.Is<PushNotificationRequest>(r => r.UserId == userId)), Times.Never);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DelayedMobilePush_ForPendingJoinRequest_DeliversToSiloManager_AndDropsOnceApproved()
+    {
+        var manager = new Employee
+        {
+            Id = "emp-silo-mgr",
+            FirstName = "Morgan",
+            LastName = "Lead",
+            IsActive = true,
+            PushNotificationsEnabled = true,
+            ModerationNotificationsEnabled = true,
+            Permissions = [AppPermissions.Chat.Use] // Note: NO Chat.Moderator!
+        };
+        _serviceProvider.GetRequiredService<EmployeeRepository>().Save(manager);
+        _serviceProvider.GetRequiredService<SiloRepository>().Save(new Silo
+        {
+            Id = "silo-club",
+            Name = "Clubhouse",
+            MemberIds = [manager.Id],
+            ManagerIds = [manager.Id]
+        });
+
+        var joinRepo = _serviceProvider.GetRequiredService<SiloJoinRequestRepository>();
+        joinRepo.Save(new SiloJoinRequest { Id = "jr-live", SiloId = "silo-club", Status = SiloJoinRequestStatus.Pending, DisplayName = "Alex" });
+        joinRepo.Save(new SiloJoinRequest { Id = "jr-done", SiloId = "silo-club", Status = SiloJoinRequestStatus.Approved, DisplayName = "Sam" });
+
+        var liveTag = ModerationNotificationTags.ForJoinRequest("jr-live");
+        var doneTag = ModerationNotificationTags.ForJoinRequest("jr-done");
+
+        _queue.EnqueueDelayedMobilePush(new DelayedMobileNotification(
+            new PushNotificationRequest
+            {
+                UserId = manager.Id,
+                Title = "Join Request: Clubhouse",
+                Body = "Alex requested to join Clubhouse.",
+                Url = "/admin/moderation?tab=requests&silo=silo-club",
+                Category = "moderation",
+                Tag = liveTag,
+                ThreadId = liveTag,
+                SourceJoinRequestId = "jr-live"
+            },
+            liveTag,
+            liveTag,
+            "Moderation",
+            TimeSpan.FromMinutes(-1)));
+
+        _queue.EnqueueDelayedMobilePush(new DelayedMobileNotification(
+            new PushNotificationRequest
+            {
+                UserId = manager.Id,
+                Title = "Join Request: Clubhouse",
+                Body = "Sam requested to join Clubhouse.",
+                Url = "/admin/moderation?tab=requests&silo=silo-club",
+                Category = "moderation",
+                Tag = doneTag,
+                ThreadId = doneTag,
+                SourceJoinRequestId = "jr-done"
+            },
+            doneTag,
+            doneTag,
+            "Moderation",
+            TimeSpan.FromMinutes(-1)));
+
+        await _service.StartAsync(CancellationToken.None);
+        await _service.StopAsync(CancellationToken.None);
+
+        _webPushMock.Verify(x => x.SendNotificationDirectAsync(It.Is<PushNotificationRequest>(r =>
+            r.UserId == manager.Id &&
+            r.Tag == liveTag &&
+            r.ThreadId == liveTag &&
+            r.Tier == PresenceTier.MobileOnly)), Times.Once);
+        _webPushMock.Verify(x => x.SendNotificationDirectAsync(It.Is<PushNotificationRequest>(r =>
+            r.Tag == doneTag)), Times.Never);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DelayedMobilePush_ForPendingSiloCreationRequest_DeliversToAdmin_AndDropsOnceDeclined()
+    {
+        var admin = new Employee
+        {
+            Id = "emp-adm-silo-q",
+            FirstName = "Admin",
+            LastName = "One",
+            IsActive = true,
+            IsAdmin = true,
+            PushNotificationsEnabled = true,
+            ModerationNotificationsEnabled = true
+        };
+        _serviceProvider.GetRequiredService<EmployeeRepository>().Save(admin);
+
+        var creationRepo = _serviceProvider.GetRequiredService<SiloCreationRequestRepository>();
+        creationRepo.Save(new SiloCreationRequest { Id = "cr-live", RequesterEmployeeId = "emp-user", RequestedName = "Gardeners", Status = SiloCreationRequestStatus.Pending });
+        creationRepo.Save(new SiloCreationRequest { Id = "cr-declined", RequesterEmployeeId = "emp-user", RequestedName = "Old", Status = SiloCreationRequestStatus.Declined });
+
+        var liveTag = ModerationNotificationTags.ForSiloCreationRequest("cr-live");
+        var declinedTag = ModerationNotificationTags.ForSiloCreationRequest("cr-declined");
+
+        _queue.EnqueueDelayedMobilePush(new DelayedMobileNotification(
+            new PushNotificationRequest
+            {
+                UserId = admin.Id,
+                Title = "New Silo Request: Gardeners",
+                Body = "Casey requested to create a new silo: Gardeners.",
+                Url = "/admin/moderation?tab=silos",
+                Category = "moderation",
+                Tag = liveTag,
+                ThreadId = liveTag,
+                SourceSiloCreationRequestId = "cr-live"
+            },
+            liveTag,
+            liveTag,
+            "Moderation",
+            TimeSpan.FromMinutes(-1)));
+
+        _queue.EnqueueDelayedMobilePush(new DelayedMobileNotification(
+            new PushNotificationRequest
+            {
+                UserId = admin.Id,
+                Title = "New Silo Request: Old",
+                Body = "Casey requested to create a new silo: Old.",
+                Url = "/admin/moderation?tab=silos",
+                Category = "moderation",
+                Tag = declinedTag,
+                ThreadId = declinedTag,
+                SourceSiloCreationRequestId = "cr-declined"
+            },
+            declinedTag,
+            declinedTag,
+            "Moderation",
+            TimeSpan.FromMinutes(-1)));
+
+        await _service.StartAsync(CancellationToken.None);
+        await _service.StopAsync(CancellationToken.None);
+
+        _webPushMock.Verify(x => x.SendNotificationDirectAsync(It.Is<PushNotificationRequest>(r =>
+            r.UserId == admin.Id &&
+            r.Tag == liveTag &&
+            r.ThreadId == liveTag &&
+            r.Tier == PresenceTier.MobileOnly)), Times.Once);
+        _webPushMock.Verify(x => x.SendNotificationDirectAsync(It.Is<PushNotificationRequest>(r =>
+            r.Tag == declinedTag)), Times.Never);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_QuietHoursQueuedJoinRequest_WithLegacySiloReqTag_DeliversWhenPending()
+    {
+        var admin = new Employee
+        {
+            Id = "emp-adm-legacy",
+            FirstName = "Admin",
+            LastName = "Legacy",
+            IsActive = true,
+            IsAdmin = true,
+            PushNotificationsEnabled = true,
+            ModerationNotificationsEnabled = true,
+            NotificationScheduleEnabled = false
+        };
+        _serviceProvider.GetRequiredService<EmployeeRepository>().Save(admin);
+        _serviceProvider.GetRequiredService<SiloJoinRequestRepository>().Save(new SiloJoinRequest
+        {
+            Id = "jr-legacy-1",
+            SiloId = null,
+            Status = SiloJoinRequestStatus.Pending,
+            DisplayName = "Legacy Visitor"
+        });
+
+        _queue.Enqueue(new QueuedNotification
+        {
+            UserId = admin.Id,
+            Title = "Join Request: Server",
+            Body = "Legacy Visitor requested to join Server.",
+            Category = "moderation",
+            Tag = "silo-req-jr-legacy-1",
+            ThreadId = "silo-req-jr-legacy-1",
+            SourceReportId = "silo-req-jr-legacy-1",
+            Url = "/admin/moderation?tab=requests"
+        });
+
+        await _service.StartAsync(CancellationToken.None);
+        await _service.StopAsync(CancellationToken.None);
+
+        _webPushMock.Verify(x => x.SendNotificationDirectAsync(It.Is<PushNotificationRequest>(r =>
+            r.UserId == admin.Id &&
+            r.Tag == "silo-req-jr-legacy-1")), Times.Once);
     }
 }

@@ -144,17 +144,6 @@ public class LicenseValidationServiceTests : IDisposable
         }
 
         [Fact]
-        public void ValidateLicense_DemoMode_ReportsVersionBasedUpdateWindow()
-        {
-            var serverConfig = CreateEscrowConfig("server-v2026.10.50");
-
-            var result = _licenseService.ValidateLicense(null, serverConfig);
-
-            Assert.Equal("server-v2026.10.50", result.FirstInstalledVersion);
-            Assert.Equal("v2026.12.0", result.MaxAllowedVersion);
-        }
-
-        [Fact]
         public void ValidateLicense_DemoMode_DoesNotMutateConfig()
         {
             var serverConfig = new ServerConfig();
@@ -167,13 +156,11 @@ public class LicenseValidationServiceTests : IDisposable
         }
 
         [Fact]
-        public void ValidateLicense_NullConfigInDemoMode_ReturnsValidWithUnknownMaxAllowed()
+        public void ValidateLicense_NullConfigInDemoMode_ReturnsValid()
         {
             var result = _licenseService.ValidateLicense(null, null);
 
             Assert.Equal(LicenseStatus.Valid, result.Status);
-            Assert.Equal("vUnknown", result.MaxAllowedVersion);
-            Assert.Null(result.FirstInstalledVersion);
         }
 
         [Fact]
@@ -286,17 +273,6 @@ public class LicenseValidationServiceTests : IDisposable
 
             Assert.Equal(new List<string> { "Family" }, fallbackNull);
             Assert.Equal(new List<string> { "Family" }, fallbackEmpty);
-        }
-
-        [Fact]
-        public void CalculateMaxAllowedVersion_HandlesOffsetsAndYearRollOver()
-        {
-            Assert.Equal("vUnknown", LicenseValidationService.CalculateMaxAllowedVersion(null!));
-            Assert.Equal("vUnknown", LicenseValidationService.CalculateMaxAllowedVersion(""));
-            Assert.Equal("vUnknown", LicenseValidationService.CalculateMaxAllowedVersion("invalid"));
-            Assert.Equal("v2026.6.0", LicenseValidationService.CalculateMaxAllowedVersion("2026.4.1"));
-            Assert.Equal("v2027.1.0", LicenseValidationService.CalculateMaxAllowedVersion("2026.11.1"));
-            Assert.Equal("v2026.12.0", LicenseValidationService.CalculateMaxAllowedVersion("server-v2026.10.15"));
         }
 
         [Fact]

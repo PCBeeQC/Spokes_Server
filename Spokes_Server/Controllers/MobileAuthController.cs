@@ -25,6 +25,7 @@ using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Identity;
 using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Silos;
 
 namespace Spokes_Server.Controllers;
 
@@ -42,6 +43,8 @@ public class MobileAuthController : SpokesControllerBase
     private readonly IConfigurationManager<OpenIdConnectConfiguration>? _configurationManager;
     private readonly IOpenIdConfigurationProvider? _openIdConfigurationProvider;
     private readonly MobileOAuthChallengeService? _challengeService;
+    private readonly SocialAuthService? _socialAuthService;
+    private readonly ISiloJoinService? _siloJoinService;
 
     [ActivatorUtilitiesConstructor]
     public MobileAuthController(
@@ -53,7 +56,9 @@ public class MobileAuthController : SpokesControllerBase
         IOptionsMonitor<OpenIdConnectOptions>? oidcOptionsMonitor = null,
         IConfigurationManager<OpenIdConnectConfiguration>? configurationManager = null,
         IOpenIdConfigurationProvider? openIdConfigurationProvider = null,
-        MobileOAuthChallengeService? challengeService = null)
+        MobileOAuthChallengeService? challengeService = null,
+        SocialAuthService? socialAuthService = null,
+        ISiloJoinService? siloJoinService = null)
     {
         _coreContext = coreContext ?? throw new ArgumentNullException(nameof(coreContext));
         _httpClientFactory = httpClientFactory;
@@ -66,6 +71,8 @@ public class MobileAuthController : SpokesControllerBase
                 ? new OpenIdConfigurationProvider(httpClientFactory, oidcOptionsMonitor, configurationManager)
                 : OpenIdConfigurationProvider.Shared);
         _challengeService = challengeService;
+        _socialAuthService = socialAuthService;
+        _siloJoinService = siloJoinService;
     }
 
     private IConfigurationManager<OpenIdConnectConfiguration> GetConfigurationManager(string authority)
@@ -113,6 +120,7 @@ public class MobileAuthController : SpokesControllerBase
     public class MobileChallengeRequest
     {
         public string? DeviceId { get; set; }
+        public string? TurnstileToken { get; set; }
     }
 
     public record MobileChallengeResponse(
@@ -121,11 +129,22 @@ public class MobileAuthController : SpokesControllerBase
 
     [HttpPost("mobile/challenge")]
     [AllowAnonymous]
-    public IActionResult CreateChallenge([FromBody] MobileChallengeRequest? req)
+    public async Task<IActionResult> CreateChallenge([FromBody] MobileChallengeRequest? req, CancellationToken cancellationToken = default)
     {
         if (req == null || string.IsNullOrWhiteSpace(req.DeviceId) || req.DeviceId.Trim().Length > MobileOAuthChallengeService.MaxDeviceIdLength)
         {
             return BadRequestError("DeviceId is required to initiate mobile authentication.");
+        }
+
+        if (_coreContext.CompanyProfile.Get().Auth.SocialAuth.IsLocalTurnstileActive)
+        {
+            var socialAuth = _socialAuthService ?? HttpContext?.RequestServices?.GetService<SocialAuthService>();
+            var clientIp = HttpContext?.Connection?.RemoteIpAddress?.ToString() ?? "unknown";
+            if (socialAuth == null ||
+                !await socialAuth.VerifyLocalTurnstileOrConsumePassAsync(HttpContext, req.TurnstileToken, clientIp, cancellationToken))
+            {
+                return BadRequestError("Security verification failed.", "TURNSTILE_FAILED");
+            }
         }
 
         var challengeSvc = _challengeService ?? HttpContext?.RequestServices?.GetService<MobileOAuthChallengeService>();
@@ -167,6 +186,7 @@ public class MobileAuthController : SpokesControllerBase
         public string RedirectUri { get; set; } = string.Empty;
         public string? DeviceId { get; set; }
         public string State { get; set; } = string.Empty;
+        public string? InviteToken { get; set; }
     }
 
     [HttpPost("mobile/exchange")]
@@ -364,12 +384,36 @@ public class MobileAuthController : SpokesControllerBase
 
         if (string.IsNullOrEmpty(sub)) return BadRequestError("id_token missing sub claim");
 
-        // 3. Look up or auto-create the OpenIdAccount & Employee (strict sub -> LinkedEmployeeId binding)
-        var (_, existingUser, _) = _userService.ProvisionOrSyncOidcUser(sub, name, email);
+        var joinService = _siloJoinService ?? HttpContext?.RequestServices?.GetService<ISiloJoinService>();
+        var rawInviteToken = string.IsNullOrWhiteSpace(req.InviteToken) ? null : req.InviteToken.Trim();
+        bool hasApprovalInvite = false;
+        if (!string.IsNullOrWhiteSpace(rawInviteToken) && joinService != null)
+        {
+            var inviteValidation = joinService.ValidateInviteToken(rawInviteToken);
+            hasApprovalInvite = inviteValidation.IsSuccess && inviteValidation.Value.Link.RequireApproval;
+        }
 
-        if (existingUser == null || !existingUser.IsActive || existingUser.IsBanned)
+        // 3. Look up or auto-create the OpenIdAccount & Employee (strict sub -> LinkedEmployeeId binding)
+        var (openIdAccount, existingUser, _) = _userService.ProvisionOrSyncOidcUser(
+            sub, name, email, allowAutoCreate: !hasApprovalInvite);
+
+        if (existingUser == null)
+        {
+            if (joinService != null)
+            {
+                await joinService.SubmitForOpenIdAccountAsync(rawInviteToken, openIdAccount, "oidc", HttpContext?.RequestAborted ?? CancellationToken.None);
+            }
+            return UnauthorizedError("Account is inactive, banned, or pending approval.");
+        }
+
+        if (!existingUser.IsActive || existingUser.IsBanned)
         {
             return UnauthorizedError("Account is inactive, banned, or pending approval.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawInviteToken) && joinService != null)
+        {
+            await joinService.RedeemForEmployeeAsync(rawInviteToken, existingUser.Id, HttpContext?.RequestAborted ?? CancellationToken.None);
         }
 
         // 4. Issue a DeviceSession (Refresh Token) natively

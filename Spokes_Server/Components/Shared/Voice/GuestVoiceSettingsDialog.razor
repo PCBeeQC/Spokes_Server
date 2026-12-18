@@ -1,5 +1,6 @@
 @using MudBlazor
 @using Spokes_Server.Components.Shared.Voice
+@using Spokes_Server.Components.UI
 
 <MudDialog>
     <TitleContent>
@@ -63,7 +64,7 @@
                                         <div class="d-flex align-center gap-2" style="min-width: 0;">
                                             <div class="voice-settings-avatar-ring" style="--presence-ring-color: var(--mud-palette-background-grey); display: inline-flex; border-radius: 50%;">
                                                 <MudAvatar Size="Size.Small" Color="@(p.IsGuest ? Color.Info : Color.Primary)" Style="width: 28px; height: 28px; font-size: 0.72rem; font-weight: 700; position: relative; overflow: hidden;">
-                                                    <span>@MeetingCallStage.GetInitials(p.DisplayName)</span>
+                                                    <span>@VoiceUiHelper.GetInitials(p.DisplayName)</span>
                                                     @if (!p.IsGuest && !string.IsNullOrWhiteSpace(ShareId))
                                                     {
                                                         <img src="@($"/spokesapi/public/meetings/{Uri.EscapeDataString(ShareId)}/avatar/{Uri.EscapeDataString(p.Identity)}")"

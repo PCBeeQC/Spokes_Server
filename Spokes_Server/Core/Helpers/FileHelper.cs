@@ -221,4 +221,28 @@ public static class FileHelper
 
         return string.IsNullOrWhiteSpace(cleaned) ? safeFallback : cleaned;
     }
+
+    /// <summary>
+    /// Applies owner-only POSIX file/directory permissions (0700 for directories, 0600 for files)
+    /// on Unix hosts. Safe no-op on Windows.
+    /// </summary>
+    public static void SetOwnerOnlyPermissions(string path, bool isDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(path) || OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try
+        {
+            var mode = isDirectory
+                ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            File.SetUnixFileMode(path, mode);
+        }
+        catch
+        {
+            // Best-effort on filesystems that do not support POSIX chmod (e.g. CIFS/FAT mounts)
+        }
+    }
 }

@@ -7,21 +7,17 @@ using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using MudBlazor.Services;
 using Spokes_Server.Components.Shared;
-using Spokes_Server.Core.Services.Communication.Presence;
 using Xunit;
 
 namespace Spokes_Server.Tests.Components.Shared;
 
 public class SpokesTabsTests : BunitContext
 {
-    private readonly UserCircuitContext _circuitContext = new();
-
     public SpokesTabsTests()
     {
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddMudServices();
         Services.AddLocalization();
-        Services.AddSingleton(_circuitContext);
     }
 
     protected override void Dispose(bool disposing)
@@ -34,14 +30,12 @@ public class SpokesTabsTests : BunitContext
     }
 
     [Fact]
-    public async Task MobileDropdownEnabled_OnMobileViewport_RendersMenuSelectorAndSwitchesActivePanel()
+    public async Task PanelWrappingMode_ClickingSecondTab_SwitchesRenderedPanelAndRaisesCallback()
     {
-        _circuitContext.IsMobileViewport = true;
         int? changedIndex = null;
 
-        var popoverProvider = Render<MudPopoverProvider>();
         var cut = Render<SpokesTabs>(parameters => parameters
-            .Add(p => p.MobileDropdown, true)
+            .Add(p => p.ActivePanelIndex, 0)
             .Add(p => p.ActivePanelIndexChanged, EventCallback.Factory.Create<int>(this, idx => changedIndex = idx))
             .AddChildContent(builder =>
             {
@@ -56,99 +50,125 @@ public class SpokesTabsTests : BunitContext
                 builder.CloseComponent();
             }));
 
-        // Initial render reflects the first tab in the mobile dropdown button and renders panel 1
-        var menuButton = cut.Find(".d-block.d-sm-none button");
-        Assert.Contains("Active Meetings", menuButton.TextContent);
         Assert.Contains("Panel One Body", cut.Markup);
+        Assert.DoesNotContain("Panel Two Body", cut.Markup);
 
-        // Open mobile dropdown and select the second tab
-        await cut.InvokeAsync(() => menuButton.Click());
-        var secondItem = popoverProvider.FindAll(".mud-menu-item")
+        var secondTab = cut.FindAll(".mud-tab")
             .First(el => el.TextContent.Contains("My Shared Links", StringComparison.Ordinal));
-        await cut.InvokeAsync(() => secondItem.Click());
+        await cut.InvokeAsync(() => secondTab.Click());
 
         Assert.Equal(1, changedIndex);
-        Assert.Contains("My Shared Links", cut.Find(".d-block.d-sm-none button").TextContent);
         Assert.Contains("Panel Two Body", cut.Markup);
+        Assert.DoesNotContain("Panel One Body", cut.Markup);
     }
 
     [Fact]
-    public void MobileDropdownEnabled_OnDesktopViewport_SkipsDropdownAndAvoidsExtraRenderPass()
+    public async Task HeaderOnlyMode_HidesPanelContainerWhileStillNotifyingTabSelection()
     {
-        _circuitContext.IsMobileViewport = false;
+        int selectedIndex = 0;
 
-        RenderFragment panels = builder =>
+        var cut = Render<SpokesTabs>(parameters => parameters
+            .Add(p => p.HeaderOnly, true)
+            .Add(p => p.ActivePanelIndex, selectedIndex)
+            .Add(p => p.ActivePanelIndexChanged, EventCallback.Factory.Create<int>(this, idx => selectedIndex = idx))
+            .AddChildContent(builder =>
+            {
+                builder.OpenComponent<MudTabPanel>(0);
+                builder.AddAttribute(1, "Text", "All");
+                builder.CloseComponent();
+
+                builder.OpenComponent<MudTabPanel>(2);
+                builder.AddAttribute(3, "Text", "My Albums");
+                builder.CloseComponent();
+
+                builder.OpenComponent<MudTabPanel>(4);
+                builder.AddAttribute(5, "Text", "Shared");
+                builder.CloseComponent();
+            }));
+
+        var panelsHost = cut.Find(".mud-tabs-panels");
+        Assert.Contains("d-none", panelsHost.ClassName);
+
+        var sharedTab = cut.FindAll(".mud-tab")
+            .First(el => el.TextContent.Contains("Shared", StringComparison.Ordinal));
+        await cut.InvokeAsync(() => sharedTab.Click());
+
+        Assert.Equal(2, selectedIndex);
+    }
+
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(5, "5")]
+    [InlineData(99, "99")]
+    [InlineData(120, "99+")]
+    public void SpokesTabLabel_FormatsAndTogglesInlineBadgeFromCount(int count, string? expectedBadge)
+    {
+        var cut = Render<SpokesTabLabel>(parameters => parameters
+            .Add(p => p.Text, "Inbox")
+            .Add(p => p.Icon, Icons.Material.Filled.Inbox)
+            .Add(p => p.BadgeCount, count)
+            .Add(p => p.BadgeColor, Color.Error));
+
+        Assert.Contains("Inbox", cut.Markup);
+        var badges = cut.FindAll(".spokes-tab-inline-badge");
+        if (expectedBadge == null)
         {
-            builder.OpenComponent<MudTabPanel>(0);
-            builder.AddAttribute(1, "Text", "Active Meetings");
-            builder.AddAttribute(2, "ChildContent", (RenderFragment)(b => b.AddContent(3, "Panel One Body")));
-            builder.CloseComponent();
-
-            builder.OpenComponent<MudTabPanel>(4);
-            builder.AddAttribute(5, "Text", "My Shared Links");
-            builder.AddAttribute(6, "ChildContent", (RenderFragment)(b => b.AddContent(7, "Panel Two Body")));
-            builder.CloseComponent();
-        };
-
-        var disabledCut = Render<SpokesTabs>(parameters => parameters
-            .Add(p => p.MobileDropdown, false)
-            .AddChildContent(panels));
-
-        var desktopCut = Render<SpokesTabs>(parameters => parameters
-            .Add(p => p.MobileDropdown, true)
-            .AddChildContent(panels));
-
-        Assert.Empty(desktopCut.FindAll(".d-block.d-sm-none"));
-        Assert.Equal(disabledCut.RenderCount, desktopCut.RenderCount);
-        Assert.Contains("Panel One Body", desktopCut.Markup);
+            Assert.Empty(badges);
+        }
+        else
+        {
+            var badge = Assert.Single(badges);
+            Assert.Equal(expectedBadge, badge.TextContent.Trim());
+        }
     }
 
     [Fact]
-    public async Task MobileDropdownEnabled_TogglingViewportToMobile_MountsDropdownReactively()
+    public async Task SpokesTabs_TabContentWithPropertyBoundBadge_ClearsImmediatelyOnSingleRerender()
     {
-        _circuitContext.IsMobileViewport = false;
-        Render<MudPopoverProvider>();
+        var cut = Render<DynamicBadgeTabsHost>();
 
-        var cut = Render<SpokesTabs>(parameters => parameters
-            .Add(p => p.MobileDropdown, true)
-            .AddChildContent(builder =>
-            {
-                builder.OpenComponent<MudTabPanel>(0);
-                builder.AddAttribute(1, "Text", "Tab One");
-                builder.AddAttribute(2, "ChildContent", (RenderFragment)(b => b.AddContent(3, "Body One")));
-                builder.CloseComponent();
+        var badge = Assert.Single(cut.FindAll(".spokes-tab-inline-badge"));
+        Assert.Equal("1", badge.TextContent.Trim());
 
-                builder.OpenComponent<MudTabPanel>(4);
-                builder.AddAttribute(5, "Text", "Tab Two");
-                builder.AddAttribute(6, "ChildContent", (RenderFragment)(b => b.AddContent(7, "Body Two")));
-                builder.CloseComponent();
-            }));
+        await cut.InvokeAsync(() => cut.Find("button#clear-badge").Click());
+        Assert.Empty(cut.FindAll(".spokes-tab-inline-badge"));
 
-        Assert.Empty(cut.FindAll(".d-block.d-sm-none"));
-
-        await cut.InvokeAsync(() => _circuitContext.IsMobileViewport = true);
-        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll(".d-block.d-sm-none button")));
+        await cut.InvokeAsync(() => cut.Find("button#raise-badge").Click());
+        badge = Assert.Single(cut.FindAll(".spokes-tab-inline-badge"));
+        Assert.Equal("2", badge.TextContent.Trim());
     }
 
-    [Fact]
-    public void MobileDropdownDisabled_DoesNotRenderDropdownWrapper()
+    private sealed class DynamicBadgeTabsHost : ComponentBase
     {
-        _circuitContext.IsMobileViewport = true;
-        var cut = Render<SpokesTabs>(parameters => parameters
-            .Add(p => p.MobileDropdown, false)
-            .AddChildContent(builder =>
+        private int _badgeCount = 1;
+
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+        {
+            builder.OpenComponent<SpokesTabs>(0);
+            builder.AddAttribute(1, nameof(SpokesTabs.HeaderOnly), true);
+            builder.AddAttribute(2, nameof(SpokesTabs.ChildContent), (RenderFragment)(b2 =>
             {
-                builder.OpenComponent<MudTabPanel>(0);
-                builder.AddAttribute(1, "Text", "Tab A");
-                builder.AddAttribute(2, "ChildContent", (RenderFragment)(b => b.AddContent(3, "Body A")));
-                builder.CloseComponent();
-
-                builder.OpenComponent<MudTabPanel>(4);
-                builder.AddAttribute(5, "Text", "Tab B");
-                builder.AddAttribute(6, "ChildContent", (RenderFragment)(b => b.AddContent(7, "Body B")));
-                builder.CloseComponent();
+                b2.OpenComponent<MudTabPanel>(3);
+                b2.AddAttribute(4, nameof(MudTabPanel.TabContent), (RenderFragment)(b3 =>
+                {
+                    b3.OpenComponent<SpokesTabLabel>(5);
+                    b3.AddAttribute(6, nameof(SpokesTabLabel.Text), "Inbox");
+                    b3.AddAttribute(7, nameof(SpokesTabLabel.BadgeCount), _badgeCount);
+                    b3.CloseComponent();
+                }));
+                b2.CloseComponent();
             }));
+            builder.CloseComponent();
 
-        Assert.Empty(cut.FindAll(".d-block.d-sm-none"));
+            builder.OpenElement(8, "button");
+            builder.AddAttribute(9, "id", "clear-badge");
+            builder.AddAttribute(10, "onclick", EventCallback.Factory.Create(this, () => _badgeCount = 0));
+            builder.CloseElement();
+
+            builder.OpenElement(11, "button");
+            builder.AddAttribute(12, "id", "raise-badge");
+            builder.AddAttribute(13, "onclick", EventCallback.Factory.Create(this, () => _badgeCount = 2));
+            builder.CloseElement();
+        }
     }
 }

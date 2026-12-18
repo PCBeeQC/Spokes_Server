@@ -12,9 +12,30 @@
 
     /** @type {Map<string, Set<string>>} */
     const channelSpeakers = new Map();
+    /** @type {{ channelId: string, userId: string } | null} */
+    let localForcedSpeaker = null;
     let observer = null;
     let pendingApply = false;
     let hadActiveSpeakers = false;
+
+    function isLocalForced(channelId, userId) {
+        return Boolean(
+            localForcedSpeaker &&
+            localForcedSpeaker.channelId === channelId &&
+            localForcedSpeaker.userId === userId
+        );
+    }
+
+    function getEffectiveChannelSpeakerCount(channelId) {
+        const set = channelSpeakers.get(channelId);
+        let count = set ? set.size : 0;
+        if (localForcedSpeaker && localForcedSpeaker.channelId === channelId) {
+            if (!set || !set.has(localForcedSpeaker.userId)) {
+                count += 1;
+            }
+        }
+        return count;
+    }
 
     function escapeAttrValue(value) {
         if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
@@ -42,21 +63,19 @@
             if (userId) {
                 const isMuted = el.getAttribute('data-voice-muted') === 'true';
                 const set = channelSpeakers.get(speakerChannel);
-                const isSpeaking = !isMuted && Boolean(set && set.has(userId));
+                const isSpeaking = !isMuted && (Boolean(set && set.has(userId)) || isLocalForced(speakerChannel, userId));
                 setSpeakingAttr(el, isSpeaking);
             }
         }
 
         const anyChannel = el.getAttribute('data-voice-channel-any-speaking');
         if (anyChannel) {
-            const set = channelSpeakers.get(anyChannel);
-            setSpeakingAttr(el, Boolean(set && set.size > 0));
+            setSpeakingAttr(el, getEffectiveChannelSpeakerCount(anyChannel) > 0);
         }
 
         const countChannel = el.getAttribute('data-voice-speaker-count');
         if (countChannel) {
-            const set = channelSpeakers.get(countChannel);
-            const nextText = String(set ? set.size : 0);
+            const nextText = String(getEffectiveChannelSpeakerCount(countChannel));
             if (el.textContent !== nextText) {
                 el.textContent = nextText;
             }
@@ -67,14 +86,14 @@
         if (typeof document === 'undefined' || !channelId) return;
         const escaped = escapeAttrValue(channelId);
         const set = channelSpeakers.get(channelId);
-        const count = set ? set.size : 0;
+        const count = getEffectiveChannelSpeakerCount(channelId);
 
         const userNodes = document.querySelectorAll(`[data-voice-speaker-channel="${escaped}"][data-voice-speaker-user]`);
         for (let i = 0; i < userNodes.length; i++) {
             const el = userNodes[i];
             const userId = el.getAttribute('data-voice-speaker-user');
             const isMuted = el.getAttribute('data-voice-muted') === 'true';
-            const isSpeaking = !isMuted && Boolean(set && userId && set.has(userId));
+            const isSpeaking = !isMuted && Boolean(userId && ((set && set.has(userId)) || isLocalForced(channelId, userId)));
             setSpeakingAttr(el, isSpeaking);
         }
 
@@ -98,7 +117,7 @@
         for (let i = 0; i < nodes.length; i++) {
             applyElementState(nodes[i]);
         }
-        hadActiveSpeakers = channelSpeakers.size > 0;
+        hadActiveSpeakers = channelSpeakers.size > 0 || localForcedSpeaker !== null;
     }
 
     function scheduleDomReconcile() {
@@ -115,7 +134,7 @@
             return;
         }
         observer = new MutationObserver((mutations) => {
-            if (channelSpeakers.size === 0 && !hadActiveSpeakers) {
+            if (channelSpeakers.size === 0 && !hadActiveSpeakers && localForcedSpeaker === null) {
                 return;
             }
             for (let i = 0; i < mutations.length; i++) {
@@ -209,19 +228,53 @@
         applyChannelToDom(channelId);
     }
 
+    function setLocalPttTransmitting(channelId, userId, isTransmitting) {
+        ensureObserver();
+        const prevChannelId = localForcedSpeaker?.channelId || '';
+        const shouldForce = Boolean(isTransmitting && channelId && userId);
+        if (shouldForce) {
+            if (localForcedSpeaker &&
+                localForcedSpeaker.channelId === channelId &&
+                localForcedSpeaker.userId === userId) {
+                return;
+            }
+            localForcedSpeaker = { channelId, userId };
+            hadActiveSpeakers = true;
+        } else {
+            if (!localForcedSpeaker) return;
+            if (channelId && localForcedSpeaker.channelId !== channelId) return;
+            localForcedSpeaker = null;
+        }
+
+        if (prevChannelId && prevChannelId !== channelId) {
+            applyChannelToDom(prevChannelId);
+        }
+        if (channelId) {
+            applyChannelToDom(channelId);
+        }
+    }
+
     function clearChannel(channelId) {
+        if (localForcedSpeaker && (!channelId || localForcedSpeaker.channelId === channelId)) {
+            localForcedSpeaker = null;
+        }
         syncChannel(channelId, []);
     }
 
     function getChannelSpeakers(channelId) {
         const set = channelSpeakers.get(channelId);
-        return set ? Array.from(set) : [];
+        const out = set ? Array.from(set) : [];
+        if (localForcedSpeaker && localForcedSpeaker.channelId === channelId && !out.includes(localForcedSpeaker.userId)) {
+            out.push(localForcedSpeaker.userId);
+        }
+        return out;
     }
 
     window.spokesVoiceSpeaking = {
         syncChannel,
         syncChannels,
         setUserSpeaking,
+        setLocalPttTransmitting,
         clearChannel,
         applyAll: applyAllToDom,
         getChannelSpeakers

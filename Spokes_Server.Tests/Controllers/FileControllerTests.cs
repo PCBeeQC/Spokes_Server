@@ -90,6 +90,12 @@ public class FileControllerTests : TestDataTestBase
                 }
                 return $"/spokesapi/files/{cat}/{ctx}/{thumbName}";
             });
+        _mockFileService.Setup(f => f.TryCreateThumbnailNewAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>()))
+            .Returns(async (string cat, string ctx, Stream stream, string baseName, string? encKey, bool small) =>
+            {
+                await _mockFileService.Object.UploadThumbnailAsync(cat, ctx, stream, baseName, encKey, small);
+                return true;
+            });
         _mockFileService.Setup(f => f.OpenDecryptedStream(It.IsAny<string>(), It.IsAny<string>()))
             .Returns((string path, string key) =>
             {
@@ -189,7 +195,8 @@ public class FileControllerTests : TestDataTestBase
             new ImageProcessingService(),
             _channelsRepo,
             config: config,
-            fileTokenService: serviceProvider.GetRequiredService<FileTokenService>());
+            fileTokenService: serviceProvider.GetRequiredService<FileTokenService>(),
+            albums: _albumsRepo);
 
         var httpContext = new DefaultHttpContext { User = user };
         httpContext.RequestServices = serviceProvider;
@@ -300,19 +307,30 @@ public class FileControllerTests : TestDataTestBase
         Assert.Equal("application/pdf", fileStreamResult.ContentType);
     }
 
-    [Fact]
-    public async Task GetFile_WithInvalidToken_Returns410WhenAnonymous()
+    [Theory]
+    [InlineData(false)] // Tampered/invalid token (anonymous)
+    [InlineData(true)]  // Expired token (authenticated)
+    public async Task GetFile_WithInvalidOrExpiredToken_Returns410(bool expired)
     {
-        _employeesRepo.Save(new Employee { Id = "emp1" });
-        _openIdRepo.Save(new OpenIdAccount { Sub = "auth0|123", LinkedEmployeeId = "emp1" });
+        if (expired)
+        {
+            SetupUser("emp1");
+        }
+        else
+        {
+            _employeesRepo.Save(new Employee { Id = "emp1" });
+            _openIdRepo.Save(new OpenIdAccount { Sub = "auth0|123", LinkedEmployeeId = "emp1" });
+        }
 
-        // A tampered/invalid token that can't be unprotected
-        string t = "invalid-token-that-cannot-be-unprotected";
+        var token = expired
+            ? CreateFileToken("projects", "v1", "doc.pdf", lifetime: TimeSpan.FromMinutes(-10))
+            : "invalid-token-that-cannot-be-unprotected";
 
-        var result = await _controller.GetFile("projects", "v1", "file.pdf", t);
-        // Invalid token → 410 (File Token Expired or Invalid)
+        var result = await _controller.GetFile("projects", "v1", "doc.pdf", token);
         var statusResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal(410, statusResult.StatusCode);
+        var payload = Assert.IsType<SpokesResult>(statusResult.Value);
+        Assert.Equal("File Token Expired or Invalid", payload.ErrorMessage);
     }
 
     [Fact]
@@ -817,18 +835,12 @@ public class FileControllerTests : TestDataTestBase
         Assert.IsType<OkResult>(result);
     }
 
-    [Fact]
-    public async Task UploadThumbnail_WhenFileNull_ReturnsBadRequest()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UploadThumbnail_WhenFileNullOrEmpty_ReturnsBadRequest(bool isNull)
     {
-        var result = await _controller.UploadThumbnail("projects", "ctx1", "pic.jpg", null!);
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        Assert.Equal("No file uploaded", GetErrorMessage(badRequest.Value));
-    }
-
-    [Fact]
-    public async Task UploadThumbnail_WhenFileEmpty_ReturnsBadRequest()
-    {
-        var formFile = CreateMockFormFile("empty.jpg", "image/jpeg", Array.Empty<byte>());
+        var formFile = isNull ? null! : CreateMockFormFile("empty.jpg", "image/jpeg", Array.Empty<byte>());
         var result = await _controller.UploadThumbnail("projects", "ctx1", "pic.jpg", formFile);
         var badRequest = Assert.IsType<BadRequestObjectResult>(result);
         Assert.Equal("No file uploaded", GetErrorMessage(badRequest.Value));
@@ -885,31 +897,22 @@ public class FileControllerTests : TestDataTestBase
         Assert.False(payload.IsSuccess);
     }
 
-    [Fact]
-    public async Task UploadThumbnail_WithInvalidToken_Returns410()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UploadThumbnail_WithInvalidOrExpiredToken_Returns410(bool expired)
     {
         SetupUser("emp1");
+        var token = expired
+            ? CreateFileToken("projects", "ctx1", "*", lifetime: TimeSpan.FromMinutes(-10))
+            : "tampered-token";
         var formFile = CreateMockFormFile("thumb.jpg", "image/jpeg", new byte[50]);
 
-        var result = await _controller.UploadThumbnail("projects", "ctx1", "pic.jpg", formFile, "tampered-token");
+        var result = await _controller.UploadThumbnail("projects", "ctx1", "pic.jpg", formFile, token);
         var statusResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal(410, statusResult.StatusCode);
         var payload = Assert.IsType<SpokesResult>(statusResult.Value);
         Assert.Equal("Upload Token Expired or Invalid", payload.ErrorMessage);
-    }
-
-    [Fact]
-    public async Task UploadThumbnail_WithExpiredToken_Returns410()
-    {
-        SetupUser("emp1");
-        var expiredToken = CreateFileToken("projects", "ctx1", "*", lifetime: TimeSpan.FromMinutes(-10));
-        var formFile = CreateMockFormFile("thumb.jpg", "image/jpeg", new byte[50]);
-
-        var result = await _controller.UploadThumbnail("projects", "ctx1", "pic.jpg", formFile, expiredToken);
-        var statusResult = Assert.IsType<ObjectResult>(result);
-        Assert.Equal(410, statusResult.StatusCode);
-        var expiredPayload = Assert.IsType<SpokesResult>(statusResult.Value);
-        Assert.Equal("Upload Token Expired or Invalid", expiredPayload.ErrorMessage);
     }
 
     [Fact]
@@ -1170,31 +1173,22 @@ public class FileControllerTests : TestDataTestBase
         Assert.Contains("exceeds the max size of 5368709120 bytes", badRequest.Value?.ToString());
     }
 
-    [Fact]
-    public async Task UploadFile_WithInvalidToken_Returns410()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UploadFile_WithInvalidOrExpiredToken_Returns410(bool expired)
     {
         SetupUser("emp1");
+        var token = expired
+            ? CreateFileToken("projects", "ctx1", "*", lifetime: TimeSpan.FromMinutes(-10))
+            : "invalid-token";
         var files = new FormFileCollection { CreateMockFormFile("doc.pdf", "application/pdf", new byte[50]) };
 
-        var result = await _controller.UploadFile("projects", "ctx1", files, "invalid-token");
+        var result = await _controller.UploadFile("projects", "ctx1", files, token);
         var statusResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal(410, statusResult.StatusCode);
         var payload = Assert.IsType<SpokesResult>(statusResult.Value);
         Assert.Equal("Upload Token Expired or Invalid", payload.ErrorMessage);
-    }
-
-    [Fact]
-    public async Task UploadFile_WithExpiredToken_Returns410()
-    {
-        SetupUser("emp1");
-        var expiredToken = CreateFileToken("projects", "ctx1", "*", lifetime: TimeSpan.FromMinutes(-10));
-        var files = new FormFileCollection { CreateMockFormFile("doc.pdf", "application/pdf", new byte[50]) };
-
-        var result = await _controller.UploadFile("projects", "ctx1", files, expiredToken);
-        var statusResult = Assert.IsType<ObjectResult>(result);
-        Assert.Equal(410, statusResult.StatusCode);
-        var expiredPayload = Assert.IsType<SpokesResult>(statusResult.Value);
-        Assert.Equal("Upload Token Expired or Invalid", expiredPayload.ErrorMessage);
     }
 
     [Fact]
@@ -1553,75 +1547,19 @@ public class FileControllerTests : TestDataTestBase
     }
 
     [Fact]
-    public async Task GetFile_WithExpiredToken_Returns410()
+    public async Task UploadThumbnail_Albums_RejectsOverwriteWhenThumbnailAlreadyExists()
     {
         SetupUser("emp1");
-        var expiredToken = CreateFileToken("projects", "v1", "doc.pdf", lifetime: TimeSpan.FromMinutes(-10));
-
-        var result = await _controller.GetFile("projects", "v1", "doc.pdf", expiredToken);
-        var statusResult = Assert.IsType<ObjectResult>(result);
-        Assert.Equal(410, statusResult.StatusCode);
-        var payload = Assert.IsType<SpokesResult>(statusResult.Value);
-        Assert.Equal("File Token Expired or Invalid", payload.ErrorMessage);
-    }
-
-    [Fact]
-    public async Task UploadThumbnail_Albums_ReturnsForbid_WhenUserIsNotOwnerNorContributor()
-    {
-        SetupUser("emp1");
-        _albumsRepo.Save(new Album { Id = "alb-stranger", OwnerId = "other_user", ContributorUserIds = new List<string> { "someone_else" } });
-        _mockAlbumsAccessProvider.Setup(p => p.CanUpload(It.IsAny<Employee>(), "alb-stranger")).Returns(false);
-
-        var formFile = CreateMockFormFile("thumb.jpg", "image/jpeg", new byte[] { 1, 2, 3, 4 });
-        var result = await _controller.UploadThumbnail("albums", "alb-stranger", "thumb.jpg", formFile);
-        var forbidden = Assert.IsType<ObjectResult>(result);
-        Assert.Equal(403, forbidden.StatusCode);
-        var payload = Assert.IsType<SpokesResult>(forbidden.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public async Task UploadFile_Albums_ReturnsForbid_WhenUserIsNotOwnerNorContributor()
-    {
-        SetupUser("emp1");
-        _albumsRepo.Save(new Album { Id = "alb-stranger", OwnerId = "other_user", ContributorUserIds = new List<string> { "someone_else" } });
-        _mockAlbumsAccessProvider.Setup(p => p.CanUpload(It.IsAny<Employee>(), "alb-stranger")).Returns(false);
-
-        var formFile = CreateMockFormFile("photo.jpg", "image/jpeg", new byte[] { 1, 2, 3, 4 });
-        var files = new FormFileCollection { formFile };
-        var result = await _controller.UploadFile("albums", "alb-stranger", files);
-        var forbidden = Assert.IsType<ObjectResult>(result);
-        Assert.Equal(403, forbidden.StatusCode);
-        var payload = Assert.IsType<SpokesResult>(forbidden.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public async Task UploadThumbnail_Albums_AllowsOwner()
-    {
-        SetupUser("emp1");
-        _albumsRepo.Save(new Album { Id = "alb-owner", OwnerId = "emp1", IsEncrypted = false });
-        _mockAlbumsAccessProvider.Setup(p => p.CanUpload(It.IsAny<Employee>(), "alb-owner")).Returns(true);
-        _mockFileService.Setup(f => f.GetPhysicalPath("albums", "alb-owner", "")).Returns(_testDataPath);
+        _albumsRepo.Save(new Album { Id = "alb-contrib-block", OwnerId = "other_user", ContributorUserIds = ["emp1"], IsEncrypted = false });
+        _mockAlbumsAccessProvider.Setup(p => p.CanUpload(It.IsAny<Employee>(), "alb-contrib-block")).Returns(true);
+        _mockFileService.Setup(f => f.GetPhysicalPath("albums", "alb-contrib-block", "")).Returns(_testDataPath);
+        _mockFileService.Setup(f => f.TryCreateThumbnailNewAsync("albums", "alb-contrib-block", It.IsAny<Stream>(), "victim.mp4", It.IsAny<string?>(), false))
+            .ReturnsAsync(false);
 
         var formFile = CreateMockFormFile("thumb.png", "image/png", CreateTestImageBytes());
-        var result = await _controller.UploadThumbnail("albums", "alb-owner", "photo1", formFile);
+        var result = await _controller.UploadThumbnail("albums", "alb-contrib-block", "victim.mp4", formFile);
 
-        Assert.IsType<OkResult>(result);
-    }
-
-    [Fact]
-    public async Task UploadThumbnail_Albums_AllowsContributor()
-    {
-        SetupUser("emp1");
-        _albumsRepo.Save(new Album { Id = "alb-contrib", OwnerId = "other_user", ContributorUserIds = new List<string> { "emp1" }, IsEncrypted = false });
-        _mockAlbumsAccessProvider.Setup(p => p.CanUpload(It.IsAny<Employee>(), "alb-contrib")).Returns(true);
-        _mockFileService.Setup(f => f.GetPhysicalPath("albums", "alb-contrib", "")).Returns(_testDataPath);
-
-        var formFile = CreateMockFormFile("thumb.png", "image/png", CreateTestImageBytes());
-        var result = await _controller.UploadThumbnail("albums", "alb-contrib", "photo2", formFile);
-
-        Assert.IsType<OkResult>(result);
+        Assert.IsType<BadRequestObjectResult>(result);
     }
 
     [Fact]

@@ -841,7 +841,7 @@ public class VoiceChannelServiceTests : IDisposable
 
         var profile = companyProfile.GetOrCreate();
         profile.Meetings.Enabled = true;
-        profile.Privacy.BaseScope = NetworkScope.SameTeam;
+        profile.Privacy.BaseScope = NetworkScope.SameSilo;
         companyProfile.Save(profile);
 
         var host = new Employee
@@ -882,5 +882,42 @@ public class VoiceChannelServiceTests : IDisposable
         outsider.TeamId = "team-a";
         _employees.Save(outsider);
         Assert.False(svc.IsJoinDenied(meetingRoomKey, outsider.Id));
+    }
+
+    [Fact]
+    public async Task IngestWebhookEventAsync_ExplicitlyClosedVoiceSessionRejoin_ImmediatelyEvictsFromLiveKit()
+    {
+        var emp = new Employee { Id = "emp-closed-evict", FirstName = "Alex", IsActive = true, Permissions = [AppPermissions.Chat.Use] };
+        _employees.Save(emp);
+        var channel = new ChatChannel { Id = "vc-closed-evict", Name = "Lounge", IsVoiceChannel = true, ChannelType = ChatChannelType.General };
+        _channels.Save(channel);
+
+        _voiceState.NotifyVoiceMemberJoined(channel.Id, emp.Id, voiceSessionId: "sess-closed-1");
+        _voiceState.TryNotifyVoiceMemberLeft(channel.Id, emp.Id, "sess-closed-1", markSessionClosed: true, explicitlyClosed: true);
+
+        var sysCfg = _systemConfigs.Get();
+        sysCfg.LiveKitApiKey = "lk-key";
+        sysCfg.LiveKitApiSecret = "lk-secret";
+        _systemConfigs.Save(sysCfg);
+
+        var liveKitMock = new Mock<LiveKitService>(Mock.Of<ILogger<LiveKitService>>(), null);
+        var svc = CreateVoiceChannelService(liveKit: liveKitMock.Object);
+        var evt = new Livekit.Server.Sdk.Dotnet.WebhookEvent
+        {
+            Event = "participant_joined",
+            Room = new Livekit.Server.Sdk.Dotnet.Room { Name = LiveKitService.GetRoomName(channel.Id) },
+            Participant = new Livekit.Server.Sdk.Dotnet.ParticipantInfo
+            {
+                Identity = emp.Id,
+                Sid = "PA_REPLAY",
+                Metadata = new VoiceParticipantMetadata { VoiceSessionId = "sess-closed-1" }.ToJson()
+            }
+        };
+
+        await svc.IngestWebhookEventAsync(evt);
+
+        liveKitMock.Verify(
+            x => x.RemoveParticipantAsync(channel.Id, emp.Id, "lk-key", "lk-secret", It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 }

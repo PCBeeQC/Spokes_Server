@@ -3,14 +3,22 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Claims;
+using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
+using Spokes_Server.Core.Helpers;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
+using Spokes_Server.Core.Filters;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -82,6 +90,7 @@ public sealed class ExternalShareSecurityTests : IDisposable
         _systemConfigs = new SystemConfigRepository(_disk, _config);
 
         var profile = _companyProfile.GetOrCreate();
+        profile.Privacy.ApplyPreset(Spokes_Server.Core.Configuration.PrivacyPreset.Open);
         profile.Meetings.Enabled = true;
         profile.ExternalShare.Enabled = true;
         profile.ExternalShare.EnabledResourceTypes[ExternalShareCapabilities.ResourceTypeMeeting] = true;
@@ -604,7 +613,7 @@ public sealed class ExternalShareSecurityTests : IDisposable
     [Fact]
     public void AssemblyPageAuthorizationAudit_SeparatesGuestExternalPagesFromMemberDefaultPolicy()
     {
-        var componentAssembly = typeof(Spokes_Server.ExternalPages.PublicMeetingPage).Assembly;
+        var componentAssembly = typeof(Spokes_Server.ExternalPages.App.PublicMeetingPage).Assembly;
         var pageTypes = componentAssembly
             .GetTypes()
             .Where(t => t.IsClass && !t.IsAbstract && t.GetCustomAttributes(typeof(Microsoft.AspNetCore.Components.RouteAttribute), inherit: true).Length > 0)
@@ -629,6 +638,12 @@ public sealed class ExternalShareSecurityTests : IDisposable
             Assert.All(authorizeAttrs, a => Assert.Equal(ExternalShareAuthConstants.SessionPolicy, a.Policy));
             Assert.DoesNotContain(authorizeAttrs, a => string.IsNullOrWhiteSpace(a.Policy));
         }
+
+        // 1b. Anonymous share landing gate (/s/{Token}) MUST allow anonymous AND carry ZERO [Authorize] attributes
+        // so ASP.NET Core AuthorizationMiddleware does not run ExternalShare scheme and wipe the member's Smart cookie.
+        var shareGateType = typeof(Spokes_Server.ExternalPages.ExternalShareGate);
+        Assert.NotEmpty(shareGateType.GetCustomAttributes(typeof(AllowAnonymousAttribute), inherit: true));
+        Assert.Empty(shareGateType.GetCustomAttributes(typeof(AuthorizeAttribute), inherit: true));
 
         // 2. Every internal member page under Components.Pages that is not [AllowAnonymous] MUST still inherit [Authorize]
         var internalPages = pageTypes
@@ -944,6 +959,350 @@ public sealed class ExternalShareSecurityTests : IDisposable
         // Fresh unseen IP is now blocked by the per-link backstop even with the correct passcode
         var blockedFreshIp = await _shareService.RedeemAsync(token, "secret-pass", "203.0.113.99");
         Assert.Equal("PASSCODE_LOCKED", blockedFreshIp.Code);
+    }
+
+    [Fact]
+    public void PublicAlbumController_UploadMedia_UsesExternalAlbumUploadGuardFilter()
+    {
+        var method = typeof(PublicAlbumController).GetMethod(nameof(PublicAlbumController.UploadMediaAsync));
+        Assert.NotNull(method);
+
+        var disableSizeAttr = method!.GetCustomAttributes(typeof(DisableRequestSizeLimitAttribute), inherit: true);
+        Assert.NotEmpty(disableSizeAttr);
+
+        var typeFilters = method.GetCustomAttributes(typeof(TypeFilterAttribute), inherit: true)
+            .Cast<TypeFilterAttribute>()
+            .ToList();
+        Assert.Contains(typeFilters, f => f.ImplementationType == typeof(ExternalAlbumUploadGuardFilter));
+        Assert.DoesNotContain(typeFilters, f => f.ImplementationType == typeof(UploadRequestGuardFilter));
+    }
+
+    [Fact]
+    public async Task ExternalAlbumUploadGuardFilter_EnforcesGuestAuthStorageAndRuntimeLimitsBeforeFormBinding()
+    {
+        var profile = _companyProfile.GetOrCreate();
+        profile.MaxFileUploadSizeBytes = 2048;
+        profile.ExternalShare.EnabledResourceTypes[ExternalShareCapabilities.ResourceTypeAlbum] = true;
+        _companyProfile.Save(profile);
+
+        var grant = new ExternalShareLink
+        {
+            Id = "album-share-1",
+            ResourceType = ExternalShareCapabilities.ResourceTypeAlbum,
+            ResourceId = "alb-1",
+            CreatedByEmployeeId = _hostUser.Id,
+            TokenHash = "hash-1",
+            Capabilities = [ExternalShareCapabilities.Album.View, ExternalShareCapabilities.Album.Upload]
+        };
+        grant.SetSettings(new AlbumShareSettings
+        {
+            IsPublished = false,
+            AllowUploadsAfterPublish = false
+        });
+        _links.Save(grant);
+
+        var session = new ExternalGuestSession
+        {
+            Id = "guest-sess-1",
+            ShareLinkId = grant.Id,
+            TokenHash = "sess-hash-1",
+            DisplayName = "Event Guest",
+            CreatedAtUtc = DateTime.UtcNow,
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(4),
+            LastSeenAtUtc = DateTime.UtcNow
+        };
+        _sessions.Save(session);
+
+        var guestPrincipal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ExternalShareAuthConstants.ClaimShareId, grant.Id),
+            new Claim(ExternalShareAuthConstants.ClaimGuestSessionId, session.Id),
+            new Claim(ExternalShareAuthConstants.ClaimResourceType, ExternalShareCapabilities.ResourceTypeAlbum),
+            new Claim(ExternalShareAuthConstants.ClaimResourceId, grant.ResourceId),
+            new Claim(ClaimTypes.Name, session.DisplayName),
+            new Claim(ExternalShareAuthConstants.ClaimCapability, ExternalShareCapabilities.Album.View),
+            new Claim(ExternalShareAuthConstants.ClaimCapability, ExternalShareCapabilities.Album.Upload)
+        ], ExternalShareAuthConstants.SchemeName));
+
+        static ResourceExecutingContext BuildCtx(HttpContext http, string shareId)
+        {
+            var routeData = new RouteData(new RouteValueDictionary { ["shareId"] = shareId });
+            return new ResourceExecutingContext(new ActionContext(http, routeData, new ActionDescriptor()), [], []);
+        }
+
+        var mockStorage = new Mock<IStorageHealthService>();
+        mockStorage.SetupGet(s => s.IsUploadAllowed).Returns(true);
+        mockStorage.SetupGet(s => s.TotalBytes).Returns(10_000_000_000L);
+        mockStorage.SetupGet(s => s.AvailableFreeBytes).Returns(StorageHealthService.CriticalThresholdBytes + 100_000_000L);
+
+        var mockAlbumProvider = new Mock<IExternalShareResourceProvider>();
+        mockAlbumProvider.SetupGet(p => p.ResourceType).Returns(ExternalShareCapabilities.ResourceTypeAlbum);
+        mockAlbumProvider.Setup(p => p.IsShareEnabled(It.IsAny<CompanyProfile>(), It.IsAny<System.Text.Json.Nodes.JsonObject?>())).Returns(true);
+        mockAlbumProvider.Setup(p => p.IsCreatorStillAuthorized(It.IsAny<ExternalShareLink>(), It.IsAny<Employee>())).Returns(true);
+        mockAlbumProvider.Setup(p => p.AuthorizeAccess(
+                It.IsAny<ExternalShareLink>(),
+                It.IsAny<ExternalGuestSession>(),
+                ExternalShareCapabilities.ResourceTypeAlbum,
+                It.IsAny<string>(),
+                ExternalShareCapabilities.Album.Upload))
+            .Returns((ExternalShareLink l, ExternalGuestSession _, string _, string targetId, string _) =>
+                string.Equals(l.Id, targetId, StringComparison.Ordinal) && l.GetSettings<AlbumShareSettings>().AllowsGuestUploads);
+
+        var teams = new TeamRepository(_disk, _config);
+        var coreCtx = new CoreContext(_companyProfile, null!, null!, _systemConfigs, null!, null!, externalShareLinks: _links, externalGuestSessions: _sessions);
+        var hrCtx = new HrContext(_employees, teams, null!);
+        var albumShareService = new ExternalShareService(coreCtx, hrCtx, [mockAlbumProvider.Object], _encryption);
+
+        var filter = new ExternalAlbumUploadGuardFilter(albumShareService, _companyProfile, mockStorage.Object, _config);
+        Assert.Equal(1000, filter.Order);
+
+        // 1. Unauthenticated principal -> 401 before next()
+        bool nextCalled = false;
+        var unauthCtx = BuildCtx(new DefaultHttpContext(), grant.Id);
+        await filter.OnResourceExecutionAsync(unauthCtx, () => { nextCalled = true; return Task.FromResult(new ResourceExecutedContext(unauthCtx, [])); });
+        Assert.False(nextCalled);
+        Assert.IsType<UnauthorizedObjectResult>(unauthCtx.Result);
+
+        // 2. Valid Collecting guest -> passes through and sets MaxRequestBodySize + FormFeature
+        var okHttp = new DefaultHttpContext { User = guestPrincipal };
+        var bodyFeature = new TestMaxRequestBodySizeFeature { MaxRequestBodySize = 100 };
+        okHttp.Features.Set<IHttpMaxRequestBodySizeFeature>(bodyFeature);
+        var okCtx = BuildCtx(okHttp, grant.Id);
+        await filter.OnResourceExecutionAsync(okCtx, () => { nextCalled = true; return Task.FromResult(new ResourceExecutedContext(okCtx, [])); });
+        Assert.True(nextCalled);
+        long expectedMax = (2048L * FileController.MaxFilesPerUploadBatch) + UploadRequestLimitEnforcer.MultipartFramingOverheadBytes;
+        Assert.Equal(expectedMax, bodyFeature.MaxRequestBodySize);
+        Assert.NotNull(okHttp.Features.Get<IFormFeature>());
+
+        // 3. Oversized Content-Length -> 413 before next()
+        nextCalled = false;
+        var bigHttp = new DefaultHttpContext { User = guestPrincipal };
+        bigHttp.Request.ContentLength = expectedMax + 1;
+        var bigCtx = BuildCtx(bigHttp, grant.Id);
+        await filter.OnResourceExecutionAsync(bigCtx, () => { nextCalled = true; return Task.FromResult(new ResourceExecutedContext(bigCtx, [])); });
+        Assert.False(nextCalled);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, Assert.IsType<ObjectResult>(bigCtx.Result).StatusCode);
+
+        // 4. Published event with late uploads disabled -> 403 UPLOADS_CLOSED before next()
+        var closedSettings = grant.GetSettings<AlbumShareSettings>();
+        closedSettings.IsPublished = true;
+        closedSettings.AllowUploadsAfterPublish = false;
+        grant.SetSettings(closedSettings);
+        _links.Save(grant);
+
+        nextCalled = false;
+        var closedCtx = BuildCtx(new DefaultHttpContext { User = guestPrincipal }, grant.Id);
+        await filter.OnResourceExecutionAsync(closedCtx, () => { nextCalled = true; return Task.FromResult(new ResourceExecutedContext(closedCtx, [])); });
+        Assert.False(nextCalled);
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(closedCtx.Result).StatusCode);
+    }
+
+    private sealed class TestMaxRequestBodySizeFeature : IHttpMaxRequestBodySizeFeature
+    {
+        public bool IsReadOnly => false;
+        public long? MaxRequestBodySize { get; set; }
+    }
+
+    [Fact]
+    public async Task DenyAndKickGuest_PersistCanonicalRevocationReasonsAndResolveExactEndedMessages()
+    {
+        var created = _meetingService.CreateStandaloneMeeting(
+            _hostUser,
+            new CreateStandaloneMeetingRequest("Lobby Resolution Call", RequireLobby: true));
+        Assert.True(created.IsSuccess);
+        var token = created.Value!.Share.RawToken;
+        var roomKey = MeetingService.GetRoomKey(MeetingTargetKind.StandaloneMeeting, created.Value.Meeting.Id);
+
+        // 1. Denied waiting guest
+        var redeem1 = await _shareService.RedeemAsync(token, null, "198.51.100.11", "Waiting Guest");
+        Assert.True(redeem1.IsSuccess);
+        var connect1 = _meetingService.RequestGuestConnect(redeem1.Value!.Link, redeem1.Value.Session, "Waiting Guest", "https://spokes.example.test");
+        Assert.True(connect1.IsSuccess);
+        Assert.Equal(MeetingLobbyStatus.Pending, connect1.Value!.LobbyStatus);
+
+        var denyRes = await _meetingService.DenyGuestAsync(redeem1.Value.Session.Id, _hostUser);
+        Assert.True(denyRes.IsSuccess);
+
+        var deniedSession = _sessions.GetById(redeem1.Value.Session.Id);
+        Assert.NotNull(deniedSession);
+        Assert.NotNull(deniedSession!.RevokedAtUtc);
+        Assert.Equal(ExternalShareRevocationReasons.LobbyDenied, deniedSession.RevocationReason);
+        Assert.Equal(MeetingGuestEndedReason.Declined, MeetingService.ResolveGuestEndedReason(deniedSession));
+
+        // 2. Kicked admitted guest
+        var redeem2 = await _shareService.RedeemAsync(token, null, "198.51.100.12", "Active Guest");
+        Assert.True(redeem2.IsSuccess);
+        _meetingService.RequestGuestConnect(redeem2.Value!.Link, redeem2.Value.Session, "Active Guest", "https://spokes.example.test");
+        Assert.True(_meetingService.AdmitGuest(redeem2.Value.Session.Id, _hostUser).IsSuccess);
+
+        var guestIdentity = LiveKitService.GetGuestParticipantIdentity(redeem2.Value.Session.Id);
+        var kickRes = await _meetingService.KickGuestAsync(roomKey, guestIdentity, _hostUser);
+        Assert.True(kickRes.IsSuccess);
+
+        var kickedSession = _sessions.GetById(redeem2.Value.Session.Id);
+        Assert.NotNull(kickedSession);
+        Assert.NotNull(kickedSession!.RevokedAtUtc);
+        Assert.Equal(ExternalShareRevocationReasons.KickedByHost, kickedSession.RevocationReason);
+        Assert.Equal(MeetingGuestEndedReason.Kicked, MeetingService.ResolveGuestEndedReason(kickedSession));
+    }
+
+    [Fact]
+    public async Task UpdateGrantPasscode_ShortCodeMeeting_AllowsRemovingPasscodeOnlyWhenLobbyEnabled()
+    {
+        var lobbyMeeting = _meetingService.CreateStandaloneMeeting(
+            _hostUser,
+            new CreateStandaloneMeetingRequest("Lobby Short Code", RequireLobby: true, Passcode: "meet1234", UseShortCode: true));
+        Assert.True(lobbyMeeting.IsSuccess);
+        Assert.True(_shareService.CanRemovePasscode(lobbyMeeting.Value!.Share.Link));
+        var removeWithLobby = await _shareService.UpdateGrantPasscodeAsync(lobbyMeeting.Value.Share.Link.Id, _hostUser, null);
+        Assert.True(removeWithLobby.IsSuccess, removeWithLobby.ErrorMessage);
+        Assert.False(removeWithLobby.Value!.HasPasscode);
+
+        var noLobbyMeeting = _meetingService.CreateStandaloneMeeting(
+            _hostUser,
+            new CreateStandaloneMeetingRequest("No-Lobby Short Code", RequireLobby: false, Passcode: "meet5678", UseShortCode: true));
+        Assert.True(noLobbyMeeting.IsSuccess);
+        Assert.False(_shareService.CanRemovePasscode(noLobbyMeeting.Value!.Share.Link));
+        var removeWithoutLobby = await _shareService.UpdateGrantPasscodeAsync(noLobbyMeeting.Value.Share.Link.Id, _hostUser, null);
+        Assert.False(removeWithoutLobby.IsSuccess);
+        Assert.Equal("SHORT_CODE_REQUIRES_PASSCODE", removeWithoutLobby.Code);
+    }
+
+    [Fact]
+    public async Task AdminShareAuditor_CanRevokePrivateAlbumGrant_ButCannotRevealOrMutatePasscodeOrSettings()
+    {
+        var adminAuditor = new Employee
+        {
+            Id = "emp-admin-auditor",
+            FirstName = "Audit",
+            LastName = "Admin",
+            IsActive = true,
+            IsAdmin = true
+        };
+        _employees.Save(adminAuditor);
+
+        var albums = new AlbumRepository(_disk, _config);
+        var album = new Album { Id = "alb-private-owner", Title = "Private Family Album", OwnerId = _hostUser.Id, IsEncrypted = false };
+        albums.Save(album);
+
+        var mockAlbumProvider = new Mock<IExternalShareResourceProvider>();
+        mockAlbumProvider.SetupGet(p => p.ResourceType).Returns(ExternalShareCapabilities.ResourceTypeAlbum);
+        mockAlbumProvider.Setup(p => p.IsShareEnabled(It.IsAny<CompanyProfile>(), It.IsAny<JsonObject?>())).Returns(true);
+        mockAlbumProvider.Setup(p => p.ValidateCreateGrant(It.IsAny<Employee>(), It.IsAny<string>(), It.IsAny<IReadOnlySet<string>>(), It.IsAny<JsonObject>(), It.IsAny<bool>(), It.IsAny<bool>()))
+            .Returns(SpokesResult.Success());
+        mockAlbumProvider.Setup(p => p.IsCreatorStillAuthorized(It.IsAny<ExternalShareLink>(), It.IsAny<Employee>())).Returns(true);
+        mockAlbumProvider.Setup(p => p.CanViewGrant(It.IsAny<ExternalShareLink>(), It.IsAny<Employee>()))
+            .Returns((ExternalShareLink g, Employee a) => string.Equals(g.CreatedByEmployeeId, a.Id, StringComparison.Ordinal));
+        mockAlbumProvider.Setup(p => p.CanRevokeGrant(It.IsAny<ExternalShareLink>(), It.IsAny<Employee>()))
+            .Returns((ExternalShareLink g, Employee a) => string.Equals(g.CreatedByEmployeeId, a.Id, StringComparison.Ordinal));
+        mockAlbumProvider.Setup(p => p.CanRemovePasscode(It.IsAny<ExternalShareLink>())).Returns(true);
+
+        var teams = new TeamRepository(_disk, _config);
+        var coreCtx = new CoreContext(_companyProfile, null!, null!, _systemConfigs, null!, null!, externalShareLinks: _links, externalGuestSessions: _sessions);
+        var hrCtx = new HrContext(_employees, teams, null!);
+        var svc = new ExternalShareService(coreCtx, hrCtx, [mockAlbumProvider.Object], _encryption);
+
+        var created = svc.CreateGrant(_hostUser, new ExternalShareCreateRequest(
+            ResourceType: ExternalShareCapabilities.ResourceTypeAlbum,
+            ResourceId: album.Id,
+            Capabilities: [ExternalShareCapabilities.Album.Upload],
+            Label: "Private Collecting",
+            Passcode: "secret1234"));
+        Assert.True(created.IsSuccess);
+        var link = created.Value!.Link;
+
+        // Admin auditor can audit/revoke, but CANNOT reveal secret URL or mutate settings/passcode
+        Assert.True(svc.CanAuditOrRevokeGrant(link, adminAuditor));
+        Assert.False(svc.CanAccessGrantSecret(link, adminAuditor));
+        Assert.False(svc.CanAccessGrantSecretOrMutate(link, adminAuditor));
+        Assert.False(svc.RevealShareRelativeUrl(link.Id, adminAuditor).IsSuccess);
+        Assert.False(svc.UpdateGrantSettings(link.Id, adminAuditor, l => l.Label = "Hijacked").IsSuccess);
+        Assert.False((await svc.UpdateGrantPasscodeAsync(link.Id, adminAuditor, null)).IsSuccess);
+
+        // Owner CAN reveal and mutate
+        Assert.True(svc.CanAccessGrantSecret(link, _hostUser));
+        Assert.True(svc.CanAccessGrantSecretOrMutate(link, _hostUser));
+        Assert.True(svc.RevealShareRelativeUrl(link.Id, _hostUser).IsSuccess);
+
+        // Admin auditor CAN revoke the link
+        var revokeRes = await svc.RevokeGrantAsync(link.Id, adminAuditor);
+        Assert.True(revokeRes.IsSuccess);
+    }
+
+    [Fact]
+    public async Task ScrubExpiredGrantsAsync_WipesProviderSecretsAndRevokesActiveSessionsOnce()
+    {
+        int providerRevokeCalls = 0;
+        var mockProvider = new Mock<IExternalShareResourceProvider>();
+        mockProvider.SetupGet(p => p.ResourceType).Returns("album");
+        mockProvider.Setup(p => p.IsShareEnabled(It.IsAny<CompanyProfile>(), It.IsAny<JsonObject?>())).Returns(true);
+        mockProvider.Setup(p => p.IsCreatorStillAuthorized(It.IsAny<ExternalShareLink>(), It.IsAny<Employee>())).Returns(true);
+        mockProvider.Setup(p => p.OnGrantRevokedAsync(It.IsAny<ExternalShareLink>(), It.IsAny<CancellationToken>()))
+            .Callback<ExternalShareLink, CancellationToken>((l, _) =>
+            {
+                providerRevokeCalls++;
+                var s = l.GetSettings<AlbumShareSettings>();
+                s.EncryptedAlbumKey = null;
+                l.SetSettings(s);
+                _links.Save(l);
+            })
+            .Returns(Task.CompletedTask);
+
+        var expiredLink = new ExternalShareLink
+        {
+            Id = "exp-link-1",
+            ResourceType = "album",
+            ResourceId = "alb-exp",
+            CreatedByEmployeeId = _hostUser.Id,
+            ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-5),
+            Capabilities = [ExternalShareCapabilities.Album.View]
+        };
+        expiredLink.SetSettings(new AlbumShareSettings { IsPublished = true, EncryptedAlbumKey = "SPKENC02_WRAPPED" });
+        _links.Save(expiredLink);
+
+        var session = new ExternalGuestSession
+        {
+            Id = "sess-exp-1",
+            ShareLinkId = expiredLink.Id,
+            ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+        };
+        _sessions.Save(session);
+
+        var teams = new TeamRepository(_disk, _config);
+        var coreCtx = new CoreContext(_companyProfile, null!, null!, _systemConfigs, null!, null!, externalShareLinks: _links, externalGuestSessions: _sessions);
+        var hrCtx = new HrContext(_employees, teams, null!);
+        var svc = new ExternalShareService(coreCtx, hrCtx, [mockProvider.Object], _encryption);
+
+        int firstSweep = await svc.ScrubExpiredGrantsAsync();
+        Assert.Equal(1, firstSweep);
+        Assert.Equal(1, providerRevokeCalls);
+
+        var reloadedLink = _links.GetById(expiredLink.Id)!;
+        Assert.NotNull(reloadedLink.ExpiredScrubbedAtUtc);
+        Assert.Null(reloadedLink.GetSettings<AlbumShareSettings>().EncryptedAlbumKey);
+        Assert.NotNull(_sessions.GetById(session.Id)!.RevokedAtUtc);
+
+        // Second sweep is idempotent (already scrubbed)
+        int secondSweep = await svc.ScrubExpiredGrantsAsync();
+        Assert.Equal(0, secondSweep);
+        Assert.Equal(1, providerRevokeCalls);
+    }
+
+    [Theory]
+    [InlineData("image/jpeg", "photo.jpg", true)]
+    [InlineData("image/png; charset=binary", "pic.png", true)]
+    [InlineData("application/octet-stream", "iphone.heic", true)]
+    [InlineData("video/mp4", "clip.mp4", true)]
+    [InlineData("image/svg+xml", "icon.svg", false)]
+    [InlineData("image/svg+xml; charset=utf-8", "icon.jpg", false)]
+    [InlineData("image/png", "evil.html", false)]
+    [InlineData("image/jpeg", "evil.svg", false)]
+    [InlineData("text/html", "photo.jpg", false)]
+    [InlineData("application/pdf", "doc.pdf", false)]
+    public void PublicAlbumController_IsAllowedGuestMedia_EnforcesConjunctiveExtensionAndParsedMediaType(
+        string contentType, string fileName, bool expected)
+    {
+        Assert.Equal(expected, PublicAlbumController.IsAllowedGuestMedia(contentType, fileName));
     }
 
     public void Dispose()

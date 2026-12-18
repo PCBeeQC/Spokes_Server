@@ -50,7 +50,6 @@
     private ElementReference _viewportRef;
     private ElementReference _trackRef;
     private DotNetObjectReference<SpokesSwipePager>? _dotNetRef;
-    private bool _isDisposed;
     private bool _initialized;
     private string _lastRenderedPageKey = string.Empty;
     private int _lastEdgeGuardPx;
@@ -65,7 +64,7 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_isDisposed) return;
+        if (IsDisposed) return;
 
         var currentKey = PageKeyString;
 
@@ -101,7 +100,7 @@
 
     private async Task InitializeJsAsync()
     {
-        if (_isDisposed || _initialized) return;
+        if (IsDisposed || _initialized) return;
 
         _dotNetRef = DotNetObjectReference.Create(this);
         await JS.InvokeVoidSafeAsync(
@@ -115,7 +114,7 @@
                 animateHeight = AnimateHeight
             });
 
-        if (_isDisposed)
+        if (IsDisposed)
         {
             await JS.InvokeVoidSafeAsync("spokesSwipePager.detach", _viewportRef);
             _dotNetRef?.Dispose();
@@ -133,7 +132,7 @@
     /// </summary>
     public async Task NavigateAsync(int delta)
     {
-        if (_isDisposed || delta == 0) return;
+        if (IsDisposed || delta == 0) return;
 
         var normalized = delta > 0 ? 1 : -1;
         var nowTicks = Environment.TickCount64;
@@ -164,7 +163,7 @@
         _pendingProgrammaticDelta = normalized;
         bool animated = await JS.InvokeSafeAsync<bool>("spokesSwipePager.animateNavigate", fallback: false, _viewportRef, normalized);
 
-        if (_isDisposed) return;
+        if (IsDisposed) return;
 
         // If a rapid second click already consumed _pendingProgrammaticDelta, nothing left to do.
         if (_pendingProgrammaticDelta == 0)
@@ -193,7 +192,7 @@
     public async Task ResetImmediateAsync()
     {
         _pendingProgrammaticDelta = 0;
-        if (!_isDisposed && _initialized)
+        if (!IsDisposed && _initialized)
         {
             await JS.InvokeVoidSafeAsync("spokesSwipePager.snapToCenter", _viewportRef);
         }
@@ -202,7 +201,7 @@
     [JSInvokable]
     public async Task HandleSwipeCommit(int delta)
     {
-        if (_isDisposed || delta == 0) return;
+        if (IsDisposed || delta == 0) return;
         var normalized = delta > 0 ? 1 : -1;
         await SafeInvokeAsync(async () =>
         {
@@ -215,7 +214,6 @@
 
     public override async ValueTask DisposeAsync()
     {
-        _isDisposed = true;
         var wasInitialized = _initialized;
         var dotNetRef = _dotNetRef;
         _initialized = false;

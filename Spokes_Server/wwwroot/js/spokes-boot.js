@@ -42,7 +42,12 @@ document.addEventListener('submit', function (ev) {
         if (!form || !form.getAttribute) return;
         const action = (form.getAttribute('action') || '').split('?')[0].toLowerCase();
         if (action === 'logout' || action === '/logout' || action.endsWith('/logout')) {
-            window.spokesMediaLoader?.clearAllCache?.();
+            if (window.SpokesBridge && typeof window.SpokesBridge.clearAccountStateOnLogout === 'function') {
+                void window.SpokesBridge.clearAccountStateOnLogout({ markExplicitLogout: true });
+            } else {
+                window.spokesMediaLoader?.clearAllCache?.();
+                try { sessionStorage.clear(); } catch (e) {}
+            }
         }
     } catch (e) {}
 }, true);
@@ -789,10 +794,6 @@ const splashController = (() => {
     };
 })();
 
-window.__disarmSpokesStartupWatchdog = () => splashController.disarmWatchdog();
-window.__armSpokesStartupWatchdog = (timeoutMs = splashController.INITIAL_WATCHDOG_MS) => {
-    splashController.armWatchdog(timeoutMs, 'initial');
-};
 window.spokesRetryConnection = () => {
     window._reloadInProgress = false;
     splashController.cancelDebounced();
@@ -1202,7 +1203,6 @@ window.spokesResume = (() => {
 
     const onConnectionDown = (reason) => {
         window._blazorDisconnected = true;
-        window._blazorDisconnectedAt = Date.now();
         failures = 0;
         try { window.dispatchEvent(new CustomEvent('spokes:blazor-disconnected')); } catch (e) {}
         if (!window._reconnectTimings) {
@@ -1230,20 +1230,7 @@ window.spokesResume = (() => {
         const activeWs = window.__spokesBlazorSocket;
         if (!activeWs) return;
         window.__spokesBlazorSocket = null;
-        const oncloseHandler = activeWs.onclose;
-        try {
-            activeWs.onclose = null;
-            activeWs.close();
-        } catch (e) {}
-        if (typeof oncloseHandler === 'function') {
-            try {
-                oncloseHandler({
-                    code: 1006,
-                    reason: reason || 'Zombie socket closed',
-                    wasClean: false
-                });
-            } catch (e) {}
-        }
+        forceCloseSocketWith1006(activeWs, reason || 'Zombie socket closed', false);
     };
 
     const handleDetectedDeadSocket = (reason) => {
@@ -1569,6 +1556,9 @@ window.startupDiagnostics = {
         console.log('==================================================');
 
         splashController.hide();
+        if (window.__spokesSession && window.__spokesSession.authenticated && window.spokesAuth && typeof window.spokesAuth.clearAutoLoginLoopState === 'function') {
+            window.spokesAuth.clearAutoLoginLoopState();
+        }
 
         // Clear the startup metadata so subsequent reloads don't reuse stale timings
         try { sessionStorage.removeItem('spokes_startup_meta'); } catch (e) {}
@@ -1962,10 +1952,6 @@ const fetchCurrentSessionStrict = async (timeoutMs = 4000) => {
     }
 };
 
-window.checkIsCapacitorNative = () => typeof window.isCapacitorNative === 'function' ? window.isCapacitorNative()
-
-    : (navigator.userAgent.includes("Capacitor") || Boolean(window.Capacitor?.isNativePlatform?.()));
-
 window.spokesTriggerServerRestart = function(targetUrl) {
     window._isServerRestarting = true;
     splashController.show({
@@ -1978,7 +1964,7 @@ window.spokesTriggerServerRestart = function(targetUrl) {
     let destination = targetUrl || window.location.href;
     try {
         const urlObj = new URL(destination, window.location.href);
-        if (window.checkIsCapacitorNative()) {
+        if (checkIsNativePlatform()) {
             urlObj.searchParams.set('client', 'mobile');
         } else {
             urlObj.searchParams.delete('client');
@@ -2041,6 +2027,7 @@ const ensureCapacitorInitializedOnce = () => {
 
 const hasRenderedInteractiveDom = () => {
     if (!document.body) return false;
+    if (document.querySelector('[data-spokes-auth-redirect="true"]')) return false;
     for (let i = 0; i < document.body.children.length; i++) {
         const el = document.body.children[i];
         if (!el || el.id === 'startup-splash' || el.id === 'blazor-error-ui' || el.id === 'components-reconnect-modal' || el.hidden || el.style.display === 'none') continue;
@@ -2055,6 +2042,7 @@ const hideStartupSplashAfterCircuitDomCommit = () => {
     if (window._isServerRestarting || window._reloadInProgress) return;
     const finishHide = () => {
         if (window._isServerRestarting || window._reloadInProgress || window._blazorDisconnected) return;
+        if (document.querySelector('[data-spokes-auth-redirect="true"]')) return;
         splashController.hide();
         if (typeof window.ensureUploadScriptsLoaded === 'function') {
             window.ensureUploadScriptsLoaded();
@@ -2140,6 +2128,28 @@ const handleInitialDirectWsFailure = async () => {
     handleSevereError('Circuit not initialized (WebSocket connection blocked).');
 };
 
+function forceCloseSocketWith1006(ws, reason, clearAllHandlers) {
+    const oncloseHandler = ws.onclose;
+    try {
+        if (clearAllHandlers) {
+            ws.onopen = null;
+            ws.onmessage = null;
+            ws.onerror = null;
+        }
+        ws.onclose = null;
+        ws.close();
+    } catch (e) {}
+    if (typeof oncloseHandler === 'function') {
+        try {
+            oncloseHandler({
+                code: 1006,
+                reason: reason,
+                wasClean: false
+            });
+        } catch (e) {}
+    }
+}
+
 window.__abortPendingBlazorSocket = function (reason) {
     const negotiateController = window.__pendingNegotiateController;
     if (negotiateController) {
@@ -2149,23 +2159,7 @@ window.__abortPendingBlazorSocket = function (reason) {
     const ws = window.__pendingBlazorWs;
     if (!ws) return;
     window.__pendingBlazorWs = null;
-    const oncloseHandler = ws.onclose;
-    try {
-        ws.onopen = null;
-        ws.onmessage = null;
-        ws.onerror = null;
-        ws.onclose = null;
-        ws.close();
-    } catch (e) {}
-    if (typeof oncloseHandler === 'function') {
-        try {
-            oncloseHandler({
-                code: 1006,
-                reason: reason || 'Reconnect hang guard timeout',
-                wasClean: false
-            });
-        } catch (e) {}
-    }
+    forceCloseSocketWith1006(ws, reason || 'Reconnect hang guard timeout', true);
 };
 
 window.SpokesBlazorWebSocket = function (url, protocols) {
@@ -2728,7 +2722,6 @@ const ensureCookiesFlushed = async () => {
         return emojiPickerPromise;
     };
     window.spokesEmojiPicker = {
-        load: ensureEmojiPickerLoaded,
         open: (anchor, options) => ensureEmojiPickerLoaded().then((mod) => mod.open(anchor, options)),
         close: () => { if (emojiPickerModule) emojiPickerModule.close(); },
         attachAutocomplete: (textarea) => ensureEmojiPickerLoaded().then((mod) => mod.attachAutocomplete(textarea))
@@ -2756,16 +2749,6 @@ const ensureCookiesFlushed = async () => {
             }
         };
         window.spokesPushDirectShareShortcut._isStub = true;
-    }
-    if (typeof window.spokesPushAppShortcut !== 'function') {
-        window.spokesPushAppShortcut = async function (serverUrl, id, shortLabel, longLabel, iconBase64) {
-            if (!window.Capacitor?.Plugins?.ShortcutManager) return;
-            await window.ensureShareScriptsLoaded();
-            if (window.spokesPushAppShortcut && !window.spokesPushAppShortcut._isStub) {
-                return window.spokesPushAppShortcut(serverUrl, id, shortLabel, longLabel, iconBase64);
-            }
-        };
-        window.spokesPushAppShortcut._isStub = true;
     }
     if (typeof window.spokesRemoveShortcut !== 'function') {
         window.spokesRemoveShortcut = async function (serverUrl, id) {
@@ -2855,6 +2838,16 @@ const runStartup = async () => {
     // Step 3: Static SSR routes (/authentication/login, /mobile-login, /access-pending, /banned)
     // require no SignalR circuit or enhanced form/navigation interception.
     if (window.__isStaticLoginRoute) {
+        if (window.location.pathname.toLowerCase().startsWith('/banned')) {
+            try {
+                if (window.SpokesBridge && typeof window.SpokesBridge.clearAccountStateOnLogout === 'function') {
+                    void window.SpokesBridge.clearAccountStateOnLogout({ markExplicitLogout: false });
+                } else {
+                    window.spokesMediaLoader?.clearAllCache?.();
+                    try { sessionStorage.clear(); } catch (e) {}
+                }
+            } catch (e) {}
+        }
         splashController.hide();
         ensureCapacitorInitializedOnce();
         return;

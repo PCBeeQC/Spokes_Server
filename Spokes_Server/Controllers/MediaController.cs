@@ -6,8 +6,10 @@ using SkiaSharp;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Services.Communication;
 using Microsoft.AspNetCore.Mvc;
+using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
+using Spokes_Server.Core.Models.Communication.Integrations;
 using Spokes_Server.Core.Models.HR;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
@@ -33,6 +35,8 @@ public class MediaController : SpokesControllerBase
     private readonly IFileAuthorizationService _fileAuthService;
     private readonly ILogger<MediaController>? _logger;
     private readonly IMemoryCache? _memoryCache;
+    private readonly BotIntegrationRepository? _botRepo;
+    private readonly ChannelWebhookRepository? _webhookRepo;
 
     [ActivatorUtilitiesConstructor]
     public MediaController(
@@ -45,7 +49,9 @@ public class MediaController : SpokesControllerBase
         IFileService fileService,
         IFileAuthorizationService fileAuthService,
         ILogger<MediaController>? logger = null,
-        IMemoryCache? memoryCache = null)
+        IMemoryCache? memoryCache = null,
+        BotIntegrationRepository? botRepo = null,
+        ChannelWebhookRepository? webhookRepo = null)
     {
         _companyProfile = companyProfile;
         _employeeRepo = employeeRepo;
@@ -57,6 +63,8 @@ public class MediaController : SpokesControllerBase
         _fileAuthService = fileAuthService;
         _logger = logger;
         _memoryCache = memoryCache;
+        _botRepo = botRepo;
+        _webhookRepo = webhookRepo;
     }
 
     [HttpGet("Icon")]
@@ -248,6 +256,16 @@ public class MediaController : SpokesControllerBase
             return UnauthorizedError("Authentication required to access avatar.", "UNAUTHORIZED");
         }
 
+        if (IntegrationIdentityHelper.IsIntegrationIdentity(userId))
+        {
+            if (!authorizedViaPushToken && (currentUser == null || !_fileAuthService.CanAccess("avatars", userId, currentUser)))
+            {
+                return ForbiddenError("Access to avatar forbidden.", "FORBIDDEN");
+            }
+
+            return ResolveIntegrationAvatarResult(userId);
+        }
+
         var employee = _employeeRepo.GetById(userId);
         if (employee == null)
         {
@@ -291,6 +309,61 @@ public class MediaController : SpokesControllerBase
         }
 
         // Fallback to company icon if no avatar found
+        return GetIcon();
+    }
+
+    private IActionResult ResolveIntegrationAvatarResult(string integrationSenderId)
+    {
+        string? avatarFile = null;
+        string? profileColor = null;
+        string defaultColor = IntegrationIdentityHelper.DefaultBotColor;
+
+        if (IntegrationIdentityHelper.IsBotIdentity(integrationSenderId))
+        {
+            var botId = IntegrationIdentityHelper.ExtractBotId(integrationSenderId);
+            var bot = !string.IsNullOrWhiteSpace(botId) ? _botRepo?.GetById(botId) : null;
+            avatarFile = bot?.AvatarFile;
+            profileColor = bot?.ProfileColor;
+            defaultColor = IntegrationIdentityHelper.DefaultBotColor;
+        }
+        else if (IntegrationIdentityHelper.IsWebhookIdentity(integrationSenderId))
+        {
+            var webhookId = IntegrationIdentityHelper.ExtractWebhookId(integrationSenderId);
+            var webhook = !string.IsNullOrWhiteSpace(webhookId) ? _webhookRepo?.GetById(webhookId) : null;
+            avatarFile = webhook?.AvatarFile;
+            profileColor = webhook?.ProfileColor;
+            defaultColor = IntegrationIdentityHelper.DefaultWebhookColor;
+        }
+
+        if (!string.IsNullOrEmpty(avatarFile))
+        {
+            try
+            {
+                if (AvatarGeneratorService.TryResolveSafeIntegrationAvatarFilePath(integrationSenderId, avatarFile, _fileService, out var avatarPath, out var invalidFileName))
+                {
+                    return PhysicalFile(avatarPath!, "image/png");
+                }
+                if (invalidFileName)
+                {
+                    return BadRequestError("Invalid avatar file name.");
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogDebug(ex, "[MediaController] Failed to read integration avatar file for {SenderId}", integrationSenderId);
+            }
+        }
+
+        try
+        {
+            var bytes = _avatarGenerator.GenerateIntegrationAvatar(profileColor, defaultColor);
+            return File(bytes, "image/png");
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "[MediaController] Failed to generate default integration avatar for {SenderId}", integrationSenderId);
+        }
+
         return GetIcon();
     }
 }

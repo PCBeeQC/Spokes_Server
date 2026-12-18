@@ -35,16 +35,7 @@ public class MigrationRunnerService : IMigrationRunner
         _logger = logger;
     }
 
-    /// <summary>
-    /// Protected parameterless constructor strictly reserved for mock proxy frameworks (e.g. Moq).
-    /// </summary>
-    protected MigrationRunnerService()
-    {
-        _steps = Array.Empty<IMigrationStep>();
-        _dataPath = "Data";
-        _persistence = null;
-        _logger = null;
-    }
+    private static readonly JsonSerializerOptions s_ledgerJsonOptions = new() { WriteIndented = true };
 
     private string HistoryFilePath => Path.Combine(_dataPath, "MigrationHistory.json");
 
@@ -70,12 +61,8 @@ public class MigrationRunnerService : IMigrationRunner
 
     private void SaveLedger(MigrationHistoryLedger ledger)
     {
-        var path = HistoryFilePath;
-        Directory.CreateDirectory(_dataPath);
-        var tempPath = path + ".tmp";
-        var json = JsonSerializer.Serialize(ledger, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, path, overwrite: true);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(ledger, s_ledgerJsonOptions);
+        DiskPersistenceService.WriteBytesAtomic(HistoryFilePath, bytes);
     }
 
     /// <summary>
@@ -115,7 +102,6 @@ public class MigrationRunnerService : IMigrationRunner
             appliedKeys.Add(step.MigrationKey);
 
             summary.ExecutedSteps++;
-            summary.AppliedKeys.Add(step.MigrationKey);
             _logger?.LogInformation("[MigrationRunner] Successfully applied {Key}.", step.MigrationKey);
         }
 

@@ -9,7 +9,9 @@ public class ChatIndexEntry
     public string ChannelId { get; set; } = string.Empty;
     public DateTime SentAt { get; set; }
     public string SenderId { get; set; } = string.Empty;
+    public string? SenderDisplayName { get; set; }
     public bool IsDeleted { get; set; }
+    public bool IsModerationDeleted { get; set; }
     public bool IsEncrypted { get; set; }
 
     /// <summary>
@@ -34,6 +36,11 @@ public class ChatIndexEntry
     /// IDs of any polls mentioned in this message. Stored in index metadata to avoid disk reads during cross-channel poll synchronization.
     /// </summary>
     public List<string> MentionedPollIds { get; set; } = [];
+
+    /// <summary>
+    /// IDs of any calendar events mentioned in this message. Stored in index metadata to avoid disk reads during channel event synchronization.
+    /// </summary>
+    public List<string> MentionedEventIds { get; set; } = [];
 
     /// <summary>
     /// True if the message contains image attachments or inline GIF media.

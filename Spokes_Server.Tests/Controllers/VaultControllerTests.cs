@@ -181,12 +181,12 @@ public class VaultControllerTests : TestDataTestBase
         Assert.False(string.IsNullOrEmpty(persisted.VaultNonce));
 
         // Verify ChatVaultKey.v2 structured DataProtection round-trip decryption bound to session & nonce
-        var payload = VaultCookieProtector.UnprotectAndValidate(
+        var payload = VaultCookieProtector.TryUnprotectAndValidate(
             _dataProtection,
             vaultKey!,
             TestEmployeeId,
             session.Id,
-            persisted.VaultNonce);
+            persisted.VaultNonce)?.Payload;
         Assert.NotNull(payload);
         Assert.Equal(password, payload!.Password);
 
@@ -360,126 +360,54 @@ public class VaultControllerTests : TestDataTestBase
 
     #region Status Tests
 
-    [Fact]
-    public void Status_WebClient_WithCookiePresent_ReturnsHasCookieTrue()
+    [Theory]
+    [InlineData("chat_vault_key=some_encrypted_token", false, true)]
+    [InlineData("other_session=xyz123", false, false)]
+    [InlineData(null, false, false)]
+    [InlineData(null, true, false)] // Web client ignores session HasVaultCookie flag
+    public void Status_WebClient_ReturnsExpectedHasCookie(string? cookieHeader, bool sessionHasVaultCookie, bool expectedHasCookie)
     {
-        _controller.Request.Headers["Cookie"] = "chat_vault_key=some_encrypted_token";
+        if (cookieHeader != null)
+        {
+            _controller.Request.Headers["Cookie"] = cookieHeader;
+        }
+        if (sessionHasVaultCookie)
+        {
+            SetActiveSession(CreateAndSaveSession(hasVaultCookie: true));
+        }
 
-        var result = _controller.Status();
+        var json = GetJsonResponse(_controller.Status());
 
-        var json = GetJsonResponse(result);
-        Assert.True(json.GetProperty("hasCookie").GetBoolean());
+        Assert.Equal(expectedHasCookie, json.GetProperty("hasCookie").GetBoolean());
     }
 
-    [Fact]
-    public void Status_WebClient_WithoutCookie_ReturnsHasCookieFalse()
+    [Theory]
+    [InlineData("mobile", null, null, true, true, false, true)]
+    [InlineData("MOBILE", null, null, true, true, false, true)]
+    [InlineData(null, "MyApp/1.0 Capacitor iOS", null, true, false, false, false)]
+    [InlineData("mobile", null, null, false, false, false, false)]
+    [InlineData("mobile", null, "chat_vault_key=cookie_present", true, false, false, false)] // Mobile ignores request cookie
+    [InlineData("mobile", null, null, true, true, true, false)] // Revoked session
+    public void Status_MobileClient_ReturnsExpectedHasCookie(
+        string? clientHeader,
+        string? userAgent,
+        string? cookieHeader,
+        bool hasActiveSession,
+        bool sessionHasVaultCookie,
+        bool isRevoked,
+        bool expectedHasCookie)
     {
-        _controller.Request.Headers["Cookie"] = "other_session=xyz123";
+        if (clientHeader != null) _controller.Request.Headers["X-Spokes-Client"] = clientHeader;
+        if (userAgent != null) _controller.Request.Headers["User-Agent"] = userAgent;
+        if (cookieHeader != null) _controller.Request.Headers["Cookie"] = cookieHeader;
+        if (hasActiveSession)
+        {
+            SetActiveSession(CreateAndSaveSession(hasVaultCookie: sessionHasVaultCookie, isRevoked: isRevoked));
+        }
 
-        var result = _controller.Status();
+        var json = GetJsonResponse(_controller.Status());
 
-        var json = GetJsonResponse(result);
-        Assert.False(json.GetProperty("hasCookie").GetBoolean());
-    }
-
-    [Fact]
-    public void Status_WebClient_NoCookiesAtAll_ReturnsHasCookieFalse()
-    {
-        var result = _controller.Status();
-
-        var json = GetJsonResponse(result);
-        Assert.False(json.GetProperty("hasCookie").GetBoolean());
-    }
-
-    [Fact]
-    public void Status_WebClient_IgnoresSessionHasVaultCookieFlag()
-    {
-        // Even if session has HasVaultCookie = true, web client only checks Request.Cookies
-        var session = CreateAndSaveSession(hasVaultCookie: true);
-        SetActiveSession(session);
-
-        var result = _controller.Status();
-
-        var json = GetJsonResponse(result);
-        Assert.False(json.GetProperty("hasCookie").GetBoolean());
-    }
-
-    [Fact]
-    public void Status_MobileClientViaHeader_ActiveSessionWithVaultCookie_ReturnsHasCookieTrue()
-    {
-        _controller.Request.Headers["X-Spokes-Client"] = "mobile";
-        var session = CreateAndSaveSession(hasVaultCookie: true);
-        SetActiveSession(session);
-
-        var result = _controller.Status();
-
-        var json = GetJsonResponse(result);
-        Assert.True(json.GetProperty("hasCookie").GetBoolean());
-    }
-
-    [Fact]
-    public void Status_MobileClientViaHeader_CaseInsensitive_ReturnsHasCookieTrue()
-    {
-        _controller.Request.Headers["X-Spokes-Client"] = "MOBILE";
-        var session = CreateAndSaveSession(hasVaultCookie: true);
-        SetActiveSession(session);
-
-        var result = _controller.Status();
-
-        var json = GetJsonResponse(result);
-        Assert.True(json.GetProperty("hasCookie").GetBoolean());
-    }
-
-    [Fact]
-    public void Status_MobileClientViaUserAgent_ActiveSessionWithoutVaultCookie_ReturnsHasCookieFalse()
-    {
-        _controller.Request.Headers["User-Agent"] = "MyApp/1.0 Capacitor iOS";
-        var session = CreateAndSaveSession(hasVaultCookie: false);
-        SetActiveSession(session);
-
-        var result = _controller.Status();
-
-        var json = GetJsonResponse(result);
-        Assert.False(json.GetProperty("hasCookie").GetBoolean());
-    }
-
-    [Fact]
-    public void Status_MobileClient_NoActiveSession_ReturnsHasCookieFalse()
-    {
-        _controller.Request.Headers["X-Spokes-Client"] = "mobile";
-
-        var result = _controller.Status();
-
-        var json = GetJsonResponse(result);
-        Assert.False(json.GetProperty("hasCookie").GetBoolean());
-    }
-
-    [Fact]
-    public void Status_MobileClient_IgnoresRequestCookie()
-    {
-        // For mobile, status checks session flag, not request cookies
-        _controller.Request.Headers["X-Spokes-Client"] = "mobile";
-        _controller.Request.Headers["Cookie"] = "chat_vault_key=cookie_present";
-        var session = CreateAndSaveSession(hasVaultCookie: false);
-        SetActiveSession(session);
-
-        var result = _controller.Status();
-
-        var json = GetJsonResponse(result);
-        Assert.False(json.GetProperty("hasCookie").GetBoolean());
-    }
-
-    [Fact]
-    public void Status_MobileClient_RevokedSession_ReturnsHasCookieFalse()
-    {
-        _controller.Request.Headers["X-Spokes-Client"] = "mobile";
-        var session = CreateAndSaveSession(hasVaultCookie: true, isRevoked: true);
-        SetActiveSession(session);
-
-        var result = _controller.Status();
-
-        var json = GetJsonResponse(result);
-        Assert.False(json.GetProperty("hasCookie").GetBoolean());
+        Assert.Equal(expectedHasCookie, json.GetProperty("hasCookie").GetBoolean());
     }
 
     #endregion

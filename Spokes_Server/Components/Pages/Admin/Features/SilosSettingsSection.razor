@@ -1,0 +1,446 @@
+@inherits SpokesComponentBase
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Core.Services.UI
+@using Spokes_Server.Components.Dialogs.Admin
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject ISiloService SiloService
+@inject SiloStateService SiloState
+@inject Database Db
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject IStringLocalizer<AppResources> Loc
+@inject AppLabelService AppLabels
+
+<SettingsCard Title="@Loc["Silos"]"
+              Icon="@Icons.Material.Filled.Hub"
+              Description="@Loc["Silos are used to organize users into separate groups."]"
+              ShowDivider="false">
+    <HeaderActions>
+        <MudButton Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.Add"
+                   OnClick="OpenCreateDialogAsync">
+            @Loc["Create Silo"]
+        </MudButton>
+    </HeaderActions>
+
+    <ChildContent>
+        @if (_silos.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Text">
+                @Loc["No silos configured yet."]
+            </MudAlert>
+        }
+        else
+        {
+            <MudGrid Spacing="2" Class="mb-4 align-center">
+                <MudItem xs="12" sm="12" md="12">
+                    <MudSelect T="string"
+                               Label="@Loc["Default Silo for New Users"]"
+                               Value="@_defaultSiloId"
+                               ValueChanged="OnDefaultSiloChanged"
+                               ToStringFunc="@GetDefaultSiloLabel"
+                               Variant="Variant.Outlined"
+                               Margin="Margin.Dense"
+                               ShrinkLabel="true"
+                               HelperText="@Loc["Pre-selected when approving server-wide join requests and used for auto-provisioned SSO users. Choose None to leave new users without a silo."]">
+                        <MudSelectItem T="string" Value="@string.Empty">@Loc["-- None (No Default Silo) --"]</MudSelectItem>
+                        @foreach (var s in _silos)
+                        {
+                            <MudSelectItem T="string" Value="@s.Id">
+                                <div class="d-flex align-center gap-2">
+                                    <MudIcon Icon="@SiloConstants.ResolveIcon(s.Icon)" Size="Size.Small" Style="@($"color: {SiloConstants.ResolveColor(s.Color)}; font-size: 16px;")" />
+                                    <span>@s.Name</span>
+                                </div>
+                            </MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+            </MudGrid>
+
+            <MudStack Spacing="3">
+                @for (int i = 0; i < _silos.Count; i++)
+                {
+                    var silo = _silos[i];
+                    var isFirstSilo = i == 0;
+                    var isLastSilo = i == _silos.Count - 1;
+                    var isExpanded = _expandedSiloIds.Contains(silo.Id);
+                    var members = ResolveEmployees(silo.MemberIds);
+                    var managers = ResolveEmployees(silo.ManagerIds);
+                    var isCurrentUserMember = CurrentUser != null && silo.IsMember(CurrentUser.Id);
+                    var siloIcon = string.IsNullOrWhiteSpace(silo.Icon) ? Icons.Material.Filled.Hub : silo.Icon;
+                    var siloColor = string.IsNullOrWhiteSpace(silo.Color) ? SiloConstants.DefaultColor : silo.Color;
+
+                    <MudPaper Outlined="true" Class="pa-4 rounded-lg" Style="@($"border-left: 4px solid {siloColor};")">
+                        <div class="d-flex flex-wrap justify-space-between align-center gap-3">
+                            <div class="d-flex flex-column gap-2" style="min-width: 0; flex: 1 1 240px;">
+                                <div class="d-flex align-center gap-3" style="min-width: 0;">
+                                    <MudAvatar Size="Size.Medium" Class="flex-shrink-0" Style="@($"background-color: {siloColor}; color: #FFFFFF;")">
+                                        <MudIcon Icon="@siloIcon" Size="Size.Small" />
+                                    </MudAvatar>
+                                    <div style="min-width: 0;">
+                                        <div class="d-flex align-center flex-wrap gap-2">
+                                            <MudText Typo="Typo.subtitle1" Style="font-weight: 600; line-height: 1.25;">@silo.Name</MudText>
+                                            @if (silo.IsDefault)
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Class="ma-0">@Loc["Default"]</MudChip>
+                                            }
+                                        </div>
+                                        @if (!string.IsNullOrWhiteSpace(silo.Description))
+                                        {
+                                            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary); line-height: 1.35;" Class="mt-1">
+                                                @silo.Description
+                                            </MudText>
+                                        }
+                                    </div>
+                                </div>
+
+                                <div class="d-flex align-center flex-wrap gap-2" style="padding-left: 52px;">
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Icon="@Icons.Material.Filled.People" Class="ma-0">
+                                        @(members.Count == 1 ? Loc["1 member"].Value : string.Format(Loc["{0} silo members"].Value, members.Count))
+                                    </MudChip>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" Icon="@Icons.Material.Filled.AdminPanelSettings" Class="ma-0">
+                                        @(managers.Count == 1 ? Loc["1 manager"].Value : string.Format(Loc["{0} managers"].Value, managers.Count))
+                                    </MudChip>
+                                </div>
+                            </div>
+
+                            <div class="d-flex align-center flex-wrap gap-2">
+                                @if (CurrentUser != null)
+                                {
+                                    @if (isCurrentUserMember)
+                                    {
+                                        <MudButton Variant="Variant.Outlined"
+                                                   Color="Color.Success"
+                                                   Size="Size.Small"
+                                                   StartIcon="@Icons.Material.Filled.CheckCircle"
+                                                   OnClick="@(() => ToggleSelfMembership(silo, join: false))">
+                                            @Loc["Joined"]
+                                        </MudButton>
+                                    }
+                                    else
+                                    {
+                                        <MudButton Variant="Variant.Outlined"
+                                                   Color="Color.Default"
+                                                   Size="Size.Small"
+                                                   StartIcon="@Icons.Material.Filled.Login"
+                                                   OnClick="@(() => ToggleSelfMembership(silo, join: true))">
+                                            @Loc["Join"]
+                                        </MudButton>
+                                    }
+                                }
+
+                                <MudButton Variant="Variant.Text"
+                                           Size="Size.Small"
+                                           StartIcon="@(isExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                                           OnClick="@(() => ToggleExpand(silo.Id))">
+                                    @Loc["Roster"]
+                                </MudButton>
+
+                                @if (_silos.Count > 1)
+                                {
+                                    <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowUp"
+                                                   Size="Size.Small"
+                                                   Disabled="@isFirstSilo"
+                                                   OnClick="@(() => MoveSilo(silo, -1))"
+                                                   title="@Loc["Move up"]"
+                                                   aria-label="@Loc["Move up"]" />
+                                    <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowDown"
+                                                   Size="Size.Small"
+                                                   Disabled="@isLastSilo"
+                                                   OnClick="@(() => MoveSilo(silo, 1))"
+                                                   title="@Loc["Move down"]"
+                                                   aria-label="@Loc["Move down"]" />
+                                }
+
+                                <MudIconButton Icon="@Icons.Material.Filled.Edit"
+                                               Size="Size.Small"
+                                               OnClick="@(() => OpenEditDialogAsync(silo))"
+                                               title="@Loc["Edit Silo"]" />
+
+                                @if (!silo.IsDefault && _silos.Count > 1)
+                                {
+                                    <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                                   Size="Size.Small"
+                                                   Color="Color.Error"
+                                                   OnClick="@(() => PromptDeleteSiloAsync(silo))"
+                                                   title="@Loc["Delete Silo"]" />
+                                }
+                            </div>
+                        </div>
+
+                        @if (isExpanded)
+                        {
+                            <MudDivider Class="my-3" />
+                            <MudGrid Spacing="2">
+                                <MudItem xs="12" md="5">
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600;" Class="mb-1 d-block">
+                                        @Loc["Silo Managers"]
+                                    </MudText>
+                                    @if (managers.Count == 0)
+                                    {
+                                        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                                            @Loc["No managers assigned"]
+                                        </MudText>
+                                    }
+                                    else
+                                    {
+                                        <div class="d-flex flex-wrap gap-1">
+                                            @foreach (var mgr in managers)
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning" Icon="@Icons.Material.Filled.Shield">
+                                                    @mgr.FullName
+                                                </MudChip>
+                                            }
+                                        </div>
+                                    }
+                                </MudItem>
+                                <MudItem xs="12" md="7">
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600;" Class="mb-1 d-block">
+                                        @string.Format(Loc["{0} ({1})"].Value, AppLabels.Employees, members.Count)
+                                    </MudText>
+                                    @if (members.Count == 0)
+                                    {
+                                        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                                            @Loc["No members yet"]
+                                        </MudText>
+                                    }
+                                    else
+                                    {
+                                        <div class="d-flex flex-wrap gap-1">
+                                            @foreach (var member in members)
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Variant="Variant.Text">
+                                                    @member.FullName
+                                                </MudChip>
+                                            }
+                                        </div>
+                                    }
+                                </MudItem>
+                            </MudGrid>
+                        }
+                    </MudPaper>
+                }
+            </MudStack>
+        }
+
+        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="mt-3 d-block">
+            @Loc["Tip: Channels, invite links, join requests, and silo appearance for silos you manage are handled from the Silo Admin dashboard."]
+        </MudText>
+    </ChildContent>
+</SettingsCard>
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+
+    private List<Silo> _silos = [];
+    private string _defaultSiloId = string.Empty;
+    private Dictionary<string, Employee> _employeeMap = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _expandedSiloIds = new(StringComparer.Ordinal);
+
+    protected override void OnInitialized()
+    {
+        SiloState.SiloChanged += HandleSiloChanged;
+        SiloState.SiloDeleted += HandleSiloDeleted;
+        SiloState.SiloOrdersChanged += HandleSiloOrdersChanged;
+        LoadData();
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        SiloState.SiloChanged -= HandleSiloChanged;
+        SiloState.SiloDeleted -= HandleSiloDeleted;
+        SiloState.SiloOrdersChanged -= HandleSiloOrdersChanged;
+        return base.DisposeAsync();
+    }
+
+    private void LoadData()
+    {
+        SiloService.EnsureDefaultSiloAndMigrate();
+        _silos = SiloService.GetAllSilos();
+        _defaultSiloId = SiloService.GetDefaultNewUserSilo()?.Id ?? string.Empty;
+        _employeeMap = Db.Employees.GetAll()
+            .Where(e => !e.IsSystem)
+            .ToDictionary(e => e.Id, e => e, StringComparer.Ordinal);
+    }
+
+    private string GetDefaultSiloLabel(string? id) =>
+        string.IsNullOrWhiteSpace(id)
+            ? Loc["-- None (No Default Silo) --"].Value
+            : (_silos.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.Ordinal))?.Name ?? id);
+
+    private void OnDefaultSiloChanged(string? siloId)
+    {
+        if (CurrentUser == null) return;
+        var nextId = siloId ?? string.Empty;
+        if (string.Equals(_defaultSiloId, nextId, StringComparison.Ordinal)) return;
+
+        var res = SiloService.SetDefaultNewUserSilo(nextId, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update default silo."].Value, Severity.Error);
+            return;
+        }
+
+        LoadData();
+        var label = string.IsNullOrWhiteSpace(nextId)
+            ? Loc["None"].Value
+            : (_silos.FirstOrDefault(s => string.Equals(s.Id, nextId, StringComparison.Ordinal))?.Name ?? nextId);
+        Snackbar.Add(string.Format(Loc["Default silo for new users set to '{0}'."].Value, label), Severity.Success);
+    }
+
+    private void HandleSiloChanged(Silo silo)
+    {
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            LoadData();
+            StateHasChanged();
+        });
+    }
+
+    private void HandleSiloDeleted(string siloId)
+    {
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            LoadData();
+            StateHasChanged();
+        });
+    }
+
+    private void HandleSiloOrdersChanged()
+    {
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            LoadData();
+            StateHasChanged();
+        });
+    }
+
+    private void MoveSilo(Silo silo, int delta)
+    {
+        if (CurrentUser == null) return;
+        int idx = _silos.FindIndex(s => string.Equals(s.Id, silo.Id, StringComparison.Ordinal));
+        int swapIdx = idx + delta;
+        if (idx < 0 || swapIdx < 0 || swapIdx >= _silos.Count) return;
+
+        var reordered = _silos.ToList();
+        (reordered[idx], reordered[swapIdx]) = (reordered[swapIdx], reordered[idx]);
+
+        var orders = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < reordered.Count; i++)
+        {
+            orders[reordered[i].Id] = i;
+        }
+
+        var res = SiloService.UpdateSiloOrders(orders, CurrentUser.Id, syncCategoryBlocks: true);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update default silo order."].Value, Severity.Error);
+            return;
+        }
+
+        LoadData();
+    }
+
+    private List<Employee> ResolveEmployees(IEnumerable<string> ids) =>
+        ids.Select(id => _employeeMap.TryGetValue(id, out var emp) ? emp : null)
+           .Where(e => e != null && e.IsActive && !e.IsBanned)
+           .Cast<Employee>()
+           .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+           .ToList();
+
+    private void ToggleExpand(string siloId)
+    {
+        if (!_expandedSiloIds.Add(siloId))
+        {
+            _expandedSiloIds.Remove(siloId);
+        }
+    }
+
+    private void ToggleSelfMembership(Silo silo, bool join)
+    {
+        if (CurrentUser == null) return;
+        var res = SiloService.SetAdminSelfMembership(silo.Id, CurrentUser.Id, join);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Could not update membership."].Value, Severity.Error);
+            return;
+        }
+
+        LoadData();
+        Snackbar.Add(
+            join
+                ? string.Format(Loc["Joined silo '{0}'. Its channels are now visible in your Chat sidebar."].Value, silo.Name)
+                : string.Format(Loc["Left silo '{0}'. Its channels are hidden from your Chat sidebar."].Value, silo.Name),
+            Severity.Success);
+    }
+
+    private async Task OpenCreateDialogAsync()
+    {
+        if (CurrentUser == null) return;
+        var parameters = new DialogParameters<SiloDialog>
+        {
+            { x => x.ActingUserId, CurrentUser.Id }
+        };
+        var dialog = await DialogService.ShowAsync<SiloDialog>(Loc["Create Silo"].Value, parameters, new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true
+        });
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+        {
+            LoadData();
+        }
+    }
+
+    private async Task OpenEditDialogAsync(Silo silo)
+    {
+        if (CurrentUser == null) return;
+        var parameters = new DialogParameters<SiloDialog>
+        {
+            { x => x.ExistingSilo, silo },
+            { x => x.ActingUserId, CurrentUser.Id }
+        };
+        var dialog = await DialogService.ShowAsync<SiloDialog>(Loc["Edit Silo"].Value, parameters, new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true
+        });
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+        {
+            LoadData();
+        }
+    }
+
+    private async Task PromptDeleteSiloAsync(Silo silo)
+    {
+        if (CurrentUser == null) return;
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Delete Silo?"].Value,
+            string.Format(Loc["Are you sure you want to permanently delete the silo '{0}'?\n\nAll channels, categories, groups, and invite links belonging to this silo will be deleted. User accounts will not be deleted."].Value, silo.Name),
+            yesText: Loc["Delete Silo"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmed == true)
+        {
+            var res = await SiloService.DeleteSiloAsync(silo.Id, CurrentUser.Id);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete silo."].Value, Severity.Error);
+                return;
+            }
+
+            LoadData();
+            Snackbar.Add(string.Format(Loc["Deleted silo '{0}'."].Value, silo.Name), Severity.Success);
+        }
+    }
+}

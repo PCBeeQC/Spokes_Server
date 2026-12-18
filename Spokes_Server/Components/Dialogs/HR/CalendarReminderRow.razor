@@ -2,7 +2,7 @@
 <MudPaper Elevation="0" Outlined="true" Class="px-2 px-sm-3 py-2 rounded-lg w-100" Style="background-color: var(--mud-palette-background-grey);">
     <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="w-100" Justify="Justify.FlexStart" StretchItems="StretchItems.None"> 
         <MudIcon Icon="@Icon" Size="Size.Small" Color="@IconColor" Class="flex-shrink-0" />
-        <MudNumericField Value="@Reminder.Value"
+        <SpokesNumericField Value="@Reminder.Value"
                          ValueChanged="@HandleValueChanged"
                          T="int"
                          Min="@MinValue"

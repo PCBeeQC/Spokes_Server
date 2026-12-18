@@ -1,7 +1,7 @@
 <MudDialog>
     <DialogContent>
         <MudText Typo="Typo.body2" Class="mb-4">@Loc["Please select a reason for reporting this message."]</MudText>
-        <MudSelect T="string" @bind-Value="_reason" Label="@Loc["Reason"]" AnchorOrigin="Origin.BottomCenter" Variant="Variant.Outlined">
+        <MudSelect T="string" @bind-Value="_reason" Label="@Loc["Reason"]" AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft" Variant="Variant.Outlined">
             <MudSelectItem Value="@("Harassment or Bullying")">@Loc["Harassment or Bullying"]</MudSelectItem>
             <MudSelectItem Value="@("Hate Speech")">@Loc["Hate Speech"]</MudSelectItem>
             <MudSelectItem Value="@("Spam or Scams")">@Loc["Spam or Scams"]</MudSelectItem>

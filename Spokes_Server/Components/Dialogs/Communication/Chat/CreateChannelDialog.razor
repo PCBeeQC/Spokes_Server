@@ -1,9 +1,13 @@
 @using Spokes_Server.Components.Dialogs
 @using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Modules
 @using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Silos
 @using System.Security.Claims
 @inject Database Db
+@inject ISiloService SiloService
 @inject IDialogService DialogService
 @inject AppLabelService AppLabels
 @inject IUserPrivacyService PrivacyService
@@ -49,6 +53,17 @@
                     </div>
                     
                     <MudTextField T="string" Margin="Margin.Dense" Label="@Loc["Description"]" @bind-Value="Description" Lines="2" Variant="Variant.Outlined" Class="ma-0" Disabled="IsChannelLocked" />
+
+                    @if (ExistingChannel == null && _availableSilos.Count > 1 && SelectedAccessType != "Project")
+                    {
+                        <MudSelect Margin="Margin.Dense" T="string" Label="@Loc["Silo"]" Value="SelectedSiloId" ValueChanged="OnSiloChanged"
+                                   AnchorOrigin="Origin.BottomLeft" Variant="Variant.Outlined" Class="ma-0" Disabled="IsChannelLocked">
+                            @foreach (var silo in _availableSilos)
+                            {
+                                <MudSelectItem T="string" Value="@silo.Id">@silo.Name</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
                     
                     @if (SelectedAccessType == "Public")
                     {
@@ -87,7 +102,11 @@
                         {
                             <MudSelectItem Value="@("Public")">@Loc["Public (Everyone)"]</MudSelectItem>
                         }
-                        <MudSelectItem Value="@("Restricted")">@string.Format(Loc["Restricted (Specific {0}/People)"].Value, AppLabels.Teams)</MudSelectItem>
+                        <MudSelectItem Value="@("Restricted")">
+                            @(AppLabels.SupportsTeams
+                                ? string.Format(Loc["Restricted (Specific {0}/People)"].Value, AppLabels.Teams)
+                                : string.Format(Loc["Restricted (Specific {0})"].Value, AppLabels.Employees))
+                        </MudSelectItem>
                         @if (ActiveProjectAccess != null && AllProjects.Count > 0)
                         {
                             <MudSelectItem Value="@("Project")">@ProjectUiLabels.LinkedToProjectOption</MudSelectItem>
@@ -97,27 +116,34 @@
                     @if (SelectedAccessType == "Public" && PrivacyService.GetPrivacyConfig().PublicChannels == PublicChannelPolicy.AnnouncementOnly)
                     {
                         <MudAlert Severity="Severity.Info" Dense="true" Class="mt-1">
-                            @Loc["Public channels on this server are restricted to announcements only. Only authorized users or teams can post."]
+                            @(AppLabels.SupportsTeams
+                                ? string.Format(Loc["Public channels on this server are restricted to announcements only. Only authorized users or {0} can post."].Value, AppLabels.Teams.ToLower())
+                                : string.Format(Loc["Public channels on this server are restricted to announcements only. Only authorized {0} can post."].Value, AppLabels.Employees.ToLower()))
                         </MudAlert>
                     }
 
                     @if (SelectedAccessType == "Restricted")
                     {
-                        <div class="mt-2">
-                            <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed"] @(AppLabels.Teams)</MudText>
-                            <TeamMultiPicker @bind-SelectedTeamIds="SelectedTeamIds"
-                                             Teams="@AllTeams"
-                                             Label="@(string.Format(Loc["Add {0}"].Value, AppLabels.Team))"
-                                             Disabled="@IsChannelLocked" />
-                        </div>
+                        @if (AppLabels.SupportsTeams)
+                        {
+                            <div class="mt-2">
+                                <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed"] @(AppLabels.Teams)</MudText>
+                                <TeamMultiPicker @bind-SelectedTeamIds="SelectedTeamIds"
+                                                 Teams="@ScopedTeams"
+                                                 Label="@(string.Format(Loc["Add {0}"].Value, AppLabels.Team))"
+                                                 Disabled="@IsChannelLocked" />
+                            </div>
+                        }
 
                         <div class="mt-2">
                             <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed Users"]</MudText>
-                            <EmployeeMultiPicker @bind-SelectedUserIds="SelectedUserIds"
-                                                 Employees="@AllEmployees"
-                                                 ExcludeCurrentUser="false"
-                                                 Label="@Loc["Add User"]"
-                                                 Disabled="@IsChannelLocked" />
+                            <UserSelect MultiSelection="true"
+                                        SelectedUserIds="@SelectedUserIds"
+                                        SelectedUserIdsChanged="@(ids => SelectedUserIds = ids.ToList())"
+                                        Employees="@ScopedEmployees"
+                                        ExcludeCurrentUser="false"
+                                        Label="@Loc["Add User"]"
+                                        Disabled="@IsChannelLocked" />
                         </div>
                     }
                     else if (SelectedAccessType == "Project")
@@ -158,23 +184,32 @@
                     @if (IsAnnouncementOnly)
                     {
                         <div class="px-4 py-4 d-flex flex-column gap-3">
-                            <MudText Color="Color.Info" Typo="Typo.caption" Class="mb-1">@string.Format(Loc["Only specific users or {0} will be allowed to post messages in this channel."].Value, AppLabels.Teams.ToLower())</MudText>
+                            <MudText Color="Color.Info" Typo="Typo.caption" Class="mb-1">
+                                @(AppLabels.SupportsTeams
+                                    ? string.Format(Loc["Only specific users or {0} will be allowed to post messages in this channel."].Value, AppLabels.Teams.ToLower())
+                                    : string.Format(Loc["Only specific {0} will be allowed to post messages in this channel."].Value, AppLabels.Employees.ToLower()))
+                            </MudText>
                             
-                            <div>
-                                <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed"] @(AppLabels.Teams)</MudText>
-                                <TeamMultiPicker @bind-SelectedTeamIds="AllowedPostTeamIds"
-                                                 Teams="@AllTeams"
-                                                 Label="@(string.Format(Loc["Add {0} to Post"].Value, AppLabels.Team))"
-                                                 Disabled="@IsChannelLocked" />
-                            </div>
+                            @if (AppLabels.SupportsTeams)
+                            {
+                                <div>
+                                    <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed"] @(AppLabels.Teams)</MudText>
+                                    <TeamMultiPicker @bind-SelectedTeamIds="AllowedPostTeamIds"
+                                                     Teams="@AllTeams"
+                                                     Label="@(string.Format(Loc["Add {0} to Post"].Value, AppLabels.Team))"
+                                                     Disabled="@IsChannelLocked" />
+                                </div>
+                            }
 
                             <div class="mt-2">
                                 <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Allowed Users"]</MudText>
-                                <EmployeeMultiPicker @bind-SelectedUserIds="AllowedPostUserIds"
-                                                     Employees="@AllEmployees"
-                                                     ExcludeCurrentUser="false"
-                                                     Label="@Loc["Add User to Post"]"
-                                                     Disabled="@IsChannelLocked" />
+                                <UserSelect MultiSelection="true"
+                                            SelectedUserIds="@AllowedPostUserIds"
+                                            SelectedUserIdsChanged="@(ids => AllowedPostUserIds = ids.ToList())"
+                                            Employees="@AllEmployees"
+                                            ExcludeCurrentUser="false"
+                                            Label="@Loc["Add User to Post"]"
+                                            Disabled="@IsChannelLocked" />
                             </div>
                         </div>
                     }
@@ -206,6 +241,37 @@
                 }
             </MudPaper>
 
+            @* --- Default Notifications Card --- *@
+            @if (ExistingChannel?.ChannelType != ChatChannelType.Direct)
+            {
+                <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                    <div class="d-flex align-center px-4 py-3">
+                        <MudIcon Icon="@Icons.Material.Filled.Notifications" Size="Size.Small" Class="mr-2 flex-shrink-0" />
+                        <MudText Typo="Typo.subtitle2">@Loc["Default Notifications"]</MudText>
+                    </div>
+                    <MudDivider />
+                    <div class="px-4 py-4 d-flex flex-column gap-2">
+                        <MudSelect Margin="Margin.Dense"
+                                   T="string"
+                                   Label="@Loc["Default notification level"]"
+                                   Value="@(DefaultNotificationLevel ?? string.Empty)"
+                                   ValueChanged="@(v => DefaultNotificationLevel = string.IsNullOrWhiteSpace(v) ? null : v)"
+                                   AnchorOrigin="Origin.BottomLeft"
+                                   Variant="Variant.Outlined"
+                                   Class="ma-0"
+                                   Disabled="IsChannelLocked">
+                            <MudSelectItem T="string" Value="@(string.Empty)">@GetServerDefaultLabel()</MudSelectItem>
+                            <MudSelectItem T="string" Value="@ChatNotificationLevel.All">@Loc["All Messages"]</MudSelectItem>
+                            <MudSelectItem T="string" Value="@ChatNotificationLevel.Mentions">@Loc["Mentions Only"]</MudSelectItem>
+                            <MudSelectItem T="string" Value="@ChatNotificationLevel.None">@Loc["Muted"]</MudSelectItem>
+                        </MudSelect>
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                            @Loc["Applies to members using the default setting. Members who customized their notifications won't be changed."]
+                        </MudText>
+                    </div>
+                </MudPaper>
+            }
+
             @* --- Encryption Card --- *@
             <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
                 <div class="d-flex align-center justify-space-between ps-4 pe-2 py-1">
@@ -230,13 +296,13 @@
         {
             @if (ExistingChannel.IsArchived)
             {
-                <MudButton Color="Color.Warning" OnClick="UnarchiveChannel" StartIcon="@Icons.Material.Filled.Unarchive" Disabled="IsChannelLocked">
+                <MudButton Color="Color.Warning" OnClick="@(() => SetArchiveStateAndClose(false))" StartIcon="@Icons.Material.Filled.Unarchive" Disabled="IsChannelLocked">
                     @Loc["Unarchive"]
                 </MudButton>
             }
             else
             {
-                <MudButton Color="Color.Warning" OnClick="ArchiveChannel" StartIcon="@Icons.Material.Filled.Archive" Disabled="IsChannelLocked">
+                <MudButton Color="Color.Warning" OnClick="@(() => SetArchiveStateAndClose(true))" StartIcon="@Icons.Material.Filled.Archive" Disabled="IsChannelLocked">
                     @Loc["Archive"]
                 </MudButton>
             }
@@ -263,6 +329,25 @@
     [Parameter] public ChatChannel? ExistingChannel { get; set; }
     [Parameter] public string? InitialAccessType { get; set; }
     [Parameter] public string? InitialCategoryId { get; set; }
+    [Parameter] public string? InitialSiloId { get; set; }
+
+    private List<Silo> _availableSilos = [];
+    private string? SelectedSiloId { get; set; }
+
+    private List<Team> ScopedTeams => string.IsNullOrWhiteSpace(SelectedSiloId)
+        ? AllTeams
+        : AllTeams.Where(t => string.Equals(SiloConstants.NormalizeSiloId(t.SiloId), SelectedSiloId, StringComparison.Ordinal)).ToList();
+
+    private List<Employee> ScopedEmployees
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(SelectedSiloId)) return AllEmployees;
+            var silo = SiloService.GetSilo(SelectedSiloId);
+            if (silo == null) return AllEmployees;
+            return AllEmployees.Where(e => silo.IsMember(e.Id)).ToList();
+        }
+    }
 
     private bool IsChannelLocked => ExistingChannel?.IsEncrypted == true && !ScopedKeystore.IsUnlocked;
 
@@ -293,6 +378,7 @@
     
     private bool IsEncrypted { get; set; }
     private int AudioBitrateKbps { get; set; } = 96;
+    private string? DefaultNotificationLevel { get; set; }
 
     [Parameter] public Employee? CurrentUser { get; set; }
     private Employee? _effectiveUser;
@@ -331,7 +417,6 @@
     private List<string> AllowedPostUserIds { get; set; } = [];
 
     private string SelectedProjectId { get; set; } = "";
-    private bool IsFriendEdition => Db.CompanyProfile.Get()?.Edition == "Family";
 
     protected override async Task OnInitializedAsync()
     {
@@ -342,6 +427,7 @@
             _effectiveUser = UserService.GetEmployee(authState.User);
         }
 
+        LoadAvailableSilos();
         LoadCategories();
         ScopedKeystore.OnUnlocked += HandleKeystoreStateChanged;
         ScopedKeystore.OnLocked += HandleKeystoreStateChanged;
@@ -354,6 +440,7 @@
             _isVoiceChannel = ExistingChannel.IsVoiceChannel;
             IsEncrypted = ExistingChannel.IsEncrypted;
             AudioBitrateKbps = ExistingChannel.AudioBitrateKbps;
+            DefaultNotificationLevel = ExistingChannel.DefaultNotificationLevel;
             IsAnnouncementOnly = ExistingChannel.IsAnnouncementOnly;
             AllowedPostTeamIds = (ExistingChannel.AllowedPostTeamIds ?? new List<string>()).ToList();
             AllowedPostUserIds = (ExistingChannel.AllowedPostUserIds ?? new List<string>()).ToList();
@@ -421,15 +508,82 @@
 
     private void Cancel() => MudDialog.Cancel();
 
+    private string GetServerDefaultLabel()
+    {
+        var effectiveType = ExistingChannel?.ChannelType == ChatChannelType.Direct
+            ? ChatChannelType.Direct
+            : SelectedAccessType switch
+            {
+                "Project" => ChatChannelType.Project,
+                "Restricted" => (SelectedUserIds.Any() || !SelectedTeamIds.Any()) ? ChatChannelType.Group : ChatChannelType.Team,
+                _ => ChatChannelType.General
+            };
+        var publicSub = Db.CompanyProfile.Get().DefaultPublicChannelSubscription;
+        var resolved = ChatReadState.DefaultNotificationLevel(effectiveType, IsVoiceChannel, publicSub);
+        var resolvedName = resolved switch
+        {
+            ChatNotificationLevel.All => Loc["All Messages"].Value,
+            ChatNotificationLevel.None => Loc["Muted"].Value,
+            _ => Loc["Mentions Only"].Value
+        };
+        return string.Format(Loc["Server Default ({0})"].Value, resolvedName);
+    }
+
+    private void LoadAvailableSilos()
+    {
+        if (_effectiveUser == null)
+        {
+            _availableSilos = [];
+            return;
+        }
+
+        bool canCreateAnywhere = _effectiveUser.IsAdmin || _effectiveUser.HasPermission(AppPermissions.Chat.CreateChannels);
+        _availableSilos = canCreateAnywhere
+            ? SiloService.GetUserSilos(_effectiveUser.Id)
+            : SiloService.GetManagedSilos(_effectiveUser);
+
+        if (ExistingChannel != null)
+        {
+            SelectedSiloId = SiloConstants.NormalizeSiloId(ExistingChannel.SiloId);
+        }
+        else if (!string.IsNullOrWhiteSpace(InitialSiloId) && _availableSilos.Any(s => s.Id == InitialSiloId))
+        {
+            SelectedSiloId = InitialSiloId;
+        }
+        else
+        {
+            SelectedSiloId = _availableSilos.FirstOrDefault()?.Id ?? SiloConstants.DefaultSiloId;
+        }
+    }
+
+    private void OnSiloChanged(string? newSiloId)
+    {
+        SelectedSiloId = newSiloId;
+        CategoryId = null;
+        SelectedTeamIds.Clear();
+        SelectedUserIds.Clear();
+        LoadCategories();
+    }
+
     private void LoadCategories()
     {
-        AllCategories = Db.ChatCategories.GetAll().Where(c => !c.IsSystem).OrderBy(c => c.DisplayOrder).ToList();
+        var query = Db.ChatCategories.GetAll().Where(c => !c.IsSystem);
+        if (!string.IsNullOrWhiteSpace(SelectedSiloId))
+        {
+            query = query.Where(c => string.Equals(SiloConstants.NormalizeSiloId(c.SiloId), SelectedSiloId, StringComparison.Ordinal));
+        }
+        AllCategories = query.OrderBy(c => c.DisplayOrder).ToList();
     }
 
     private async Task OpenManageCategories()
     {
         if (IsChannelLocked || !CanManageCategories || _effectiveUser == null) return;
-        var parameters = new DialogParameters { ["CurrentUserId"] = _effectiveUser.Id };
+        var parameters = new DialogParameters
+        {
+            [nameof(ManageCategoriesDialog.CurrentUserId)] = _effectiveUser.Id,
+            [nameof(ManageCategoriesDialog.InitialSiloId)] = SelectedSiloId,
+            [nameof(ManageCategoriesDialog.LockSiloScope)] = true
+        };
         var dialog = await DialogService.ShowAsync<ManageCategoriesDialog>(Loc["Manage Categories"].Value, parameters);
         await dialog.Result;
         LoadCategories();
@@ -438,11 +592,22 @@
     private async Task PickIcon()
     {
         if (IsChannelLocked) return;
-        var dialog = await DialogService.ShowAsync<IconPicker>(Loc["Select Icon"].Value);
+        var parameters = new DialogParameters
+        {
+            [nameof(IconPicker.SelectedIcon)] = Icon,
+            [nameof(IconPicker.AllowClear)] = true
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseButton = true
+        };
+        var dialog = await DialogService.ShowAsync<IconPicker>(Loc["Select Icon"].Value, parameters, options);
         var result = await dialog.Result;
         if (result is { Canceled: false, Data: string icon })
         {
-            Icon = icon;
+            Icon = string.IsNullOrWhiteSpace(icon) ? string.Empty : icon;
         }
     }
 
@@ -498,6 +663,7 @@
             Description = Description,
             Icon = Icon,
             CategoryId = CategoryId,
+            SiloId = finalType is ChatChannelType.General or ChatChannelType.Team ? SelectedSiloId : null,
             Type = finalType,
             AllowedTeamIds = SelectedTeamIds.ToList(),
             ParticipantIds = SelectedUserIds.ToList(),
@@ -508,13 +674,14 @@
             AudioBitrateKbps = AudioBitrateKbps,
             IsAnnouncementOnly = IsAnnouncementOnly,
             AllowedPostUserIds = AllowedPostUserIds.ToList(),
-            AllowedPostTeamIds = AllowedPostTeamIds.ToList()
+            AllowedPostTeamIds = AllowedPostTeamIds.ToList(),
+            DefaultNotificationLevel = finalType == ChatChannelType.Direct ? null : ChatNotificationLevel.Normalize(DefaultNotificationLevel)
         };
 
         MudDialog.Close(DialogResult.Ok(result));
     }
 
-    private void ArchiveChannel()
+    private void SetArchiveStateAndClose(bool isArchived)
     {
         if (IsChannelLocked) return;
         var result = new ChannelCreationResult
@@ -527,37 +694,14 @@
             AllowedTeamIds = SelectedTeamIds.ToList(),
             ParticipantIds = SelectedUserIds.ToList(),
             LinkedEntityId = ExistingChannel?.LinkedEntityId,
-            IsArchived = true,
+            IsArchived = isArchived,
             IsVoiceChannel = ExistingChannel?.IsVoiceChannel ?? false,
             IsEncrypted = ExistingChannel?.IsEncrypted ?? false,
             AudioBitrateKbps = ExistingChannel?.AudioBitrateKbps ?? 64,
             IsAnnouncementOnly = IsAnnouncementOnly,
             AllowedPostUserIds = AllowedPostUserIds.ToList(),
-            AllowedPostTeamIds = AllowedPostTeamIds.ToList()
-        };
-        MudDialog.Close(DialogResult.Ok(result));
-    }
-
-    private void UnarchiveChannel()
-    {
-        if (IsChannelLocked) return;
-        var result = new ChannelCreationResult
-        {
-            Name = ChannelName,
-            Description = Description,
-            Icon = Icon,
-            CategoryId = CategoryId,
-            Type = ExistingChannel?.ChannelType ?? ChatChannelType.General,
-            AllowedTeamIds = SelectedTeamIds.ToList(),
-            ParticipantIds = SelectedUserIds.ToList(),
-            LinkedEntityId = ExistingChannel?.LinkedEntityId,
-            IsArchived = false,
-            IsVoiceChannel = ExistingChannel?.IsVoiceChannel ?? false,
-            IsEncrypted = ExistingChannel?.IsEncrypted ?? false,
-            AudioBitrateKbps = ExistingChannel?.AudioBitrateKbps ?? 64,
-            IsAnnouncementOnly = IsAnnouncementOnly,
-            AllowedPostUserIds = AllowedPostUserIds.ToList(),
-            AllowedPostTeamIds = AllowedPostTeamIds.ToList()
+            AllowedPostTeamIds = AllowedPostTeamIds.ToList(),
+            DefaultNotificationLevel = ExistingChannel?.DefaultNotificationLevel
         };
         MudDialog.Close(DialogResult.Ok(result));
     }
@@ -568,6 +712,7 @@
         public string Description { get; set; } = "";
         public string Icon { get; set; } = "";
         public string? CategoryId { get; set; }
+        public string? SiloId { get; set; }
         public string Type { get; set; } = "";
         public string? LinkedEntityId { get; set; }
         public List<string> AllowedTeamIds { get; set; } = [];
@@ -579,5 +724,6 @@
         public bool IsAnnouncementOnly { get; set; }
         public List<string> AllowedPostUserIds { get; set; } = [];
         public List<string> AllowedPostTeamIds { get; set; } = [];
+        public string? DefaultNotificationLevel { get; set; }
     }
 }

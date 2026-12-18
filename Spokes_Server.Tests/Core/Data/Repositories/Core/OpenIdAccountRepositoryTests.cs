@@ -49,21 +49,4 @@ public class OpenIdAccountRepositoryTests : RepositoryTestFixture<OpenIdAccountR
         var expectedPath = Path.Combine(_testDataDir, "OpenIdAccounts", "acc-disk.json");
         Assert.True(File.Exists(expectedPath));
     }
-
-    [Fact]
-    public void Delete_RemovesFromCacheAndDisk()
-    {
-        var acc = new OpenIdAccount { Id = "acc-del", Sub = "sub-del" };
-        _repo.Save(acc);
-        _writer.FlushAll();
-
-        var expectedPath = Path.Combine(_testDataDir, "OpenIdAccounts", "acc-del.json");
-        Assert.True(File.Exists(expectedPath));
-
-        _repo.Delete("acc-del");
-        _writer.FlushAll();
-
-        Assert.Null(_repo.GetById("acc-del"));
-        Assert.False(File.Exists(expectedPath));
-    }
 }

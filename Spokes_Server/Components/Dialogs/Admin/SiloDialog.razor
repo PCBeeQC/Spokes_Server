@@ -1,0 +1,225 @@
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Core.Services.UI
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject ISiloService SiloService
+@inject Database Db
+@inject UserService UserService
+@inject IUserPrivacyService PrivacyService
+@inject ISnackbar Snackbar
+@inject IStringLocalizer<AppResources> Loc
+@inject AppLabelService AppLabels
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@SiloConstants.ResolveIcon(_selectedIcon)" Style="@($"color: {_color};")" />
+            <MudText Typo="Typo.h6">@(IsEdit ? Loc["Edit Silo"] : Loc["Create Silo"])</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3" Class="pt-1">
+            <SiloAppearanceEditor ExcludeSiloId="@ExistingSilo?.Id"
+                                  @bind-Name="_name"
+                                  @bind-Description="_description"
+                                  @bind-Color="_color"
+                                  @bind-Icon="_selectedIcon"
+                                  Disabled="@_isSaving" />
+
+            <UserSelect MultiSelection="true"
+                        Employees="@_allEmployees"
+                        CurrentUserId="@ActingUserId"
+                        IncludeSuspended="true"
+                        DisplayMode="UserSelectDisplayMode.NameAndEmail"
+                        ShowAvatar="true"
+                        Label="@Loc["Silo Managers"]"
+                        Placeholder="@Loc["Search by name or email..."]"
+                        SelectedUserIds="@_selectedManagerIds"
+                        SelectedUserIdsChanged="OnManagersChanged"
+                        ChipColor="Color.Warning"
+                        Disabled="@_isSaving"
+                        HelperText="@Loc["Managers can invite, add/remove members, create/reorder channels, and moderate this silo."]" />
+
+            <UserSelect MultiSelection="true"
+                        Employees="@_allEmployees"
+                        CurrentUserId="@ActingUserId"
+                        IncludeSuspended="true"
+                        DisplayMode="UserSelectDisplayMode.NameAndEmail"
+                        ShowAvatar="true"
+                        Label="@string.Format(Loc["{0} in this Silo"].Value, AppLabels.Employees)"
+                        Placeholder="@Loc["Search by name or email..."]"
+                        SelectedUserIds="@_selectedMemberIds"
+                        SelectedUserIdsChanged="OnMembersChanged"
+                        LockedUserIds="@_selectedManagerIds"
+                        Disabled="@_isSaving"
+                        HelperText="@Loc["Silo managers are automatically included as members."]" />
+
+            @if (!IsEdit)
+            {
+                <MudCheckBox T="bool"
+                             @bind-Value="_createDefaultChannel"
+                             Label="@Loc["Create a #general channel"]"
+                             Color="Color.Primary"
+                             Dense="true"
+                             Disabled="@_isSaving" />
+
+                <MudAlert Severity="Severity.Info" Variant="Variant.Text" Dense="true" Icon="@Icons.Material.Filled.Info">
+                    @Loc["New silos start without channels so DM-only groups stay uncluttered. You can add channels anytime from Chat or Silo Admin."]
+                </MudAlert>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="@_isSaving">@Loc["Cancel"]</MudButton>
+        <MudButton Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   OnClick="SaveAsync"
+                   Disabled="@(_isSaving || string.IsNullOrWhiteSpace(_name))">
+            @if (_isSaving)
+            {
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+            }
+            @(IsEdit ? Loc["Save Changes"] : Loc["Create Silo"])
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public Silo? ExistingSilo { get; set; }
+    [Parameter, EditorRequired] public string ActingUserId { get; set; } = string.Empty;
+
+    private bool IsEdit => ExistingSilo != null;
+
+    private string _name = string.Empty;
+    private string _description = string.Empty;
+    private string _color = SiloConstants.DefaultColor;
+    private string? _selectedIcon = SiloConstants.DefaultIcon;
+    private IReadOnlyCollection<string> _selectedManagerIds = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlyCollection<string> _selectedMemberIds = new HashSet<string>(StringComparer.Ordinal);
+    private List<Employee> _allEmployees = [];
+    private bool _createDefaultChannel;
+    private bool _isSaving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var liveActor = await UserService.GetEmployeeAsync();
+        if (liveActor != null)
+        {
+            ActingUserId = liveActor.Id;
+        }
+
+        _allEmployees = Db.Employees.GetAll()
+            .Where(e => !e.IsSystem && e.IsActive && !e.IsBanned &&
+                        (liveActor == null ||
+                         PrivacyService.CanDiscoverUser(liveActor, e) ||
+                         (ExistingSilo != null && (ExistingSilo.IsMember(e.Id) || ExistingSilo.IsManager(e.Id)))))
+            .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (ExistingSilo != null)
+        {
+            _name = ExistingSilo.Name;
+            _description = ExistingSilo.Description;
+            _color = SiloConstants.ResolveColor(ExistingSilo.Color);
+            _selectedIcon = SiloConstants.ResolveIcon(ExistingSilo.Icon);
+            _selectedManagerIds = new HashSet<string>(ExistingSilo.ManagerIds, StringComparer.Ordinal);
+            _selectedMemberIds = new HashSet<string>(ExistingSilo.MemberIds, StringComparer.Ordinal);
+        }
+        else
+        {
+            _color = SiloService.GetFirstUnusedColor();
+            _selectedIcon = SiloService.GetFirstUnusedIcon();
+            if (!string.IsNullOrWhiteSpace(ActingUserId))
+            {
+                // Default creator into the new silo as member for convenience (admin can uncheck if desired)
+                _selectedMemberIds = new HashSet<string>(StringComparer.Ordinal) { ActingUserId };
+            }
+        }
+    }
+
+    private void OnManagersChanged(IReadOnlyCollection<string> managers)
+    {
+        var mgrSet = new HashSet<string>(managers ?? [], StringComparer.Ordinal);
+        _selectedManagerIds = mgrSet;
+
+        // Keep member selection visibly synced so managers are always shown as members
+        var memberSet = new HashSet<string>(_selectedMemberIds ?? [], StringComparer.Ordinal);
+        foreach (var mgrId in mgrSet)
+        {
+            memberSet.Add(mgrId);
+        }
+        _selectedMemberIds = memberSet;
+    }
+
+    private void OnMembersChanged(IReadOnlyCollection<string> members)
+    {
+        var memberSet = new HashSet<string>(members ?? [], StringComparer.Ordinal);
+        foreach (var mgrId in _selectedManagerIds ?? [])
+        {
+            memberSet.Add(mgrId);
+        }
+        _selectedMemberIds = memberSet;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_name)) return;
+
+        _isSaving = true;
+        try
+        {
+            var members = _selectedMemberIds.ToList();
+            var managers = _selectedManagerIds.ToList();
+
+            if (IsEdit && ExistingSilo != null)
+            {
+                var res = SiloService.UpdateSilo(ExistingSilo.Id, new UpdateSiloRequest(
+                    Name: _name,
+                    Description: _description,
+                    Icon: _selectedIcon,
+                    Color: _color,
+                    MemberIds: members,
+                    ManagerIds: managers), ActingUserId);
+
+                if (!res.IsSuccess)
+                {
+                    Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update silo."].Value, Severity.Error);
+                    return;
+                }
+
+                Snackbar.Add(string.Format(Loc["Updated silo '{0}'."].Value, res.Value!.Name), Severity.Success);
+                MudDialog.Close(DialogResult.Ok(res.Value));
+            }
+            else
+            {
+                var res = await SiloService.CreateSiloAsync(new CreateSiloRequest(
+                    Name: _name,
+                    Description: _description,
+                    Icon: _selectedIcon,
+                    Color: _color,
+                    MemberIds: members,
+                    ManagerIds: managers,
+                    CreateDefaultChannel: _createDefaultChannel), ActingUserId);
+
+                if (!res.IsSuccess)
+                {
+                    Snackbar.Add(res.ErrorMessage ?? Loc["Failed to create silo."].Value, Severity.Error);
+                    return;
+                }
+
+                Snackbar.Add(string.Format(Loc["Created silo '{0}'."].Value, res.Value!.Name), Severity.Success);
+                MudDialog.Close(DialogResult.Ok(res.Value));
+            }
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

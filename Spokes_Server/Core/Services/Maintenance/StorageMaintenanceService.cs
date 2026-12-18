@@ -37,6 +37,27 @@ public partial class StorageMaintenanceService
     [GeneratedRegex(@"/spokesapi/files/(?:thumb/)?[^\s""'<>)]+", RegexOptions.IgnoreCase)]
     private static partial Regex EmbeddedFileUrlRegex();
 
+    /// <summary>
+    /// Extracts all embedded Spokes upload URLs (<c>/spokesapi/files/...</c>) from Markdown or HTML text.
+    /// Shared canonical helper used by core storage maintenance and add-on module contributors.
+    /// </summary>
+    public static IEnumerable<string> ExtractEmbeddedFileUrls(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            yield break;
+        }
+
+        foreach (Match match in EmbeddedFileUrlRegex().Matches(text))
+        {
+            var value = match.Value.TrimEnd('.', ',', ';');
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                yield return value;
+            }
+        }
+    }
+
     private readonly Database _db;
     private readonly ILogger<StorageMaintenanceService> _logger;
     private readonly IReadOnlyList<IStorageMaintenanceContributor> _contributors;
@@ -74,7 +95,19 @@ public partial class StorageMaintenanceService
 
         return await Task.Run(() =>
         {
-            var activePaths = CollectAllActiveReferencedPaths();
+            var (activePaths, harvestErrors) = CollectAllActiveReferencedPaths();
+            if (harvestErrors.Count > 0)
+            {
+                _logger.LogError(
+                    "[StorageMaintenance] Aborting Uploads orphan sweep (fail-closed) due to {ErrorCount} reference harvest error(s). Zero files deleted.",
+                    harvestErrors.Count);
+                return new OrphanCleanupResult
+                {
+                    ActiveReferencesCount = activePaths.Count,
+                    Errors = harvestErrors
+                };
+            }
+
             return SweepOrphanedDirectory(
                 _uploadsBasePath,
                 activePaths,
@@ -104,7 +137,19 @@ public partial class StorageMaintenanceService
 
         return await Task.Run(() =>
         {
-            var activePdfPaths = CollectAllActivePdfRelativePaths();
+            var (activePdfPaths, harvestErrors) = CollectAllActivePdfRelativePaths();
+            if (harvestErrors.Count > 0)
+            {
+                _logger.LogError(
+                    "[StorageMaintenance] Aborting PDFs orphan sweep (fail-closed) due to {ErrorCount} reference harvest error(s). Zero files deleted.",
+                    harvestErrors.Count);
+                return new OrphanCleanupResult
+                {
+                    ActiveReferencesCount = activePdfPaths.Count,
+                    Errors = harvestErrors
+                };
+            }
+
             return SweepOrphanedDirectory(
                 _pdfsBasePath,
                 activePdfPaths,
@@ -244,9 +289,10 @@ public partial class StorageMaintenanceService
         return result;
     }
 
-    private HashSet<string> CollectAllActiveReferencedPaths()
+    private (HashSet<string> ActivePaths, List<string> HarvestErrors) CollectAllActiveReferencedPaths()
     {
         var activePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var harvestErrors = new List<string>();
 
         void Register(string? rawPath)
         {
@@ -280,23 +326,41 @@ public partial class StorageMaintenanceService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "[StorageMaintenance] Error harvesting associated files from {Type}", entity.GetType().Name);
+                harvestErrors.Add($"{entity.GetType().Name}: {ex.Message}");
+                _logger.LogError(ex, "[StorageMaintenance] Error harvesting associated files from {Type}", entity.GetType().Name);
+            }
+        }
+
+        void HarvestRepository<T>(string repositoryName, Func<IEnumerable<T>>? getAll) where T : IHasAssociatedFiles
+        {
+            if (getAll == null) return;
+            try
+            {
+                foreach (var item in getAll())
+                {
+                    Harvest(item);
+                }
+            }
+            catch (Exception ex)
+            {
+                harvestErrors.Add($"{repositoryName}: {ex.Message}");
+                _logger.LogError(ex, "[StorageMaintenance] Error enumerating {Repository} for orphan sweep", repositoryName);
             }
         }
 
         // Chat Messages & Attachments
         if (_db.ChatMessages != null)
-            foreach (var msg in _db.ChatMessages.GetAll()) Harvest(msg);
+            HarvestRepository(nameof(_db.ChatMessages), () => _db.ChatMessages.GetAll());
 
         // Photo Albums & Media
         if (_db.Albums != null)
-            foreach (var album in _db.Albums.GetAll()) Harvest(album);
+            HarvestRepository(nameof(_db.Albums), () => _db.Albums.GetAll());
 
         // Employees (Avatars)
         if (_db.Employees != null)
-            foreach (var emp in _db.Employees.GetAll()) Harvest(emp);
+            HarvestRepository(nameof(_db.Employees), () => _db.Employees.GetAll());
 
-        // Module-contributed file references (e.g. Business Projects, Invoices, Bills, Documents, PayRuns, Emails)
+        // Module-contributed file references (e.g. Business Projects, Quotes, Invoices, Bills, Bank Statements, Direct Transactions, Documents, PayRuns, Emails, Boards)
         foreach (var contributor in _contributors)
         {
             try
@@ -310,16 +374,18 @@ public partial class StorageMaintenanceService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "[StorageMaintenance] Error harvesting module file paths from {ModuleId}", contributor.ModuleId);
+                harvestErrors.Add($"Module '{contributor.ModuleId}': {ex.Message}");
+                _logger.LogError(ex, "[StorageMaintenance] Error harvesting module file paths from {ModuleId}", contributor.ModuleId);
             }
         }
 
-        return activePaths;
+        return (activePaths, harvestErrors);
     }
 
-    private HashSet<string> CollectAllActivePdfRelativePaths()
+    private (HashSet<string> ActivePdfPaths, List<string> HarvestErrors) CollectAllActivePdfRelativePaths()
     {
         var activePdfPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var harvestErrors = new List<string>();
 
         foreach (var contributor in _contributors)
         {
@@ -339,11 +405,12 @@ public partial class StorageMaintenanceService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "[StorageMaintenance] Error harvesting module PDF paths from {ModuleId}", contributor.ModuleId);
+                harvestErrors.Add($"Module '{contributor.ModuleId}' PDFs: {ex.Message}");
+                _logger.LogError(ex, "[StorageMaintenance] Error harvesting module PDF paths from {ModuleId}", contributor.ModuleId);
             }
         }
 
-        return activePdfPaths;
+        return (activePdfPaths, harvestErrors);
     }
 
     private static string NormalizePdfRelativePath(string path)
@@ -363,7 +430,7 @@ public partial class StorageMaintenanceService
         return unified.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
     }
 
-    private static string NormalizeStoragePath(string path)
+    internal static string NormalizeStoragePath(string path)
     {
         var clean = path.Trim();
         var qIdx = clean.IndexOf('?');
@@ -380,6 +447,18 @@ public partial class StorageMaintenanceService
         else if (clean.StartsWith("Uploads/", StringComparison.OrdinalIgnoreCase))
         {
             clean = clean["Uploads/".Length..];
+        }
+
+        if (clean.Contains('%', StringComparison.Ordinal))
+        {
+            try
+            {
+                clean = Uri.UnescapeDataString(clean);
+            }
+            catch (UriFormatException)
+            {
+                // Preserve original literal string if '%' is not part of a valid escape sequence
+            }
         }
 
         return clean.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);

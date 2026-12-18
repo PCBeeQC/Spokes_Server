@@ -150,6 +150,71 @@ export function initComposerAll(idSuffix, autofocus, dotNetHelper) {
     initEventPopover(`event-popover-container-${idSuffix}`, dotNetHelper);
     initSnippetPopover(`snippet-popover-container-${idSuffix}`, dotNetHelper);
     initFormattingToolbar(idSuffix);
+    initMobileFabSwipe(idSuffix, dotNetHelper);
+}
+
+function initMobileFabSwipe(idSuffix, dotNetHelper) {
+    const wrap = document.getElementById(`mobile-fab-wrap-${idSuffix}`);
+    if (!wrap || wrap._spokesFabSwipeInit) return;
+    wrap._spokesFabSwipeInit = true;
+
+    let startY = 0;
+    let startX = 0;
+    let swiped = false;
+
+    const getCurrentPage = () => Number(wrap.dataset.fabPage || '0');
+    const hasPages = () => wrap.dataset.fabHasPages === 'true';
+
+    const onTouchStart = (e) => {
+        if (!hasPages() || !e.touches || e.touches.length !== 1) return;
+        const menu = wrap.querySelector('.mud-fab-menu');
+        if (!menu || !menu.contains(e.target)) return;
+        startY = e.touches[0].clientY;
+        startX = e.touches[0].clientX;
+        swiped = false;
+    };
+
+    const onTouchMove = (e) => {
+        if (!hasPages() || swiped || !e.touches || e.touches.length !== 1) return;
+        const menu = wrap.querySelector('.mud-fab-menu');
+        if (!menu || !menu.contains(e.target)) return;
+        const dy = e.touches[0].clientY - startY;
+        const dx = e.touches[0].clientX - startX;
+        if (Math.abs(dy) < 28 || Math.abs(dy) < Math.abs(dx)) return;
+
+        const currentPage = getCurrentPage();
+        if (dy < -28 && currentPage === 0) {
+            swiped = true;
+            e.preventDefault();
+            dotNetHelper?.invokeMethodAsync('SetMobileFabPageFromSwipe', 1).catch(() => {});
+        } else if (dy > 28 && currentPage === 1) {
+            swiped = true;
+            e.preventDefault();
+            dotNetHelper?.invokeMethodAsync('SetMobileFabPageFromSwipe', 0).catch(() => {});
+        }
+    };
+
+    let lastWheelAt = 0;
+    const onWheel = (e) => {
+        if (!hasPages()) return;
+        const menu = wrap.querySelector('.mud-fab-menu');
+        if (!menu || !menu.contains(e.target)) return;
+        if (Math.abs(e.deltaY) < 12) return;
+        e.preventDefault();
+        const now = Date.now();
+        if (now - lastWheelAt < 240) return;
+        lastWheelAt = now;
+        const currentPage = getCurrentPage();
+        if (e.deltaY < 0 && currentPage === 0) {
+            dotNetHelper?.invokeMethodAsync('SetMobileFabPageFromSwipe', 1).catch(() => {});
+        } else if (e.deltaY > 0 && currentPage === 1) {
+            dotNetHelper?.invokeMethodAsync('SetMobileFabPageFromSwipe', 0).catch(() => {});
+        }
+    };
+
+    wrap.addEventListener('touchstart', onTouchStart, { passive: true });
+    wrap.addEventListener('touchmove', onTouchMove, { passive: false });
+    wrap.addEventListener('wheel', onWheel, { passive: false });
 }
 
 /**
@@ -433,29 +498,14 @@ export function focusComposer(idSuffix) {
     }
 }
 
-/**
- * Initializes the mobile send button to securely prevent focus loss (keyboard flashing)
- * by intercepting `touchstart` with a non-passive listener, and synchronizes send button
- * enabled state and text payload directly from the client textarea in 0ms.
- */
-export function initMobileSendButton(btnId, textareaIdOrHelper, dotNetHelperArg) {
-    window.spokesChatDiagnostics?.mark('Client: JS ChatComposer.initMobileSendButton');
-    const btn = document.getElementById(btnId);
-    if (!btn || btn._spokesMobileSendInit) return;
-    btn._spokesMobileSendInit = true;
-
-    const dotNetHelper = dotNetHelperArg || textareaIdOrHelper;
-    const textareaId = typeof textareaIdOrHelper === 'string'
-        ? textareaIdOrHelper
-        : btnId.replace('mobile-send-btn-', 'chat-message-input-');
-
+function attachSendButtonObserver(btn, textareaId, isDesktop, observerOptions) {
     const getTextarea = () => {
         const container = document.getElementById(textareaId);
         return container ? (container.querySelector('textarea') || container) : null;
     };
 
     const syncClientSendButton = () => {
-        syncSendButtonState(getTextarea(), btn, false);
+        syncSendButtonState(getTextarea(), btn, isDesktop);
     };
 
     syncClientSendButton();
@@ -464,8 +514,27 @@ export function initMobileSendButton(btnId, textareaIdOrHelper, dotNetHelperArg)
     if (typeof MutationObserver !== 'undefined') {
         const observer = new MutationObserver(syncClientSendButton);
         btn._spokesSendObserver = observer;
-        observer.observe(btn, { attributes: true, attributeFilter: ['style', 'data-has-attachments', 'data-is-uploading', 'data-has-channel'] });
+        observer.observe(btn, observerOptions);
     }
+
+    return getTextarea;
+}
+
+/**
+ * Initializes the mobile send button to securely prevent focus loss (keyboard flashing)
+ * by intercepting `touchstart` with a non-passive listener, and synchronizes send button
+ * enabled state and text payload directly from the client textarea in 0ms.
+ */
+export function initMobileSendButton(btnId, textareaId, dotNetHelper) {
+    window.spokesChatDiagnostics?.mark('Client: JS ChatComposer.initMobileSendButton');
+    const btn = document.getElementById(btnId);
+    if (!btn || btn._spokesMobileSendInit) return;
+    btn._spokesMobileSendInit = true;
+
+    const getTextarea = attachSendButtonObserver(btn, textareaId, false, {
+        attributes: true,
+        attributeFilter: ['style', 'data-has-attachments', 'data-is-uploading', 'data-has-channel']
+    });
 
     const preventFocusLoss = (e) => {
         // e.preventDefault() prevents the browser from shifting focus away from the input,
@@ -506,26 +575,11 @@ export function initDesktopSendButton(btnId, textareaId, dotNetHelper) {
     if (!btn || btn._spokesDesktopSendInit) return;
     btn._spokesDesktopSendInit = true;
 
-    const getTextarea = () => {
-        const container = document.getElementById(textareaId);
-        return container ? (container.querySelector('textarea') || container) : null;
-    };
-
-    const syncClientSendButton = () => {
-        syncSendButtonState(getTextarea(), btn, true);
-    };
-
-    syncClientSendButton();
-
-    if (typeof MutationObserver !== 'undefined') {
-        const observer = new MutationObserver(syncClientSendButton);
-        btn._spokesSendObserver = observer;
-        observer.observe(btn, {
-            attributes: true,
-            subtree: true,
-            attributeFilter: ['disabled', 'class', 'data-has-attachments', 'data-is-uploading', 'data-has-channel']
-        });
-    }
+    const getTextarea = attachSendButtonObserver(btn, textareaId, true, {
+        attributes: true,
+        subtree: true,
+        attributeFilter: ['disabled', 'class', 'data-has-attachments', 'data-is-uploading', 'data-has-channel']
+    });
 
     btn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -542,15 +596,6 @@ export function setComposerText(idSuffix, value) {
     if (textarea._spokesComposerState) {
         textarea._spokesComposerState.lastSyncedText = nextValue;
     }
-    adjustComposerHeight(textarea);
-    const isDesktop = !!(textarea._spokesComposerState?.isDesktop);
-    const sendBtn = document.getElementById(isDesktop ? `desktop-send-btn-${idSuffix}` : `mobile-send-btn-${idSuffix}`);
-    syncSendButtonState(textarea, sendBtn, isDesktop);
-}
-
-export function syncComposerUiState(idSuffix) {
-    const textarea = getActiveComposerTextarea(idSuffix);
-    if (!textarea) return;
     adjustComposerHeight(textarea);
     const isDesktop = !!(textarea._spokesComposerState?.isDesktop);
     const sendBtn = document.getElementById(isDesktop ? `desktop-send-btn-${idSuffix}` : `mobile-send-btn-${idSuffix}`);
@@ -678,8 +723,7 @@ export async function uploadSharedFilesToComposer(filesArray, uploadUrl, dotNetH
     if (window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.BridgeManager?.uploadSharedFiles) {
         try {
             const uris = filesArray.map(f => {
-                if (!f.uri) return null;
-                if (f.uri.startsWith('/')) return 'file://' + f.uri;
+                if (!f || typeof f.uri !== 'string' || !f.uri) return null;
                 return f.uri;
             }).filter(u => !!u);
             

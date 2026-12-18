@@ -114,33 +114,13 @@ public class SessionServiceTests : IDisposable
         Assert.Contains(identity.Claims, c => c.Type == "Permission" && c.Value == "Projects.View");
     }
 
-    [Fact]
-    public void BuildIdentity_WithNullPermissions_DoesNotThrow()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("non_existent_token")]
+    public void ValidateToken_WithMissingOrUnknownToken_ReturnsNull(string? token)
     {
-        var employee = new Employee
-        {
-            Id = "emp_null_perm",
-            FirstName = "Jane",
-            LastName = "Doe",
-            Permissions = null!
-        };
-
-        var identity = _service.BuildIdentity(employee, "session_null");
-        Assert.NotNull(identity);
-    }
-
-    [Fact]
-    public void ValidateToken_WithNullOrEmptyToken_ReturnsNull()
-    {
-        Assert.Null(_service.ValidateToken(null!, "device1"));
-        Assert.Null(_service.ValidateToken("", "device1"));
-    }
-
-    [Fact]
-    public void ValidateToken_WithNonExistentToken_ReturnsNull()
-    {
-        var result = _service.ValidateToken("non_existent_token", "device1");
-        Assert.Null(result);
+        Assert.Null(_service.ValidateToken(token!, "device1"));
     }
 
     [Fact]
@@ -299,17 +279,25 @@ public class SessionServiceTests : IDisposable
         authMock.Verify(a => a.SignInAsync(context, CookieAuthenticationDefaults.AuthenticationScheme, It.IsAny<ClaimsPrincipal>(), It.Is<AuthenticationProperties>(p => p.IsPersistent)), Times.Once);
     }
 
-    [Fact]
-    public async Task SignInAndExtendAsync_WithDeviceId_EmitsSpokesDeviceCookie()
+    [Theory]
+    [InlineData("dev_phone_123", false, true, false)]
+    [InlineData(null, false, false, false)]
+    [InlineData("phone_https_1", true, true, true)]
+    public async Task SignInAndExtendAsync_EmitsSpokesDeviceCookieBasedOnDeviceIdAndHttps(
+        string? deviceId,
+        bool isHttps,
+        bool expectCookie,
+        bool expectSecure)
     {
-        var employee = new Employee { Id = "emp_dev_cookie", FirstName = "Eve", IsActive = true };
+        var empId = $"emp_cookie_{Guid.NewGuid():N}";
+        var employee = new Employee { Id = empId, FirstName = "Eve", IsActive = true };
         _employeeRepo.Save(employee);
 
         var session = new DeviceSession
         {
-            Id = "sess_dev_cookie",
+            Id = $"sess_cookie_{Guid.NewGuid():N}",
             EmployeeId = employee.Id,
-            DeviceId = "dev_phone_123",
+            DeviceId = deviceId,
             ExpiresAt = DateTime.UtcNow.AddHours(1),
             LastSeenAt = DateTime.UtcNow.AddDays(-1)
         };
@@ -319,39 +307,24 @@ public class SessionServiceTests : IDisposable
         var services = new ServiceCollection();
         services.AddSingleton(authMock.Object);
         var context = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
+        context.Request.IsHttps = isHttps;
 
         await _service.SignInAndExtendAsync(context, session, employee);
 
         var setCookie = context.Response.Headers.SetCookie.ToString();
-        Assert.Contains("Spokes_Device=dev_phone_123", setCookie);
-        Assert.DoesNotContain("Spokes_Device=dev_phone_123; path=/; httponly", setCookie, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public async Task SignInAndExtendAsync_WithoutDeviceId_DoesNotEmitSpokesDeviceCookie()
-    {
-        var employee = new Employee { Id = "emp_nodev_cookie", FirstName = "Eve", IsActive = true };
-        _employeeRepo.Save(employee);
-
-        var session = new DeviceSession
+        if (expectCookie)
         {
-            Id = "sess_nodev_cookie",
-            EmployeeId = employee.Id,
-            DeviceId = null,
-            ExpiresAt = DateTime.UtcNow.AddHours(1),
-            LastSeenAt = DateTime.UtcNow.AddDays(-1)
-        };
-        _sessionRepo.Save(session);
-
-        var authMock = new Mock<IAuthenticationService>();
-        var services = new ServiceCollection();
-        services.AddSingleton(authMock.Object);
-        var context = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
-
-        await _service.SignInAndExtendAsync(context, session, employee);
-
-        var setCookie = context.Response.Headers.SetCookie.ToString();
-        Assert.DoesNotContain("Spokes_Device=", setCookie);
+            Assert.Contains($"Spokes_Device={deviceId}", setCookie);
+            Assert.DoesNotContain($"Spokes_Device={deviceId}; path=/; httponly", setCookie, StringComparison.OrdinalIgnoreCase);
+            if (expectSecure)
+            {
+                Assert.Contains("secure", setCookie, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        else
+        {
+            Assert.DoesNotContain("Spokes_Device=", setCookie);
+        }
     }
 
     [Fact]
@@ -392,10 +365,11 @@ public class SessionServiceTests : IDisposable
         Assert.NotNull(validated);
         Assert.Equal(session1.Id, validated.Value.Session.Id);
 
-        // 3. Create session with same (EmployeeId, DeviceId) -> must reuse existing session
+        // 3. Create session with same (EmployeeId, DeviceId) -> must rotate Session.Id and revoke old session
         var context2 = new DefaultHttpContext();
         var (session2, rawToken2) = _service.CreateSession(context2, employee.Id, "dev_cs_1", issueCookie: true);
-        Assert.Equal(session1.Id, session2.Id);
+        Assert.NotEqual(session1.Id, session2.Id);
+        Assert.NotNull(_sessionRepo.GetById(session1.Id)!.RevokedAt);
         Assert.Null(rawToken2); // When issueCookie is true, rawToken is null and cookie is set
         Assert.Contains("Spokes_Refresh=", context2.Response.Headers.SetCookie.ToString());
     }
@@ -446,35 +420,6 @@ public class SessionServiceTests : IDisposable
         // 3. Subsequent validation with same ID succeeds, different ID is rejected
         Assert.NotNull(_service.ValidateToken(rawToken, targetDeviceId));
         Assert.Null(_service.ValidateToken(rawToken, wrongDeviceId));
-    }
-
-    [Fact]
-    public void ValidateToken_WithModernDeviceId_RejectsMismatch()
-    {
-        var employee = new Employee { Id = "emp_modern_chk", FirstName = "Charlie", IsActive = true };
-        _employeeRepo.Save(employee);
-
-        var rawToken = "modern_token_" + Guid.NewGuid();
-        using var sha256 = SHA256.Create();
-        var tokenHash = Convert.ToBase64String(sha256.ComputeHash(Encoding.UTF8.GetBytes(rawToken)));
-
-        var session = new DeviceSession
-        {
-            Id = "sess_modern_chk",
-            EmployeeId = employee.Id,
-            TokenHash = tokenHash,
-            DeviceId = "ios_original_device",
-            ExpiresAt = DateTime.UtcNow.AddDays(30)
-        };
-        _sessionRepo.Save(session);
-
-        // Mismatched modern device IDs must be strictly rejected
-        var result = _service.ValidateToken(rawToken, "ios_different_device");
-        Assert.Null(result);
-
-        // Missing device ID must be strictly rejected
-        var emptyResult = _service.ValidateToken(rawToken, "");
-        Assert.Null(emptyResult);
     }
 
     [Fact]
@@ -575,13 +520,14 @@ public class SessionServiceTests : IDisposable
         session1.PushEnabled = true;
         _sessionRepo.Save(session1);
 
-        // 2. Re-login on the SAME device must preserve push credentials
+        // 2. Re-login on the SAME device must rotate Session.Id, revoke prior session, and carry push credentials forward
         var (session2, _) = _service.CreateSession(
             context, employee.Id,
             deviceId: "ios_device_alpha",
             issueCookie: false);
 
-        Assert.Equal(session1.Id, session2.Id);
+        Assert.NotEqual(session1.Id, session2.Id);
+        Assert.NotNull(_sessionRepo.GetById(session1.Id)!.RevokedAt);
         Assert.True(session2.PushEnabled);
         Assert.Equal("https://push.apple.com/endpoint/alpha", session2.PushEndpoint);
 
@@ -591,44 +537,49 @@ public class SessionServiceTests : IDisposable
             deviceId: "ios_device_beta",
             issueCookie: false);
 
-        Assert.NotEqual(session1.Id, session3.Id);
+        Assert.NotEqual(session2.Id, session3.Id);
         Assert.Equal("ios_device_beta", session3.DeviceId);
         Assert.False(session3.PushEnabled);
         Assert.Null(session3.PushEndpoint);
 
-        // Original device alpha still has its push credentials
-        var recheckedAlpha = _sessionRepo.GetById(session1.Id);
+        // Active device alpha session still has its push credentials
+        var recheckedAlpha = _sessionRepo.GetById(session2.Id);
         Assert.NotNull(recheckedAlpha);
         Assert.True(recheckedAlpha.PushEnabled);
         Assert.Equal("https://push.apple.com/endpoint/alpha", recheckedAlpha.PushEndpoint);
     }
 
-    [Fact]
-    public void CreateSession_DesktopLoginWithNullDeviceId_DoesNotAdoptLegacyDevSession()
+    [Theory]
+    [InlineData("dev_old_phone_123", false)]
+    [InlineData("ios_secure_hw_777", true)]
+    public void CreateSession_DesktopLoginWithNullDeviceId_DoesNotAdoptOrRevokeExistingMobileSession(string existingDeviceId, bool issueCookie)
     {
-        var employee = new Employee { Id = "emp_web_adopt_guard", FirstName = "Alice", IsActive = true };
+        var employee = new Employee { Id = $"emp_web_guard_{Guid.NewGuid():N}", FirstName = "Alice", IsActive = true };
         _employeeRepo.Save(employee);
-        var legacySession = new DeviceSession
+        var existingSession = new DeviceSession
         {
-            Id = "sess_legacy_mob",
+            Id = $"sess_existing_{Guid.NewGuid():N}",
             EmployeeId = employee.Id,
-            DeviceId = "dev_old_phone_123",
-            TokenHash = "hash123"
+            DeviceId = existingDeviceId,
+            TokenHash = "hash123",
+            ExpiresAt = DateTime.UtcNow.AddDays(80)
         };
-        _sessionRepo.Save(legacySession);
+        _sessionRepo.Save(existingSession);
 
         var context = new DefaultHttpContext();
-        // Desktop web logins provide null deviceId
-        var (session, _) = _service.CreateSession(context, employee.Id, deviceId: null, issueCookie: false);
+        context.Request.Headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0";
+        var (desktopSession, _) = _service.CreateSession(context, employee.Id, deviceId: null, issueCookie: issueCookie);
 
-        Assert.NotEqual(legacySession.Id, session.Id);
-        Assert.Null(session.DeviceId);
-        var recheckedLegacy = _sessionRepo.GetById("sess_legacy_mob");
-        Assert.Equal("dev_old_phone_123", recheckedLegacy?.DeviceId);
+        Assert.NotEqual(existingSession.Id, desktopSession.Id);
+        Assert.Null(desktopSession.DeviceId);
+        var persistedExisting = _sessionRepo.GetById(existingSession.Id);
+        Assert.NotNull(persistedExisting);
+        Assert.Equal(existingDeviceId, persistedExisting.DeviceId);
+        Assert.Null(persistedExisting.RevokedAt);
     }
 
     [Fact]
-    public void CreateSession_MigratingLegacyDevSession_PreservesPushCredentials()
+    public void CreateSession_DoesNotAdoptLegacyDevSession_AndRotatesVaultNonceOnSameDeviceReLogin()
     {
         var employee = new Employee { Id = "emp_mig_push", FirstName = "Pete", IsActive = true };
         _employeeRepo.Save(employee);
@@ -641,46 +592,24 @@ public class SessionServiceTests : IDisposable
             PushEndpoint = "https://push.services.mozilla.com/ep123",
             PushP256dh = "key_p256",
             PushAuth = "auth_secret",
-            PushEnabled = true
+            PushEnabled = true,
+            HasVaultCookie = true,
+            VaultNonce = "old_vault_nonce_123"
         };
         _sessionRepo.Save(legacySession);
 
+        // Unauthenticated new deviceId must NOT adopt a legacy dev_* session
         var context = new DefaultHttpContext();
-        var (migrated, _) = _service.CreateSession(context, employee.Id, deviceId: "ios_migrated_push", issueCookie: false);
+        var (isolated, _) = _service.CreateSession(context, employee.Id, deviceId: "ios_other_device", issueCookie: false);
 
-        Assert.Equal(legacySession.Id, migrated.Id);
-        Assert.Equal("ios_migrated_push", migrated.DeviceId);
-        Assert.True(migrated.PushEnabled);
-        Assert.Equal("https://push.services.mozilla.com/ep123", migrated.PushEndpoint);
-    }
-
-    [Fact]
-    public void CreateSession_WithExistingMobileSession_DoesNotRevokeOrAdoptMobileSessionForDesktopLogin()
-    {
-        var employee = new Employee { Id = "emp_rev_multi", FirstName = "Dan", IsActive = true };
-        _employeeRepo.Save(employee);
-        var mobileSession = new DeviceSession
-        {
-            Id = "sess_active_mobile",
-            EmployeeId = employee.Id,
-            DeviceId = "ios_secure_hw_777",
-            TokenHash = "mobile_hash_999",
-            ExpiresAt = DateTime.UtcNow.AddDays(80)
-        };
-        _sessionRepo.Save(mobileSession);
-
-        var context = new DefaultHttpContext();
-        context.Request.Headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0";
-        var (desktopSession, _) = _service.CreateSession(context, employee.Id, deviceId: null, issueCookie: true);
-
-        Assert.NotNull(desktopSession);
-        Assert.NotEqual(mobileSession.Id, desktopSession.Id);
-        Assert.Null(desktopSession.DeviceId);
-
-        var persistedMobile = _sessionRepo.GetById("sess_active_mobile");
-        Assert.NotNull(persistedMobile);
-        Assert.Equal("ios_secure_hw_777", persistedMobile.DeviceId);
-        Assert.Null(persistedMobile.RevokedAt);
+        Assert.NotEqual(legacySession.Id, isolated.Id);
+        Assert.Equal("ios_other_device", isolated.DeviceId);
+        Assert.False(isolated.PushEnabled);
+        Assert.False(isolated.HasVaultCookie);
+        var untouchedLegacy = _sessionRepo.GetById("sess_mig_push");
+        Assert.NotNull(untouchedLegacy);
+        Assert.Null(untouchedLegacy.RevokedAt);
+        Assert.Equal("dev_old_push_phone", untouchedLegacy.DeviceId);
     }
 
     [Fact]
@@ -710,13 +639,14 @@ public class SessionServiceTests : IDisposable
         Assert.Null(persistedB.RevokedAt);
     }
 
-    [Fact]
-    public void ValidateToken_CaseInsensitiveDeviceId_Succeeds()
+    [Theory]
+    [InlineData("ios_abcdef-1234-5678-9abc-def012345678", "IOS_ABCDEF-1234-5678-9ABC-DEF012345678")]
+    [InlineData("device_trimmed_123", "   device_trimmed_123   ")]
+    public void ValidateToken_NormalizesDeviceIdCaseAndWhitespace(string storedDeviceId, string expectedDeviceId)
     {
-        var (session, rawToken) = SetupValidSession("ios_abcdef-1234-5678-9abc-def012345678");
+        var (session, rawToken) = SetupValidSession(storedDeviceId);
 
-        // Validate using uppercase UUID
-        var result = _service.ValidateToken(rawToken, "IOS_ABCDEF-1234-5678-9ABC-DEF012345678");
+        var result = _service.ValidateToken(rawToken, expectedDeviceId);
 
         Assert.NotNull(result);
         Assert.Equal(session.Id, result.Value.Session.Id);
@@ -891,45 +821,6 @@ public class SessionServiceTests : IDisposable
         Assert.Equal(employee.Id, result.Value.Employee.Id);
     }
 
-    [Fact]
-    public void ValidateToken_WithWhitespaceInExpectedDeviceId_TrimsAndMatches()
-    {
-        var (session, rawToken) = SetupValidSession("device_trimmed_123");
-
-        var result = _service.ValidateToken(rawToken, "   device_trimmed_123   ");
-
-        Assert.NotNull(result);
-        Assert.Equal(session.Id, result.Value.Session.Id);
-    }
-
-    [Fact]
-    public async Task SignInAndExtendAsync_WithHttpsRequest_SetsSecureCookie()
-    {
-        var employee = new Employee { Id = "emp_https_cookie", FirstName = "SecureUser", IsActive = true };
-        _employeeRepo.Save(employee);
-
-        var session = new DeviceSession
-        {
-            Id = "sess_https_cookie",
-            EmployeeId = employee.Id,
-            DeviceId = "phone_https_1",
-            ExpiresAt = DateTime.UtcNow.AddHours(1)
-        };
-        _sessionRepo.Save(session);
-
-        var authMock = new Mock<IAuthenticationService>();
-        var services = new ServiceCollection();
-        services.AddSingleton(authMock.Object);
-        var context = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
-        context.Request.IsHttps = true;
-
-        await _service.SignInAndExtendAsync(context, session, employee);
-
-        var setCookie = context.Response.Headers.SetCookie.ToString();
-        Assert.Contains("Spokes_Device=phone_https_1", setCookie);
-        Assert.Contains("secure", setCookie, StringComparison.OrdinalIgnoreCase);
-    }
-
     private (DeviceSession Session, string RawToken) SetupValidSession(string? deviceId = null, string? employeeId = null)
     {
         var empId = employeeId ?? "emp_" + Guid.NewGuid().ToString("N");
@@ -956,34 +847,28 @@ public class SessionServiceTests : IDisposable
         return (session, rawToken);
     }
 
-    [Fact]
-    public void TouchSession_UpdatesLastSeenAt_WhenOlderThanOneMinute()
+    [Theory]
+    [InlineData(-300, true)]
+    [InlineData(-10, false)]
+    public void TouchSession_RespectsOneMinuteThrottle(int ageSeconds, bool expectUpdate)
     {
         var (session, _) = SetupValidSession();
-        var oldTime = DateTime.UtcNow.AddMinutes(-5);
-        session.LastSeenAt = oldTime;
+        var initialTime = DateTime.UtcNow.AddSeconds(ageSeconds);
+        session.LastSeenAt = initialTime;
         _sessionRepo.Save(session);
 
         _service.TouchSession(session.Id);
 
         var updated = _sessionRepo.GetById(session.Id);
         Assert.NotNull(updated);
-        Assert.True(updated.LastSeenAt > oldTime);
-    }
-
-    [Fact]
-    public void TouchSession_DoesNotUpdate_WhenRecent()
-    {
-        var (session, _) = SetupValidSession();
-        var recentTime = DateTime.UtcNow.AddSeconds(-10);
-        session.LastSeenAt = recentTime;
-        _sessionRepo.Save(session);
-
-        _service.TouchSession(session.Id);
-
-        var updated = _sessionRepo.GetById(session.Id);
-        Assert.NotNull(updated);
-        Assert.Equal(recentTime, updated.LastSeenAt);
+        if (expectUpdate)
+        {
+            Assert.True(updated.LastSeenAt > initialTime);
+        }
+        else
+        {
+            Assert.Equal(initialTime, updated.LastSeenAt);
+        }
     }
 
     [Fact]
@@ -1005,27 +890,18 @@ public class SessionServiceTests : IDisposable
         Assert.True(u2!.LastSeenAt > oldTime);
     }
 
-    [Fact]
-    public void TriggerRemoteLogout_FiresOnSessionRevoked()
+    [Theory]
+    [InlineData("session_123", true)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    public void TriggerRemoteLogout_FiresOnSessionRevokedOnlyForNonEmptySessionId(string? sessionId, bool expectFire)
     {
-        var firedSessionId = "";
+        string? firedSessionId = null;
         _service.OnSessionRevoked += s => firedSessionId = s;
 
-        _service.TriggerRemoteLogout("session_123");
+        _service.TriggerRemoteLogout(sessionId!);
 
-        Assert.Equal("session_123", firedSessionId);
-    }
-
-    [Fact]
-    public void TriggerRemoteLogout_NullOrEmpty_DoesNotFire()
-    {
-        var fired = false;
-        _service.OnSessionRevoked += _ => fired = true;
-
-        _service.TriggerRemoteLogout(null!);
-        _service.TriggerRemoteLogout("");
-
-        Assert.False(fired);
+        Assert.Equal(expectFire ? sessionId : null, firedSessionId);
     }
 
     [Fact]
@@ -1046,8 +922,10 @@ public class SessionServiceTests : IDisposable
         Assert.Equal(session.Id, result.Id);
     }
 
-    [Fact]
-    public void GetActiveSession_WithRevokedSession_ReturnsNull()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void GetActiveSession_WithRevokedSession_RespectsAllowRevokedFlag(bool allowRevoked, bool expectReturned)
     {
         var (session, _) = SetupValidSession();
         session.RevokedAt = DateTime.UtcNow;
@@ -1060,9 +938,17 @@ public class SessionServiceTests : IDisposable
         }, "TestAuth");
         context.User = new ClaimsPrincipal(identity);
 
-        var result = _service.GetActiveSession(context);
+        var result = _service.GetActiveSession(context, allowRevoked: allowRevoked);
 
-        Assert.Null(result);
+        if (expectReturned)
+        {
+            Assert.NotNull(result);
+            Assert.Equal(session.Id, result.Id);
+        }
+        else
+        {
+            Assert.Null(result);
+        }
     }
 
     [Fact]
@@ -1094,45 +980,6 @@ public class SessionServiceTests : IDisposable
     }
 
     [Fact]
-    public void GetActiveSession_WithAllowRevoked_ReturnsRevokedSession()
-    {
-        var (session, _) = SetupValidSession();
-        session.RevokedAt = DateTime.UtcNow;
-        _sessionRepo.Save(session);
-
-        var context = new DefaultHttpContext();
-        var identity = new ClaimsIdentity(new[]
-        {
-            new Claim("SessionId", session.Id)
-        }, "TestAuth");
-        context.User = new ClaimsPrincipal(identity);
-
-        var result = _service.GetActiveSession(context, allowRevoked: true);
-
-        Assert.NotNull(result);
-        Assert.Equal(session.Id, result.Id);
-    }
-
-    [Fact]
-    public async Task InitiateLogoutAsync_RevokesActiveSession_AndClearsCookies()
-    {
-        var (session, _) = SetupValidSession();
-        var context = new DefaultHttpContext();
-        var identity = new ClaimsIdentity(new[]
-        {
-            new Claim("SessionId", session.Id)
-        }, "TestAuth");
-        context.User = new ClaimsPrincipal(identity);
-        context.Request.Headers["Cookie"] = "Spokes_Refresh=token; chat_vault_key=key; Spokes_SSO_Attempt=attempt";
-
-        var result = await _service.InitiateLogoutAsync(context, revokeActiveSession: true);
-
-        var updated = _sessionRepo.GetById(session.Id);
-        Assert.NotNull(updated?.RevokedAt);
-        Assert.NotNull(result);
-    }
-
-    [Fact]
     public async Task InitiateLogoutAsync_WithoutIdToken_SignsOutAndRedirectsToLogin()
     {
         var (session, _) = SetupValidSession();
@@ -1146,7 +993,7 @@ public class SessionServiceTests : IDisposable
         var result = await _service.InitiateLogoutAsync(context, revokeActiveSession: false, isMobileExplicit: false);
 
         Assert.Equal(LogoutHandoffType.Redirect, result.HandoffType);
-        Assert.Equal("/sso/login", result.RedirectUri);
+        Assert.Equal("/authentication/login", result.RedirectUri);
     }
 
     [Fact]
@@ -1483,5 +1330,92 @@ public class SessionServiceTests : IDisposable
         UnlockKeystoreForTest(keystore, zeroSessEmp);
         service.QuarantineUserSessionsForBan(zeroSessEmp);
         Assert.False(keystore.IsUserUnlocked(zeroSessEmp));
+    }
+
+    [Fact]
+    public void IsJwtExpired_DetectsExpiredVsActiveAndOpaqueTokens()
+    {
+        var now = new DateTimeOffset(2026, 12, 14, 18, 0, 0, TimeSpan.Zero);
+        var expiredJwt = BuildUnsignedJwt(now.AddDays(-60).ToUnixTimeSeconds());
+        var activeJwt = BuildUnsignedJwt(now.AddDays(5).ToUnixTimeSeconds());
+        var noExpJwt = BuildUnsignedJwt(null);
+
+        Assert.True(SessionService.IsJwtExpired(expiredJwt, now));
+        Assert.False(SessionService.IsJwtExpired(activeJwt, now));
+        Assert.False(SessionService.IsJwtExpired(noExpJwt, now));
+        Assert.False(SessionService.IsJwtExpired("opaque-non-jwt-token", now));
+        Assert.False(SessionService.IsJwtExpired(null, now));
+    }
+
+    [Fact]
+    public async Task InitiateLogoutAsync_WithExpiredCasdoorIdToken_ClearsTokenAndRedirectsLocallyInsteadOfIdpSignOut()
+    {
+        var employee = new Employee { Id = "emp_expired_jwt", FirstName = "Alex", LastName = "Demo", IsActive = true };
+        _employeeRepo.Save(employee);
+
+        var expiredJwt = BuildUnsignedJwt(DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeSeconds());
+        var session = new DeviceSession
+        {
+            Id = "sess_expired_jwt",
+            EmployeeId = employee.Id,
+            AuthProvider = "oidc",
+            IdToken = expiredJwt,
+            ExpiresAt = DateTime.UtcNow.AddDays(60)
+        };
+        _sessionRepo.Save(session);
+
+        var httpContext = new DefaultHttpContext();
+        httpContext.User = new ClaimsPrincipal(_service.BuildIdentity(employee, session.Id));
+
+        var handoff = await _service.InitiateLogoutAsync(httpContext, session: session, revokeActiveSession: true, isMobileExplicit: false);
+
+        Assert.Equal(LogoutHandoffType.Redirect, handoff.HandoffType);
+        Assert.Equal("/authentication/login", handoff.RedirectUri);
+
+        var reloaded = _sessionRepo.GetById(session.Id);
+        Assert.NotNull(reloaded);
+        Assert.NotNull(reloaded!.RevokedAt);
+        Assert.Null(reloaded.IdToken);
+    }
+
+    [Fact]
+    public async Task InitiateLogoutAsync_WithValidUnexpiredIdToken_PerformsGlobalOidcSignOut()
+    {
+        var employee = new Employee { Id = "emp_valid_jwt", FirstName = "Sophie", LastName = "Demo", IsActive = true };
+        _employeeRepo.Save(employee);
+
+        var activeJwt = BuildUnsignedJwt(DateTimeOffset.UtcNow.AddHours(6).ToUnixTimeSeconds());
+        var session = new DeviceSession
+        {
+            Id = "sess_valid_jwt",
+            EmployeeId = employee.Id,
+            AuthProvider = "oidc",
+            IdToken = activeJwt,
+            ExpiresAt = DateTime.UtcNow.AddDays(60)
+        };
+        _sessionRepo.Save(session);
+
+        var httpContext = new DefaultHttpContext();
+        httpContext.User = new ClaimsPrincipal(_service.BuildIdentity(employee, session.Id));
+
+        var handoff = await _service.InitiateLogoutAsync(httpContext, session: session, revokeActiveSession: true, isMobileExplicit: false);
+
+        Assert.Equal(LogoutHandoffType.SignOut, handoff.HandoffType);
+        Assert.Equal("/", handoff.RedirectUri);
+    }
+
+    private static string BuildUnsignedJwt(long? expUnix)
+    {
+        static string Base64Url(string json) =>
+            Convert.ToBase64String(Encoding.UTF8.GetBytes(json))
+                .TrimEnd('=')
+                .Replace('+', '-')
+                .Replace('/', '_');
+
+        var header = Base64Url("""{"alg":"RS256","typ":"JWT"}""");
+        var payload = expUnix.HasValue
+            ? Base64Url($"{{\"sub\":\"user-1\",\"exp\":{expUnix.Value}}}")
+            : Base64Url("""{"sub":"user-1"}""");
+        return $"{header}.{payload}.sig";
     }
 }

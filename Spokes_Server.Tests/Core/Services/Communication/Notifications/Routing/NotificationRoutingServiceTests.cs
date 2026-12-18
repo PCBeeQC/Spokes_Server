@@ -834,7 +834,7 @@ public class NotificationRoutingServiceTests : IDisposable
             var profile = _companyProfile.Get();
             profile.Privacy = new PrivacyConfig
             {
-                BaseScope = NetworkScope.SameTeam,
+                BaseScope = NetworkScope.SameSilo,
                 PublicChannels = PublicChannelPolicy.AnnouncementOnly,
                 AnnouncementReactions = AnnouncementReactionMode.CountOnly
             };
@@ -944,6 +944,247 @@ public class NotificationRoutingServiceTests : IDisposable
                 !r.Title.Contains(reactor.LastName, StringComparison.OrdinalIgnoreCase) &&
                 !r.Icon.Contains(reactor.Id, StringComparison.Ordinal) &&
                 r.Icon.Contains("/spokesapi/Media/Icon", StringComparison.Ordinal))), Times.Once);
+        }
+
+        [Fact]
+        public async Task RouteSiloJoinAndCreationRequests_SetCanonicalTagsTypedSourcesAndEnqueueDelayedMobilePush()
+        {
+            var admin = new Employee { Id = "emp-adm-push", FirstName = "Admin", LastName = "One", IsActive = true, IsAdmin = true, PushNotificationsEnabled = true, ModerationNotificationsEnabled = true };
+            var mutedAdmin = new Employee { Id = "emp-adm-muted", FirstName = "Admin", LastName = "Muted", IsActive = true, IsAdmin = true, PushNotificationsEnabled = true, ModerationNotificationsEnabled = false };
+            _employees.Save(admin);
+            _employees.Save(mutedAdmin);
+
+            _mockPushDecision.Setup(p => p.DetermineNotificationTier(admin.Id)).Returns(PresenceTier.DesktopOnly);
+            _mockPushDecision.Setup(p => p.DetermineNotificationTier(mutedAdmin.Id)).Returns(PresenceTier.All);
+
+            var joinReq = new SiloJoinRequest { Id = "jr-101", SiloId = "silo-alpha", DisplayName = "Alex Guest", Status = SiloJoinRequestStatus.Pending };
+            await _service.RouteSiloJoinRequestNotificationAsync(joinReq, "Alpha Silo", "Alex Guest", [admin.Id, mutedAdmin.Id]);
+
+            _mockWebPush.Verify(w => w.SendNotificationAsync(It.Is<PushNotificationRequest>(r =>
+                r.UserId == admin.Id &&
+                r.Title == "Join Request: Alpha Silo" &&
+                r.Body == "Alex Guest requested to join Alpha Silo." &&
+                r.Url == "/admin/moderation?tab=requests&silo=silo-alpha" &&
+                r.Tag == "mod-join-jr-101" &&
+                r.ThreadId == "mod-join-jr-101" &&
+                r.Category == "moderation" &&
+                r.SourceJoinRequestId == "jr-101" &&
+                r.SourceReportId == null &&
+                r.Tier == PresenceTier.DesktopOnly)), Times.Once);
+            _mockWebPush.Verify(w => w.SendNotificationAsync(It.Is<PushNotificationRequest>(r => r.UserId == mutedAdmin.Id)), Times.Never);
+
+            var creationReq = new SiloCreationRequest { Id = "cr-202", RequesterEmployeeId = "emp-req-1", RequesterDisplayName = "Jamie Builder", RequestedName = "Hiking Club", Status = SiloCreationRequestStatus.Pending };
+            await _service.RouteSiloCreationRequestNotificationAsync(creationReq, "Jamie Builder", [admin.Id, mutedAdmin.Id]);
+
+            _mockWebPush.Verify(w => w.SendNotificationAsync(It.Is<PushNotificationRequest>(r =>
+                r.UserId == admin.Id &&
+                r.Title == "New Silo Request: Hiking Club" &&
+                r.Body == "Jamie Builder requested to create a new silo: Hiking Club." &&
+                r.Url == "/admin/moderation?tab=silos" &&
+                r.Tag == "mod-silo-cr-202" &&
+                r.ThreadId == "mod-silo-cr-202" &&
+                r.Category == "moderation" &&
+                r.SourceSiloCreationRequestId == "cr-202" &&
+                r.SourceReportId == null &&
+                r.Tier == PresenceTier.DesktopOnly)), Times.Once);
+
+            await _service.ClearModerationNotificationAsync("mod-silo-cr-202", [admin.Id, mutedAdmin.Id]);
+            _mockWebPush.Verify(w => w.SendClearNotificationAsync(admin.Id, "mod-silo-cr-202", It.IsAny<System.Threading.CancellationToken>()), Times.Once);
+            _mockWebPush.Verify(w => w.SendClearNotificationAsync(mutedAdmin.Id, "mod-silo-cr-202", It.IsAny<System.Threading.CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public void GetBadgeBreakdown_IncludesPendingJoinAndSiloCreationRequestsForEligibleAdminsAndSiloManagers()
+        {
+            var silos = new SiloRepository(_persistence, _config);
+            var joinRequests = new SiloJoinRequestRepository(_persistence, _config);
+            var creationRequests = new SiloCreationRequestRepository(_persistence, _config);
+            var openIdAccounts = new OpenIdAccountRepository(_persistence, _config);
+            var reportedMessages = new ReportedMessageRepository(_persistence, _config);
+
+            var admin = new Employee { Id = "emp-adm-wake", FirstName = "Admin", LastName = "Wake", IsActive = true, IsAdmin = true, ModerationNotificationsEnabled = true };
+            var siloMgr = new Employee { Id = "emp-mgr-wake", FirstName = "Morgan", LastName = "Manager", IsActive = true, Permissions = [AppPermissions.Chat.Use], ModerationNotificationsEnabled = true };
+            _employees.Save(admin);
+            _employees.Save(siloMgr);
+
+            silos.Save(new Silo { Id = "silo-1", Name = "Family", MemberIds = [siloMgr.Id], ManagerIds = [siloMgr.Id] });
+
+            // Server-wide pending join request -> visible to Admin only
+            joinRequests.Save(new SiloJoinRequest { Id = "srv-pending", SiloId = null, Status = SiloJoinRequestStatus.Pending, DisplayName = "Newcomer" });
+            joinRequests.Save(new SiloJoinRequest { Id = "srv-approved", SiloId = null, Status = SiloJoinRequestStatus.Approved, DisplayName = "Done" });
+            // Silo-specific pending join request -> visible to Silo Manager (not non-member Admin)
+            joinRequests.Save(new SiloJoinRequest { Id = "silo-pending", SiloId = "silo-1", Status = SiloJoinRequestStatus.Pending, DisplayName = "Guest" });
+            // Pending silo creation request -> visible to Admin only
+            creationRequests.Save(new SiloCreationRequest { Id = "create-pending", RequesterEmployeeId = "emp-other", RequestedName = "Hobby", Status = SiloCreationRequestStatus.Pending });
+            creationRequests.Save(new SiloCreationRequest { Id = "create-declined", RequesterEmployeeId = "emp-other", RequestedName = "Old", Status = SiloCreationRequestStatus.Declined });
+
+            var mockChatAccess = new Mock<IChatChannelAccessService>();
+            mockChatAccess.Setup(c => c.GetChannelsForUser(It.IsAny<string>())).Returns([]);
+
+            var commCtx = new Mock<CommunicationContext>();
+            commCtx.Setup(c => c.ChatChannels).Returns(_chatChannels);
+            commCtx.Setup(c => c.ChatMessages).Returns(_chatMessages);
+            commCtx.Setup(c => c.ChatReadStates).Returns(_readStates);
+            commCtx.Setup(c => c.ReportedMessages).Returns(reportedMessages);
+
+            var hrCtx = new Mock<HrContext>();
+            hrCtx.Setup(h => h.Employees).Returns(_employees);
+            hrCtx.Setup(h => h.Teams).Returns(_teams);
+
+            var coreCtx = new Mock<CoreContext>();
+            coreCtx.Setup(c => c.CompanyProfile).Returns(_companyProfile);
+            coreCtx.Setup(c => c.Silos).Returns(silos);
+            coreCtx.Setup(c => c.SiloJoinRequests).Returns(joinRequests);
+            coreCtx.Setup(c => c.SiloCreationRequests).Returns(creationRequests);
+            coreCtx.Setup(c => c.OpenIdAccounts).Returns(openIdAccounts);
+
+            var routing = new NotificationRoutingService(
+                commCtx.Object, hrCtx.Object, coreCtx.Object,
+                _mockWebPush.Object, _queue, _keystore, _mockCrypto.Object,
+                _mockDataProtection.Object, mockChatAccess.Object);
+
+            var adminBreakdown = routing.GetBadgeBreakdown(admin.Id);
+            Assert.Equal(1, adminBreakdown.UnreadByThread["mod-join-srv-pending"]);
+            Assert.Equal(1, adminBreakdown.UnreadByThread["mod-silo-create-pending"]);
+            Assert.False(adminBreakdown.UnreadByThread.ContainsKey("mod-join-srv-approved"));
+            Assert.False(adminBreakdown.UnreadByThread.ContainsKey("mod-silo-create-declined"));
+            Assert.False(adminBreakdown.UnreadByThread.ContainsKey("mod-join-silo-pending"));
+
+            // Non-admin Silo Manager WITHOUT Chat.Moderator still gets mod-join-silo-pending in UnreadByThread
+            var mgrBreakdown = routing.GetBadgeBreakdown(siloMgr.Id);
+            Assert.Equal(1, mgrBreakdown.UnreadByThread["mod-join-silo-pending"]);
+            Assert.False(mgrBreakdown.UnreadByThread.ContainsKey("mod-join-srv-pending"));
+            Assert.False(mgrBreakdown.UnreadByThread.ContainsKey("mod-silo-create-pending"));
+        }
+
+        [Fact]
+        public async Task RouteChatNotificationAsync_IntegrationBotAndWebhook_AppendsBotSuffixUsesVersionedAvatarAndFormatsEmbedPreview()
+        {
+            var bots = new BotIntegrationRepository(_persistence, _config);
+            var webhooks = new ChannelWebhookRepository(_persistence, _config);
+
+            var recipient = new Employee
+            {
+                Id = "emp-bot-notif-target",
+                FirstName = "Sophie",
+                LastName = "Martin",
+                IsActive = true,
+                ChatNotificationsEnabled = true,
+                PushNotificationsEnabled = true
+            };
+            _employees.Save(recipient);
+
+            var channel = new ChatChannel
+            {
+                Id = "chan-bot-notif",
+                Name = "Alerts",
+                ChannelType = ChatChannelType.General
+            };
+            _chatChannels.Save(channel);
+            _readStates.SetNotificationLevel(recipient.Id, channel.Id, ChatNotificationLevel.All);
+
+            var bot = new Spokes_Server.Core.Models.Communication.Integrations.BotIntegration
+            {
+                Id = "bot-ops-1",
+                DisplayName = "Ops Helper",
+                Handle = "opshelper",
+                AvatarFile = "avatar.png",
+                AvatarVersion = 4
+            };
+            bots.Save(bot);
+
+            var webhook = new Spokes_Server.Core.Models.Communication.Integrations.ChannelWebhook
+            {
+                Id = "wh-grafana-1",
+                ChannelId = channel.Id,
+                Name = "Grafana Alerts",
+                AvatarFile = "avatar.png",
+                AvatarVersion = 2
+            };
+            webhooks.Save(webhook);
+
+            var capturedInApp = new List<InAppNotification>();
+            var mockInApp = new Mock<IInAppNotificationDispatcher>();
+            mockInApp.Setup(d => d.Dispatch(It.IsAny<InAppNotification>())).Callback<InAppNotification>(n => capturedInApp.Add(n));
+
+            var capturedPushes = new List<PushNotificationRequest>();
+            var mockWebPush = new Mock<IWebPushService>();
+            mockWebPush.Setup(w => w.SendNotificationAsync(It.IsAny<PushNotificationRequest>()))
+                .Callback<PushNotificationRequest>(r => capturedPushes.Add(r))
+                .Returns(Task.CompletedTask);
+
+            var mockChatAccess = new Mock<IChatChannelAccessService>();
+            mockChatAccess.Setup(c => c.GetUsersForChannel(channel.Id)).Returns([recipient.Id]);
+            mockChatAccess.Setup(c => c.GetChannelsForUser(It.IsAny<string>())).Returns([channel]);
+
+            var commCtx = new Mock<CommunicationContext>();
+            commCtx.Setup(c => c.ChatChannels).Returns(_chatChannels);
+            commCtx.Setup(c => c.ChatMessages).Returns(_chatMessages);
+            commCtx.Setup(c => c.ChatReadStates).Returns(_readStates);
+            commCtx.Setup(c => c.BotIntegrations).Returns(bots);
+            commCtx.Setup(c => c.ChannelWebhooks).Returns(webhooks);
+
+            var hrCtx = new Mock<HrContext>();
+            hrCtx.Setup(h => h.Employees).Returns(_employees);
+            hrCtx.Setup(h => h.Teams).Returns(_teams);
+
+            var coreCtx = new Mock<CoreContext>();
+            coreCtx.Setup(c => c.CompanyProfile).Returns(_companyProfile);
+
+            var routing = new NotificationRoutingService(
+                commCtx.Object, hrCtx.Object, coreCtx.Object,
+                mockWebPush.Object, _queue, _keystore, _mockCrypto.Object,
+                _mockDataProtection.Object, mockChatAccess.Object,
+                inAppDispatcher: mockInApp.Object);
+
+            // 1. Bot message with uploaded avatar -> versioned /spokesapi/Media/Avatar/bot-... and "(BOT)" suffix
+            var botSenderId = Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ToBotSenderId(bot.Id);
+            var botMsg = new ChatMessage
+            {
+                Id = "msg-bot-1",
+                ChannelId = channel.Id,
+                SenderId = botSenderId,
+                IntegrationSenderName = bot.DisplayName,
+                IntegrationKind = Spokes_Server.Core.Models.Communication.Integrations.ChatIntegrationKind.Bot,
+                Content = "Deployment completed",
+                SentAt = DateTime.UtcNow
+            };
+            var botSender = new Employee { Id = botSenderId, FirstName = bot.DisplayName, LastName = string.Empty, IsActive = true };
+            await routing.RouteChatNotificationAsync(botMsg, channel, botSender);
+
+            Assert.Single(capturedInApp);
+            Assert.Equal("Ops Helper (BOT)", capturedInApp[0].SenderName);
+            Assert.Equal("Ops Helper (BOT)", capturedInApp[0].Title);
+            Assert.Contains($"/spokesapi/Media/Avatar/{botSenderId}", capturedInApp[0].SenderAvatarUrl);
+            Assert.Contains("v=4", capturedInApp[0].SenderAvatarUrl);
+            Assert.Single(capturedPushes);
+            Assert.Equal("Ops Helper (BOT)", capturedPushes[0].Title);
+            Assert.Equal(capturedInApp[0].SenderAvatarUrl, capturedPushes[0].Icon);
+
+            // 2. Embed-only webhook message with external payload avatar override -> embed title preview + external avatar + "(BOT)"
+            var whSenderId = Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ToWebhookSenderId(webhook.Id);
+            var whMsg = new ChatMessage
+            {
+                Id = "msg-wh-1",
+                ChannelId = channel.Id,
+                SenderId = whSenderId,
+                IntegrationSenderName = webhook.Name,
+                IntegrationAvatarUrl = "https://cdn.acme.test/grafana.png",
+                IntegrationKind = Spokes_Server.Core.Models.Communication.Integrations.ChatIntegrationKind.Webhook,
+                Content = string.Empty,
+                Embeds = [new Spokes_Server.Core.Models.Communication.Integrations.ChatMessageEmbed { Title = "High CPU Alert", Description = "Node 1 above 95%" }],
+                SentAt = DateTime.UtcNow
+            };
+            var whSender = new Employee { Id = whSenderId, FirstName = webhook.Name, LastName = string.Empty, IsActive = true };
+            await routing.RouteChatNotificationAsync(whMsg, channel, whSender);
+
+            Assert.Equal(2, capturedInApp.Count);
+            Assert.Equal("Grafana Alerts (BOT)", capturedInApp[1].SenderName);
+            Assert.Equal("https://cdn.acme.test/grafana.png", capturedInApp[1].SenderAvatarUrl);
+            Assert.Contains("High CPU Alert", capturedInApp[1].Content);
+            Assert.Equal("Grafana Alerts (BOT)", capturedPushes[1].Title);
+            Assert.Equal("https://cdn.acme.test/grafana.png", capturedPushes[1].Icon);
+            Assert.Contains("High CPU Alert", capturedPushes[1].Body);
         }
     }
 

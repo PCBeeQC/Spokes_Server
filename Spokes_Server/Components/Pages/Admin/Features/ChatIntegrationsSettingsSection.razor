@@ -1,0 +1,517 @@
+@using Spokes_Server.Components.Dialogs.Communication.Integrations
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Models.Communication.Integrations
+@using Spokes_Server.Core.Services.Communication.Integrations
+@inject Database Db
+@inject IntegrationManagementService Integrations
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+@if (IsAdmin)
+{
+<FeatureSettingsCard Title="@Loc["Bots & Integrations"]"
+                     Icon="@Icons.Material.Filled.SmartToy"
+                     Description="@Loc["Enable Discord/Slack/GitHub incoming webhooks, Matrix-compatible bots, Native Bot API, and Outgoing Event Webhooks on unencrypted channels."]"
+                     @bind-IsEnabled="Profile.Integrations.Enabled">
+    <MudStack Spacing="4" Class="pb-8">
+        @* ─── Protocol Switches ─── *@
+        <MudStack Spacing="1">
+            <MudText Typo="Typo.subtitle2">@Loc["Enabled Protocols"]</MudText>
+            <SettingsSwitchRow Title="@Loc["Incoming Webhooks (Discord, Slack & GitHub/Gitea)"]"
+                               Description="@Loc["Allow tools like Grafana, Uptime Kuma, Radarr/Sonarr, Komodo, and GitHub to post rich alerts into unencrypted channels."]"
+                               @bind-Value="Profile.Integrations.EnableIncomingWebhooks" />
+            <SettingsSwitchRow Title="@Loc["Matrix Bot API (/_matrix/client/v3)"]"
+                               Description="@Loc["Expose a scoped Matrix Client-Server Bot API so existing self-hosted bots (Arr-Bot, Home Assistant, n8n, matrix-nio, maubot) connect via Homeserver URL."]"
+                               @bind-Value="Profile.Integrations.EnableMatrixBotApi" />
+            <SettingsSwitchRow Title="@Loc["Native Spokes Bot API (/spokesapi/v1/bots)"]"
+                               Description="@Loc["Allow first-party bots to send rich embeds, react, upload files, and subscribe to real-time SSE events."]"
+                               @bind-Value="Profile.Integrations.EnableNativeBotApi" />
+            <SettingsSwitchRow Title="@Loc["Outgoing Event Webhooks"]"
+                               Description="@Loc["Deliver HMAC-signed HTTP POST callbacks when messages or reactions occur in watched channels."]"
+                               @bind-Value="Profile.Integrations.EnableOutgoingWebhooks" />
+        </MudStack>
+
+        <MudDivider />
+
+        @* ─── Guided Homelab / Local Network Outgoing Policy ─── *@
+        <MudStack Spacing="2">
+            <SettingsSwitchRow Title="@Loc["Allow Local Network & Docker Outgoing Targets"]"
+                               Description="@Loc["Enable for self-hosted homelab stacks (n8n, Home Assistant, local Docker services). Cloud metadata (169.254.x.x) and link-local addresses always remain blocked."]"
+                               @bind-Value="Profile.Integrations.AllowLocalNetworkOutgoingTargets" />
+
+            @if (Profile.Integrations.AllowLocalNetworkOutgoingTargets)
+            {
+                <div class="d-flex align-center gap-2">
+                    <MudTextField @bind-Value="_newLocalTarget"
+                                  Label="@Loc["Optional Allowed Host / IP / CIDR"]"
+                                  Placeholder="n8n, homeassistant.local, 192.168.1.0/24"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true"
+                                  Class="flex-grow-1"
+                                  HelperText="@Loc["Leave empty to permit all RFC1918 LAN & Docker addresses, or add specific hosts/CIDRs (including localhost/127.0.0.1 if needed)."]"
+                                  OnKeyDown="@(e => { if (e.Key == "Enter") AddLocalTarget(); })" />
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                               Disabled="@string.IsNullOrWhiteSpace(_newLocalTarget)" OnClick="AddLocalTarget" Class="mb-4">
+                        @Loc["Add"]
+                    </MudButton>
+                </div>
+
+                @if (Profile.Integrations.AllowedLocalTargetHosts.Count > 0)
+                {
+                    <div class="d-flex flex-wrap gap-1">
+                        @foreach (var entry in Profile.Integrations.AllowedLocalTargetHosts.ToList())
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined"
+                                     OnClose="@(() => RemoveLocalTarget(entry))">@entry</MudChip>
+                        }
+                    </div>
+                }
+            }
+        </MudStack>
+
+        <MudDivider />
+
+        @* ─── Interactive Bots Section ─── *@
+        <div>
+            <div class="d-flex align-center justify-space-between mb-2">
+                <div>
+                    <MudText Typo="Typo.subtitle2">@Loc["Interactive Bots"]</MudText>
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                        @Loc["Dedicated bot accounts usable via Matrix Bot API and Native Spokes Bot API."]
+                    </MudText>
+                </div>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.Add" OnClick="CreateBotAsync"
+                           Class="flex-shrink-0" Style="white-space: nowrap;">
+                    @Loc["Create Bot"]
+                </MudButton>
+            </div>
+
+            @if (_bots.Count == 0)
+            {
+                <MudPaper Outlined="true" Class="pa-3 rounded-lg">
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@Loc["No bots configured yet."]</MudText>
+                </MudPaper>
+            }
+            else
+            {
+                <MudStack Spacing="2">
+                    @foreach (var bot in _bots)
+                    {
+                        <MudPaper Outlined="true" Class="pa-3 rounded-lg d-flex flex-column flex-sm-row align-start align-sm-center justify-space-between gap-2">
+                            <div class="d-flex align-center gap-3 min-w-0">
+                                <IntegrationAvatar Bot="@bot" Size="Size.Medium" Style="flex-shrink: 0;" />
+                                <div class="min-w-0">
+                                    <div class="d-flex align-center gap-2 flex-wrap">
+                                        <MudText Typo="Typo.subtitle2"><b>@bot.DisplayName</b></MudText>
+                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Class="ma-0">@@@bot.Handle</MudChip>
+                                        @if (bot.AllowDirectMessages)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Info" Class="ma-0">@Loc["DMs Enabled"]</MudChip>
+                                        }
+                                        @if (!bot.IsEnabled)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Default" Class="ma-0">@Loc["Paused"]</MudChip>
+                                        }
+                                    </div>
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                        @string.Format(Loc["{0} assigned channel(s)"].Value, bot.AllowedChannelIds.Count)
+                                        @if (bot.LastSeenAt.HasValue)
+                                        {
+                                            <span> &middot; @string.Format(Loc["Last active {0}"].Value, bot.LastSeenAt.Value.ToLocalTime().ToString("MMM dd, h:mm tt"))</span>
+                                        }
+                                    </MudText>
+                                </div>
+                            </div>
+                            <div class="d-flex align-center gap-1 flex-shrink-0">
+                                <MudTooltip Text="@Loc["Matrix & API Connection Guide"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.IntegrationInstructions" Size="Size.Small" Color="Color.Info" OnClick="@(() => OpenBotGuideAsync(bot))" />
+                                </MudTooltip>
+                                <MudTooltip Text="@Loc["Edit Bot"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="@(() => EditBotAsync(bot))" />
+                                </MudTooltip>
+                                <MudTooltip Text="@Loc["Rotate Token"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Key" Size="Size.Small" Color="Color.Warning" OnClick="@(() => RotateBotTokenAsync(bot))" />
+                                </MudTooltip>
+                                <MudTooltip Text="@(bot.IsEnabled ? Loc["Pause Bot"].Value : Loc["Resume Bot"].Value)">
+                                    <MudIconButton Icon="@(bot.IsEnabled ? Icons.Material.Filled.PauseCircle : Icons.Material.Filled.PlayCircle)" Size="Size.Small" OnClick="@(() => ToggleBotEnabled(bot))" />
+                                </MudTooltip>
+                                <MudTooltip Text="@Loc["Delete Bot"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteBotAsync(bot))" />
+                                </MudTooltip>
+                            </div>
+                        </MudPaper>
+                    }
+                </MudStack>
+            }
+        </div>
+
+        <MudDivider />
+
+        @* ─── Outgoing Event Webhooks Section ─── *@
+        <div>
+            <div class="d-flex align-center justify-space-between mb-2">
+                <div>
+                    <MudText Typo="Typo.subtitle2">@Loc["Outgoing Event Webhooks"]</MudText>
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                        @Loc["Push signed JSON events from watched channels to n8n, Home Assistant, or custom HTTP endpoints."]
+                    </MudText>
+                </div>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.Add" OnClick="CreateOutgoingWebhookAsync"
+                           Class="flex-shrink-0" Style="white-space: nowrap;">
+                    @Loc["Add Outgoing Webhook"]
+                </MudButton>
+            </div>
+
+            @if (_outgoingWebhooks.Count == 0)
+            {
+                <MudPaper Outlined="true" Class="pa-3 rounded-lg">
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@Loc["No outgoing webhooks configured yet."]</MudText>
+                </MudPaper>
+            }
+            else
+            {
+                <MudStack Spacing="2">
+                    @foreach (var outWh in _outgoingWebhooks)
+                    {
+                        <MudPaper Outlined="true" Class="pa-3 rounded-lg d-flex flex-column flex-sm-row align-start align-sm-center justify-space-between gap-2">
+                            <div class="min-w-0">
+                                <div class="d-flex align-center gap-2 flex-wrap">
+                                    <MudText Typo="Typo.subtitle2"><b>@outWh.Name</b></MudText>
+                                    @if (outWh.LastDeliveryStatusCode.HasValue)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                                 Color="@(string.IsNullOrEmpty(outWh.LastDeliveryError) ? Color.Success : Color.Error)" Class="ma-0">
+                                            HTTP @outWh.LastDeliveryStatusCode
+                                        </MudChip>
+                                    }
+                                    @if (!outWh.IsEnabled)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled" Class="ma-0">@Loc["Paused"]</MudChip>
+                                    }
+                                </div>
+                                <MudText Typo="Typo.caption" Class="d-block text-truncate" Style="max-width: 480px; color: var(--mud-palette-text-secondary);">
+                                    @outWh.TargetUrl
+                                </MudText>
+                                @if (!string.IsNullOrWhiteSpace(outWh.LastDeliveryError))
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block">@outWh.LastDeliveryError</MudText>
+                                }
+                            </div>
+                            <div class="d-flex align-center gap-1 flex-shrink-0">
+                                <MudTooltip Text="@Loc["Send Test Event"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Send" Size="Size.Small" Color="Color.Info" OnClick="@(() => TestOutgoingWebhookAsync(outWh))" />
+                                </MudTooltip>
+                                <MudTooltip Text="@Loc["Edit"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="@(() => EditOutgoingWebhookAsync(outWh))" />
+                                </MudTooltip>
+                                <MudTooltip Text="@Loc["Rotate Signing Secret"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Key" Size="Size.Small" Color="Color.Warning" OnClick="@(() => RotateOutgoingSecretAsync(outWh))" />
+                                </MudTooltip>
+                                <MudTooltip Text="@Loc["Delete"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteOutgoingWebhookAsync(outWh))" />
+                                </MudTooltip>
+                            </div>
+                        </MudPaper>
+                    }
+                </MudStack>
+            }
+        </div>
+
+        <MudDivider />
+
+        @* ─── Server-Wide Active Incoming Webhooks Audit ─── *@
+        <div>
+            <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Active Channel Incoming Webhooks"]</MudText>
+            <MudText Typo="Typo.caption" Class="d-block mb-2" Style="color: var(--mud-palette-text-secondary);">
+                @Loc["Create incoming webhooks inside any unencrypted channel's Info panel. Manage or revoke existing webhooks across the server below."]
+            </MudText>
+
+            @if (_incomingWebhooks.Count == 0)
+            {
+                <MudPaper Outlined="true" Class="pa-3 rounded-lg">
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@Loc["No channel incoming webhooks created yet."]</MudText>
+                </MudPaper>
+            }
+            else
+            {
+                <MudStack Spacing="2">
+                    @foreach (var wh in _incomingWebhooks)
+                    {
+                        var chName = Db.ChatChannels.GetById(wh.ChannelId)?.Name ?? wh.ChannelId;
+                        <MudPaper Outlined="true" Class="pa-2 px-3 rounded-lg d-flex align-center justify-space-between gap-2">
+                            <div class="d-flex align-center gap-2 min-w-0">
+                                <IntegrationAvatar Webhook="@wh" Size="Size.Small" Style="flex-shrink: 0;" />
+                                <div class="min-w-0">
+                                    <div class="d-flex align-center gap-2 flex-wrap">
+                                        <MudText Typo="Typo.body2"><b>@wh.Name</b></MudText>
+                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ma-0"># @chName</MudChip>
+                                        @if (!wh.IsEnabled)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Default" Class="ma-0">@Loc["Paused"]</MudChip>
+                                        }
+                                    </div>
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                        @wh.TokenPrefix&hellip;
+                                        @if (wh.LastUsedAt.HasValue)
+                                        {
+                                            <span> &middot; @string.Format(Loc["Last used {0}"].Value, wh.LastUsedAt.Value.ToLocalTime().ToString("MMM dd, h:mm tt"))</span>
+                                        }
+                                    </MudText>
+                                </div>
+                            </div>
+                            <div class="d-flex align-center gap-1 flex-shrink-0">
+                                <MudTooltip Text="@Loc["Edit"]">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="@(() => EditIncomingWebhookAsync(wh))" />
+                                </MudTooltip>
+                                <MudIconButton Icon="@(wh.IsEnabled ? Icons.Material.Filled.PauseCircle : Icons.Material.Filled.PlayCircle)"
+                                               Size="Size.Small" OnClick="@(() => ToggleIncomingWebhook(wh))" />
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error"
+                                               OnClick="@(() => DeleteIncomingWebhookAsync(wh))" />
+                            </div>
+                        </MudPaper>
+                    }
+                </MudStack>
+            }
+        </div>
+    </MudStack>
+</FeatureSettingsCard>
+}
+
+@code {
+    [Parameter] public CompanyProfile Profile { get; set; } = new();
+    [Parameter] public Employee? CurrentUser { get; set; }
+
+    private bool IsAdmin => CurrentUser?.IsEffectiveAdmin == true;
+
+    private List<BotIntegration> _bots = [];
+    private List<OutgoingWebhook> _outgoingWebhooks = [];
+    private List<ChannelWebhook> _incomingWebhooks = [];
+    private string _newLocalTarget = string.Empty;
+
+    protected override void OnParametersSet() => ReloadLists();
+
+    private void ReloadLists()
+    {
+        if (!IsAdmin)
+        {
+            _bots = [];
+            _outgoingWebhooks = [];
+            _incomingWebhooks = [];
+            return;
+        }
+        _bots = Db.BotIntegrations?.GetAllOrdered() ?? [];
+        _outgoingWebhooks = Db.OutgoingWebhooks?.GetAllOrdered() ?? [];
+        _incomingWebhooks = Db.ChannelWebhooks?.GetAllOrdered() ?? [];
+    }
+
+    private void AddLocalTarget()
+    {
+        var cleaned = _newLocalTarget.Trim();
+        if (string.IsNullOrWhiteSpace(cleaned)) return;
+        if (!Profile.Integrations.AllowedLocalTargetHosts.Contains(cleaned, StringComparer.OrdinalIgnoreCase))
+        {
+            Profile.Integrations.AllowedLocalTargetHosts.Add(cleaned);
+        }
+        _newLocalTarget = string.Empty;
+    }
+
+    private void RemoveLocalTarget(string entry) =>
+        Profile.Integrations.AllowedLocalTargetHosts.RemoveAll(h => string.Equals(h, entry, StringComparison.OrdinalIgnoreCase));
+
+    private async Task CreateBotAsync()
+    {
+        var parameters = new DialogParameters { ["CurrentUserId"] = CurrentUser?.Id ?? string.Empty };
+        var dialog = await DialogService.ShowAsync<BotIntegrationDialog>(Loc["Create Bot"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        ReloadLists();
+    }
+
+    private async Task EditBotAsync(BotIntegration bot)
+    {
+        var parameters = new DialogParameters
+        {
+            ["CurrentUserId"] = CurrentUser?.Id ?? string.Empty,
+            ["ExistingBot"] = bot
+        };
+        var dialog = await DialogService.ShowAsync<BotIntegrationDialog>(Loc["Edit Bot"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        ReloadLists();
+    }
+
+    private async Task OpenBotGuideAsync(BotIntegration bot)
+    {
+        var parameters = new DialogParameters { ["Bot"] = bot };
+        await DialogService.ShowAsync<BotConnectionGuideDialog>(Loc["Bot Connection Guide"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+    }
+
+    private async Task RotateBotTokenAsync(BotIntegration bot)
+    {
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Rotate Bot Token"].Value,
+            string.Format(Loc["Generating a new token for {0} will immediately invalidate the previous token. Continue?"].Value, bot.DisplayName),
+            yesText: Loc["Rotate Token"].Value,
+            cancelText: Loc["Cancel"].Value);
+        if (confirmed != true) return;
+
+        var res = Integrations.RotateBotToken(bot.Id, CurrentUser?.Id ?? string.Empty);
+        if (!res.IsSuccess || res.Value == null)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to rotate token."].Value, Severity.Error);
+            return;
+        }
+
+        var parameters = new DialogParameters
+        {
+            ["CurrentUserId"] = CurrentUser?.Id ?? string.Empty,
+            ["ExistingBot"] = res.Value.Bot,
+            ["InitialPlaintextToken"] = res.Value.PlaintextToken
+        };
+        var dialog = await DialogService.ShowAsync<BotIntegrationDialog>(Loc["Bot Access Token"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        ReloadLists();
+    }
+
+    private void ToggleBotEnabled(BotIntegration bot)
+    {
+        var res = Integrations.ToggleBotEnabled(bot.Id, !bot.IsEnabled, CurrentUser?.Id ?? string.Empty);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update bot."].Value, Severity.Error);
+            return;
+        }
+        ReloadLists();
+    }
+
+    private async Task DeleteBotAsync(BotIntegration bot)
+    {
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Delete Bot"].Value,
+            string.Format(Loc["Delete bot '{0}'? Existing messages will remain, but its token will be permanently revoked."].Value, bot.DisplayName),
+            yesText: Loc["Delete"].Value,
+            cancelText: Loc["Cancel"].Value);
+        if (confirmed != true) return;
+
+        var res = Integrations.DeleteBot(bot.Id, CurrentUser?.Id ?? string.Empty);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete bot."].Value, Severity.Error);
+            return;
+        }
+        ReloadLists();
+    }
+
+    private async Task CreateOutgoingWebhookAsync()
+    {
+        var parameters = new DialogParameters { ["CurrentUserId"] = CurrentUser?.Id ?? string.Empty };
+        var dialog = await DialogService.ShowAsync<OutgoingWebhookDialog>(Loc["Create Outgoing Webhook"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        ReloadLists();
+    }
+
+    private async Task EditOutgoingWebhookAsync(OutgoingWebhook outWh)
+    {
+        var parameters = new DialogParameters
+        {
+            ["CurrentUserId"] = CurrentUser?.Id ?? string.Empty,
+            ["ExistingWebhook"] = outWh
+        };
+        var dialog = await DialogService.ShowAsync<OutgoingWebhookDialog>(Loc["Edit Outgoing Webhook"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        ReloadLists();
+    }
+
+    private async Task RotateOutgoingSecretAsync(OutgoingWebhook outWh)
+    {
+        var res = Integrations.RotateOutgoingWebhookSecret(outWh.Id, CurrentUser?.Id ?? string.Empty);
+        if (!res.IsSuccess || res.Value == null)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to rotate signing secret."].Value, Severity.Error);
+            return;
+        }
+        var parameters = new DialogParameters
+        {
+            ["CurrentUserId"] = CurrentUser?.Id ?? string.Empty,
+            ["ExistingWebhook"] = res.Value.Webhook,
+            ["InitialPlaintextSecret"] = res.Value.PlaintextSecret
+        };
+        var dialog = await DialogService.ShowAsync<OutgoingWebhookDialog>(Loc["Signing Secret"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        ReloadLists();
+    }
+
+    private async Task TestOutgoingWebhookAsync(OutgoingWebhook outWh)
+    {
+        var res = await Integrations.SendTestOutgoingWebhookAsync(outWh.Id, CurrentUser?.Id ?? string.Empty);
+        ReloadLists();
+        if (res.Success)
+        {
+            Snackbar.Add(string.Format(Loc["Test event delivered: HTTP {0} ({1}ms)"].Value, res.StatusCode, res.ElapsedMs), Severity.Success);
+        }
+        else
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Test delivery failed."].Value, Severity.Error);
+        }
+    }
+
+    private async Task DeleteOutgoingWebhookAsync(OutgoingWebhook outWh)
+    {
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Delete Outgoing Webhook"].Value,
+            string.Format(Loc["Delete outgoing webhook '{0}'?"].Value, outWh.Name),
+            yesText: Loc["Delete"].Value,
+            cancelText: Loc["Cancel"].Value);
+        if (confirmed != true) return;
+
+        var res = Integrations.DeleteOutgoingWebhook(outWh.Id, CurrentUser?.Id ?? string.Empty);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete outgoing webhook."].Value, Severity.Error);
+            return;
+        }
+        ReloadLists();
+    }
+
+    private async Task EditIncomingWebhookAsync(ChannelWebhook wh)
+    {
+        var parameters = new DialogParameters
+        {
+            ["ChannelId"] = wh.ChannelId,
+            ["CurrentUserId"] = CurrentUser?.Id ?? string.Empty,
+            ["ExistingWebhook"] = wh
+        };
+        var dialog = await DialogService.ShowAsync<ChannelWebhookDialog>(Loc["Edit Incoming Webhook"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        ReloadLists();
+    }
+
+    private void ToggleIncomingWebhook(ChannelWebhook wh)
+    {
+        var res = Integrations.ToggleChannelWebhookEnabled(wh.Id, !wh.IsEnabled, CurrentUser?.Id ?? string.Empty);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update webhook."].Value, Severity.Error);
+            return;
+        }
+        ReloadLists();
+    }
+
+    private async Task DeleteIncomingWebhookAsync(ChannelWebhook wh)
+    {
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Delete Incoming Webhook"].Value,
+            string.Format(Loc["Delete incoming webhook '{0}'?"].Value, wh.Name),
+            yesText: Loc["Delete"].Value,
+            cancelText: Loc["Cancel"].Value);
+        if (confirmed != true) return;
+
+        var res = Integrations.DeleteChannelWebhook(wh.Id, CurrentUser?.Id ?? string.Empty);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete webhook."].Value, Severity.Error);
+            return;
+        }
+        ReloadLists();
+    }
+}

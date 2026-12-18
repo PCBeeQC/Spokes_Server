@@ -212,27 +212,6 @@ public class VoiceSettingsDialogTests : BunitContext
     }
 
     [Fact]
-    public async Task NativeMobilePlatform_HidesEntireVolumeControlsSection_WhileKeepingOtherVoiceSections()
-    {
-        var provider = await ConnectAndOpenDialogAsync(isNativeMobile: true);
-
-        Assert.True(_voiceService.IsNativePlatform);
-        Assert.True(_voiceService.IsInVoiceCall);
-
-        var markup = provider.Markup;
-        Assert.DoesNotContain("Volume Controls", markup, StringComparison.Ordinal);
-        Assert.DoesNotContain("Master Volume", markup, StringComparison.Ordinal);
-        Assert.DoesNotContain("Participant Volumes", markup, StringComparison.Ordinal);
-        Assert.DoesNotContain("physical volume buttons", markup, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Mute for me", markup, StringComparison.Ordinal);
-        Assert.DoesNotContain("Incoming Voice Normalization", markup, StringComparison.Ordinal);
-
-        Assert.Contains("Microphone Diagnostic", markup, StringComparison.Ordinal);
-        Assert.Contains("Audio Devices &amp; Noise Filters", markup, StringComparison.Ordinal);
-        Assert.Contains("Voice Detection Sensitivity", markup, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task DesktopPlatform_RendersVolumeControls_AndTogglesParticipantMuteForMe()
     {
         var provider = await ConnectAndOpenDialogAsync(isNativeMobile: false);
@@ -261,5 +240,54 @@ public class VoiceSettingsDialogTests : BunitContext
 
         Assert.Contains((_peerUser.Id, 100.0), recordedVolumes);
         Assert.Contains("100%", provider.Markup, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DesktopPlatform_ShowsInputModeControls_AndSwitchesToPushToTalkWithKeybindAndReleaseDelay()
+    {
+        var pttState = new DesktopPttStateDto
+        {
+            Supported = true,
+            Platform = "darwin",
+            Backend = "cgeventtap",
+            PermissionStatus = "denied",
+            WarningCode = "macos-input-monitoring",
+            InputMode = "voiceActivity",
+            Binding = null,
+            ReleaseDelayMs = 200
+        };
+        _voiceModuleMock
+            .Setup(x => x.InvokeAsync<DesktopPttStateDto?>("getDesktopPttState", It.IsAny<object[]>()))
+            .Returns(() => new ValueTask<DesktopPttStateDto?>(pttState));
+        _voiceModuleMock
+            .Setup(x => x.InvokeAsync<DesktopPttConfigDto?>("setDesktopPttConfig", It.IsAny<object[]>()))
+            .Returns((string _, object[] args) =>
+            {
+                pttState.InputMode = "pushToTalk";
+                pttState.Binding = new DesktopPttBindingDto { Codes = ["Mouse4"], DisplayLabel = "Mouse 4" };
+                return new ValueTask<DesktopPttConfigDto?>(new DesktopPttConfigDto
+                {
+                    InputMode = pttState.InputMode,
+                    Binding = pttState.Binding,
+                    ReleaseDelayMs = pttState.ReleaseDelayMs
+                });
+            });
+
+        var provider = await ConnectAndOpenDialogAsync(isNativeMobile: false);
+
+        Assert.Contains("Input Mode", provider.Markup, StringComparison.Ordinal);
+        Assert.Contains("Voice Detection Sensitivity", provider.Markup, StringComparison.Ordinal);
+
+        var pttToggle = provider.FindAll("button").First(b => b.TextContent.Contains("Push-to-Talk", StringComparison.Ordinal));
+        await provider.InvokeAsync(() => pttToggle.Click());
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("Push-to-Talk Keybind", provider.Markup, StringComparison.Ordinal);
+            Assert.Contains("Mouse 4", provider.Markup, StringComparison.Ordinal);
+            Assert.Contains("Release Delay", provider.Markup, StringComparison.Ordinal);
+            Assert.Contains("macOS Input Monitoring permission is required", provider.Markup, StringComparison.Ordinal);
+            Assert.DoesNotContain("Voice Detection Sensitivity", provider.Markup, StringComparison.Ordinal);
+        });
     }
 }

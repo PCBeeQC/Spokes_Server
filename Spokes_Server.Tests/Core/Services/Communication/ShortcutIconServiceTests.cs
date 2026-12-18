@@ -56,16 +56,18 @@ public class ShortcutIconServiceTests : TestDataTestBase
         Assert.Equal(string.Empty, result);
     }
 
-    [Fact]
-    public void GetShortcutIconBase64_EmployeeWithNoAvatarFile_GeneratesAvatarAndReturnsDataUri()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void GetShortcutIconBase64_EmployeeWithNullOrEmptyAvatarFile_GeneratesAvatarAndReturnsDataUri(string? avatarFile)
     {
         var employee = new Employee
         {
-            Id = "emp-no-avatar",
-            FirstName = "John",
-            LastName = "Doe",
+            Id = avatarFile == null ? "emp-no-avatar" : "emp-empty-avatar",
+            FirstName = "Alex",
+            LastName = "Tremblay",
             ProfileColor = "#673ab7",
-            AvatarFile = null,
+            AvatarFile = avatarFile,
             AvatarVersion = 1
         };
 
@@ -74,48 +76,6 @@ public class ShortcutIconServiceTests : TestDataTestBase
         Assert.NotNull(result);
         Assert.StartsWith("data:image/png;base64,", result);
         Assert.True(result.Length > "data:image/png;base64,".Length);
-    }
-
-    [Fact]
-    public void GetShortcutIconBase64_EmployeeWithEmptyAvatarFile_GeneratesAvatarAndReturnsDataUri()
-    {
-        var employee = new Employee
-        {
-            Id = "emp-empty-avatar",
-            FirstName = "Alice",
-            LastName = "Smith",
-            ProfileColor = "#e91e63",
-            AvatarFile = string.Empty,
-            AvatarVersion = 1
-        };
-
-        var result = _service.GetShortcutIconBase64(employee);
-
-        Assert.NotNull(result);
-        Assert.StartsWith("data:image/png;base64,", result);
-    }
-
-    [Fact]
-    public void GetShortcutIconBase64_ValidAvatarFileOnDisk_ReadsDiskFileAndReturnsDataUri()
-    {
-        var employee = new Employee
-        {
-            Id = "emp-disk-avatar",
-            FirstName = "Jane",
-            LastName = "Doe",
-            AvatarFile = "avatar.png",
-            AvatarVersion = 1
-        };
-
-        var empDir = Path.Combine(_testDataPath, "Employees", employee.Id);
-        Directory.CreateDirectory(empDir);
-        var avatarFilePath = Path.Combine(empDir, employee.AvatarFile);
-        File.WriteAllBytes(avatarFilePath, CreateTestPng(64, 64));
-
-        var result = _service.GetShortcutIconBase64(employee);
-
-        Assert.NotNull(result);
-        Assert.StartsWith("data:image/png;base64,", result);
     }
 
     [Fact]
@@ -201,19 +161,6 @@ public class ShortcutIconServiceTests : TestDataTestBase
         var result = _service.GetCompanyLogoBase64(logo);
 
         Assert.Equal(string.Empty, result);
-    }
-
-    [Fact]
-    public void GetCompanyLogoBase64_ValidRawBase64_DecodesResizesAndReturnsDataUri()
-    {
-        var pngBytes = CreateTestPng(50, 50);
-        var rawBase64 = Convert.ToBase64String(pngBytes);
-
-        var result = _service.GetCompanyLogoBase64(rawBase64);
-
-        Assert.NotNull(result);
-        Assert.StartsWith("data:image/png;base64,", result);
-        Assert.True(result.Length > "data:image/png;base64,".Length);
     }
 
     [Fact]

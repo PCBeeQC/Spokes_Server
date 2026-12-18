@@ -1,10 +1,13 @@
 @using Spokes_Server.Core.Data
 @using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Models.HR
 @using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Silos
 @using Spokes_Server.Components.Pages.Admin
 @using Spokes_Server.Components.Shared
 @inject Database Db
+@inject ISiloService SiloService
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject AppLabelService AppLabels
@@ -112,8 +115,14 @@
             return ChatAuth.CanUserAccessChannel(existingChannel, user);
         }
 
-        return !user.IsSuspended &&
-               user.HasPermission(AppPermissions.Chat.CreateChannels) &&
+        if (user.IsSuspended) return false;
+        var teamSiloId = SiloConstants.NormalizeSiloId(team.SiloId);
+        if (ChatAuth.CanUserManageSiloChat(user, teamSiloId))
+        {
+            return true;
+        }
+
+        return ChatAuth.CanUserCreateChannelInSilo(user, teamSiloId) &&
                (user.IsAdmin || ChatAuth.GetUserTeamIds(user).Contains(team.Id));
     }
 
@@ -160,17 +169,9 @@
 
     private int GetMemberCount(Team team)
     {
-        int count = Employees.Count(e => e.TeamId == team.Id && PrivacyService.CanDiscoverUser(_currentUser, e));
-        // Include leader if they are not explicitly a member
-        if (!string.IsNullOrEmpty(team.LeaderId))
-        {
-            var leader = Employees.FirstOrDefault(e => e.Id == team.LeaderId);
-            if (leader != null && leader.TeamId != team.Id && PrivacyService.CanDiscoverUser(_currentUser, leader))
-            {
-                count++;
-            }
-        }
-        return count;
+        return Employees.Count(e =>
+            Spokes_Server.Core.Data.Repositories.HR.TeamRepository.IsMemberOfTeam(team, e) &&
+            PrivacyService.CanDiscoverUser(_currentUser, e));
     }
 
     private async Task AddTeam()
@@ -194,7 +195,7 @@
     {
         var rawLeader = !string.IsNullOrEmpty(team.LeaderId) ? Employees.FirstOrDefault(e => e.Id == team.LeaderId) : null;
         var leader = rawLeader != null && PrivacyService.CanDiscoverUser(_currentUser, rawLeader) ? rawLeader : null;
-        var members = PrivacyService.FilterDiscoverableEmployees(_currentUser, Employees.Where(e => e.TeamId == team.Id)).ToList();
+        var members = PrivacyService.FilterDiscoverableEmployees(_currentUser, Employees.Where(e => Spokes_Server.Core.Data.Repositories.HR.TeamRepository.IsMemberOfTeam(team, e))).ToList();
         if (leader != null && !members.Any(m => m.Id == leader.Id))
         {
             members.Add(leader);
@@ -215,8 +216,9 @@
     {
         if (!await AuthorizeTeamManageAsync()) return;
         // Clone to avoid live edit
+        var baseTeamSnapshot = team.DeepClone();
         var clone = team.DeepClone();
-        if (clone == null) return;
+        if (clone == null || baseTeamSnapshot == null) return;
         var result = await ShowDialog(clone, string.Format(Loc["Edit {0}"].Value, AppLabels.Team));
         if (result != null)
         {
@@ -224,7 +226,7 @@
             var liveTeam = Db.Teams.GetById(team.Id);
             if (liveTeam == null) return;
             if (!TryNormalizeTeamLeaderForSave(result.Team, liveTeam)) return;
-            Db.Teams.Save(result.Team);
+            Db.Teams.SaveWithMerge(baseTeamSnapshot, result.Team, out _, actorEmployeeId: _currentUser?.Id);
             UpdateMembers(result.Team.Id, result.MemberIds);
             RefreshList();
         }
@@ -261,11 +263,39 @@
 
     private void UpdateMembers(string teamId, List<string> newMemberIds)
     {
+        var liveTeam = Db.Teams.GetById(teamId);
         var allLiveEmployees = Db.Employees.GetAll();
-        var desiredSet = new HashSet<string>(newMemberIds);
+        var desiredSet = new HashSet<string>(newMemberIds, StringComparer.OrdinalIgnoreCase);
 
-        // 1. Remove members who are NO LONGER in the list, preserving Admins & undiscoverable targets
-        foreach (var member in allLiveEmployees.Where(e => e.TeamId == teamId))
+        if (liveTeam != null)
+        {
+            var preservedUndiscoverable = (liveTeam.MemberIds ?? [])
+                .Where(id =>
+                {
+                    var emp = Db.Employees.GetById(id);
+                    return emp != null && (!UserService.CanManageEmployeeTarget(_currentUser, emp) || !PrivacyService.CanDiscoverUser(_currentUser, emp));
+                })
+                .ToList();
+
+            var nextMemberIds = new List<string>(preservedUndiscoverable);
+            foreach (var id in desiredSet)
+            {
+                var emp = Db.Employees.GetById(id);
+                if (emp is { IsActive: true } &&
+                    UserService.CanManageEmployeeTarget(_currentUser, emp) &&
+                    PrivacyService.CanDiscoverUser(_currentUser, emp) &&
+                    !nextMemberIds.Contains(emp.Id, StringComparer.OrdinalIgnoreCase))
+                {
+                    nextMemberIds.Add(emp.Id);
+                }
+            }
+
+            liveTeam.MemberIds = nextMemberIds;
+            Db.Teams.Save(liveTeam);
+        }
+
+        // Keep Employee.TeamId synced as primary HR team (Business compatibility) without clobbering cross-silo multi-group memberships
+        foreach (var member in allLiveEmployees.Where(e => string.Equals(e.TeamId, teamId, StringComparison.OrdinalIgnoreCase)))
         {
             if (!desiredSet.Contains(member.Id))
             {
@@ -275,17 +305,20 @@
                     continue;
                 }
 
-                member.TeamId = string.Empty;
+                var fallbackTeam = Db.Teams.GetAll().FirstOrDefault(t =>
+                    !string.Equals(t.Id, teamId, StringComparison.OrdinalIgnoreCase) &&
+                    t.MemberIds != null &&
+                    t.MemberIds.Contains(member.Id, StringComparer.OrdinalIgnoreCase));
+                member.TeamId = fallbackTeam?.Id ?? string.Empty;
                 Db.Employees.Save(member);
             }
         }
 
-        // 2. Add members who are NEW to the list, strictly enforcing target manageability & discoverability
         foreach (var id in desiredSet)
         {
             var emp = Db.Employees.GetById(id);
             if (emp is { IsActive: true } &&
-                emp.TeamId != teamId &&
+                string.IsNullOrEmpty(emp.TeamId) &&
                 UserService.CanManageEmployeeTarget(_currentUser, emp) &&
                 PrivacyService.CanDiscoverUser(_currentUser, emp))
             {
@@ -360,10 +393,15 @@
             ? string.Empty
             : (PrivacyService.CanDiscoverUser(_currentUser, existingLeader) ? existingLeader.FullName : AppLabels.Employee);
 
+        var availableSilos = _currentUser?.IsEffectiveAdmin == true
+            ? Spokes_Server.Core.Helpers.SidebarOrderHelper.OrderSilos(SiloService.GetAllSilos(), _currentUser.CustomSiloOrder)
+            : SiloService.GetUserSilos(_currentUser?.Id);
+
         var parameters = new DialogParameters
         {
             ["Team"] = team,
             ["Employees"] = manageableEmployees,
+            ["AvailableSilos"] = availableSilos,
             ["LockLeader"] = lockLeader,
             ["LockedLeaderLabel"] = lockedLeaderLabel
         };

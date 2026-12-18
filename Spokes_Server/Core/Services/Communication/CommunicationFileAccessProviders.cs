@@ -36,7 +36,9 @@ public class ChatFileAccessProvider : IFileAccessProvider
         }
 
         var channel = _channels?.GetById(contextId);
-        if (channel != null && channel.IsArchived && !FileAccessPermissionHelper.HasAssignedPermission(user, AppPermissions.Chat.ViewArchive))
+        if (channel != null && channel.IsArchived &&
+            !FileAccessPermissionHelper.HasAssignedPermission(user, AppPermissions.Chat.ViewArchive) &&
+            !_chatAuth.CanUserViewArchivedChannel(channel, user))
         {
             return false;
         }
@@ -121,7 +123,9 @@ public class AlbumFileAccessProvider : IFileAccessProvider
                     continue;
                 }
 
-                if (channel.IsArchived && !FileAccessPermissionHelper.HasAssignedPermission(user, AppPermissions.Chat.ViewArchive))
+                if (channel.IsArchived &&
+                    !FileAccessPermissionHelper.HasAssignedPermission(user, AppPermissions.Chat.ViewArchive) &&
+                    !_chatAuth.CanUserViewArchivedChannel(channel, user))
                 {
                     continue;
                 }

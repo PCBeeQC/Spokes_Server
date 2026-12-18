@@ -15,7 +15,7 @@
 <MudDialog Gutters="false">
     <DialogContent>
         <div class="d-flex flex-column align-center justify-center pt-8 pb-4">
-            <MudAvatar Size="Size.Large" Style="@($"width: 100px; height: 100px; font-size: 2.5rem; background-color: {(Employee.ProfileColor ?? Colors.DeepPurple.Default)}; color: {Colors.Shades.White};")" Class="mb-4 mud-elevation-2">
+            <MudAvatar Size="Size.Large" Style="@($"width: 100px; height: 100px; font-size: 2.5rem; background-color: {HexColorHelper.NormalizeOrDefault(Employee.ProfileColor, Colors.DeepPurple.Default)}; color: {Colors.Shades.White};")" Class="mb-4 mud-elevation-2">
                 @if (Employee.HasCustomAvatar)
                 {
                     <MudImage Src="@($"/spokesapi/Media/Avatar/{Employee.Id}?v={Employee.AvatarVersion}")" ObjectFit="ObjectFit.Cover" />
@@ -131,7 +131,7 @@
                      </MudItem>
                  }
 
-                 @if (UserService.CanModerateUserTarget(_currentUser, Employee))
+                 @if (UserService.CanModerateUserTarget(_currentUser, Employee, Database.Silos))
                  {
                      <MudItem xs="12" Class="mt-4 pt-4" Style="border-top: 1px solid var(--mud-palette-lines-default);">
                          <MudText Typo="Typo.subtitle2" Color="Color.Error" Class="mb-3 d-flex align-center gap-2">
@@ -259,7 +259,7 @@
         if (liveUser == null) return;
 
         var liveTarget = Database.Employees.GetById(Employee.Id) ?? Employee;
-        if (!UserService.CanModerateUserTarget(liveUser, liveTarget))
+        if (!UserService.CanModerateUserTarget(liveUser, liveTarget, Database.Silos))
         {
             Snackbar.Add(Loc["Unauthorized."].Value, Severity.Error);
             StateHasChanged();
@@ -288,7 +288,7 @@
         if (liveUser == null) return;
 
         var liveTarget = Database.Employees.GetById(Employee.Id) ?? Employee;
-        if (!UserService.CanModerateUserTarget(liveUser, liveTarget))
+        if (!UserService.CanModerateUserTarget(liveUser, liveTarget, Database.Silos))
         {
             Snackbar.Add(Loc["Unauthorized."].Value, Severity.Error);
             StateHasChanged();

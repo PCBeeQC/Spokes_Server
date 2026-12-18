@@ -1,0 +1,71 @@
+@using Spokes_Server.Core.Models.Core
+
+<MudStack Spacing="4">
+    <FeatureSettingsCard Title="@Loc["Albums"]"
+                         Icon="@Icons.Material.Filled.PhotoLibrary"
+                         Description="@Loc["Enable shared photo and video albums and configure media upload compression. Disabling hides Albums from navigation and disables Album permissions without deleting stored media."]"
+                         @bind-IsEnabled="Profile.Albums.Enabled">
+        <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["Mobile Uploads"]</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobilePhotoMaxDimension" Label="@Loc["Photo Resolution Limit"]" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem Value="0">@Loc["Original (No Resizing)"]</MudSelectItem>
+                    <MudSelectItem Value="3840">@Loc["4K UHD (3840px)"]</MudSelectItem>
+                    <MudSelectItem Value="2560">@Loc["2K QHD (2560px)"]</MudSelectItem>
+                    <MudSelectItem Value="1920">@Loc["Full HD (1080px)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobilePhotoQuality" Label="@Loc["Photo Compression Quality"]" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(Profile.Albums.MobilePhotoMaxDimension == 0)" HelperText="@(Profile.Albums.MobilePhotoMaxDimension == 0 ? Loc["Disabled when keeping original resolution."].Value : null)">
+                    <MudSelectItem Value="100">@Loc["Maximum Fidelity (100%)"]</MudSelectItem>
+                    <MudSelectItem Value="90">@Loc["High Quality (90%)"]</MudSelectItem>
+                    <MudSelectItem Value="85">@Loc["Standard Quality (85%)"]</MudSelectItem>
+                    <MudSelectItem Value="80">@Loc["Balanced (80%)"]</MudSelectItem>
+                    <MudSelectItem Value="70">@Loc["Compact (70%)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobileVideoMaxDimension" Label="@Loc["Video Transcoding"]" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem Value="0">@Loc["Original (No Transcoding / Keep Raw)"]</MudSelectItem>
+                    <MudSelectItem Value="2160">@Loc["4K UHD (2160p)"]</MudSelectItem>
+                    <MudSelectItem Value="1080">@Loc["Full HD (1080p)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.MobileVideoBitrate" Label="@Loc["Video Bitrate Target"]" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(Profile.Albums.MobileVideoMaxDimension == 0)" HelperText="@(Profile.Albums.MobileVideoMaxDimension == 0 ? Loc["Disabled when keeping original video."].Value : null)">
+                    <MudSelectItem Value="0">@Loc["Original Pass-through"]</MudSelectItem>
+                    <MudSelectItem Value="15000000">@Loc["High Bitrate (15 Mbps)"]</MudSelectItem>
+                    <MudSelectItem Value="10000000">@Loc["Standard Bitrate (10 Mbps)"]</MudSelectItem>
+                    <MudSelectItem Value="5000000">@Loc["Balanced (5 Mbps)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+
+        <MudDivider Class="my-4" />
+
+        <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["Desktop & Browser Uploads"]</MudText>
+        <MudGrid>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.DesktopPhotoMaxDimension" Label="@Loc["Photo Resolution Limit"]" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem Value="0">@Loc["Original (No Resizing)"]</MudSelectItem>
+                    <MudSelectItem Value="3840">@Loc["4K UHD (3840px)"]</MudSelectItem>
+                    <MudSelectItem Value="2560">@Loc["2K QHD (2560px)"]</MudSelectItem>
+                    <MudSelectItem Value="1920">@Loc["Full HD (1080px)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true" @bind-Value="Profile.Albums.DesktopPhotoQuality" Label="@Loc["Photo Compression Quality"]" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(Profile.Albums.DesktopPhotoMaxDimension == 0)" HelperText="@(Profile.Albums.DesktopPhotoMaxDimension == 0 ? Loc["Disabled when keeping original resolution."].Value : null)">
+                    <MudSelectItem Value="100">@Loc["Maximum Fidelity (100%)"]</MudSelectItem>
+                    <MudSelectItem Value="90">@Loc["High Quality (90%)"]</MudSelectItem>
+                    <MudSelectItem Value="85">@Loc["Standard Quality (85%)"]</MudSelectItem>
+                    <MudSelectItem Value="80">@Loc["Balanced (80%)"]</MudSelectItem>
+                    <MudSelectItem Value="70">@Loc["Compact (70%)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+    </FeatureSettingsCard>
+</MudStack>
+
+@code {
+    [Parameter] public CompanyProfile Profile { get; set; } = new();
+}

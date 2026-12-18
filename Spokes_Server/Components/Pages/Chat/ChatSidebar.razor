@@ -1,7 +1,13 @@
 @using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Helpers
+@using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Core.Services.Communication.Chat.Formatters
+@using Spokes_Server.Core.Services.Silos
 @inject Database Db
+@inject ISiloService SiloService
+@inject SiloStateService SiloState
+@inject ChatStateService ChatState
 @inject IDialogService DialogService
 @inject ChatNotificationService ChatNotifications
 @inject ChatService ChatService
@@ -25,58 +31,115 @@
 {
     StartupTimings.AddChatTransition($"Server: RenderTree Sidebar[{_diagTag}] Markup Start");
 }
-<MudPaper Elevation="0" Style="height: 100%; display: flex; flex-direction: column;">
-    <!-- Search & Actions -->
-    <div class="pa-3 d-flex flex-column gap-2">
-        <div class="d-flex gap-1 align-center" style="min-width: 0;">
-            <MudTextField @bind-Value="_searchText" Placeholder="@Loc["Search channels..."]" Variant="Variant.Outlined"
-                Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
-                DebounceInterval="500"
-                Margin="Margin.Dense" Class="flex-grow-1 chat-sidebar-search" UserAttributes="@_inputAttributes" />
-            <div class="d-flex align-center flex-shrink-0">
-                <LazyMudMenu Icon="@Icons.Material.Filled.Sort" Size="Size.Small" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight" Color="@(_reorderMode != ReorderMode.None ? Color.Primary : Color.Default)" ContentVersion="@HashCode.Combine(_reorderMode, _currentUserObj?.UsesCustomSidebarOrder ?? false, CanReorder)" Context="closeMenu">
-                    <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); SetReorderMode(ReorderMode.Personal); })">@Loc["Reorder Channels"]</MudListItem>
-                    
-                    @if (_currentUserObj?.UsesCustomSidebarOrder == true)
-                    {
-                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); ReattachToDefault(); })">@Loc["Reattach to Default"]</MudListItem>
-                    }
-
-                    @if (CanReorder)
-                    {
-                        <div class="d-flex align-center px-3 mt-1 mb-1 pointer-events-none">
-                            <MudDivider Style="flex: 1; min-width: 0; width: auto;" />
-                            <MudText Typo="Typo.caption" Class="px-2 flex-shrink-0" Style="color: var(--mud-palette-text-secondary); font-size: 0.65rem; font-weight: bold; letter-spacing: 0.5px; text-transform: uppercase;">@Loc["Admin"]</MudText>
-                            <MudDivider Style="flex: 1; min-width: 0; width: auto;" />
-                        </div>
-                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(() => { closeMenu(); SetReorderMode(ReorderMode.Global); })">@Loc["Modify Default Order"]</MudListItem>
-                    }
-                </LazyMudMenu>
-                @if (CanCreateChannel)
-                {
-                    <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" OnClick="@(() => OpenCreateChannelDialog())" />
-                }
+@{
+    var keepSearchOpen = !string.IsNullOrWhiteSpace(_searchText);
+}
+<MudPaper Elevation="0" Class="chat-sidebar-shell">
+    <div @ref="_scrollHostRef"
+         class="chat-sidebar-scroll-host flex-grow-1"
+         data-force-open="@(keepSearchOpen ? "true" : "false")"
+         style="min-height: 0;">
+        <!-- Pull-to-reveal Search & Actions (scrolls up out of view while scrolling channels) -->
+        <div class="chat-sidebar-search-collapse"
+             data-force-open="@(keepSearchOpen ? "true" : "false")">
+            <div class="chat-sidebar-search-inner">
+                <div class="px-3 pt-2 pb-0 d-flex flex-column gap-2">
+                    <div class="d-flex gap-1 align-center" style="min-width: 0;">
+                        <MudTextField @bind-Value="_searchText" Placeholder="@Loc["Search channels..."]" Variant="Variant.Outlined"
+                            Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                            IconSize="Size.Small"
+                            DebounceInterval="500"
+                            Margin="Margin.Dense" Class="flex-grow-1 chat-sidebar-search" UserAttributes="@_inputAttributes" />
+                        @if (CanCreateChannel)
+                        {
+                            <div class="d-flex align-center flex-shrink-0">
+                                <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" OnClick="@(() => OpenCreateChannelDialog())" title="@Loc["Create New Channel"]" aria-label="@Loc["Create New Channel"]" />
+                            </div>
+                        }
+                    </div>
+                </div>
             </div>
         </div>
-        @if (_reorderMode != ReorderMode.None)
-        {
-            <div class="d-flex justify-center mt-1">
-                <MudButton Variant="Variant.Filled" Color="@(_reorderMode == ReorderMode.Global ? Color.Secondary : Color.Primary)" 
-                           OnClick="() => SetReorderMode(ReorderMode.None)" Size="Size.Small" FullWidth="true" Class="mx-2">
-                    @Loc["Save Order"]
-                </MudButton>
-            </div>
-        }
-    </div>
 
-    <!-- Channel List -->
-    <div class="flex-grow-1 overflow-auto mt-n2" style="min-height: 0;">
-        @foreach (var cat in GetAllCategoriesOrdered())
-        {
-            <div data-cat="@cat.Id" style="display: contents;">
-                @RenderCategorySection(cat)
-            </div>
-        }
+        <!-- Sticky Silo Filter Bar (+ slim grabber pill overlaid in top gutter when search is hidden) -->
+        <div class="chat-sidebar-sticky-header">
+            <button type="button"
+                    class="chat-sidebar-search-pull-hint"
+                    title="@Loc["Show search"]"
+                    aria-label="@Loc["Show search"]">
+                <span class="chat-sidebar-pull-hint-pill" aria-hidden="true"></span>
+            </button>
+
+            @{
+                var siloActionTooltip = SiloService.CanCreateSilo(_currentUserObj) ? Loc["Create Silo"].Value : Loc["Request New Silo"].Value;
+                var reorderTooltip = Loc["Reorder Silos & Channels"].Value;
+            }
+            <HorizontalPillBar Class="chat-silo-filter-bar" Role="@(_userSilos.Count > 1 ? "tablist" : null)" AriaLabel="@Loc["Filter by Silo"]">
+                @if (_userSilos.Count > 1)
+                {
+                    var hiddenSiloUnread = GetHiddenSiloUnreadCount();
+                    <SiloFilterPill Label="@Loc["All"]"
+                                    IsActive="@string.IsNullOrEmpty(_selectedSiloFilterId)"
+                                    BadgeCount="@(!string.IsNullOrEmpty(_selectedSiloFilterId) ? hiddenSiloUnread : 0)"
+                                    OnClick="@(() => SelectSiloFilter(null))" />
+                    @foreach (var silo in _userSilos)
+                    {
+                        <SiloFilterPill @key="silo.Id"
+                                        Silo="@silo"
+                                        IsActive="@string.Equals(_selectedSiloFilterId, silo.Id, StringComparison.Ordinal)"
+                                        BadgeCount="@GetUnreadCountForSilo(silo.Id)"
+                                        OnClick="@(() => SelectSiloFilter(silo.Id))" />
+                    }
+                }
+                else if (_userSilos.Count == 1)
+                {
+                    <SiloFilterPill Silo="@_userSilos[0]"
+                                    IsActive="true"
+                                    IsStatic="true" />
+                }
+                else
+                {
+                    <SiloFilterPill Label="@Loc["No silos"]"
+                                    Icon="@Icons.Material.Outlined.Hub"
+                                    IsMuted="true"
+                                    IsStatic="true" />
+                }
+                @if (CanCreateOrRequestSilo)
+                {
+                    <button type="button"
+                            class="chat-silo-add-btn"
+                            title="@siloActionTooltip"
+                            aria-label="@siloActionTooltip"
+                            @onclick="OpenCreateOrRequestSiloAsync">
+                        <MudIcon Icon="@Icons.Material.Filled.Add" Style="font-size: 16px;" />
+                    </button>
+                }
+                @if (_currentUserObj is { IsActive: true, IsSuspended: false, IsBanned: false })
+                {
+                    <button type="button"
+                            class="chat-silo-action-btn"
+                            title="@reorderTooltip"
+                            aria-label="@reorderTooltip"
+                            @onclick="OpenSidebarReorderDialogAsync">
+                        <MudIcon Icon="@Icons.Material.Filled.SwapVert" Style="font-size: 16px;" />
+                    </button>
+                }
+            </HorizontalPillBar>
+        </div>
+
+        <!-- Channel List -->
+        <div class="chat-sidebar-channel-list">
+            @foreach (var cat in GetAllCategoriesOrdered())
+            {
+                if (!IsCategoryVisible(cat))
+                {
+                    continue;
+                }
+                <div @key="cat.Id" data-cat="@cat.Id">
+                    @RenderCategorySection(cat)
+                </div>
+            }
+        </div>
     </div>
 </MudPaper>
 @{
@@ -95,8 +158,95 @@
     [Parameter] public List<Employee> Employees { get; set; } = [];
     [Parameter] public bool CanViewArchive { get; set; }
     [Parameter] public EventCallback<ChatChannel> OnUnarchiveChannel { get; set; }
-    [Parameter] public EventCallback<Dictionary<string, int>> OnChannelOrdersChanged { get; set; }
     [Parameter] public bool IsMobile { get; set; }
+
+    private ElementReference _scrollHostRef;
+    private IJSObjectReference? _sidebarModule;
+    private List<Silo> _userSilos = [];
+    private Dictionary<string, Silo> _siloMap = new(StringComparer.Ordinal);
+    private string? _selectedSiloFilterId;
+
+    private void RefreshUserSilos()
+    {
+        _userSilos = SiloService.GetUserSilos(CurrentUserId);
+        _siloMap = _userSilos.ToDictionary(s => s.Id, s => s, StringComparer.Ordinal);
+        if (!string.IsNullOrEmpty(_selectedSiloFilterId) && !_siloMap.ContainsKey(_selectedSiloFilterId))
+        {
+            _selectedSiloFilterId = null;
+        }
+    }
+
+    private void SelectSiloFilter(string? siloId)
+    {
+        if (string.Equals(_selectedSiloFilterId, siloId, StringComparison.Ordinal)) return;
+        _selectedSiloFilterId = siloId;
+        _forceRender = true;
+    }
+
+    private bool MatchesSiloFilter(ChatChannel channel)
+    {
+        if (string.IsNullOrEmpty(_selectedSiloFilterId) || _userSilos.Count <= 1)
+        {
+            return true;
+        }
+
+        if (channel.ChannelType == ChatChannelType.General || channel.ChannelType == ChatChannelType.Team)
+        {
+            var channelSiloId = SiloConstants.NormalizeSiloId(channel.SiloId);
+            return string.Equals(channelSiloId, _selectedSiloFilterId, StringComparison.Ordinal);
+        }
+
+        // Direct messages (1-on-1, Bot DMs, multi-user DMs) and Group Chats are global across silos.
+        return true;
+    }
+
+    private int GetUnreadCountForSilo(string siloId)
+    {
+        int total = 0;
+        foreach (var ch in Channels)
+        {
+            if (ch.IsArchived) continue;
+            if ((ch.ChannelType == ChatChannelType.General || ch.ChannelType == ChatChannelType.Team) &&
+                string.Equals(SiloConstants.NormalizeSiloId(ch.SiloId), siloId, StringComparison.Ordinal))
+            {
+                total += ChatNotifications.GetUnreadCount(ch.Id);
+            }
+        }
+        return total;
+    }
+
+    private int GetHiddenSiloUnreadCount()
+    {
+        if (string.IsNullOrEmpty(_selectedSiloFilterId) || _userSilos.Count <= 1)
+        {
+            return 0;
+        }
+
+        int total = 0;
+        foreach (var ch in Channels)
+        {
+            if (!ch.IsArchived && !MatchesSiloFilter(ch))
+            {
+                total += ChatNotifications.GetUnreadCount(ch.Id);
+            }
+        }
+        return total;
+    }
+
+    private Silo? GetCategorySiloForChip(ChatCategory cat)
+    {
+        if (_userSilos.Count <= 1 || !string.IsNullOrEmpty(_selectedSiloFilterId))
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(cat.SiloId))
+        {
+            return null;
+        }
+
+        return _siloMap.TryGetValue(cat.SiloId, out var silo) ? silo : null;
+    }
 
     private string _searchTextInternal = "";
     private string _searchText
@@ -107,7 +257,6 @@
             if (_searchTextInternal != value)
             {
                 _searchTextInternal = value;
-                _cachedVisibleCategories = null;
                 _forceRender = true;
             }
         }
@@ -122,58 +271,44 @@
         ["data-form-type"] = "other"
     };
 
-    private enum ReorderMode { None, Personal, Global }
-    private ReorderMode _reorderMode = ReorderMode.None;
-
-    private void SetReorderMode(ReorderMode mode)
+    private async Task OpenSidebarReorderDialogAsync()
     {
-        _cachedVisibleCategories = null;
-        if (mode == ReorderMode.Personal)
+        if (_currentUserObj == null) return;
+
+        var parameters = new DialogParameters
         {
-            InitializeCustomOrderIfNeeded();
-        }
-        _reorderMode = mode;
-        _forceRender = true;
-    }
+            [nameof(SidebarReorderDialog.CurrentUserId)] = _currentUserObj.Id,
+            [nameof(SidebarReorderDialog.Channels)] = Channels,
+            [nameof(SidebarReorderDialog.Employees)] = Employees,
+            [nameof(SidebarReorderDialog.IncludeProjects)] = !IsFriendEdition,
+            [nameof(SidebarReorderDialog.IncludeTeams)] = AppLabels.SupportsTeams,
+            [nameof(SidebarReorderDialog.CanCreateTeamChannel)] = CanCreateTeamChannel,
+            [nameof(SidebarReorderDialog.ProjectsLabel)] = ActiveProjectAccess?.GetProjectsCategoryLabel()
+        };
 
-    private void InitializeCustomOrderIfNeeded()
-    {
-        if (_currentUserObj != null && !_currentUserObj.UsesCustomSidebarOrder)
+        var options = new DialogOptions
         {
-            var cats = Db.ChatCategories.GetAll().OrderBy(c => c.DisplayOrder).ToList();
-            for (int i = 0; i < cats.Count; i++)
-            {
-                _currentUserObj.CustomCategoryOrder[cats[i].Id] = cats[i].Id == ChatSidebarCategoryResolver.ArchiveCategoryId ? 10000 : i;
-            }
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseButton = true
+        };
 
-            var allChannels = Channels.Where(c => c.ChannelType != ChatChannelType.Direct).OrderBy(c => c.DisplayOrder).ToList();
-            for (int i = 0; i < allChannels.Count; i++)
-            {
-                _currentUserObj.CustomChannelOrder[allChannels[i].Id] = i;
-            }
-
-            _currentUserObj.UsesCustomSidebarOrder = true;
-            Db.Employees.Save(_currentUserObj);
-        }
-    }
-
-    private void ReattachToDefault()
-    {
-        if (_currentUserObj != null)
+        var dialog = await DialogService.ShowAsync<SidebarReorderDialog>(Loc["Sidebar Order"].Value, parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: SidebarReorderDialog.DialogAction })
         {
-            _cachedVisibleCategories = null;
-            _currentUserObj.UsesCustomSidebarOrder = false;
-            _currentUserObj.CustomCategoryOrder.Clear();
-            _currentUserObj.CustomChannelOrder.Clear();
-            Db.Employees.Save(_currentUserObj);
-            _reorderMode = ReorderMode.None;
+            RefreshUserSilos();
             _forceRender = true;
         }
     }
 
     private List<ChatCategory> GetAllCategoriesOrdered()
     {
-        return Db.ChatCategories.GetAll().OrderBy(c => GetCategoryOrder(c)).ToList();
+        return SidebarOrderHelper.OrderCategoriesForUser(
+            Db.ChatCategories.GetAll(),
+            _currentUserObj,
+            useGlobalOrder: false,
+            _userSilos);
     }
 
     private bool IsCategoryVisible(ChatCategory cat) =>
@@ -185,46 +320,12 @@
             CanCreateTeamChannel,
             CanViewArchive);
 
-    private List<ChatCategory>? _cachedVisibleCategories;
-    private List<ChatCategory> GetVisibleCategories()
-    {
-        return _cachedVisibleCategories ??= GetAllCategoriesOrdered()
-            .Where(c => c.Id != ChatSidebarCategoryResolver.ArchiveCategoryId && IsCategoryVisible(c))
-            .ToList();
-    }
-
-    private bool IsFirstVisibleCategory(ChatCategory cat)
-    {
-        var visible = GetVisibleCategories();
-        return visible.Count > 0 && visible[0].Id == cat.Id;
-    }
-
-    private bool IsLastVisibleCategory(ChatCategory cat)
-    {
-        var visible = GetVisibleCategories();
-        return visible.Count > 0 && visible[^1].Id == cat.Id;
-    }
-
-    private int GetCategoryOrder(ChatCategory cat)
-    {
-        if (cat.Id == ChatSidebarCategoryResolver.ArchiveCategoryId)
-            return 10000;
-
-        if (_reorderMode != ReorderMode.Global && _currentUserObj?.UsesCustomSidebarOrder == true)
-        {
-            if (_currentUserObj.CustomCategoryOrder.TryGetValue(cat.Id, out int order))
-                return order;
-            return cat.DisplayOrder + 1000;
-        }
-        return cat.DisplayOrder;
-    }
-
     private int GetChannelOrder(ChatChannel chan)
     {
         if (chan.ChannelType == ChatChannelType.Direct)
             return 0;
 
-        if (_reorderMode != ReorderMode.Global && _currentUserObj?.UsesCustomSidebarOrder == true)
+        if (_currentUserObj?.UsesCustomSidebarOrder == true)
         {
             if (_currentUserObj.CustomChannelOrder.TryGetValue(chan.Id, out int order))
                 return order;
@@ -233,73 +334,15 @@
         return chan.DisplayOrder;
     }
 
-    private void MoveCategory(ChatCategory cat, int delta)
-    {
-        var visible = GetVisibleCategories();
-        int vIdx = visible.FindIndex(c => c.Id == cat.Id);
-        int targetVisibleIdx = vIdx + delta;
-        if (vIdx < 0 || targetVisibleIdx < 0 || targetVisibleIdx >= visible.Count) return;
-
-        RepositionCategory(cat, visible[targetVisibleIdx], placeBefore: delta < 0);
-    }
-
-    private void RepositionCategory(ChatCategory cat, ChatCategory targetCat, bool placeBefore)
-    {
-        var allCats = GetAllCategoriesOrdered().Where(c => c.Id != ChatSidebarCategoryResolver.ArchiveCategoryId).ToList();
-        allCats.RemoveAll(c => c.Id == cat.Id);
-        int targetIdx = allCats.FindIndex(c => c.Id == targetCat.Id);
-        if (targetIdx < 0) return;
-
-        int insertIdx = placeBefore ? targetIdx : targetIdx + 1;
-        allCats.Insert(insertIdx, cat);
-
-        var archiveCat = Db.ChatCategories.GetById(ChatSidebarCategoryResolver.ArchiveCategoryId);
-        if (archiveCat != null)
-        {
-            allCats.Add(archiveCat);
-        }
-
-        _cachedVisibleCategories = null;
-        PersistCategoryOrder(allCats);
-        _forceRender = true;
-        _ = SafeInvokeAsync(() => { });
-    }
-
-    private void PersistCategoryOrder(List<ChatCategory> allCats)
-    {
-        if (_reorderMode == ReorderMode.Global)
-        {
-            if (!CanReorder) return;
-            var orders = new Dictionary<string, int>(StringComparer.Ordinal);
-            for (int i = 0; i < allCats.Count; i++)
-            {
-                orders[allCats[i].Id] = allCats[i].Id == ChatSidebarCategoryResolver.ArchiveCategoryId ? 10000 : i;
-            }
-            var orderResult = ChatService.UpdateCategoryOrders(orders, CurrentUserId ?? string.Empty);
-            if (!orderResult.IsSuccess)
-            {
-                Snackbar.Add(orderResult.ErrorMessage ?? Loc["Failed to update category order."].Value, Severity.Error);
-            }
-        }
-        else if (_reorderMode == ReorderMode.Personal && _currentUserObj != null)
-        {
-            InitializeCustomOrderIfNeeded();
-            for (int i = 0; i < allCats.Count; i++)
-            {
-                _currentUserObj.CustomCategoryOrder[allCats[i].Id] = allCats[i].Id == ChatSidebarCategoryResolver.ArchiveCategoryId ? 10000 : i;
-            }
-            Db.Employees.Save(_currentUserObj);
-        }
-    }
-
     private string GetCategoryHeaderTitle(ChatCategory cat) => cat.Id switch
     {
         ChatSidebarCategoryResolver.PublicCategoryId => Loc["PUBLIC"].Value,
-        ChatSidebarCategoryResolver.ProjectsCategoryId => (ActiveProjectAccess?.GetProjectsCategoryLabel() ?? "PROJECTS").ToUpper(),
+        ChatSidebarCategoryResolver.ProjectsCategoryId => (ActiveProjectAccess?.GetProjectsCategoryLabel() ?? string.Empty).ToUpper(),
         ChatSidebarCategoryResolver.TeamsCategoryId => AppLabels.Team,
         ChatSidebarCategoryResolver.GroupsCategoryId => Loc["GROUP CHATS"].Value,
         ChatSidebarCategoryResolver.DirectCategoryId => Loc["DIRECT MESSAGES"].Value,
         ChatSidebarCategoryResolver.ArchiveCategoryId => Loc["Archived"].Value.ToUpper(),
+        _ when cat.IsSiloDefault => Loc["PUBLIC"].Value,
         _ => cat.Name
     };
 
@@ -361,25 +404,68 @@
 
     private Dictionary<string, Employee> _employeeLookup = new();
 
-    private string GetEmployeeFirstName(string senderId)
+    private string GetEmployeeFirstName(string senderId, string? fallbackDisplayName = null)
     {
+        if (!string.IsNullOrWhiteSpace(fallbackDisplayName))
+        {
+            return fallbackDisplayName;
+        }
         if (_employeeLookup.TryGetValue(senderId, out var emp))
         {
             return emp.FirstName ?? emp.FullName ?? "Unknown";
         }
         var sender = Employees.FirstOrDefault(e => e.Id == senderId);
-        return sender?.FirstName ?? "Unknown";
+        if (sender != null)
+        {
+            return sender.FirstName ?? sender.FullName ?? "Unknown";
+        }
+        var botId = Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ExtractBotId(senderId);
+        if (!string.IsNullOrWhiteSpace(botId))
+        {
+            return Db.BotIntegrations?.GetById(botId)?.DisplayName ?? "Bot";
+        }
+        var webhookId = Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ExtractWebhookId(senderId);
+        if (!string.IsNullOrWhiteSpace(webhookId))
+        {
+            return Db.ChannelWebhooks?.GetById(webhookId)?.Name ?? "Webhook";
+        }
+        return "Unknown";
     }
 
-    private Employee? _currentUserObj => Employees.FirstOrDefault(e => e.Id == CurrentUserId);
-    private bool CanCreateChannel => _currentUserObj is { IsActive: true, IsSuspended: false, IsBanned: false } u &&
-                                     u.HasPermission(AppPermissions.Chat.Use) &&
-                                     (u.HasPermission(AppPermissions.Chat.CreateChannels) || u.IsAdmin);
-    private bool CanCreateTeamChannel => CanCreateChannel &&
-                                         (_currentUserObj!.IsAdmin || ChatAuth.GetUserTeamIds(_currentUserObj).Count > 0);
-    private bool CanReorder => _currentUserObj is { IsActive: true, IsSuspended: false, IsBanned: false } u &&
-                               u.HasPermission(AppPermissions.Chat.Use) &&
-                               (u.HasPermission(AppPermissions.Chat.EditAllPublicChannels) || u.IsAdmin);
+    private Employee? _currentUserObj => !string.IsNullOrEmpty(CurrentUserId)
+        ? (Db.Employees.GetById(CurrentUserId) ?? Employees.FirstOrDefault(e => e.Id == CurrentUserId))
+        : null;
+    private bool CanCreateChannel => string.IsNullOrEmpty(_selectedSiloFilterId)
+        ? ChatAuth.CanUserCreateAnyChannel(_currentUserObj)
+        : ChatAuth.CanUserCreateChannelInSilo(_currentUserObj, _selectedSiloFilterId);
+    private bool CanCreateTeamChannel => !IsFriendEdition &&
+                                         CanCreateChannel &&
+                                         (_currentUserObj!.IsAdmin || ChatAuth.GetUserTeamIds(_currentUserObj).Count > 0 || ChatAuth.CanUserManageAnySiloChat(_currentUserObj));
+    private bool CanCreateOrRequestSilo => _currentUserObj != null && (SiloService.CanCreateSilo(_currentUserObj) || SiloService.CanRequestSilo(_currentUserObj));
+    private bool CanReorder => ChatAuth.CanUserManageAnyCategories(_currentUserObj);
+
+    private async Task OpenCreateOrRequestSiloAsync()
+    {
+        if (_currentUserObj == null) return;
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true };
+        if (SiloService.CanCreateSilo(_currentUserObj))
+        {
+            var parameters = new DialogParameters { [nameof(SiloDialog.ActingUserId)] = _currentUserObj.Id };
+            var dialog = await DialogService.ShowAsync<SiloDialog>(Loc["Create Silo"].Value, parameters, options);
+            var res = await dialog.Result;
+            if (res is { Canceled: false })
+            {
+                _userSilos = SiloService.GetUserSilos(_currentUserObj.Id);
+                _forceRender = true;
+                StateHasChanged();
+            }
+        }
+        else if (SiloService.CanRequestSilo(_currentUserObj))
+        {
+            var parameters = new DialogParameters { [nameof(RequestSiloDialog.ActingUserId)] = _currentUserObj.Id };
+            await DialogService.ShowAsync<RequestSiloDialog>(Loc["Request New Silo"].Value, parameters, options);
+        }
+    }
 
     private bool _hasRenderedOnce;
     private bool _forceRender = true;
@@ -428,7 +514,16 @@
         hash.Add(CanViewArchive);
         hash.Add(IsMobile);
         hash.Add(_searchTextInternal, StringComparer.Ordinal);
-        hash.Add(_reorderMode);
+        hash.Add(_selectedSiloFilterId, StringComparer.Ordinal);
+        hash.Add(CanCreateOrRequestSilo);
+        hash.Add(_userSilos.Count);
+        foreach (var silo in _userSilos)
+        {
+            hash.Add(silo.Id, StringComparer.Ordinal);
+            hash.Add(silo.Name, StringComparer.Ordinal);
+            hash.Add(silo.Color, StringComparer.Ordinal);
+            hash.Add(silo.MemberIds.Count);
+        }
         hash.Add(_publicCollapsed);
         hash.Add(_projectsCollapsed);
         hash.Add(_teamsCollapsed);
@@ -443,6 +538,33 @@
         var currentUser = _currentUserObj;
         var blockedUserIds = currentUser?.BlockedUserIds;
         hash.Add(currentUser?.UsesCustomSidebarOrder ?? false);
+        if (currentUser?.CustomSiloOrder != null)
+        {
+            hash.Add(currentUser.CustomSiloOrder.Count);
+            foreach (var kvp in currentUser.CustomSiloOrder)
+            {
+                hash.Add(kvp.Key, StringComparer.Ordinal);
+                hash.Add(kvp.Value);
+            }
+        }
+        if (currentUser?.CustomCategoryOrder != null)
+        {
+            hash.Add(currentUser.CustomCategoryOrder.Count);
+            foreach (var kvp in currentUser.CustomCategoryOrder)
+            {
+                hash.Add(kvp.Key, StringComparer.Ordinal);
+                hash.Add(kvp.Value);
+            }
+        }
+        if (currentUser?.CustomChannelOrder != null)
+        {
+            hash.Add(currentUser.CustomChannelOrder.Count);
+            foreach (var kvp in currentUser.CustomChannelOrder)
+            {
+                hash.Add(kvp.Key, StringComparer.Ordinal);
+                hash.Add(kvp.Value);
+            }
+        }
         hash.Add(blockedUserIds?.Count ?? 0);
         if (currentUser?.ChatCustomCategoriesCollapsed != null)
         {
@@ -575,7 +697,7 @@
             }
         }
         _employeeLookup = lookup;
-        _cachedVisibleCategories = null;
+        RefreshUserSilos();
 
         if (_currentUserObj != null && !_prefsLoaded)
         {
@@ -633,9 +755,9 @@
         return otherUserId != CurrentUserId && !string.IsNullOrEmpty(otherUserId) && _currentUserObj.BlockedUserIds.Contains(otherUserId);
     }
 
-    private IEnumerable<ChatChannel> FilteredChannels => Channels.Where(c => !c.IsArchived && MatchesSearch(c) && !IsBlockedDM(c));
+    private IEnumerable<ChatChannel> FilteredChannels => Channels.Where(c => !c.IsArchived && MatchesSearch(c) && !IsBlockedDM(c) && MatchesSiloFilter(c));
 
-    private IEnumerable<ChatChannel> ArchivedChannels => Channels.Where(c => c.IsArchived && MatchesSearch(c));
+    private IEnumerable<ChatChannel> ArchivedChannels => Channels.Where(c => c.IsArchived && MatchesSearch(c) && MatchesSiloFilter(c));
 
     private IChatProjectAccessProvider? ActiveProjectAccess =>
         ProjectAccessProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
@@ -654,6 +776,36 @@
         VoiceService.OnChange += RequestRefreshIfVisible;
         ScopedKeystore.OnUnlocked += RequestRefreshIfVisible;
         ScopedKeystore.OnLocked += RequestRefreshIfVisible;
+        SiloState.SiloChanged += OnSiloTopologyChanged;
+        SiloState.SiloDeleted += OnSiloTopologyDeleted;
+        SiloState.SiloOrdersChanged += OnSiloOrdersChanged;
+        SiloState.SiloMembershipChanged += OnSiloMembershipChanged;
+        ChatState.SidebarOrderChanged += OnSidebarOrderChanged;
+        RefreshUserSilos();
+    }
+
+    private void OnSiloTopologyChanged(Silo silo) => RefreshSilosAndRender();
+    private void OnSiloTopologyDeleted(string siloId) => RefreshSilosAndRender();
+    private void OnSiloOrdersChanged() => RefreshSilosAndRender();
+    private void OnSiloMembershipChanged(string siloId, string empId) => RefreshSilosAndRender();
+    private void OnSidebarOrderChanged(string? userId)
+    {
+        if (userId != null && !string.Equals(userId, CurrentUserId, StringComparison.Ordinal))
+        {
+            return;
+        }
+        RefreshSilosAndRender();
+    }
+
+    private void RefreshSilosAndRender()
+    {
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            RefreshUserSilos();
+            _forceRender = true;
+            StateHasChanged();
+        });
     }
 
     private bool IsHiddenOnMobile => IsMobile && !string.IsNullOrEmpty(SelectedChannelId);
@@ -707,7 +859,7 @@
 
     private readonly string _diagTag = Guid.NewGuid().ToString("N")[..4]; // DIAG-TEMP
 
-    public override ValueTask DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         StartupTimings.AddChatTransition($"Server: ChatSidebar[{_diagTag}] Dispose"); // DIAG-TEMP
         ChatNotifications.OnUnreadCountChanged -= RequestRefreshIfVisible;
@@ -718,7 +870,22 @@
         VoiceService.OnChange -= RequestRefreshIfVisible;
         ScopedKeystore.OnUnlocked -= RequestRefreshIfVisible;
         ScopedKeystore.OnLocked -= RequestRefreshIfVisible;
-        return base.DisposeAsync();
+        SiloState.SiloChanged -= OnSiloTopologyChanged;
+        SiloState.SiloDeleted -= OnSiloTopologyDeleted;
+        SiloState.SiloOrdersChanged -= OnSiloOrdersChanged;
+        SiloState.SiloMembershipChanged -= OnSiloMembershipChanged;
+        ChatState.SidebarOrderChanged -= OnSidebarOrderChanged;
+        if (_sidebarModule != null)
+        {
+            try
+            {
+                await _sidebarModule.InvokeVoidAsync("disposeChatSidebar", _scrollHostRef);
+                await _sidebarModule.DisposeAsync();
+            }
+            catch { }
+            _sidebarModule = null;
+        }
+        await base.DisposeAsync();
     }
 
     private string FormatPreviewContent(string? rawContent, System.Collections.Generic.List<ChatAttachment>? attachments = null)
@@ -734,6 +901,12 @@
         if (firstRender)
         {
             StartupTimings.Add($"Server: ChatSidebar[{_diagTag}] OnAfterRenderAsync Start"); // DIAG-TEMP tag
+            try
+            {
+                _sidebarModule = await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Pages/Chat/ChatSidebar.razor.js");
+                await _sidebarModule.InvokeVoidAsync("initChatSidebar", _scrollHostRef);
+            }
+            catch { }
             Dictionary<string, string[]>? initialSpeakers = null;
             foreach (var c in Channels)
             {
@@ -770,7 +943,7 @@
         var preview = Db.ChatMessages.GetChannelPreviewSummary(channelId, _currentUserObj?.BlockedUserIds);
         if (preview == null) return null;
 
-        var senderName = GetEmployeeFirstName(preview.SenderId);
+        var senderName = GetEmployeeFirstName(preview.SenderId, preview.SenderDisplayName);
 
         if (preview.IsEncrypted)
         {
@@ -856,6 +1029,7 @@
                 ["ExistingChannel"] = existing,
                 ["InitialAccessType"] = initialAccessType,
                 ["InitialCategoryId"] = categoryId,
+                ["InitialSiloId"] = existing?.SiloId ?? _selectedSiloFilterId,
                 ["CanManageCategories"] = CanReorder,
                 ["CurrentUser"] = _currentUserObj
             };
@@ -890,6 +1064,7 @@
                         Description = data.Description,
                         Icon = data.Icon,
                         CategoryId = data.CategoryId,
+                        SiloId = data.SiloId,
                         ChannelType = data.Type,
                         LinkedEntityId = data.LinkedEntityId,
                         AllowedTeamIds = data.AllowedTeamIds ?? new(),
@@ -901,7 +1076,8 @@
                         AudioBitrateKbps = data.AudioBitrateKbps,
                         IsAnnouncementOnly = data.IsAnnouncementOnly,
                         AllowedPostUserIds = data.AllowedPostUserIds ?? new(),
-                        AllowedPostTeamIds = data.AllowedPostTeamIds ?? new()
+                        AllowedPostTeamIds = data.AllowedPostTeamIds ?? new(),
+                        DefaultNotificationLevel = data.DefaultNotificationLevel
                     };
                 if (data.IsEncrypted)
                 {
@@ -974,6 +1150,7 @@
                 channelToSave.IsAnnouncementOnly = data.IsAnnouncementOnly;
                 channelToSave.AllowedPostUserIds = data.AllowedPostUserIds ?? new();
                 channelToSave.AllowedPostTeamIds = data.AllowedPostTeamIds ?? new();
+                channelToSave.DefaultNotificationLevel = data.DefaultNotificationLevel;
 
                 if (isEncryptionChanging && data.IsEncrypted)
                 {
@@ -1030,46 +1207,6 @@
         return ChatAuth.CanUserManageChannel(channel, currentUserObj, isSessionUnlocked: true);
     }
 
-    private async Task MoveChannelAsync(ChatChannel channel, List<ChatChannel> list, int delta)
-    {
-        var index = list.IndexOf(channel);
-        var swapIndex = index + delta;
-        if (index < 0 || swapIndex < 0 || swapIndex >= list.Count)
-        {
-            return;
-        }
-
-        if (_reorderMode == ReorderMode.Global)
-        {
-            if (!CanReorder) return;
-            var updates = new Dictionary<string, int>();
-            for (int i = 0; i < list.Count; i++)
-            {
-                int targetOrder = i == index ? swapIndex : (i == swapIndex ? index : i);
-                if (list[i].DisplayOrder != targetOrder || i == index || i == swapIndex)
-                {
-                    updates[list[i].Id] = targetOrder;
-                }
-            }
-
-            await OnChannelOrdersChanged.InvokeAsync(updates);
-        }
-        else if (_reorderMode == ReorderMode.Personal && _currentUserObj is { IsActive: true, IsSuspended: false, IsBanned: false })
-        {
-            InitializeCustomOrderIfNeeded();
-            for (int i = 0; i < list.Count; i++)
-            {
-                _currentUserObj.CustomChannelOrder[list[i].Id] = i;
-            }
-            int temp = _currentUserObj.CustomChannelOrder[channel.Id];
-            _currentUserObj.CustomChannelOrder[channel.Id] = _currentUserObj.CustomChannelOrder[list[swapIndex].Id];
-            _currentUserObj.CustomChannelOrder[list[swapIndex].Id] = temp;
-            Db.Employees.Save(_currentUserObj);
-            _forceRender = true;
-            await SafeInvokeAsync(() => { });
-        }
-    }
-
     private async Task OpenNewDMDialog()
     {
         var parameters = new DialogParameters
@@ -1088,6 +1225,21 @@
 
         var dialog = await DialogService.ShowAsync<NewDirectMessageDialog>(Loc["New Direct Message"].Value, parameters, options);
         var result = await dialog.Result;
+
+        if (result != null && !result.Canceled && result.Data is string botSelection && botSelection.StartsWith("bot:", StringComparison.Ordinal))
+        {
+            var botId = botSelection["bot:".Length..];
+            var dmRes = ChatService.GetOrCreateBotDirectChannel(CurrentUserId!, botId);
+            if (dmRes.IsSuccess && dmRes.Value != null)
+            {
+                await OnChannelSelected.InvokeAsync(dmRes.Value.Id);
+            }
+            else
+            {
+                Snackbar.Add(dmRes.ErrorMessage ?? Loc["Unable to start bot conversation."].Value, Severity.Error);
+            }
+            return;
+        }
 
         if (result != null && !result.Canceled && result.Data is (List<string> selectedUserIds, bool isEncrypted))
         {
@@ -1127,19 +1279,20 @@
     private async Task OpenNewTeamChannelDialog()
     {
         var actor = _currentUserObj;
-        if (actor == null ||
-            !actor.IsActiveUnsuspended ||
-            !actor.HasPermission(AppPermissions.Chat.Use) ||
-            (!actor.IsAdmin && !actor.HasPermission(AppPermissions.Chat.CreateChannels)))
+        if (actor == null || !ChatAuth.CanUserCreateAnyChannel(actor))
         {
             Snackbar.Add(Loc["Access Denied"].Value, Severity.Warning);
             return;
         }
 
         var allTeams = Db.Teams.GetAll().OrderBy(t => t.Name);
+        var userTeamIds = ChatAuth.GetUserTeamIds(actor);
         var teams = actor.IsAdmin
             ? allTeams.ToList()
-            : allTeams.Where(t => ChatAuth.GetUserTeamIds(actor).Contains(t.Id)).ToList();
+            : allTeams.Where(t =>
+                ChatAuth.CanUserManageSiloChat(actor, SiloConstants.NormalizeSiloId(t.SiloId)) ||
+                (actor.HasPermission(AppPermissions.Chat.CreateChannels) && userTeamIds.Contains(t.Id)))
+                .ToList();
         var parameters = new DialogParameters
             {
                 ["Teams"] = teams,
@@ -1158,8 +1311,9 @@
         var dialog = await DialogService.ShowAsync<NewTeamChannelDialog>(string.Format(Loc["New {0} Channel"].Value, AppLabels.Team), parameters, options);
         var result = await dialog.Result;
 
-        if (result != null && !result.Canceled && result.Data is (List<string> teamIds, bool isEncrypted))
+        if (result != null && !result.Canceled && result.Data is ValueTuple<List<string>, bool, string?> teamDialogResult)
         {
+            var (teamIds, isEncrypted, defaultNotificationLevel) = teamDialogResult;
             try
             {
                 if (isEncrypted && !ScopedKeystore.IsUnlocked)
@@ -1168,7 +1322,7 @@
                     return;
                 }
 
-                var channel = ChatService.CreateTeamChannel(CurrentUserId!, teamIds);
+                var channel = ChatService.CreateTeamChannel(CurrentUserId!, teamIds, defaultNotificationLevel);
                 if (isEncrypted)
                 {
                     await ChatSecurityService.ToggleChannelEncryptionAsync(channel.Id, true, CurrentUserId!, ScopedKeystore.GetPrivateKey());
@@ -1184,11 +1338,6 @@
 
     private RenderFragment RenderCategorySection(ChatCategory cat) => __builder =>
     {
-        if (!IsCategoryVisible(cat))
-        {
-            return;
-        }
-
         var spec = ChatSidebarCategoryResolver.GetSectionSpec(cat);
         var sectionChannels = ChatSidebarCategoryResolver.GetChannelsForCategory(
             cat,
@@ -1215,23 +1364,36 @@
         }
         else
         {
-            var headerStyle = spec.UppercaseHeader
-                ? "color: var(--mud-palette-text-secondary); text-transform: uppercase;"
-                : "color: var(--mud-palette-text-secondary);";
-            var reorderBtnClass = spec.AddAction != ChatSidebarAddAction.None ? "pa-0 ml-1" : "pa-0";
+            var headerStyle = spec.EmphasizedHeader
+                ? (spec.UppercaseHeader ? "text-transform: uppercase;" : string.Empty)
+                : (spec.UppercaseHeader
+                    ? "color: var(--mud-palette-text-secondary); text-transform: uppercase;"
+                    : "color: var(--mud-palette-text-secondary);");
+            var categorySiloChip = GetCategorySiloForChip(cat);
+            var headerRowClass = spec.EmphasizedHeader
+                ? $"d-flex align-center justify-space-between px-3 gap-1 {spec.HeaderPaddingClass} chat-sidebar-header-emphasized"
+                : $"d-flex align-center justify-space-between px-3 gap-1 {spec.HeaderPaddingClass}";
+            var headerTitleClass = spec.EmphasizedHeader ? "text-truncate chat-sidebar-header-title-emphasized" : "text-truncate";
+            var chevronStyle = spec.EmphasizedHeader
+                ? "width: 18px; height: 18px; margin-right: 4px;"
+                : "color: var(--mud-palette-text-secondary); width: 18px; height: 18px; margin-right: 4px;";
 
-            <div class="d-flex align-center justify-space-between px-3 gap-1 @spec.HeaderPaddingClass">
-                <div class="d-flex align-center" style="cursor: pointer; flex-grow: 1; min-width: 0; user-select: none;" @onclick="() => ToggleCategoryCollapsed(cat.Id)">
-                    <MudIcon Icon="@(isCollapsed ? Icons.Material.Filled.KeyboardArrowRight : Icons.Material.Filled.KeyboardArrowDown)" Size="Size.Small" Class="flex-shrink-0" Style="color: var(--mud-palette-text-secondary); width: 18px; height: 18px; margin-right: 4px;" />
-                    <MudText Typo="Typo.overline" Class="text-truncate" Style="@headerStyle">
+            <div class="@headerRowClass" style="min-width: 0;">
+                <div class="d-flex align-center" style="cursor: pointer; flex: 1 1 0; min-width: 0; overflow: hidden; user-select: none;" @onclick="() => ToggleCategoryCollapsed(cat.Id)">
+                    <MudIcon Icon="@(isCollapsed ? Icons.Material.Filled.KeyboardArrowRight : Icons.Material.Filled.KeyboardArrowDown)" Size="Size.Small" Class="flex-shrink-0" Style="@chevronStyle" />
+                    <MudText Typo="Typo.overline" Class="@headerTitleClass" Style="@($"{headerStyle} min-width: 0; flex: 0 1 auto; line-height: 1; display: inline-flex; align-items: center;")">
                         @GetCategoryHeaderTitle(cat)
                     </MudText>
+                    @if (categorySiloChip != null)
+                    {
+                        <SiloChip Silo="@categorySiloChip" />
+                    }
                     @if (isCollapsed && unreadTotal > 0)
                     {
                         <NotificationBadge Count="@unreadTotal" Small="true" Class="ml-2 flex-shrink-0" />
                     }
                 </div>
-                @if (spec.AddAction != ChatSidebarAddAction.None || (_reorderMode != ReorderMode.None && spec.CanReorderCategory))
+                @if (spec.AddAction != ChatSidebarAddAction.None)
                 {
                     <div class="d-flex align-center flex-shrink-0">
                         @if (spec.AddAction == ChatSidebarAddAction.NewTeamChannel && CanCreateTeamChannel)
@@ -1241,11 +1403,6 @@
                         else if (spec.AddAction == ChatSidebarAddAction.NewDirectMessage)
                         {
                             <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" OnClick="@(() => OpenNewDMDialog())" Disabled="@(_currentUserObj?.IsSuspended == true)" />
-                        }
-                        @if (_reorderMode != ReorderMode.None && spec.CanReorderCategory)
-                        {
-                            <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowUp" Size="Size.Small" OnClick="@(() => MoveCategory(cat, -1))" Disabled="@IsFirstVisibleCategory(cat)" Class="@reorderBtnClass" />
-                            <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowDown" Size="Size.Small" OnClick="@(() => MoveCategory(cat, 1))" Disabled="@IsLastVisibleCategory(cat)" Class="@reorderBtnClass" />
                         }
                     </div>
                 }
@@ -1258,7 +1415,7 @@
             {
                 if (!spec.IsArchive && channel.IsVoiceChannel && !voiceDividerShown)
                 {
-                    <div class="d-flex align-center px-3 @spec.VoiceDividerMarginClass">
+                    <div @key="@($"voice-div-{cat.Id}")" class="d-flex align-center px-3 @spec.VoiceDividerMarginClass">
                         <MudDivider Style="flex: 1; min-width: 0; width: auto;" />
                         <MudText Typo="Typo.caption" Class="px-2 flex-shrink-0" Style="color: var(--mud-palette-text-secondary); font-size: 0.65rem; font-weight: bold; letter-spacing: 0.5px;">@(spec.IsDirect ? Loc["VOICE CALLS"] : Loc["VOICE CHANNELS"])</MudText>
                         <MudDivider Style="flex: 1; min-width: 0; width: auto;" />
@@ -1266,45 +1423,46 @@
                     voiceDividerShown = true;
                 }
 
-                @RenderChannelRow(channel, spec, sectionChannels)
+                bool isSelected = SelectedChannelId == channel.Id;
+                <div @key="channel.Id"
+                     role="button" tabindex="0"
+                     class="mud-list-item mud-list-item-dense mud-list-item-gutters mud-list-item-clickable mud-ripple @(isSelected ? "mud-primary-text" : "")"
+                     style="@(spec.IsArchive ? "opacity: 0.6;" : null)"
+                     data-sidebar-selected="@(isSelected ? "true" : null)"
+                     @onclick="@(() => HandleChannelRowClickAsync(channel))">
+                    @RenderChannelRowContent(channel, spec)
+                </div>
             }
         }
     };
 
-    private RenderFragment RenderChannelRow(ChatChannel channel, ChatSidebarSectionSpec spec, List<ChatChannel> sectionChannels) => __builder =>
+    private RenderFragment RenderChannelRowContent(ChatChannel channel, ChatSidebarSectionSpec spec) => __builder =>
     {
-        bool isSelected = SelectedChannelId == channel.Id;
         if (spec.IsArchive)
         {
-            <div role="button" tabindex="0"
-                 class="mud-list-item mud-list-item-dense mud-list-item-gutters mud-list-item-clickable mud-ripple @(isSelected ? "mud-primary-text" : "")"
-                 style="opacity: 0.6;"
-                 data-sidebar-selected="@(isSelected ? "true" : null)"
-                 @onclick="@(() => HandleChannelRowClickAsync(channel))">
-                <div class="mud-list-item-text">
-                    <div class="d-flex align-center gap-2 justify-space-between" style="width: 100%;">
-                        <div class="d-flex align-center gap-2 flex-grow-1" style="min-width: 0;">
-                            <MudIcon Icon="@Icons.Material.Filled.Archive" Size="Size.Small" />
-                            <MudText Typo="Typo.body2" Class="text-truncate">
-                                @GetChannelDisplayName(channel)
-                                @if (channel.IsEncrypted)
-                                {
-                                    <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Style="font-size: 14px; margin-left: 4px; vertical-align: text-top; color: var(--mud-palette-info);" />
-                                }
-                            </MudText>
-                        </div>
-                        <div class="d-flex align-center">
-                            @if (CanManageChannel(channel))
+            <div class="mud-list-item-text">
+                <div class="d-flex align-center gap-2 justify-space-between" style="width: 100%;">
+                    <div class="d-flex align-center gap-2 flex-grow-1" style="min-width: 0;">
+                        <MudIcon Icon="@Icons.Material.Filled.Archive" Size="Size.Small" />
+                        <MudText Typo="Typo.body2" Class="text-truncate">
+                            @GetChannelDisplayName(channel)
+                            @if (channel.IsEncrypted)
                             {
-                                var isLocked = channel.IsEncrypted && !ScopedKeystore.IsUnlocked;
-                                var unarchiveLabel = isLocked ? Loc["Unlock secure chat to modify this channel."].Value : Loc["Unarchive Channel"].Value;
-                                <MudIconButton Icon="@Icons.Material.Filled.Unarchive" Size="Size.Small"
-                                    title="@unarchiveLabel" aria-label="@unarchiveLabel"
-                                    OnClick="@((e) => OnUnarchiveChannel.InvokeAsync(channel))" Class="pa-0 mr-1"
-                                    Disabled="@isLocked"
-                                    Style="opacity: 0.7;" />
+                                <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Style="font-size: 14px; margin-left: 4px; vertical-align: text-top; color: var(--mud-palette-info);" />
                             }
-                        </div>
+                        </MudText>
+                    </div>
+                    <div class="d-flex align-center">
+                        @if (CanManageChannel(channel))
+                        {
+                            var isLocked = channel.IsEncrypted && !ScopedKeystore.IsUnlocked;
+                            var unarchiveLabel = isLocked ? Loc["Unlock secure chat to modify this channel."].Value : Loc["Unarchive Channel"].Value;
+                            <MudIconButton Icon="@Icons.Material.Filled.Unarchive" Size="Size.Small"
+                                title="@unarchiveLabel" aria-label="@unarchiveLabel"
+                                OnClick="@((e) => OnUnarchiveChannel.InvokeAsync(channel))" Class="pa-0 mr-1"
+                                Disabled="@isLocked"
+                                Style="opacity: 0.7;" />
+                        }
                     </div>
                 </div>
             </div>
@@ -1318,55 +1476,19 @@
         {
             var otherUser = ChatChannelFormatter.GetDirectMessageParticipant(channel, CurrentUserId, Employees);
 
-            <div role="button" tabindex="0"
-                 class="mud-list-item mud-list-item-dense mud-list-item-gutters mud-list-item-clickable mud-ripple @(isSelected ? "mud-primary-text" : "")"
-                 data-sidebar-selected="@(isSelected ? "true" : null)"
-                 @onclick="@(() => HandleChannelRowClickAsync(channel))">
-                <div class="mud-list-item-text">
-                    <div class="d-flex gap-2 justify-space-between align-center" style="width: 100%;">
-                        <div class="d-flex gap-2 flex-grow-1" style="min-width: 0; align-items: flex-start;">
-                            @if (otherUser != null)
-                            {
-                                <EmployeeAvatar Employee="@otherUser" Size="Size.Small" Style="width: 24px; height: 24px; margin-top: 2px;" />
-                            }
-                            <div style="flex: 1; min-width: 0;">
-                                <div class="d-flex align-center gap-1">
-                                    <MudText Typo="Typo.body2" Class="text-truncate" Style="flex: 1;">
-                                        @GetChannelDisplayName(channel)
-                                        @if (channel.IsEncrypted)
-                                        {
-                                            <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Style="font-size: 14px; margin-left: 4px; vertical-align: text-top; color: var(--mud-palette-info);" />
-                                        }
-                                    </MudText>
-                                </div>
-                                @if (!string.IsNullOrEmpty(preview))
-                                {
-                                    <MudText Typo="Typo.caption" Color="@(unread > 0 ? Color.Secondary : Color.Default)" Class="@($"text-truncate {(unread > 0 ? "" : "mud-text-secondary")}")" Style="display: block;">@preview</MudText>
-                                }
-                            </div>
-                        </div>
-                        @if (unread > 0)
-                        {
-                            <div class="d-flex align-center gap-1">
-                                <NotificationBadge Count="@unread" />
-                            </div>
-                        }
-                    </div>
-                </div>
-            </div>
-            return;
-        }
-
-        <div role="button" tabindex="0"
-             class="mud-list-item mud-list-item-dense mud-list-item-gutters mud-list-item-clickable mud-ripple @(isSelected ? "mud-primary-text" : "")"
-             data-sidebar-selected="@(isSelected ? "true" : null)"
-             @onclick="@(() => HandleChannelRowClickAsync(channel))">
             <div class="mud-list-item-text">
                 <div class="d-flex gap-2 justify-space-between align-center" style="width: 100%;">
                     <div class="d-flex gap-2 flex-grow-1" style="min-width: 0; align-items: flex-start;">
-                        <div style="padding-top: 2px;">
-                            <MudIcon Icon="@ChatUiHelper.GetChannelIcon(channel, preferVoiceIcon: true, defaultIcon: spec.DefaultIcon)" Size="Size.Small" Color="@spec.IconColor" />
-                        </div>
+                        @if (otherUser != null)
+                        {
+                            <EmployeeAvatar Employee="@otherUser" Size="Size.Small" Style="width: 24px; height: 24px; margin-top: 2px;" />
+                        }
+                        else if (channel.IsBotDirectChannel)
+                        {
+                            var dmBotId = channel.GetBotDirectParticipantId();
+                            var dmBot = !string.IsNullOrEmpty(dmBotId) ? Db.BotIntegrations?.GetById(dmBotId) : null;
+                            <IntegrationAvatar Bot="@dmBot" Size="Size.Small" Style="width: 24px; height: 24px; margin-top: 2px; flex-shrink: 0;" IconStyle="font-size: 14px;" />
+                        }
                         <div style="flex: 1; min-width: 0;">
                             <div class="d-flex align-center gap-1">
                                 <MudText Typo="Typo.body2" Class="text-truncate" Style="flex: 1;">
@@ -1375,34 +1497,61 @@
                                     {
                                         <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Style="font-size: 14px; margin-left: 4px; vertical-align: text-top; color: var(--mud-palette-info);" />
                                     }
-                                    @if (channel.IsAnnouncementOnly)
-                                    {
-                                        <MudIcon Icon="@Icons.Material.Filled.Campaign" Size="Size.Small" Style="font-size: 14px; margin-left: 4px; vertical-align: text-top; color: var(--mud-palette-success);" />
-                                    }
                                 </MudText>
                             </div>
-                            @if (channel.IsVoiceChannel)
-                            {
-                                @RenderVoiceAvatars(channel.Id)
-                            }
-                            else if (!string.IsNullOrEmpty(preview))
+                            @if (!string.IsNullOrEmpty(preview))
                             {
                                 <MudText Typo="Typo.caption" Color="@(unread > 0 ? Color.Secondary : Color.Default)" Class="@($"text-truncate {(unread > 0 ? "" : "mud-text-secondary")}")" Style="display: block;">@preview</MudText>
                             }
                         </div>
                     </div>
-                    <div class="d-flex align-center gap-1">
-                        @if (unread > 0)
-                        {
+                    @if (unread > 0)
+                    {
+                        <div class="d-flex align-center gap-1">
                             <NotificationBadge Count="@unread" />
-                        }
-                        @if (_reorderMode != ReorderMode.None && spec.CanReorderChannels)
+                        </div>
+                    }
+                </div>
+            </div>
+            return;
+        }
+
+        <div class="mud-list-item-text">
+            <div class="d-flex gap-2 justify-space-between align-center" style="width: 100%;">
+                <div class="d-flex gap-2 flex-grow-1" style="min-width: 0; align-items: flex-start;">
+                    <div style="padding-top: 2px;">
+                        <MudIcon Icon="@ChatUiHelper.GetChannelIcon(channel, preferVoiceIcon: true, defaultIcon: spec.DefaultIcon)" Size="Size.Small" Color="@spec.IconColor" />
+                    </div>
+                    <div style="flex: 1; min-width: 0;">
+                        <div class="d-flex align-center gap-1">
+                            <MudText Typo="Typo.body2" Class="text-truncate" Style="flex: 1;">
+                                @GetChannelDisplayName(channel)
+                                @if (channel.IsEncrypted)
+                                {
+                                    <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Style="font-size: 14px; margin-left: 4px; vertical-align: text-top; color: var(--mud-palette-info);" />
+                                }
+                                @if (channel.IsAnnouncementOnly)
+                                {
+                                    <MudIcon Icon="@Icons.Material.Filled.Campaign" Size="Size.Small" Style="font-size: 14px; margin-left: 4px; vertical-align: text-top; color: var(--mud-palette-success);" />
+                                }
+                            </MudText>
+                        </div>
+                        @if (channel.IsVoiceChannel)
                         {
-                            <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowUp" Size="Size.Small" OnClick="@(() => MoveChannelAsync(channel, sectionChannels, -1))" Class="pa-0" />
-                            <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowDown" Size="Size.Small" OnClick="@(() => MoveChannelAsync(channel, sectionChannels, 1))" Class="pa-0" />
+                            @RenderVoiceAvatars(channel.Id)
+                        }
+                        else if (!string.IsNullOrEmpty(preview))
+                        {
+                            <MudText Typo="Typo.caption" Color="@(unread > 0 ? Color.Secondary : Color.Default)" Class="@($"text-truncate {(unread > 0 ? "" : "mud-text-secondary")}")" Style="display: block;">@preview</MudText>
                         }
                     </div>
                 </div>
+                @if (unread > 0)
+                {
+                    <div class="d-flex align-center gap-1">
+                        <NotificationBadge Count="@unread" />
+                    </div>
+                }
             </div>
         </div>
     };

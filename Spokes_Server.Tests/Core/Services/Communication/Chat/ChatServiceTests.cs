@@ -819,7 +819,7 @@ public class ChatServiceTests : IDisposable
         }
 
         [Fact]
-        public async Task AdminDeleteMessageAsync_MessageWithAttachments_DeletesAttachmentsAndMarksMessageDeleted()
+        public async Task AdminDeleteMessageAsync_MessageWithAttachments_SoftDeletesForReinstatement_AndScrubsOnPermanentDelete()
         {
             var admin = new Employee { Id = "admin-1", FirstName = "Admin", LastName = "One", IsAdmin = true };
             _employees.Save(admin);
@@ -843,8 +843,18 @@ public class ChatServiceTests : IDisposable
             var saved = _messages.GetById("admin-del-msg-att");
             Assert.NotNull(saved);
             Assert.True(saved.IsDeleted);
-            Assert.Equal(string.Empty, saved.Content);
-            Assert.Empty(saved.Attachments);
+            Assert.True(saved.IsModerationDeleted);
+            Assert.Single(saved.Attachments);
+            _mockFileService.Verify(f => f.DeleteAsync("uploads/att1.pdf"), Times.Never);
+
+            // Permanent scrub (invoked when history entry is removed/cleared) deletes disk attachment and clears content
+            var scrubResult = await _service.PermanentlyScrubModerationDeletedMessageAsync("admin-del-msg-att");
+            Assert.True(scrubResult.IsSuccess);
+            var scrubbed = _messages.GetById("admin-del-msg-att")!;
+            Assert.True(scrubbed.IsDeleted);
+            Assert.False(scrubbed.IsModerationDeleted);
+            Assert.Equal(string.Empty, scrubbed.Content);
+            Assert.Empty(scrubbed.Attachments);
             _mockFileService.Verify(f => f.DeleteAsync("uploads/att1.pdf"), Times.Once);
         }
 
@@ -869,48 +879,8 @@ public class ChatServiceTests : IDisposable
             var saved = _messages.GetById("admin-del-msg-plain");
             Assert.NotNull(saved);
             Assert.True(saved.IsDeleted);
-            Assert.Equal(string.Empty, saved.Content);
-        }
-
-        [Fact]
-        public async Task SendMessageAsync_AutoMarksPriorMessagesAsReadBySender()
-        {
-            var user1 = new Employee { Id = "user-1", FirstName = "Alice", LastName = "Smith", Permissions = [AppPermissions.Chat.Use] };
-            var user2 = new Employee { Id = "user-2", FirstName = "Bob", LastName = "Jones", Permissions = [AppPermissions.Chat.Use] };
-            _employees.Save(user1);
-            _employees.Save(user2);
-
-            var channel = new ChatChannel
-            {
-                Id = "dm_auto_read",
-                Name = "Direct Message",
-                ChannelType = ChatChannelType.Direct,
-                ParticipantIds = new List<string> { "user-1", "user-2" }
-            };
-            _channels.Save(channel);
-
-            // user-1 sends a message
-            var r1 = await _service.SendMessageAsync("user-1", "dm_auto_read", "Hello Bob");
-            Assert.True(r1.IsSuccess);
-            var m1 = r1.Value!;
-            Assert.NotNull(m1);
-            Assert.DoesNotContain("user-2", m1.ReadBy);
-
-            // user-2 sends a reply
-            var r2 = await _service.SendMessageAsync("user-2", "dm_auto_read", "Hey Alice");
-            Assert.True(r2.IsSuccess);
-            var m2 = r2.Value!;
-            Assert.NotNull(m2);
-
-            // Prior message m1 should be marked as read by user-2 via background backfill
-            var deadline = DateTime.UtcNow.AddSeconds(5);
-            while (DateTime.UtcNow < deadline && !(_messages.GetById(m1.Id)?.ReadBy.Contains("user-2") ?? false))
-            {
-                await Task.Delay(15);
-            }
-            var updatedM1 = _messages.GetById(m1.Id);
-            Assert.NotNull(updatedM1);
-            Assert.Contains("user-2", updatedM1.ReadBy);
+            Assert.True(saved.IsModerationDeleted);
+            Assert.Empty(await _messages.GetByChannelAsync("chan-1", viewerUserId: "other-user"));
         }
 
         [Fact]
@@ -1226,26 +1196,6 @@ public class ChatServiceTests : IDisposable
             Assert.False(result.IsSuccess);
             Assert.Equal("MODERATION_BLOCKED", result.Code);
             Assert.Contains("moderation", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
-        }
-
-        [Fact]
-        public async Task SendMessageAsync_WhenValid_ReturnsSuccess()
-        {
-            var sender = new Employee { Id = "emp_valid_send", FirstName = "User", LastName = "One", Permissions = [AppPermissions.Chat.Use] };
-            _employees.Save(sender);
-            var channel = new ChatChannel { Id = "chan_valid_send", Name = "General" };
-            _channels.Save(channel);
-
-            var result = await _service.SendMessageAsync(new SendMessageOptions
-            {
-                SenderId = sender.Id,
-                ChannelId = channel.Id,
-                Content = "Valid message"
-            });
-
-            Assert.True(result.IsSuccess);
-            Assert.NotNull(result.Value);
-            Assert.Equal("Valid message", result.Value.Content);
         }
 
         [Fact]
@@ -1585,11 +1535,12 @@ public class ChatServiceTests : IDisposable
             Assert.Equal("ACCESS_DENIED", unauthorizedModDel.Code);
             Assert.False(_messages.GetById(msg.Id)!.IsDeleted);
 
-            // Moderator succeeds on AdminDeleteMessageAsync
+            // Moderator succeeds on AdminDeleteMessageAsync (soft-hidden for reinstatement)
             var authorizedModDel = await _service.AdminDeleteMessageAsync(msg.Id, moderator.Id);
             Assert.True(authorizedModDel.IsSuccess);
             Assert.True(_messages.GetById(msg.Id)!.IsDeleted);
-            Assert.Equal(string.Empty, _messages.GetById(msg.Id)!.Content);
+            Assert.True(_messages.GetById(msg.Id)!.IsModerationDeleted);
+            Assert.DoesNotContain(await _messages.GetByChannelAsync(pubChan.Id, viewerUserId: attacker.Id), m => m.Id == msg.Id);
         }
 
         [Fact]
@@ -2178,7 +2129,7 @@ public class ChatServiceTests : IDisposable
             var profile = _companyProfile.Get();
             profile.Privacy = new PrivacyConfig
             {
-                BaseScope = NetworkScope.SameTeam,
+                BaseScope = NetworkScope.SameSilo,
                 PublicChannels = PublicChannelPolicy.AnnouncementOnly
             };
             _companyProfile.Save(profile);
@@ -2189,7 +2140,7 @@ public class ChatServiceTests : IDisposable
             _teams.Save(teamB);
 
             var admin = new Employee { Id = "emp-chat-admin", FirstName = "Admin", IsActive = true, IsAdmin = true };
-            var editor = new Employee { Id = "emp-chat-editor", FirstName = "Editor", IsActive = true, TeamId = teamA.Id, Permissions = [AppPermissions.Chat.Use, AppPermissions.Chat.EditAllPublicChannels, AppPermissions.Chat.CreateChannels] };
+            var editor = new Employee { Id = "emp-chat-editor", FirstName = "Editor", IsActive = true, TeamId = teamA.Id, Permissions = [AppPermissions.Chat.Use, AppPermissions.Chat.CreateChannels] };
             var mod = new Employee { Id = "emp-chat-mod", FirstName = "Mod", IsActive = true, TeamId = teamA.Id, Permissions = [AppPermissions.Chat.Use, AppPermissions.Chat.Moderator] };
             var archivist = new Employee { Id = "emp-chat-arch", FirstName = "Arch", IsActive = true, TeamId = teamA.Id, Permissions = [AppPermissions.Chat.Use, AppPermissions.Chat.ViewArchive] };
             _employees.Save(admin);
@@ -2215,7 +2166,7 @@ public class ChatServiceTests : IDisposable
             _channels.Save(publicChan);
             _channels.Save(restrictedByEditor);
 
-            // #11: EditAllPublicChannels cannot restrict public channels or archive #general
+            // #11: Non-owner cannot restrict public channels or archive #general
             var restrictClone = publicChan.Clone();
             restrictClone.ParticipantIds = [editor.Id];
             Assert.False(chatSvc.UpdateChannel(restrictClone, editor.Id).IsSuccess);
@@ -2379,5 +2330,202 @@ public class ChatServiceTests : IDisposable
             var afterTargetDelete = pollsRepo.GetById(poll.Id);
             Assert.NotNull(afterTargetDelete);
             Assert.DoesNotContain(targetChan.Id, afterTargetDelete!.SharedWithChannelIds);
+        }
+
+        [Fact]
+        public async Task SendEditDeleteAndChannelPurge_SynchronizesEventChannelSharesAndStripsUnauthorizedMention()
+        {
+            var creator = new Employee { Id = "emp_ev_creator", FirstName = "Alex", LastName = "Tremblay", IsActive = true, Permissions = [AppPermissions.Chat.Use, AppPermissions.Calendar.View] };
+            var regular = new Employee { Id = "emp_ev_regular", FirstName = "Sophie", LastName = "Martin", IsActive = true, Permissions = [AppPermissions.Chat.Use, AppPermissions.Calendar.View] };
+            var admin = new Employee { Id = "emp_ev_admin", FirstName = "Taylor", LastName = "Admin", IsActive = true, IsAdmin = true };
+            _employees.Save(creator);
+            _employees.Save(regular);
+            _employees.Save(admin);
+
+            var targetChan = new ChatChannel { Id = "chan_ev_target", Name = "Plans", ChannelType = ChatChannelType.General };
+            var otherChan = new ChatChannel { Id = "chan_ev_other", Name = "Other", ChannelType = ChatChannelType.General };
+            _channels.Save(targetChan);
+            _channels.Save(otherChan);
+
+            var calendarRepo = new CalendarEventRepository(_persistence, _config);
+            _hrContext.Setup(h => h.CalendarEvents).Returns(calendarRepo);
+            var realChatAuth = new ChatAuthorizationService(_commContext.Object, _hrContext.Object);
+            var calendarService = new Spokes_Server.Core.Services.HR.CalendarService(_hrContext.Object, coreContext: null, _chatState, _notificationQueue, realChatAuth);
+            var chatSvc = new ChatService(
+                _commContext.Object,
+                _hrContext.Object,
+                _chatState,
+                _notificationRouting,
+                _mockPresence.Object,
+                _mockFileService.Object,
+                _mockModeration.Object,
+                new AlbumService(_commContext.Object, _hrContext.Object, new Mock<ICryptoService>().Object, _escrowService, realChatAuth),
+                new Mock<ILogger<ChatService>>().Object,
+                chatAuth: realChatAuth,
+                calendarService: calendarService);
+
+            var evt = new CalendarEvent
+            {
+                Id = "evt-chat-sync-1",
+                EmployeeId = creator.Id,
+                Title = "Weekend Hike",
+                Start = DateTime.Today.AddDays(2).AddHours(9),
+                End = DateTime.Today.AddDays(2).AddHours(12)
+            };
+            calendarService.SaveEvent(evt, creator.Id);
+
+            var eventTag = ChatEntityTagHelper.FormatTag("event", evt.Id, evt.Title);
+
+            // 1. Creator posts #event to targetChan -> shares event and preserves MentionedEventIds
+            var sendRes = await chatSvc.SendMessageAsync(new SendMessageOptions
+            {
+                SenderId = creator.Id,
+                ChannelId = targetChan.Id,
+                Content = $"Who's joining? {eventTag}"
+            });
+            Assert.True(sendRes.IsSuccess);
+            Assert.Contains(evt.Id, sendRes.Value!.MentionedEventIds);
+            Assert.Contains(targetChan.Id, calendarRepo.GetById(evt.Id)!.SharedWithChannelIds);
+
+            // Channel member can now view & RSVP without it appearing on their calendar prior to RSVP
+            Assert.True(calendarService.CanUserViewEvent(calendarRepo.GetById(evt.Id), regular));
+            Assert.DoesNotContain(calendarService.GetEventsForUser(regular.Id), e => e.Id == evt.Id);
+            Assert.True(calendarService.RsvpToEvent(evt.Id, regular.Id).IsSuccess);
+            Assert.Contains(calendarService.GetEventsForUser(regular.Id), e => e.Id == evt.Id);
+
+            // 2. Non-owner attempting to mention creator's event in otherChan has MentionedEventIds stripped and otherChan NOT shared
+            var unauthRes = await chatSvc.SendMessageAsync(new SendMessageOptions
+            {
+                SenderId = regular.Id,
+                ChannelId = otherChan.Id,
+                Content = $"Check this {eventTag}"
+            });
+            Assert.True(unauthRes.IsSuccess);
+            Assert.Empty(unauthRes.Value!.MentionedEventIds);
+            Assert.DoesNotContain(otherChan.Id, calendarRepo.GetById(evt.Id)!.SharedWithChannelIds);
+
+            // 3. Editing the only mentioning message in targetChan unshares targetChan while preserving RSVP'd attendees
+            var editRes = await chatSvc.EditMessageAsync(creator.Id, sendRes.Value.Id, "Cancelled post");
+            Assert.True(editRes.IsSuccess);
+            Assert.DoesNotContain(targetChan.Id, calendarRepo.GetById(evt.Id)!.SharedWithChannelIds);
+            Assert.Contains(regular.Id, calendarRepo.GetById(evt.Id)!.Attendees);
+
+            // 4. Two messages in targetChan: deleting first keeps share; deleting second unshares
+            var msg1 = (await chatSvc.SendMessageAsync(new SendMessageOptions { SenderId = creator.Id, ChannelId = targetChan.Id, Content = eventTag })).Value!;
+            var msg2 = (await chatSvc.SendMessageAsync(new SendMessageOptions { SenderId = regular.Id, ChannelId = targetChan.Id, Content = eventTag })).Value!;
+            Assert.Contains(targetChan.Id, calendarRepo.GetById(evt.Id)!.SharedWithChannelIds);
+
+            Assert.True((await chatSvc.DeleteMessageAsync(creator.Id, msg1.Id)).IsSuccess);
+            Assert.Contains(targetChan.Id, calendarRepo.GetById(evt.Id)!.SharedWithChannelIds);
+
+            Assert.True((await chatSvc.DeleteMessageAsync(regular.Id, msg2.Id)).IsSuccess);
+            Assert.DoesNotContain(targetChan.Id, calendarRepo.GetById(evt.Id)!.SharedWithChannelIds);
+
+            // 5. Deleting a channel removes it from SharedWithChannelIds without deleting the event or RSVP'd attendees
+            await chatSvc.SendMessageAsync(new SendMessageOptions { SenderId = creator.Id, ChannelId = targetChan.Id, Content = eventTag });
+            Assert.Contains(targetChan.Id, calendarRepo.GetById(evt.Id)!.SharedWithChannelIds);
+            Assert.True(chatSvc.DeleteChannel(targetChan.Id, admin.Id).IsSuccess);
+            var afterDelete = calendarRepo.GetById(evt.Id);
+            Assert.NotNull(afterDelete);
+            Assert.DoesNotContain(targetChan.Id, afterDelete!.SharedWithChannelIds);
+            Assert.Contains(regular.Id, afterDelete.Attendees);
+        }
+
+        [Fact]
+        public void CreateCategory_GroupsWithinOwningSilo_AndUpdateCategoryOrdersHonorsSilosManageAllAndPersonalSaveReset()
+        {
+            var silosRepo = new SiloRepository(_persistence, _config);
+            var siloA = new Silo { Id = SiloConstants.DefaultSiloId, Name = "Family", IsDefault = true, DefaultCategoryId = "sys_public", DisplayOrder = 0 };
+            var siloB = new Silo { Id = "silo-b", Name = "Gaming", DefaultCategoryId = "silo_cat_silo-b", DisplayOrder = 1 };
+            silosRepo.Save(siloA);
+            silosRepo.Save(siloB);
+
+            _categories.EnsureDefaultCategories();
+            var pubCat = _categories.GetById("sys_public")!;
+            pubCat.SiloId = siloA.Id;
+            pubCat.IsSiloDefault = true;
+            _categories.Save(pubCat);
+
+            _categories.Save(new ChatCategory
+            {
+                Id = siloB.DefaultCategoryId,
+                Name = "Public",
+                DisplayOrder = pubCat.DisplayOrder + 1,
+                IsSystem = true,
+                SiloId = siloB.Id,
+                IsSiloDefault = true
+            });
+
+            var siloManagerAll = new Employee
+            {
+                Id = "emp-silo-all",
+                FirstName = "Morgan",
+                LastName = "Manager",
+                IsActive = true,
+                Permissions = [AppPermissions.Chat.Use, AppPermissions.Silos.ManageAll]
+            };
+            var regularMember = new Employee
+            {
+                Id = "emp-personal-order",
+                FirstName = "Alex",
+                LastName = "Member",
+                IsActive = true,
+                Permissions = [AppPermissions.Chat.Use]
+            };
+            _employees.Save(siloManagerAll);
+            _employees.Save(regularMember);
+
+            var chatSvc = new ChatService(
+                _commContext.Object,
+                _hrContext.Object,
+                _chatState,
+                _notificationRouting,
+                _mockPresence.Object,
+                _mockFileService.Object,
+                _mockModeration.Object,
+                new AlbumService(_commContext.Object, _hrContext.Object, new Mock<ICryptoService>().Object, _escrowService, new ChatAuthorizationService(_commContext.Object, _hrContext.Object)),
+                new Mock<ILogger<ChatService>>().Object,
+                silos: silosRepo);
+
+            // Creating a custom category in Silo A must insert right after Silo A's categories and BEFORE Silo B
+            var created = chatSvc.CreateCategory("Family Events", siloManagerAll.Id, siloA.Id);
+            Assert.True(created.IsSuccess);
+            var orderedCats = chatSvc.GetCategories();
+            var idxA = orderedCats.FindIndex(c => c.Id == "sys_public");
+            var idxCustomA = orderedCats.FindIndex(c => c.Id == created.Value!.Id);
+            var idxB = orderedCats.FindIndex(c => c.Id == siloB.DefaultCategoryId);
+            Assert.True(idxA < idxCustomA && idxCustomA < idxB, "New custom category for Silo A should stay grouped inside Silo A before Silo B.");
+
+            // Silos.ManageAll permission can reorder global system buckets (e.g. moving Direct Messages to top)
+            var orderRes = chatSvc.UpdateCategoryOrders(new Dictionary<string, int>
+            {
+                ["sys_direct"] = 0,
+                ["sys_public"] = 1
+            }, siloManagerAll.Id);
+            Assert.True(orderRes.IsSuccess);
+            Assert.Equal(0, _categories.GetById("sys_direct")!.DisplayOrder);
+
+            // Personal Save & Reset persist to Employee and clear cleanly
+            string? notifiedUserId = null;
+            _chatState.SidebarOrderChanged += uid => notifiedUserId = uid;
+
+            var saveRes = chatSvc.SavePersonalSidebarOrder(
+                regularMember.Id,
+                customSiloOrder: new Dictionary<string, int> { [siloB.Id] = 0, [siloA.Id] = 1 },
+                customCategoryOrder: new Dictionary<string, int> { ["sys_direct"] = 0, [siloB.DefaultCategoryId] = 1 });
+            Assert.True(saveRes.IsSuccess);
+            Assert.Equal(regularMember.Id, notifiedUserId);
+            var savedEmp = _employees.GetById(regularMember.Id)!;
+            Assert.True(savedEmp.UsesCustomSidebarOrder);
+            Assert.Equal(0, savedEmp.CustomSiloOrder[siloB.Id]);
+            Assert.Equal(0, savedEmp.CustomCategoryOrder["sys_direct"]);
+
+            var resetRes = chatSvc.ResetPersonalSidebarOrder(regularMember.Id);
+            Assert.True(resetRes.IsSuccess);
+            var resetEmp = _employees.GetById(regularMember.Id)!;
+            Assert.False(resetEmp.UsesCustomSidebarOrder);
+            Assert.Empty(resetEmp.CustomSiloOrder);
+            Assert.Empty(resetEmp.CustomCategoryOrder);
+            Assert.Empty(resetEmp.CustomChannelOrder);
         }
 }

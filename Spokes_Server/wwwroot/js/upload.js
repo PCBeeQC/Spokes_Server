@@ -349,9 +349,12 @@ window.spokesUpload = {
             const uploadUrl = input.getAttribute('data-upload-url');
             if (!uploadUrl) return;
 
-            const effectiveLimit = Number(input.dataset.maxAllowedSize) || maxAllowedSize;
-            const effectiveMaxDim = Number(input.dataset.compressionMaxDim) || compressionMaxDim;
-            const effectiveQuality = Number(input.dataset.compressionQuality) || compressionQuality;
+            const rawLimit = Number(input.dataset.maxAllowedSize);
+            const effectiveLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : maxAllowedSize;
+            const rawMaxDim = input.dataset.compressionMaxDim !== undefined ? Number(input.dataset.compressionMaxDim) : NaN;
+            const effectiveMaxDim = Number.isFinite(rawMaxDim) ? rawMaxDim : compressionMaxDim;
+            const rawQuality = input.dataset.compressionQuality !== undefined ? Number(input.dataset.compressionQuality) : NaN;
+            const effectiveQuality = Number.isFinite(rawQuality) && rawQuality > 0 ? rawQuality : compressionQuality;
 
             // Notify Blazor that we are starting
             dotNetRef.invokeMethodAsync('OnUploadStartedCallback', input.files.length).catch(() => {});
@@ -405,7 +408,9 @@ window.spokesUpload = {
             const previewItems = [];
             const metadataItems = [];
             const shouldCollectPreviews = files.length <= window.spokesUpload.MAX_LOCAL_PREVIEW_SEED_COUNT;
-            const shouldExtractMetadata = typeof uploadUrl === 'string' && uploadUrl.toLowerCase().includes('/spokesapi/files/albums/');
+            const shouldExtractMetadata = input.dataset.extractExif === 'true' ||
+                (typeof uploadUrl === 'string' && uploadUrl.toLowerCase().includes('/spokesapi/files/albums/'));
+            const thumbnailUrlTemplate = input.dataset.thumbnailUrlTemplate || null;
             
             const processFiles = async () => {
                 const hasCompressibleImages = files.some(f => f.type && f.type.startsWith('image/') && f.type !== 'image/gif');
@@ -426,9 +431,15 @@ window.spokesUpload = {
                     const previewItem = await window.spokesUpload._appendPreparedFile(files[i], formData, thumbnailPromises, compressionMaxDim, compressionQuality, shouldCollectPreviews);
                     previewItems.push(previewItem);
                 }
+
+                if (shouldExtractMetadata && metadataItems.some(m => m != null)) {
+                    try {
+                        formData.append('metadataJson', JSON.stringify(metadataItems));
+                    } catch { }
+                }
                 
                 console.log('[spokesUpload] Payload constructed, beginning upload request...');
-                window.spokesUpload.performUpload(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises, previewItems, metadataItems);
+                window.spokesUpload.performUpload(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises, previewItems, metadataItems, thumbnailUrlTemplate);
             };
             
             processFiles();
@@ -502,7 +513,7 @@ window.spokesUpload = {
         });
     },
 
-    performUpload: function(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises = [], previewItems = [], metadataItems = []) {
+    performUpload: function(formData, uploadUrl, dotNetRef, resolve, reject, thumbnailPromises = [], previewItems = [], metadataItems = [], thumbnailUrlTemplate = null) {
         const xhr = new XMLHttpRequest();
         window.spokesUpload.activeXhr = xhr;
         const startTime = performance.now();
@@ -569,9 +580,15 @@ window.spokesUpload = {
                                         dotNetRef.invokeMethodAsync('OnProcessingCallback', `Thumbnails (${i + 1}/${totalThumbs})...`).catch(() => {});
                                     }
                                     const safeName = res.filePath.substring(res.filePath.lastIndexOf('/') + 1);
-                                    const parsedUrl = new URL(uploadUrl, window.location.origin);
-                                    parsedUrl.pathname = parsedUrl.pathname.replace('/spokesapi/files/', '/spokesapi/files/thumbnail/') + '/' + encodeURIComponent(safeName);
-                                    const thumbUrl = parsedUrl.href;
+                                    let thumbUrl;
+                                    if (thumbnailUrlTemplate) {
+                                        const tokenId = res.mediaId || safeName;
+                                        thumbUrl = new URL(thumbnailUrlTemplate.replace('{id}', encodeURIComponent(tokenId)), window.location.origin).href;
+                                    } else {
+                                        const parsedUrl = new URL(uploadUrl, window.location.origin);
+                                        parsedUrl.pathname = parsedUrl.pathname.replace('/spokesapi/files/', '/spokesapi/files/thumbnail/') + '/' + encodeURIComponent(safeName);
+                                        thumbUrl = parsedUrl.href;
+                                    }
                                     const thumbFormData = new FormData();
                                     thumbFormData.append('file', matchingThumb.blob, safeName + '_thumb.jpg');
                                     

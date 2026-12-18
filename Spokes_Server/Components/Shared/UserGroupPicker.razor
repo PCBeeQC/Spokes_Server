@@ -1,3 +1,4 @@
+@using Spokes_Server.Core.Helpers
 @inject EmployeeRepository EmployeeRepo
 @inject TeamRepository TeamRepo
 @inject UserService UserService
@@ -12,13 +13,13 @@
         {
             <MudGrid Spacing="2">
                 <MudItem xs="12" sm="6">
-                    <EmployeeAutocomplete Label="@EffectiveUserLabel"
-                                          ExcludedIds="@EffectiveExcludedUserIds"
-                                          ValueChanged="AddUserAsync"
-                                          ResetOnSelect="true"
-                                          Disabled="@Disabled"
-                                          Margin="@Margin"
-                                          Variant="@Variant" />
+                    <UserSelect Label="@EffectiveUserLabel"
+                                ExcludedIds="@EffectiveExcludedUserIds"
+                                ValueChanged="AddUserAsync"
+                                ResetOnSelect="true"
+                                Disabled="@Disabled"
+                                Margin="@Margin"
+                                Variant="@Variant" />
                 </MudItem>
                 <MudItem xs="12" sm="6">
                     <TeamAutocomplete Label="@EffectiveGroupLabel"
@@ -33,13 +34,13 @@
         }
         else if (Target == UserGroupPickerTarget.UsersOnly)
         {
-            <EmployeeAutocomplete Label="@EffectiveUserLabel"
-                                  ExcludedIds="@EffectiveExcludedUserIds"
-                                  ValueChanged="AddUserAsync"
-                                  ResetOnSelect="true"
-                                  Disabled="@Disabled"
-                                  Margin="@Margin"
-                                  Variant="@Variant" />
+            <UserSelect Label="@EffectiveUserLabel"
+                        ExcludedIds="@EffectiveExcludedUserIds"
+                        ValueChanged="AddUserAsync"
+                        ResetOnSelect="true"
+                        Disabled="@Disabled"
+                        Margin="@Margin"
+                        Variant="@Variant" />
         }
         else if (Target == UserGroupPickerTarget.GroupsOnly)
         {
@@ -154,10 +155,12 @@ else
 
                     @if (Target is UserGroupPickerTarget.UsersOnly or UserGroupPickerTarget.Both)
                     {
-                        @foreach (var emp in FilteredChecklistUsers)
+                        var checklistUserPage = GetFilteredChecklistUsersPage();
+                        @foreach (var emp in checklistUserPage.Items)
                         {
                             var isSelected = SelectedUserIds.Contains(emp.Id);
-                            <div class="d-flex align-center gap-3 py-2 px-3 hover-bg"
+                            <div @key="emp.Id"
+                                 class="d-flex align-center gap-3 py-2 px-3 hover-bg"
                                  style="border-bottom: 1px solid var(--mud-palette-divider); cursor: pointer;"
                                  @onclick="@(() => ToggleUser(emp.Id))">
                                 <MudCheckBox T="bool"
@@ -168,22 +171,32 @@ else
                                              Disabled="@Disabled"
                                              @onclick:stopPropagation="true" />
                                 <EmployeeAvatar Employee="@emp" Size="Size.Small" ShowPresence="false" />
-                                <div class="d-flex flex-column">
-                                    <MudText Typo="Typo.body2" Style="font-weight: 600;">@emp.FullName</MudText>
+                                <div class="d-flex flex-column" style="min-width: 0;">
+                                    <MudText Typo="Typo.body2" Style="font-weight: 600;" Class="text-truncate">@emp.FullName</MudText>
                                     @{ var empSubtitle = EmployeeDisplay.GetSubtitle(emp); }
                                     @if (!string.IsNullOrWhiteSpace(empSubtitle))
                                     {
-                                        <MudText Typo="Typo.caption" Color="Color.Secondary">@empSubtitle</MudText>
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="text-truncate">@empSubtitle</MudText>
                                     }
                                 </div>
                             </div>
                         }
+
+                        @if (checklistUserPage.TotalCount > checklistUserPage.Items.Count)
+                        {
+                            <div class="px-3 py-2" style="border-top: 1px solid var(--mud-palette-divider);">
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @string.Format(Loc["Showing first {0} of {1} matches — type to narrow"].Value, checklistUserPage.Items.Count, checklistUserPage.TotalCount)
+                                </MudText>
+                            </div>
+                        }
                     }
 
-                    @if (!FilteredChecklistUsers.Any() && !FilteredChecklistTeams.Any())
+                    @if ((Target is not (UserGroupPickerTarget.UsersOnly or UserGroupPickerTarget.Both) || GetFilteredChecklistUsersPage().Items.Count == 0) &&
+                         (Target is not (UserGroupPickerTarget.GroupsOnly or UserGroupPickerTarget.Both) || !FilteredChecklistTeams.Any()))
                     {
                         <div class="pa-4 text-center">
-                            <MudText Typo="Typo.body2" Color="Color.Secondary">@Loc["No results found."]</MudText>
+                            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@Loc["No results found."]</MudText>
                         </div>
                     }
                 </MudList>
@@ -302,29 +315,32 @@ else
         _allDiscoverableTeams = PrivacyService.FilterDiscoverableTeams(_currentUser, allTeams);
     }
 
-    private IEnumerable<Employee> FilteredChecklistUsers
+    private AutocompleteSearchPage<Employee> GetFilteredChecklistUsersPage()
     {
-        get
+        var excluded = ExcludedUserIds != null ? new HashSet<string>(ExcludedUserIds, StringComparer.OrdinalIgnoreCase) : null;
+        var list = excluded != null
+            ? _allDiscoverableUsers.Where(u => !excluded.Contains(u.Id))
+            : _allDiscoverableUsers;
+
+        IEnumerable<string?> SecondaryTexts(Employee u)
         {
-            var excluded = ExcludedUserIds != null ? new HashSet<string>(ExcludedUserIds) : null;
-            var list = _allDiscoverableUsers.AsEnumerable();
-
-            if (excluded != null)
+            var subtitle = EmployeeDisplay.GetSubtitle(u);
+            if (!string.IsNullOrWhiteSpace(subtitle))
             {
-                list = list.Where(u => !excluded.Contains(u.Id));
+                yield return subtitle;
             }
-
-            if (!string.IsNullOrWhiteSpace(_searchQuery))
+            if (PrivacyService.CanViewUserEmail(_currentUser, u) && !string.IsNullOrWhiteSpace(u.Email))
             {
-                var q = _searchQuery.Trim();
-                list = list.Where(u =>
-                    u.FullName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                    (PrivacyService.CanViewUserEmail(_currentUser, u) && u.Email != null && u.Email.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
-                    (EmployeeDisplay.GetSubtitle(u)?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false));
+                yield return u.Email;
             }
-
-            return list.OrderBy(u => u.FullName);
         }
+
+        return AutocompleteSearchHelper.Search(
+            list,
+            _searchQuery,
+            u => u.FullName,
+            SecondaryTexts,
+            maxItems: AutocompleteSearchHelper.DefaultMaxItems);
     }
 
     private IEnumerable<Team> FilteredChecklistTeams

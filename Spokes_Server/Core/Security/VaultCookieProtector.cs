@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
+using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Services.Security;
 
 namespace Spokes_Server.Core.Security;
@@ -112,19 +113,6 @@ internal static class VaultCookieProtector
         return new VaultUnprotectResult(payload, needsRenewal);
     }
 
-    public static VaultCookiePayload? UnprotectAndValidate(
-        IDataProtectionProvider dataProtection,
-        string protectedValue,
-        string expectedEmployeeId,
-        string expectedSessionId,
-        string expectedVaultNonce) =>
-        TryUnprotectAndValidate(
-            dataProtection,
-            protectedValue,
-            expectedEmployeeId,
-            expectedSessionId,
-            expectedVaultNonce)?.Payload;
-
     /// <summary>
     /// Read-only decoder for pre-v2 ("ChatVaultKey") tokens during one-time upgrade of legacy
     /// server-v2026.11.0 sessions whose persisted DeviceSession has HasVaultCookie == true and no VaultNonce.
@@ -142,6 +130,76 @@ internal static class VaultCookieProtector
         var legacyProtector = dataProtection.CreateProtector(LegacyProtectorPurpose);
         var password = legacyProtector.Unprotect(protectedValue);
         return string.IsNullOrEmpty(password) ? null : password;
+    }
+
+    /// <summary>
+    /// Resolves and validates the session-bound vault cookie (or <c>X-Chat-Vault-Key</c> header) against
+    /// <paramref name="session"/>, handling v2 <c>VaultNonce</c>, in-flight <c>PendingVaultNonce</c>,
+    /// and pre-v2 legacy fallback in one canonical place.
+    /// </summary>
+    public static bool TryResolveSessionVaultPassword(
+        IDataProtectionProvider? dataProtection,
+        HttpRequest request,
+        DeviceSession session,
+        string userId,
+        out string password,
+        out string? activeVaultNonce,
+        out string? promotedPendingNonce)
+    {
+        password = string.Empty;
+        activeVaultNonce = null;
+        promotedPendingNonce = null;
+        if (dataProtection == null || request == null || session == null || string.IsNullOrEmpty(userId))
+        {
+            return false;
+        }
+
+        var encryptedVaultKey = request.Cookies.TryGetValue(VaultCookieName, out var cookieVal) && !string.IsNullOrEmpty(cookieVal)
+            ? cookieVal
+            : request.Headers["X-Chat-Vault-Key"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(encryptedVaultKey))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!string.IsNullOrEmpty(session.VaultNonce))
+            {
+                var res = TryUnprotectAndValidate(dataProtection, encryptedVaultKey, userId, session.Id, session.VaultNonce);
+                if (res == null) return false;
+                password = res.Payload.Password;
+                activeVaultNonce = session.VaultNonce;
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(session.PendingVaultNonce))
+            {
+                try
+                {
+                    var pending = TryUnprotectAndValidate(dataProtection, encryptedVaultKey, userId, session.Id, session.PendingVaultNonce);
+                    if (pending != null)
+                    {
+                        password = pending.Payload.Password;
+                        promotedPendingNonce = session.PendingVaultNonce;
+                        return true;
+                    }
+                }
+                catch (Exception)
+                {
+                    // Legacy v1 clients fall through to legacy unprotect.
+                }
+            }
+
+            var legacy = TryUnprotectLegacy(dataProtection, encryptedVaultKey);
+            if (string.IsNullOrEmpty(legacy)) return false;
+            password = legacy;
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>

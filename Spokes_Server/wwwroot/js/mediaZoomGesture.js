@@ -1,6 +1,160 @@
 // mediaZoomGesture.js — Reusable Pinch-to-Zoom, Pan, Double-Tap, Rotation & Swipe-to-Dismiss Controller
 // Shared across MediaViewerDialog (photos & videos) and Voice/Video Full-Screen Stage (Web/iOS <video> & Android Native underlay).
 
+export const TAP_SLOP_PX = 10;
+export const TAP_MAX_DURATION_MS = 300;
+export const DOUBLE_TAP_DELAY_MS = 280;
+export const DOUBLE_TAP_MAX_DISTANCE_PX = 40;
+export const HORIZONTAL_COMMIT_RATIO = 0.22;
+export const HORIZONTAL_COMMIT_MIN_PX = 48;
+export const HORIZONTAL_COMMIT_MAX_PX = 100;
+export const FLICK_VELOCITY_PX_PER_MS = 0.35;
+export const FLICK_MIN_DISTANCE_PX = 30;
+export const REVERSE_CANCEL_VELOCITY_PX_PER_MS = 0.25;
+export const SWIPE_DOWN_AXIS_BIAS = 1.25;
+export const SWIPE_DOWN_COMMIT_RATIO = 0.18;
+export const SWIPE_DOWN_COMMIT_MIN_PX = 80;
+export const SWIPE_DOWN_COMMIT_MAX_PX = 120;
+export const SWIPE_DOWN_FLICK_VELOCITY_PX_PER_MS = 0.55;
+export const SWIPE_DOWN_FLICK_MIN_DISTANCE_PX = 60;
+export const VELOCITY_SAMPLE_MAX_AGE_MS = 80;
+
+function defaultNowMs() {
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+}
+
+/**
+ * Resolves single-finger touch axis lock once Euclidean displacement exceeds tap slop.
+ * Returns 'UNDECIDED' | 'SWIPING_X' | 'SWIPING_Y' | 'IGNORE'.
+ */
+export function resolveTouchAxisLock(
+    dx,
+    dy,
+    {
+        canSwipeHorizontal = false,
+        enableSwipeDownClose = true,
+        slopPx = TAP_SLOP_PX,
+        swipeDownBias = SWIPE_DOWN_AXIS_BIAS
+    } = {}
+) {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+        return 'UNDECIDED';
+    }
+    if (Math.hypot(dx, dy) <= slopPx) {
+        return 'UNDECIDED';
+    }
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+
+    if (canSwipeHorizontal) {
+        if (dy > 0 && absY > absX * swipeDownBias) {
+            return enableSwipeDownClose ? 'SWIPING_Y' : 'IGNORE';
+        }
+        if (absX >= absY) {
+            return 'SWIPING_X';
+        }
+        return 'IGNORE';
+    }
+
+    if (dy > 0 && absY > absX) {
+        return enableSwipeDownClose ? 'SWIPING_Y' : 'IGNORE';
+    }
+    return 'IGNORE';
+}
+
+/**
+ * Computes recent pointer velocity along axis ('x' or 'y') in px/ms over the trailing sample window.
+ * Walks backward from the latest sample and stops at any direction reversal so pulling back
+ * toward center right before release accurately reflects the reversal velocity.
+ */
+export function computeSampleVelocity(samples, axis, maxAgeMs = VELOCITY_SAMPLE_MAX_AGE_MS, currentTime = null) {
+    if (!Array.isArray(samples) || samples.length < 2) {
+        return 0;
+    }
+    const refTime = Number.isFinite(currentTime) ? currentTime : samples[samples.length - 1].t;
+    const fresh = samples.filter((s) => (refTime - s.t) <= maxAgeMs);
+    if (fresh.length < 2) {
+        return 0;
+    }
+
+    const last = fresh[fresh.length - 1];
+    let firstIdx = fresh.length - 1;
+    let tailSign = 0;
+
+    for (let i = fresh.length - 1; i > 0; i--) {
+        const delta = fresh[i][axis] - fresh[i - 1][axis];
+        if (delta !== 0) {
+            const segSign = Math.sign(delta);
+            if (tailSign === 0) {
+                tailSign = segSign;
+            } else if (segSign !== tailSign) {
+                break;
+            }
+        }
+        firstIdx = i - 1;
+    }
+
+    const first = fresh[firstIdx];
+    const dt = last.t - first.t;
+    if (dt <= 0) {
+        return 0;
+    }
+    return (last[axis] - first[axis]) / dt;
+}
+
+/**
+ * Decides whether a released horizontal swipe should commit ('left' | 'right') or snap back (null).
+ */
+export function shouldCommitHorizontalSwipe(dx, velocityPxPerMs, containerWidth) {
+    if (!Number.isFinite(dx) || dx === 0) {
+        return null;
+    }
+    const absDx = Math.abs(dx);
+    const vel = Number.isFinite(velocityPxPerMs) ? velocityPxPerMs : 0;
+
+    // Reversing back toward center right before release cancels the swipe cleanly.
+    if (Math.abs(vel) >= REVERSE_CANCEL_VELOCITY_PX_PER_MS && Math.sign(vel) !== Math.sign(dx)) {
+        return null;
+    }
+
+    const distanceThreshold = (Number.isFinite(containerWidth) && containerWidth > 0)
+        ? Math.max(HORIZONTAL_COMMIT_MIN_PX, Math.min(HORIZONTAL_COMMIT_MAX_PX, containerWidth * HORIZONTAL_COMMIT_RATIO))
+        : HORIZONTAL_COMMIT_MAX_PX;
+
+    const passedDistance = absDx >= distanceThreshold;
+    const passedFlick = Math.abs(vel) >= FLICK_VELOCITY_PX_PER_MS
+        && Math.sign(vel) === Math.sign(dx)
+        && absDx >= FLICK_MIN_DISTANCE_PX;
+
+    if (!passedDistance && !passedFlick) {
+        return null;
+    }
+    return dx < 0 ? 'left' : 'right';
+}
+
+/**
+ * Decides whether a released downward swipe should close the viewer.
+ */
+export function shouldCommitSwipeDown(dy, velocityYPxPerMs, containerHeight) {
+    if (!Number.isFinite(dy) || dy <= 0) {
+        return false;
+    }
+    const vel = Number.isFinite(velocityYPxPerMs) ? velocityYPxPerMs : 0;
+    if (vel <= -REVERSE_CANCEL_VELOCITY_PX_PER_MS) {
+        return false;
+    }
+
+    const distanceThreshold = (Number.isFinite(containerHeight) && containerHeight > 0)
+        ? Math.max(SWIPE_DOWN_COMMIT_MIN_PX, Math.min(SWIPE_DOWN_COMMIT_MAX_PX, containerHeight * SWIPE_DOWN_COMMIT_RATIO))
+        : 100;
+
+    const passedDistance = dy >= distanceThreshold;
+    const passedFlick = vel >= SWIPE_DOWN_FLICK_VELOCITY_PX_PER_MS && dy >= SWIPE_DOWN_FLICK_MIN_DISTANCE_PX;
+    return passedDistance || passedFlick;
+}
+
 export class MediaZoomGestureController {
     constructor(options = {}) {
         this.container = typeof options.container === 'string'
@@ -13,6 +167,7 @@ export class MediaZoomGestureController {
         this.getContentAspectRatio = typeof options.getContentAspectRatio === 'function'
             ? options.getContentAspectRatio
             : null;
+        this.now = typeof options.now === 'function' ? options.now : defaultNowMs;
         this.maxScale = Number(options.maxScale) > 1 ? Number(options.maxScale) : 50;
         this.canSwipeHorizontal = Boolean(options.canSwipeHorizontal);
         this.enableSwipeDownClose = options.enableSwipeDownClose !== false;
@@ -25,7 +180,6 @@ export class MediaZoomGestureController {
         this.onSingleTap = typeof options.onSingleTap === 'function' ? options.onSingleTap : null;
         this.onSwipeDownClose = typeof options.onSwipeDownClose === 'function' ? options.onSwipeDownClose : null;
         this.onSwipeHorizontal = typeof options.onSwipeHorizontal === 'function' ? options.onSwipeHorizontal : null;
-        this.onLongPress = typeof options.onLongPress === 'function' ? options.onLongPress : null;
         this.onEscape = typeof options.onEscape === 'function' ? options.onEscape : null;
 
         this.targetEl = null;
@@ -36,12 +190,16 @@ export class MediaZoomGestureController {
         this.currentY = 0;
         this.rotationDeg = 0;
 
-        // Gesture state: IDLE, PANNING, SWIPING_X, SWIPING_Y, ZOOMING, IGNORE
+        // One-way per-touch gesture state:
+        // IDLE | TAP_CANDIDATE | ZOOMED_TAP_CANDIDATE | SWIPING_X | SWIPING_Y | PANNING | ZOOMING | POST_PINCH | DOUBLE_TAP | IGNORE
         this.gestureState = 'IDLE';
         this.startX = 0;
         this.startY = 0;
         this.startTx = 0;
         this.startTy = 0;
+        this.touchStartTime = 0;
+        this.maxMoveDist = 0;
+        this.moveSamples = [];
 
         // Pinch zoom state
         this.initialDistance = 0;
@@ -58,11 +216,11 @@ export class MediaZoomGestureController {
         this.lastNotificationTime = 0;
         this.notifyTimeout = null;
 
-        // Timers
-        this.longPressTimer = null;
+        // Timers & completed-tap tracking
         this.singleTapTimeout = null;
-        this.lastTapTime = 0;
-        this.lastPinchEndTime = 0;
+        this.swipeCommitTimeout = null;
+        this.isSwipeAnimating = false;
+        this.lastTap = null;
         this.pendingAnimateInDirection = null;
 
         this.bindEvents();
@@ -103,10 +261,6 @@ export class MediaZoomGestureController {
         this.updateTransform(animate);
         this.updateCursor();
         this.notifyZoomChanged();
-    }
-
-    getRotation() {
-        return this.rotationDeg;
     }
 
     resolveFittedScreenBox() {
@@ -259,16 +413,23 @@ export class MediaZoomGestureController {
         }
     }
 
-    resetZoom(animate = true) {
+    resetTransform(animate = true) {
         this.currentScale = 1;
         this.currentX = 0;
         this.currentY = 0;
-        this.gestureState = 'IDLE';
-        this.isMouseDown = false;
-        this.isDragging = false;
         this.updateTransform(animate);
         this.updateCursor();
         this.notifyZoomChanged();
+    }
+
+    resetZoom(animate = true) {
+        this.clearSwipeCommitTimer();
+        this.gestureState = 'IDLE';
+        this.isMouseDown = false;
+        this.isDragging = false;
+        this.lastTap = null;
+        this.moveSamples = [];
+        this.resetTransform(animate);
     }
 
     zoomToPoint(targetScale, clientX, clientY, animate = false) {
@@ -331,21 +492,28 @@ export class MediaZoomGestureController {
 
     animateSwipe(direction) {
         if ((direction === 'left' || direction === 'right') && !this.canSwipeHorizontal) {
-            this.resetZoom(true);
+            this.resetTransform(true);
             return;
         }
 
+        this.clearSingleTapTimer();
+        this.clearSwipeCommitTimer();
+        this.lastTap = null;
+        this.isSwipeAnimating = true;
+
         if (direction === 'left') {
-            this.currentX = -window.innerWidth;
+            this.currentX = -(window.innerWidth || this.container?.clientWidth || 1000);
         } else if (direction === 'right') {
-            this.currentX = window.innerWidth;
+            this.currentX = (window.innerWidth || this.container?.clientWidth || 1000);
         } else if (direction === 'down') {
-            this.currentY = window.innerHeight;
+            this.currentY = (window.innerHeight || this.container?.clientHeight || 1000);
         }
 
         this.updateTransform(true);
 
-        setTimeout(() => {
+        this.swipeCommitTimeout = setTimeout(() => {
+            this.swipeCommitTimeout = null;
+            this.isSwipeAnimating = false;
             if (direction === 'down') {
                 if (this.onSwipeDownClose) {
                     this.onSwipeDownClose();
@@ -368,12 +536,16 @@ export class MediaZoomGestureController {
         const isNewMedia = !this.currentMediaSrc || (newSrc && this.currentMediaSrc !== newSrc);
 
         if (this.pendingAnimateInDirection) {
+            this.clearSwipeCommitTimer();
             this.currentMediaSrc = newSrc;
-            const inX = this.pendingAnimateInDirection === 'left' ? -window.innerWidth : window.innerWidth;
+            const inX = this.pendingAnimateInDirection === 'left'
+                ? -(window.innerWidth || this.container?.clientWidth || 1000)
+                : (window.innerWidth || this.container?.clientWidth || 1000);
             this.currentScale = 1;
             this.currentX = inX;
             this.currentY = 0;
             this.gestureState = 'IDLE';
+            this.lastTap = null;
             this.updateTransform(false);
 
             this.pendingAnimateInDirection = null;
@@ -465,10 +637,35 @@ export class MediaZoomGestureController {
         this.container = null;
     }
 
+    clearSingleTapTimer() {
+        if (this.singleTapTimeout) {
+            clearTimeout(this.singleTapTimeout);
+            this.singleTapTimeout = null;
+        }
+    }
+
+    clearSwipeCommitTimer() {
+        if (this.swipeCommitTimeout) {
+            clearTimeout(this.swipeCommitTimeout);
+            this.swipeCommitTimeout = null;
+        }
+        this.isSwipeAnimating = false;
+    }
+
     clearTimers() {
-        if (this.longPressTimer) { clearTimeout(this.longPressTimer); this.longPressTimer = null; }
-        if (this.singleTapTimeout) { clearTimeout(this.singleTapTimeout); this.singleTapTimeout = null; }
-        if (this.notifyTimeout) { clearTimeout(this.notifyTimeout); this.notifyTimeout = null; }
+        this.clearSingleTapTimer();
+        this.clearSwipeCommitTimer();
+        if (this.notifyTimeout) {
+            clearTimeout(this.notifyTimeout);
+            this.notifyTimeout = null;
+        }
+    }
+
+    recordMoveSample(x, y) {
+        this.moveSamples.push({ x, y, t: this.now() });
+        if (this.moveSamples.length > 6) {
+            this.moveSamples.shift();
+        }
     }
 
     getDistance(touches) {
@@ -562,15 +759,24 @@ export class MediaZoomGestureController {
     }
 
     onTouchStart(e) {
-        this.clearTimers();
+        this.clearSingleTapTimer();
         this.ensureTarget();
+
+        if (this.isSwipeAnimating) {
+            this.gestureState = 'IGNORE';
+            this.lastTap = null;
+            return;
+        }
 
         if (e.touches.length === 1 && this.isIgnoredTarget(e.target)) {
             this.gestureState = 'IGNORE';
+            this.lastTap = null;
             return;
         }
 
         if (e.touches.length === 2) {
+            this.lastTap = null;
+            this.moveSamples = [];
             this.gestureState = 'ZOOMING';
             this.initialDistance = Math.max(1, this.getDistance(e.touches));
             this.initialScale = this.currentScale || 1;
@@ -579,49 +785,49 @@ export class MediaZoomGestureController {
             this.startTx = this.currentX || 0;
             this.startTy = this.currentY || 0;
         } else if (e.touches.length === 1) {
-            const now = Date.now();
-            if (now - this.lastTapTime < 300) {
+            const touch = e.touches[0];
+            const now = this.now();
+
+            if (
+                this.lastTap &&
+                (now - this.lastTap.time) <= DOUBLE_TAP_DELAY_MS &&
+                Math.hypot(touch.clientX - this.lastTap.x, touch.clientY - this.lastTap.y) <= DOUBLE_TAP_MAX_DISTANCE_PX
+            ) {
+                this.lastTap = null;
+                this.moveSamples = [];
+                this.gestureState = 'DOUBLE_TAP';
                 if (this.currentScale > 1.01) {
-                    this.resetZoom(true);
+                    this.resetTransform(true);
                 } else {
-                    this.zoomToPoint(2.5, e.touches[0].clientX, e.touches[0].clientY, true);
+                    this.zoomToPoint(2.5, touch.clientX, touch.clientY, true);
                 }
-                this.lastTapTime = 0;
                 e.preventDefault();
                 return;
             }
-            this.lastTapTime = now;
 
-            this.startX = e.touches[0].clientX;
-            this.startY = e.touches[0].clientY;
+            this.startX = touch.clientX;
+            this.startY = touch.clientY;
             this.startTx = this.currentX || 0;
             this.startTy = this.currentY || 0;
-
-            if (this.currentScale > 1.01) {
-                this.gestureState = 'PANNING';
-            } else {
-                this.gestureState = 'IDLE';
-                if (this.onLongPress) {
-                    this.longPressTimer = setTimeout(() => {
-                        if (this.gestureState === 'IDLE' && this.onLongPress) {
-                            if (window.triggerHaptic) {
-                                window.triggerHaptic('LIGHT');
-                            } else {
-                                try { navigator.vibrate?.(30); } catch (_) {}
-                            }
-                            this.onLongPress();
-                        }
-                    }, 500);
-                }
-            }
+            this.touchStartTime = now;
+            this.maxMoveDist = 0;
+            this.moveSamples = [{ x: touch.clientX, y: touch.clientY, t: now }];
+            this.gestureState = this.currentScale > 1.01 ? 'ZOOMED_TAP_CANDIDATE' : 'TAP_CANDIDATE';
+        } else if (e.touches.length > 2) {
+            this.lastTap = null;
+            this.moveSamples = [];
+            this.gestureState = 'IGNORE';
         }
     }
 
     onTouchMove(e) {
-        if (!this.container || this.gestureState === 'IGNORE') return;
+        if (!this.container || this.gestureState === 'IGNORE' || this.gestureState === 'DOUBLE_TAP') return;
 
         if (e.touches.length === 2) {
             if (this.gestureState !== 'ZOOMING' || !this.initialDistance) {
+                this.clearSingleTapTimer();
+                this.lastTap = null;
+                this.moveSamples = [];
                 this.gestureState = 'ZOOMING';
                 this.initialDistance = Math.max(1, this.getDistance(e.touches));
                 this.initialScale = this.currentScale || 1;
@@ -664,8 +870,24 @@ export class MediaZoomGestureController {
             this.updateCursor();
             this.notifyZoomChanged();
         } else if (e.touches.length === 1) {
-            const dx = e.touches[0].clientX - this.startX;
-            const dy = e.touches[0].clientY - this.startY;
+            if (this.gestureState === 'IDLE' || this.gestureState === 'POST_PINCH') {
+                return;
+            }
+
+            const touch = e.touches[0];
+            const dx = touch.clientX - this.startX;
+            const dy = touch.clientY - this.startY;
+            const moveDist = Math.hypot(dx, dy);
+            if (moveDist > this.maxMoveDist) {
+                this.maxMoveDist = moveDist;
+            }
+
+            if (this.gestureState === 'ZOOMED_TAP_CANDIDATE') {
+                if (moveDist > TAP_SLOP_PX) {
+                    this.lastTap = null;
+                    this.gestureState = 'PANNING';
+                }
+            }
 
             if (this.gestureState === 'PANNING') {
                 e.preventDefault();
@@ -673,25 +895,26 @@ export class MediaZoomGestureController {
                 this.currentY = this.startTy + dy;
                 this.updateTransform(false);
             } else if (this.currentScale <= 1.01) {
-                if (this.gestureState === 'IDLE') {
-                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
-                        this.clearTimers();
-                        if (Math.abs(dx) > Math.abs(dy)) {
-                            this.gestureState = this.canSwipeHorizontal ? 'SWIPING_X' : 'IGNORE';
-                        } else if (dy > 0 && this.enableSwipeDownClose) {
-                            this.gestureState = 'SWIPING_Y';
-                        } else {
-                            this.gestureState = 'IGNORE';
-                        }
+                if (this.gestureState === 'TAP_CANDIDATE') {
+                    const locked = resolveTouchAxisLock(dx, dy, {
+                        canSwipeHorizontal: this.canSwipeHorizontal,
+                        enableSwipeDownClose: this.enableSwipeDownClose
+                    });
+                    if (locked !== 'UNDECIDED') {
+                        this.clearSingleTapTimer();
+                        this.lastTap = null;
+                        this.gestureState = locked;
                     }
                 }
 
                 if (this.gestureState === 'SWIPING_X') {
                     e.preventDefault();
+                    this.recordMoveSample(touch.clientX, touch.clientY);
                     this.currentX = this.startTx + dx;
                     this.updateTransform(false);
                 } else if (this.gestureState === 'SWIPING_Y') {
                     e.preventDefault();
+                    this.recordMoveSample(touch.clientX, touch.clientY);
                     this.currentY = this.startTy + dy;
                     this.updateTransform(false);
                 }
@@ -700,69 +923,125 @@ export class MediaZoomGestureController {
     }
 
     onTouchEnd(e) {
-        if (this.gestureState === 'IGNORE' && e.touches.length === 0) {
-            this.gestureState = 'IDLE';
+        if (e.touches.length === 1) {
+            if (this.gestureState === 'ZOOMING') {
+                this.gestureState = this.currentScale > 1.01 ? 'PANNING' : 'POST_PINCH';
+            }
+            if (this.gestureState === 'PANNING') {
+                this.startX = e.touches[0].clientX;
+                this.startY = e.touches[0].clientY;
+                this.startTx = this.currentX;
+                this.startTy = this.currentY;
+            }
             return;
         }
 
-        if (e.touches.length < 2 && this.gestureState === 'ZOOMING') {
-            this.gestureState = this.currentScale > 1.01 ? 'PANNING' : 'IDLE';
-            this.lastPinchEndTime = Date.now();
+        if (e.touches.length > 1) {
+            return;
         }
 
-        if (e.touches.length === 1) {
-            this.startX = e.touches[0].clientX;
-            this.startY = e.touches[0].clientY;
-            this.startTx = this.currentX;
-            this.startTy = this.currentY;
+        const endedState = this.gestureState;
+        const now = this.now();
+        const touchDuration = now - this.touchStartTime;
+        const samples = this.moveSamples;
+
+        this.gestureState = 'IDLE';
+        this.moveSamples = [];
+
+        if (endedState === 'IGNORE' || endedState === 'DOUBLE_TAP' || endedState === 'IDLE') {
+            return;
         }
 
-        if (e.touches.length === 0) {
-            this.clearTimers();
+        if (endedState === 'SWIPING_X') {
+            this.lastTap = null;
+            const velocityX = computeSampleVelocity(samples, 'x', VELOCITY_SAMPLE_MAX_AGE_MS, now);
+            const containerWidth = this.container?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0) || 0;
+            const direction = (this.canSwipeHorizontal && this.onSwipeHorizontal)
+                ? shouldCommitHorizontalSwipe(this.currentX, velocityX, containerWidth)
+                : null;
 
-            if (this.currentScale < 1) {
-                this.resetZoom(true);
-            } else if (this.currentScale <= 1.01) {
-                if (this.gestureState === 'SWIPING_Y' && this.currentY > 100 && this.onSwipeDownClose) {
-                    this.animateSwipe('down');
-                } else if (this.canSwipeHorizontal && this.gestureState === 'SWIPING_X' && this.currentX > 100 && this.onSwipeHorizontal) {
-                    this.animateSwipe('right');
-                } else if (this.canSwipeHorizontal && this.gestureState === 'SWIPING_X' && this.currentX < -100 && this.onSwipeHorizontal) {
-                    this.animateSwipe('left');
-                } else if (this.gestureState !== 'IDLE' && this.gestureState !== 'IGNORE') {
-                    this.resetZoom(true);
-                }
+            if (direction) {
+                this.animateSwipe(direction);
+            } else {
+                this.resetTransform(true);
+            }
+            return;
+        }
 
-                if (this.gestureState === 'IDLE' && this.onSingleTap) {
-                    if (Date.now() - this.lastPinchEndTime < 350) {
-                        this.gestureState = 'IDLE';
-                        return;
-                    }
-                    if (this.singleTapTimeout) { clearTimeout(this.singleTapTimeout); this.singleTapTimeout = null; }
+        if (endedState === 'SWIPING_Y') {
+            this.lastTap = null;
+            const velocityY = computeSampleVelocity(samples, 'y', VELOCITY_SAMPLE_MAX_AGE_MS, now);
+            const containerHeight = this.container?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0) || 0;
+
+            if (this.enableSwipeDownClose && this.onSwipeDownClose && shouldCommitSwipeDown(this.currentY, velocityY, containerHeight)) {
+                this.animateSwipe('down');
+            } else {
+                this.resetTransform(true);
+            }
+            return;
+        }
+
+        if (endedState === 'TAP_CANDIDATE') {
+            if (this.currentScale <= 1.01 && this.maxMoveDist <= TAP_SLOP_PX && touchDuration <= TAP_MAX_DURATION_MS) {
+                this.lastTap = { time: now, x: this.startX, y: this.startY };
+                if (this.onSingleTap) {
+                    this.clearSingleTapTimer();
                     this.singleTapTimeout = setTimeout(() => {
+                        this.singleTapTimeout = null;
                         if (this.onSingleTap) {
                             this.onSingleTap();
                         }
-                        this.singleTapTimeout = null;
-                    }, 300);
+                    }, DOUBLE_TAP_DELAY_MS);
                 }
-
-                this.gestureState = 'IDLE';
             } else {
-                const clamped = this.clampOffsets(this.currentScale, this.currentX, this.currentY);
-                if (clamped.x !== this.currentX || clamped.y !== this.currentY) {
-                    this.currentX = clamped.x;
-                    this.currentY = clamped.y;
-                    this.updateTransform(true);
-                }
-                this.gestureState = 'IDLE';
+                this.lastTap = null;
             }
+            return;
+        }
+
+        if (endedState === 'ZOOMED_TAP_CANDIDATE') {
+            if (this.maxMoveDist <= TAP_SLOP_PX && touchDuration <= TAP_MAX_DURATION_MS) {
+                this.lastTap = { time: now, x: this.startX, y: this.startY };
+            } else {
+                this.lastTap = null;
+            }
+            this.clampCurrentOffsets(true);
+            return;
+        }
+
+        // PANNING, ZOOMING, POST_PINCH
+        this.lastTap = null;
+        if (this.currentScale <= 1.01) {
+            if (this.currentScale < 1 || this.currentX !== 0 || this.currentY !== 0) {
+                this.resetTransform(true);
+            }
+        } else {
+            this.clampCurrentOffsets(true);
+        }
+    }
+
+    clampCurrentOffsets(animate = true) {
+        if (this.currentScale <= 1.01) return;
+        const clamped = this.clampOffsets(this.currentScale, this.currentX, this.currentY);
+        if (clamped.x !== this.currentX || clamped.y !== this.currentY) {
+            this.currentX = clamped.x;
+            this.currentY = clamped.y;
+            this.updateTransform(animate);
         }
     }
 
     onTouchCancel() {
-        this.clearTimers();
-        this.resetZoom(true);
+        this.clearSingleTapTimer();
+        this.lastTap = null;
+        this.moveSamples = [];
+        const prevState = this.gestureState;
+        this.gestureState = 'IDLE';
+
+        if (prevState === 'SWIPING_X' || prevState === 'SWIPING_Y' || this.currentScale < 1) {
+            this.resetTransform(true);
+        } else if (this.currentScale > 1.01) {
+            this.clampCurrentOffsets(true);
+        }
     }
 
     onVisibilityChange() {

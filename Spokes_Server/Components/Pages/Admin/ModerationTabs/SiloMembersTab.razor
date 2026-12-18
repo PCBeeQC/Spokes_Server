@@ -1,0 +1,355 @@
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Core.Services.UI
+@using Spokes_Server.Components.Dialogs.Admin
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject ISiloService SiloService
+@inject IUserPrivacyService PrivacyService
+@inject Database Db
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject IStringLocalizer<AppResources> Loc
+@inject AppLabelService AppLabels
+
+@if (TargetSilo == null)
+{
+    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">
+        @(AppLabels.SupportsTeams
+            ? Loc["Select a specific silo above to manage its members and groups."]
+            : Loc["Select a specific silo above to manage its members."])
+    </MudAlert>
+}
+else
+{
+    <MudStack Spacing="4">
+        <SettingsCard Title="@string.Format(Loc["Members ({0})"].Value, _members.Count)"
+                      Icon="@Icons.Material.Filled.People"
+                      Description="@Loc["Add discoverable members to this silo or remove existing members."]">
+            <SubtitleContent>
+                @if (ShowSiloChip)
+                {
+                    <SiloChip Silo="@TargetSilo" Style="margin-left: 0;" />
+                }
+            </SubtitleContent>
+            <ChildContent>
+            @if (_addableCandidates.Count > 0)
+            {
+                <div class="d-flex flex-wrap align-center gap-2 mb-4">
+                    <div class="flex-grow-1" style="max-width: 360px; min-width: 220px;">
+                        <UserSelect Employees="@_addableCandidates"
+                                    CurrentUserId="@CurrentUser?.Id"
+                                    IncludeSuspended="true"
+                                    DisplayMode="UserSelectDisplayMode.NameAndEmail"
+                                    ShowAvatar="true"
+                                    Label="@Loc["Add Member to Silo"]"
+                                    Placeholder="@Loc["Search by name or email..."]"
+                                    ValueId="@_selectedAddEmployeeId"
+                                    ValueIdChanged="@(id => _selectedAddEmployeeId = id)" />
+                    </div>
+                    <MudButton Variant="Variant.Filled"
+                               Color="Color.Primary"
+                               Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.PersonAdd"
+                               Disabled="@string.IsNullOrWhiteSpace(_selectedAddEmployeeId)"
+                               OnClick="AddSelectedMemberAsync">
+                        @Loc["Add"]
+                    </MudButton>
+                </div>
+            }
+
+            <MudList T="string" Dense="true" ReadOnly="true">
+                @foreach (var member in _filteredMembers)
+                {
+                    var liveSilo = _liveSilo ?? TargetSilo;
+                    var isMgr = liveSilo.IsManager(member.Id);
+                    var isSiloSuspended = liveSilo.IsSuspendedMember(member.Id);
+                    var canRemove = CurrentUser != null &&
+                                    !member.IsEffectiveAdmin &&
+                                    (CurrentUser.IsEffectiveAdmin || (!isMgr && !string.Equals(member.Id, CurrentUser.Id, StringComparison.Ordinal)));
+                    var canSuspend = canRemove &&
+                                     !isMgr &&
+                                     (CurrentUser!.IsEffectiveAdmin ||
+                                      (!member.HasAssignedPermission(Spokes_Server.Core.Constants.AppPermissions.Admin.ManageSettings) &&
+                                       !member.HasAssignedPermission(Spokes_Server.Core.Constants.AppPermissions.Silos.ManageAll)));
+
+                    <MudListItem @key="member.Id" T="string">
+                        <div class="d-flex align-center justify-space-between gap-2 w-100">
+                            <div class="d-flex align-center gap-3" style="min-width: 0;">
+                                <EmployeeAvatar Employee="@member" Size="Size.Small" ShowPresence="false" />
+                                <div style="min-width: 0;">
+                                    <div class="d-flex align-center gap-2 flex-wrap">
+                                        <MudText Typo="Typo.body2" Style="font-weight: 600;">@member.FullName</MudText>
+                                        @if (isMgr)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning" Class="ma-0">@Loc["Manager"]</MudChip>
+                                        }
+                                        @if (member.IsEffectiveAdmin)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Class="ma-0">@Loc["Admin"]</MudChip>
+                                        }
+                                        @if (isSiloSuspended)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Class="ma-0">@Loc["Suspended"]</MudChip>
+                                        }
+                                    </div>
+                                    @if (PrivacyService.CanViewUserEmail(CurrentUser, member) && !string.IsNullOrWhiteSpace(member.Email))
+                                    {
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@member.Email</MudText>
+                                    }
+                                </div>
+                            </div>
+                            <div class="d-flex align-center gap-1" @onclick:stopPropagation="true">
+                                @if (canSuspend)
+                                {
+                                    <MudIconButton Icon="@Icons.Material.Filled.Gavel"
+                                                   Size="Size.Small"
+                                                   Color="@(isSiloSuspended ? Color.Success : Color.Warning)"
+                                                   title="@(isSiloSuspended ? Loc["Unsuspend in Silo"] : Loc["Suspend in Silo"])"
+                                                   aria-label="@(isSiloSuspended ? Loc["Unsuspend in Silo"] : Loc["Suspend in Silo"])"
+                                                   OnClick="@(() => ToggleSuspendMemberAsync(member))" />
+                                }
+                                @if (canRemove)
+                                {
+                                    <MudIconButton Icon="@Icons.Material.Filled.PersonRemove"
+                                                   Size="Size.Small"
+                                                   Color="Color.Error"
+                                                   title="@Loc["Remove from Silo"]"
+                                                   aria-label="@Loc["Remove from Silo"]"
+                                                   OnClick="@(() => RemoveMemberAsync(member))" />
+                                }
+                            </div>
+                        </div>
+                    </MudListItem>
+                }
+            </MudList>
+            </ChildContent>
+        </SettingsCard>
+
+        @if (AppLabels.SupportsTeams)
+        {
+        <SettingsCard Title="@string.Format(Loc["{0} in {1}"].Value, AppLabels.Teams, TargetSilo.Name)"
+                      Icon="@Icons.Material.Filled.Groups"
+                      Description="@string.Format(Loc["Optional sub-groups scoped to this silo for restricted channels and calendar invites."].Value)">
+            <HeaderActions>
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.GroupAdd"
+                           OnClick="CreateGroupAsync">
+                    @string.Format(Loc["Create {0}"].Value, AppLabels.Team)
+                </MudButton>
+            </HeaderActions>
+            <ChildContent>
+                @if (_siloGroups.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                        @string.Format(Loc["No {0} created in this silo yet."].Value, AppLabels.Teams.ToLower())
+                    </MudText>
+                }
+                else
+                {
+                    <MudList T="string" Dense="true" ReadOnly="true">
+                        @foreach (var grp in _siloGroups)
+                        {
+                            var count = _members.Count(m => Spokes_Server.Core.Data.Repositories.HR.TeamRepository.IsMemberOfTeam(grp, m));
+                            <MudListItem T="string">
+                                <div class="d-flex align-center justify-space-between gap-2 w-100">
+                                    <div class="d-flex align-center gap-2" style="min-width: 0;">
+                                        <TeamAvatar Team="@grp" Size="Size.Small" />
+                                        <div style="min-width: 0;">
+                                            <MudText Typo="Typo.body2" Style="font-weight: 600;">@grp.Name</MudText>
+                                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                                @string.Format(Loc["{0} {1}"].Value, count, count == 1 ? AppLabels.Employee : AppLabels.Employees)
+                                            </MudText>
+                                        </div>
+                                    </div>
+                                    <div class="d-flex align-center gap-1" @onclick:stopPropagation="true">
+                                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="@(() => EditGroupAsync(grp))" />
+                                        <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteGroupAsync(grp))" />
+                                    </div>
+                                </div>
+                            </MudListItem>
+                        }
+                    </MudList>
+                }
+            </ChildContent>
+        </SettingsCard>
+        }
+    </MudStack>
+}
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public Silo? TargetSilo { get; set; }
+    [Parameter] public string SearchQuery { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public bool ShowSiloChip { get; set; } = true;
+
+    private Silo? _liveSilo;
+    private List<Employee> _members = [];
+    private List<Employee> _filteredMembers = [];
+    private List<Employee> _addableCandidates = [];
+    private List<Team> _siloGroups = [];
+    private string? _selectedAddEmployeeId;
+
+    protected override void OnParametersSet()
+    {
+        LoadData();
+    }
+
+    private void LoadData()
+    {
+        if (TargetSilo == null)
+        {
+            _liveSilo = null;
+            _members = [];
+            _filteredMembers = [];
+            _addableCandidates = [];
+            _siloGroups = [];
+            return;
+        }
+
+        var liveSilo = SiloService.GetSilo(TargetSilo.Id) ?? TargetSilo;
+        _liveSilo = liveSilo;
+        var activeEmployees = Db.Employees.GetAll()
+            .Where(e => !e.IsSystem && e.IsActive && !e.IsBanned)
+            .OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        _members = activeEmployees.Where(e => liveSilo.IsMember(e.Id)).ToList();
+        _filteredMembers = string.IsNullOrWhiteSpace(SearchQuery)
+            ? _members
+            : _members.Where(m => m.FullName.Contains(SearchQuery.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+        _addableCandidates = activeEmployees
+            .Where(e => !liveSilo.IsMember(e.Id) &&
+                        (CurrentUser?.IsEffectiveAdmin == true || PrivacyService.CanDiscoverUser(CurrentUser, e)))
+            .ToList();
+
+        _siloGroups = Db.Teams.GetTeamsForSilo(liveSilo.Id);
+    }
+
+    private async Task AddSelectedMemberAsync()
+    {
+        if (CurrentUser == null || TargetSilo == null || string.IsNullOrWhiteSpace(_selectedAddEmployeeId)) return;
+        var res = SiloService.AddMember(TargetSilo.Id, _selectedAddEmployeeId, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to add member."].Value, Severity.Error);
+            return;
+        }
+
+        _selectedAddEmployeeId = null;
+        Snackbar.Add(Loc["Member added to silo."].Value, Severity.Success);
+        LoadData();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task ToggleSuspendMemberAsync(Employee member)
+    {
+        if (CurrentUser == null || TargetSilo == null) return;
+        var res = SiloService.ToggleSiloMemberSuspension(TargetSilo.Id, member.Id, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update silo suspension."].Value, Severity.Error);
+            return;
+        }
+
+        Snackbar.Add(
+            res.Value
+                ? string.Format(Loc["Suspended {0} in '{1}'."].Value, member.FullName, TargetSilo.Name)
+                : string.Format(Loc["Unsuspended {0} in '{1}'."].Value, member.FullName, TargetSilo.Name),
+            Severity.Success);
+        LoadData();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task RemoveMemberAsync(Employee member)
+    {
+        if (CurrentUser == null || TargetSilo == null) return;
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Remove Member?"].Value,
+            string.Format(Loc["Remove {0} from '{1}'?"].Value, member.FullName, TargetSilo.Name),
+            yesText: Loc["Remove"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmed == true)
+        {
+            var res = SiloService.RemoveMember(TargetSilo.Id, member.Id, CurrentUser.Id);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to remove member."].Value, Severity.Error);
+                return;
+            }
+
+            Snackbar.Add(string.Format(Loc["Removed {0} from '{1}'."].Value, member.FullName, TargetSilo.Name), Severity.Success);
+            LoadData();
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    private Task CreateGroupAsync()
+    {
+        if (TargetSilo == null) return Task.CompletedTask;
+        return OpenTeamDialogAsync(
+            new Team { SiloId = TargetSilo.Id },
+            string.Format(Loc["Create New {0}"].Value, AppLabels.Team));
+    }
+
+    private Task EditGroupAsync(Team grp)
+    {
+        if (TargetSilo == null) return Task.CompletedTask;
+        var clone = new Team
+        {
+            Id = grp.Id,
+            Name = grp.Name,
+            Description = grp.Description,
+            Color = grp.Color,
+            LeaderId = grp.LeaderId,
+            SiloId = TargetSilo.Id,
+            MemberIds = [.. (grp.MemberIds ?? [])]
+        };
+        return OpenTeamDialogAsync(clone, string.Format(Loc["Edit {0}"].Value, AppLabels.Team));
+    }
+
+    private async Task OpenTeamDialogAsync(Team team, string dialogTitle)
+    {
+        if (TargetSilo == null) return;
+        var parameters = new DialogParameters
+        {
+            ["Team"] = team,
+            ["Employees"] = _members,
+            ["AvailableSilos"] = new List<Silo> { TargetSilo },
+            ["LockSilo"] = true
+        };
+        var dialog = await DialogService.ShowAsync<TeamDialog>(dialogTitle, parameters);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: TeamDialog.TeamDialogResult data })
+        {
+            data.Team.SiloId = TargetSilo.Id;
+            data.Team.MemberIds = data.MemberIds.Distinct(StringComparer.Ordinal).ToList();
+            Db.Teams.Save(data.Team);
+            LoadData();
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    private async Task DeleteGroupAsync(Team grp)
+    {
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            string.Format(Loc["Delete {0}?"].Value, AppLabels.Team),
+            string.Format(Loc["Delete '{0}'?"].Value, grp.Name),
+            yesText: Loc["Delete"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmed == true)
+        {
+            Db.Teams.Delete(grp.Id);
+            LoadData();
+            await OnChanged.InvokeAsync();
+        }
+    }
+}

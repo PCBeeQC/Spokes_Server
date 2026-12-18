@@ -56,18 +56,6 @@ public class SystemLogService : ISystemLogService, IAsyncDisposable, IDisposable
         }
     }
 
-    public Task LogErrorAsync(string category, string message, string? details = null)
-        => LogAsync(category, "Error", message, details);
-
-    public Task LogInfoAsync(string category, string message, string? details = null)
-        => LogAsync(category, "Info", message, details);
-
-    public async Task LogAsync(string category, string severity, string message, string? details = null)
-    {
-        Log(category, severity, message, details);
-        await FlushAsync();
-    }
-
     public async Task FlushAsync()
     {
         await DrainChannelAsync();

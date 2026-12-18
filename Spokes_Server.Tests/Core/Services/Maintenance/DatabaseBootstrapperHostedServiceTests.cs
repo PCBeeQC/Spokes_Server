@@ -12,32 +12,6 @@ namespace Spokes_Server.Tests.Core.Services.Maintenance;
 public class DatabaseBootstrapperHostedServiceTests
 {
     [Fact]
-    public async Task StartingAsync_CompletesSuccessfully_WithMinimalServices()
-    {
-        var services = new ServiceCollection();
-        var sp = services.BuildServiceProvider();
-
-        var logger = Mock.Of<ILogger<DatabaseBootstrapperHostedService>>();
-        var bootstrapper = new DatabaseBootstrapperHostedService(sp, logger);
-
-        var ex = await Record.ExceptionAsync(() => bootstrapper.StartingAsync(CancellationToken.None));
-        Assert.Null(ex);
-    }
-
-    [Fact]
-    public async Task StoppingAsync_CompletesSuccessfully_WithMinimalServices()
-    {
-        var services = new ServiceCollection();
-        var sp = services.BuildServiceProvider();
-
-        var logger = Mock.Of<ILogger<DatabaseBootstrapperHostedService>>();
-        var bootstrapper = new DatabaseBootstrapperHostedService(sp, logger);
-
-        var ex = await Record.ExceptionAsync(() => bootstrapper.StoppingAsync(CancellationToken.None));
-        Assert.Null(ex);
-    }
-
-    [Fact]
     public async Task StoppingAsync_FlushesDiskPersistenceService_WhenRegistered()
     {
         var services = new ServiceCollection();

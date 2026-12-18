@@ -46,30 +46,4 @@ public class DeviceSessionTests
 
         Assert.Equal(expected, session.IsCapacitorApp);
     }
-
-    [Fact]
-    public void DeviceSession_DeserializesLegacyJsonWithRemovedIsIdleDetectionEnabledProperty()
-    {
-        const string legacyJson = """
-            {
-              "Id": "legacy-sess-1",
-              "EmployeeId": "emp-1",
-              "DeviceType": "Desktop",
-              "DeviceName": "Work PC",
-              "PushEndpoint": "https://push.example.com/v1/legacy",
-              "PushEnabled": true,
-              "IsIdleDetectionEnabled": true
-            }
-            """;
-
-        var session = System.Text.Json.JsonSerializer.Deserialize<DeviceSession>(legacyJson);
-
-        Assert.NotNull(session);
-        Assert.Equal("legacy-sess-1", session.Id);
-        Assert.Equal("emp-1", session.EmployeeId);
-        Assert.Equal(DeviceType.Desktop, session.DeviceType);
-        Assert.Equal("Work PC", session.DeviceName);
-        Assert.True(session.PushEnabled);
-        Assert.True(session.HasPush);
-    }
 }

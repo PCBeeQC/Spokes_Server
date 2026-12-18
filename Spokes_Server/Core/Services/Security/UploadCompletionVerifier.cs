@@ -23,7 +23,6 @@ public sealed class UploadCompletionVerifier
     private readonly IFileAuthorizationService _fileAuth;
     private readonly FileTokenService _fileTokenService;
     private readonly IFileService _fileService;
-    private readonly SystemConfigRepository _systemConfigs;
     private readonly ILogger<UploadCompletionVerifier> _logger;
 
     public UploadCompletionVerifier(
@@ -31,22 +30,19 @@ public sealed class UploadCompletionVerifier
         IFileAuthorizationService fileAuth,
         FileTokenService fileTokenService,
         IFileService fileService,
-        SystemConfigRepository systemConfigs,
         ILogger<UploadCompletionVerifier> logger)
     {
         _userService = userService;
         _fileAuth = fileAuth;
         _fileTokenService = fileTokenService;
         _fileService = fileService;
-        _systemConfigs = systemConfigs;
         _logger = logger;
     }
 
     public async Task<UploadVerificationResult> VerifyAndNormalizeAsync(
         IEnumerable<ApiFileUpload.UploadResult>? rawResults,
         string? expectedCategory,
-        string? expectedContextId,
-        string? uploadUrl = null)
+        string? expectedContextId)
     {
         var items = rawResults?.Where(r => r != null).ToList() ?? [];
         if (items.Count == 0)

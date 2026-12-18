@@ -263,8 +263,7 @@ public static class AssetExtensions
         }
 
         // Published container fallback when staticwebassets.endpoints.json lists an asset without loose source on disk
-        return normalizedPath.StartsWith("js/voice/", StringComparison.OrdinalIgnoreCase) ||
-               normalizedPath.StartsWith("js/voice", StringComparison.OrdinalIgnoreCase) && !string.Equals(normalizedPath, "js/voice-recorder.js", StringComparison.OrdinalIgnoreCase) && !string.Equals(normalizedPath, "js/voiceSpeakingDom.js", StringComparison.OrdinalIgnoreCase) ||
+        return normalizedPath.StartsWith("js/voice", StringComparison.OrdinalIgnoreCase) && !string.Equals(normalizedPath, "js/voice-recorder.js", StringComparison.OrdinalIgnoreCase) && !string.Equals(normalizedPath, "js/voiceSpeakingDom.js", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(normalizedPath, "js/customRNNoiseProcessor.js", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(normalizedPath, "js/noiseSuppressionManager.js", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(normalizedPath, "js/mediaZoomGesture.js", StringComparison.OrdinalIgnoreCase);

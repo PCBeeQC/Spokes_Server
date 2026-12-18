@@ -329,8 +329,10 @@ public class SessionServiceLifecycleTests : IDisposable
         // Act
         var (session, _) = _sessionService.CreateSession(context, emp.Id, deviceId: deviceId);
 
-        // Assert
-        Assert.Equal(existingSession.Id, session.Id);
+        // Assert: rotates Session.Id, revokes prior session & vault nonce, and issues new token hash
+        Assert.NotEqual(existingSession.Id, session.Id);
+        Assert.NotNull(_sessionRepo.GetById(existingSession.Id)!.RevokedAt);
+        Assert.False(_sessionRepo.GetById(existingSession.Id)!.HasVaultCookie);
         Assert.Equal(deviceId, session.DeviceId);
         Assert.NotEqual(originalTokenHash, session.TokenHash);
         Assert.Equal("Windows", session.DeviceInfo);
@@ -355,8 +357,9 @@ public class SessionServiceLifecycleTests : IDisposable
         // Act - provide untrimmed deviceId
         var (session, _) = _sessionService.CreateSession(context, emp.Id, deviceId: "  clean-device-id  ");
 
-        // Assert
-        Assert.Equal(existingSession.Id, session.Id);
+        // Assert: trimmed deviceId matched & rotated prior session
+        Assert.NotEqual(existingSession.Id, session.Id);
+        Assert.NotNull(_sessionRepo.GetById(existingSession.Id)!.RevokedAt);
         Assert.Equal("clean-device-id", session.DeviceId);
     }
 
@@ -375,17 +378,14 @@ public class SessionServiceLifecycleTests : IDisposable
         // Act
         var (session, _) = _sessionService.CreateSession(context, emp.Id, deviceId: deviceId);
 
-        // Assert: One of the matching sessions was reused and kept active
-        var allIds = new HashSet<string> { session1.Id, session2.Id, session3.Id };
-        Assert.Contains(session.Id, allIds);
+        // Assert: A fresh rotated session was created and ALL prior matching sessions were revoked
+        var priorIds = new HashSet<string> { session1.Id, session2.Id, session3.Id };
+        Assert.DoesNotContain(session.Id, priorIds);
         Assert.Null(session.RevokedAt);
 
-        // All other duplicate sessions must have been revoked
-        var otherIds = allIds.Where(id => id != session.Id).ToList();
-        Assert.Equal(2, otherIds.Count);
-        foreach (var otherId in otherIds)
+        foreach (var oldId in priorIds)
         {
-            var otherSession = _sessionRepo.GetById(otherId);
+            var otherSession = _sessionRepo.GetById(oldId);
             Assert.NotNull(otherSession);
             Assert.NotNull(otherSession.RevokedAt);
         }
@@ -473,7 +473,8 @@ public class SessionServiceLifecycleTests : IDisposable
         var (session, _) = _sessionService.CreateSession(context, emp.Id, deviceId: deviceId, idToken: newIdToken);
 
         // Assert
-        Assert.Equal(existingSession.Id, session.Id);
+        Assert.NotEqual(existingSession.Id, session.Id);
+        Assert.NotNull(_sessionRepo.GetById(existingSession.Id)!.RevokedAt);
         Assert.Equal(newIdToken, session.IdToken);
 
         var stored = _sessionRepo.GetById(session.Id);
@@ -497,7 +498,8 @@ public class SessionServiceLifecycleTests : IDisposable
         var (session, _) = _sessionService.CreateSession(context, emp.Id, deviceId: deviceId, idToken: null);
 
         // Assert
-        Assert.Equal(existingSession.Id, session.Id);
+        Assert.NotEqual(existingSession.Id, session.Id);
+        Assert.NotNull(_sessionRepo.GetById(existingSession.Id)!.RevokedAt);
         Assert.Equal("existing.id.token", session.IdToken);
 
         var stored = _sessionRepo.GetById(session.Id);

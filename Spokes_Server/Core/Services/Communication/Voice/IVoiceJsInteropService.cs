@@ -51,7 +51,6 @@ public interface IVoiceJsInteropService : IAsyncDisposable
     Task SyncPipMetadataAsync(VoicePipMetadataPayload payload);
     Task SyncSpeakingParticipantsAsync(string? channelId, string[] speakerIds) => Task.CompletedTask;
     Task SetInAppPipActiveAsync(bool active);
-    Task RefreshInAppPipAsync();
     Task<bool> ToggleOsPipAsync();
     Task<bool> IsOsPipSupportedAsync();
     Task EnterParticipantFullscreenAsync<T>(string participantId, DotNetObjectReference<T> dotNetHelper) where T : class => Task.CompletedTask;
@@ -59,4 +58,10 @@ public interface IVoiceJsInteropService : IAsyncDisposable
     Task ResetParticipantFullscreenZoomAsync() => Task.CompletedTask;
     Task ExitParticipantFullscreenAsync(bool goBack = true) => Task.CompletedTask;
     Task<bool> SendMeetingChatAsync(string text, string senderName) => Task.FromResult(false);
+    Task<DesktopPttStateDto?> GetDesktopPttStateAsync() => Task.FromResult<DesktopPttStateDto?>(null);
+    Task<DesktopPttConfigDto?> SetDesktopPttConfigAsync(object patch) => Task.FromResult<DesktopPttConfigDto?>(null);
+    Task<bool> RequestDesktopPttPermissionAsync() => Task.FromResult(false);
+    Task<bool> OpenDesktopPttPermissionSettingsAsync() => Task.FromResult(false);
+    Task<bool> StartDesktopPttKeybindCaptureAsync() => Task.FromResult(false);
+    Task StopDesktopPttKeybindCaptureAsync() => Task.CompletedTask;
 }

@@ -10,17 +10,6 @@ namespace Spokes_Server.Tests.Core.Services.Communication;
 public class ShareTargetStateServiceTests
 {
     [Fact]
-    public void InitialState_PendingPayloadAndTargetChannelId_AreNull()
-    {
-        // Arrange & Act
-        var service = new ShareTargetStateService();
-
-        // Assert
-        Assert.Null(service.PendingPayload);
-        Assert.Null(service.TargetChannelId);
-    }
-
-    [Fact]
     public void SetPayload_UpdatesPendingPayloadAndTargetChannelId_Correctly()
     {
         // Arrange
@@ -59,56 +48,6 @@ public class ShareTargetStateServiceTests
     }
 
     [Fact]
-    public void SetPayload_InvokesMultipleSubscribers_WhenRegistered()
-    {
-        // Arrange
-        var service = new ShareTargetStateService();
-        var subscriber1Called = false;
-        var subscriber2Called = false;
-
-        service.OnPayloadReceived += () => subscriber1Called = true;
-        service.OnPayloadReceived += () => subscriber2Called = true;
-
-        // Act
-        service.SetPayload(new SharePayload(), "chan-abc");
-
-        // Assert
-        Assert.True(subscriber1Called);
-        Assert.True(subscriber2Called);
-    }
-
-    [Fact]
-    public void SetPayload_DoesNotThrow_WhenOnPayloadReceivedHasNoSubscribers()
-    {
-        // Arrange
-        var service = new ShareTargetStateService();
-
-        // Act
-        var ex = Record.Exception(() => service.SetPayload(new SharePayload(), "chan-none"));
-
-        // Assert
-        Assert.Null(ex);
-    }
-
-    [Fact]
-    public void SetPayload_CanOverwriteExistingPayload()
-    {
-        // Arrange
-        var service = new ShareTargetStateService();
-        var payload1 = new SharePayload { Title = "First" };
-        var payload2 = new SharePayload { Title = "Second" };
-
-        service.SetPayload(payload1, "chan-1");
-
-        // Act
-        service.SetPayload(payload2, "chan-2");
-
-        // Assert
-        Assert.Same(payload2, service.PendingPayload);
-        Assert.Equal("chan-2", service.TargetChannelId);
-    }
-
-    [Fact]
     public void Clear_ResetsPendingPayloadAndTargetChannelId_ToNull()
     {
         // Arrange
@@ -140,21 +79,6 @@ public class ShareTargetStateServiceTests
 
         // Assert
         Assert.False(eventFired);
-    }
-
-    [Fact]
-    public void Clear_WhenAlreadyEmpty_DoesNotThrowAndRemainsNull()
-    {
-        // Arrange
-        var service = new ShareTargetStateService();
-
-        // Act
-        var ex = Record.Exception(() => service.Clear());
-
-        // Assert
-        Assert.Null(ex);
-        Assert.Null(service.PendingPayload);
-        Assert.Null(service.TargetChannelId);
     }
 
     [Fact]

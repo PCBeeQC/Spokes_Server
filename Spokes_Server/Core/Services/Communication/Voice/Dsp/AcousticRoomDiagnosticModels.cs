@@ -95,8 +95,7 @@ public sealed record AcousticRoomDiagnosticWarning(
     string? PrimaryUserId = null,
     string? SecondaryUserId = null,
     double MetricValue = 0.0,
-    int IntValue = 0,
-    double SecondaryMetricValue = 0.0)
+    int IntValue = 0)
 {
     public string FormatEnglish(Func<string?, string>? formatUser = null)
     {
@@ -141,24 +140,3 @@ public sealed record PhysicalRoomDiagnosticSnapshot(
     IReadOnlyList<BidirectionalAcousticDecomposition> Decompositions,
     IReadOnlyList<AcousticTimelineBucket> TimelineBuckets,
     IReadOnlyList<AcousticRoomDiagnosticWarning> Warnings);
-
-/// <summary>
-/// Quantitative benchmark result for a simulated scenario in automated evaluation tests.
-/// </summary>
-public sealed record AcousticBenchmarkScenarioResult(
-    string ScenarioName,
-    string Description,
-    double GroundTruthDelayMs,
-    double DetectedDelayMs,
-    double LatencyErrorMs,
-    double ConvergenceTimeMs,
-    double BleedSuppressionErleDb,
-    double DoubleTalkSiSdrBeforeDb,
-    double DoubleTalkSiSdrAfterDb,
-    double DoubleTalkSiSdrImprovementDb,
-    double LogSpectralDistortionDb,
-    double PrimarySpeechRetentionPercent,
-    double FalseGatePercent,
-    int ClicksInjected,
-    int ClicksRejected,
-    PhysicalRoomDiagnosticSnapshot Snapshot);

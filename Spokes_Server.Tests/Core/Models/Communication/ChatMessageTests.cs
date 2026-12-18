@@ -69,52 +69,20 @@ public class ChatMessageTests
         Assert.Equal(filePath, attachment.ThumbnailUrl);
     }
 
-    [Fact]
-    public void ChatAttachment_ThumbnailUrl_WhenHasServerThumbnailIsTrue_SpokesApiFiles_ReplacesPrefix()
+    [Theory]
+    [InlineData("/spokesapi/files/images/doc.png", "/spokesapi/files/thumb/images/doc.png")]
+    [InlineData("/internal/attachments/avatar.jpg", "/internal/attachments/thumb/avatar.jpg")]
+    [InlineData("/spokesapi/attachments/channel1/photo.jpg", "/spokesapi/attachments/thumb/channel1/photo.jpg")]
+    [InlineData("/external/cdn/photo.png", "/external/cdn/photo.png")]
+    public void ChatAttachment_ThumbnailUrl_WhenHasServerThumbnailIsTrue_ResolvesExpectedPath(string filePath, string expectedThumbnailUrl)
     {
         var attachment = new ChatAttachment
         {
             HasServerThumbnail = true,
-            FilePath = "/spokesapi/files/images/doc.png"
+            FilePath = filePath
         };
 
-        Assert.Equal("/spokesapi/files/thumb/images/doc.png", attachment.ThumbnailUrl);
-    }
-
-    [Fact]
-    public void ChatAttachment_ThumbnailUrl_WhenHasServerThumbnailIsTrue_InternalAttachmentsPrefix_ReturnsThumbUrl()
-    {
-        var attachment = new ChatAttachment
-        {
-            HasServerThumbnail = true,
-            FilePath = "/internal/attachments/avatar.jpg"
-        };
-
-        Assert.Equal("/internal/attachments/thumb/avatar.jpg", attachment.ThumbnailUrl);
-    }
-
-    [Fact]
-    public void ChatAttachment_ThumbnailUrl_WhenHasServerThumbnailIsTrue_SpokesApiAttachmentsPrefix_ReturnsThumbUrl()
-    {
-        var attachment = new ChatAttachment
-        {
-            HasServerThumbnail = true,
-            FilePath = "/spokesapi/attachments/channel1/photo.jpg"
-        };
-
-        Assert.Equal("/spokesapi/attachments/thumb/channel1/photo.jpg", attachment.ThumbnailUrl);
-    }
-
-    [Fact]
-    public void ChatAttachment_ThumbnailUrl_WhenHasServerThumbnailIsTrue_OtherPrefix_ReturnsFilePath()
-    {
-        var attachment = new ChatAttachment
-        {
-            HasServerThumbnail = true,
-            FilePath = "/external/cdn/photo.png"
-        };
-
-        Assert.Equal("/external/cdn/photo.png", attachment.ThumbnailUrl);
+        Assert.Equal(expectedThumbnailUrl, attachment.ThumbnailUrl);
     }
 
     #endregion

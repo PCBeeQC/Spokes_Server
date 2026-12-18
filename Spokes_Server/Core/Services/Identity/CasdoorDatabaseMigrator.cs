@@ -77,7 +77,7 @@ public class CasdoorDatabaseMigrator
                 rows += await patchAppCommand.ExecuteNonQueryAsync(cancellationToken);
 
                 var patchSpokesAppCommand = connection.CreateCommand();
-                patchSpokesAppCommand.CommandText = "UPDATE `application` SET enable_sign_up = 0, display_name = $cmpName, logo = $logoUrl, favicon = $faviconUrl, enable_auto_signin = 1, client_id = $clientId, client_secret = $clientSecret WHERE name = 'spokes'";
+                patchSpokesAppCommand.CommandText = "UPDATE `application` SET display_name = $cmpName, logo = $logoUrl, favicon = $faviconUrl, enable_auto_signin = 1, client_id = $clientId, client_secret = $clientSecret WHERE name = 'spokes'";
                 patchSpokesAppCommand.Parameters.AddWithValue("$cmpName", options.CompanyName);
                 patchSpokesAppCommand.Parameters.AddWithValue("$logoUrl", options.LogoUrl);
                 patchSpokesAppCommand.Parameters.AddWithValue("$faviconUrl", options.FaviconUrl);
@@ -194,11 +194,6 @@ public class CasdoorDatabaseMigrator
                     updateOrgCmd.Parameters.AddWithValue("$widgetItems", widgetItems?.ToJsonString() ?? "[]");
 
                     await updateOrgCmd.ExecuteNonQueryAsync(cancellationToken);
-
-                    // Force enable signups on the Spokes application during one-time init
-                    var updateAppCmd = connection.CreateCommand();
-                    updateAppCmd.CommandText = "UPDATE `application` SET enable_sign_up = 1 WHERE name = 'spokes'";
-                    await updateAppCmd.ExecuteNonQueryAsync(cancellationToken);
 
                     _logger?.LogInformation("[CasdoorDatabaseMigrator] First-run sanitization applied to Casdoor SQLite database.");
                     return true;

@@ -194,13 +194,14 @@
         var (plainPrivateKey, encryptedPrivateKey) = ChatSecurityService.ProvisionUserVaultKeys(liveEmp, _newPassword);
         Employee = liveEmp;
 
+        // Claim any escrowed public/team channel keys and albums before firing ScopedKeystore.OnUnlocked
+        // so active Chat/Albums circuits immediately see the claimed keys without a transient race.
+        await ChatSecurityService.ClaimEscrowedKeysAsync(liveEmp.Id);
+
         // Auto-unlock the vault and drop the cookie
         ScopedKeystore.Unlock(plainPrivateKey, liveEmp.Id);
         Keystore.StoreVerifiedPrivateKey(liveEmp.Id, encryptedPrivateKey, _newPassword, plainPrivateKey);
         await SetVaultCookie(_newPassword);
-
-        // Claim any escrowed public/team channel keys and albums specifically for this user
-        await ChatSecurityService.ClaimEscrowedKeysAsync(liveEmp.Id);
 
         Snackbar.Add(Loc["Secure chat enabled successfully!"].Value, Severity.Success);
         MudDialog.Close(DialogResult.Ok(true));

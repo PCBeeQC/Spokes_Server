@@ -110,11 +110,6 @@ public class SlideshowSession
     public DateTime LastActivityUtc { get; set; } = DateTime.UtcNow;
 
     /// <summary>
-    /// Number of failed pairing attempts against this session.
-    /// </summary>
-    public int FailedAttempts { get; set; } = 0;
-
-    /// <summary>
     /// Cached stage payload containing media metadata for the active presentation.
     /// </summary>
     public SlideshowStagePayload? StagePayload { get; set; }

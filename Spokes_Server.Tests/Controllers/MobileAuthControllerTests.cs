@@ -215,7 +215,10 @@ public class MobileAuthControllerTests : TestDataTestBase
         };
     }
 
-    private MobileAuthController CreateController(Func<HttpRequestMessage, HttpResponseMessage>? handler = null, ILogger<MobileAuthController>? logger = null)
+    private MobileAuthController CreateController(
+        Func<HttpRequestMessage, HttpResponseMessage>? handler = null,
+        ILogger<MobileAuthController>? logger = null,
+        Spokes_Server.Core.Services.Silos.ISiloJoinService? siloJoinService = null)
     {
         _serviceProvider.GetService<IOpenIdConfigurationProvider>()?.ClearCache();
         var h = handler ?? CreateDefaultIdpHandler();
@@ -228,7 +231,8 @@ public class MobileAuthControllerTests : TestDataTestBase
             _userService,
             logger,
             openIdConfigurationProvider: oidcProvider,
-            challengeService: _challengeService)
+            challengeService: _challengeService,
+            siloJoinService: siloJoinService)
         {
             ControllerContext = new ControllerContext
             {
@@ -862,6 +866,35 @@ public class MobileAuthControllerTests : TestDataTestBase
         Assert.Equal("Account is inactive, banned, or pending approval.", res.ErrorMessage);
     }
 
+    [Fact]
+    public async Task Exchange_FirstTimeLogin_AutoCreateDisabled_SubmitsServerJoinRequest()
+    {
+        var profile = new CompanyProfile
+        {
+            AutoCreateEmployeeOnFirstLogin = false
+        };
+        _db.CompanyProfile.Save(profile);
+
+        var mockJoinService = new Mock<Spokes_Server.Core.Services.Silos.ISiloJoinService>();
+        mockJoinService
+            .Setup(s => s.SubmitForOpenIdAccountAsync(null, It.IsAny<OpenIdAccount>(), "oidc", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SpokesResult<SiloJoinRequest>.Success(new SiloJoinRequest { Id = "jr-mobile-1" }));
+
+        var idToken = GenerateIdToken(sub: "sub_mobile_pending", name: "Alex Pending", email: "alex.pending@northstar.test");
+        var controller = CreateController(CreateDefaultIdpHandler(idToken), siloJoinService: mockJoinService.Object);
+
+        var req = CreateValidExchangeRequest(deviceId: "device_mobile_pending");
+
+        var result = await controller.Exchange(req);
+
+        Assert.IsType<UnauthorizedObjectResult>(result);
+        mockJoinService.Verify(s => s.SubmitForOpenIdAccountAsync(
+            null,
+            It.Is<OpenIdAccount>(a => a.Sub == "sub_mobile_pending" && a.Email == "alex.pending@northstar.test"),
+            "oidc",
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     #endregion
 
     #region Existing User Matching & Updates Tests
@@ -1184,11 +1217,15 @@ public class MobileAuthControllerTests : TestDataTestBase
 
         Assert.IsType<OkObjectResult>(result);
 
-        var sessions = _db.DeviceSessions.GetAll().Where(s => s.EmployeeId == emp.Id).ToList();
-        var session = Assert.Single(sessions);
-        Assert.Equal("session_existing_dev", session.Id);
-        Assert.NotEqual("old_token_hash", session.TokenHash);
-        Assert.Equal(idToken, session.IdToken);
+        var allSessions = _db.DeviceSessions.GetAll().Where(s => s.EmployeeId == emp.Id).ToList();
+        var oldSession = Assert.Single(allSessions, s => s.Id == "session_existing_dev");
+        Assert.NotNull(oldSession.RevokedAt);
+
+        var activeSession = Assert.Single(allSessions, s => s.RevokedAt == null);
+        Assert.NotEqual("session_existing_dev", activeSession.Id);
+        Assert.Equal("my_reused_device", activeSession.DeviceId);
+        Assert.NotEqual("old_token_hash", activeSession.TokenHash);
+        Assert.Equal(idToken, activeSession.IdToken);
     }
 
     [Fact]
@@ -1405,6 +1442,43 @@ public class MobileAuthControllerTests : TestDataTestBase
         var result = await controller.Exchange(req);
         var objectResult = Assert.IsType<ObjectResult>(result);
         Assert.Equal(500, objectResult.StatusCode);
+    }
+
+    [Fact]
+    public async Task Exchange_WithInviteToken_RedeemsForExistingEmployee()
+    {
+        var joinMock = new Mock<Spokes_Server.Core.Services.Silos.ISiloJoinService>();
+        var inviteLink = new SiloInviteLink { Id = "inv-mob-1", TokenHash = "h", RequireApproval = false };
+        joinMock
+            .Setup(j => j.ValidateInviteToken("tok-mob-123456"))
+            .Returns(SpokesResult<(SiloInviteLink, Silo?)>.Success((inviteLink, null)));
+        joinMock
+            .Setup(j => j.RedeemForEmployeeAsync("tok-mob-123456", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SpokesResult<Spokes_Server.Core.Services.Silos.SiloInviteRedeemOutcome>.Success(
+                new Spokes_Server.Core.Services.Silos.SiloInviteRedeemOutcome(true, null, null)));
+
+        var factory = CreateHttpClientFactory(CreateDefaultIdpHandler());
+        var controller = new MobileAuthController(
+            _db.CoreContext,
+            factory,
+            _sessionService,
+            userService: _userService,
+            logger: null,
+            openIdConfigurationProvider: new OpenIdConfigurationProvider(factory),
+            siloJoinService: joinMock.Object)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext { RequestServices = _serviceProvider }
+            }
+        };
+
+        var req = CreateValidExchangeRequest(code: "code_inv_1", deviceId: "dev_inv_1");
+        req.InviteToken = "tok-mob-123456";
+
+        var result = await controller.Exchange(req);
+        Assert.IsType<OkObjectResult>(result);
+        joinMock.Verify(j => j.RedeemForEmployeeAsync("tok-mob-123456", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     #endregion

@@ -4,9 +4,11 @@
 @using Spokes_Server.Core.Data
 @using Spokes_Server.Core.Data.Repositories.Core
 @using Spokes_Server.Core.Data.Repositories.HR
+@using Spokes_Server.Core.Services.Silos
 @inject UserService UserService
 @inject CompanyProfileRepository CompanyProfile
 @inject EmployeeRepository Employees
+@inject ISiloService SiloService
 @inject AppLabelService AppLabels
 @inject ISnackbar Snackbar
 @inject ISpokesModuleRegistry ModuleRegistry
@@ -15,38 +17,20 @@
 
 <MudDialog>
     <DialogContent>
-        <MudForm @ref="form" @bind-IsValid="@success">
-            <MudToggleGroup T="int" @bind-Value="activeTabIndex" Outlined="true" Delimiters="true" CheckMark="false" Class="mb-6 flex-wrap" >
+        <MudForm @ref="form">
+            <SpokesTabs @bind-ActivePanelIndex="_activeTabIndex" KeepPanelsAlive="true" TabPanelsClass="pt-4">
                 @if (CanManageProfile)
                 {
-                    <MudToggleItem Value="0" Text="@Loc["Profile"]" />
-                }
-                @if (ActiveEmployeeUi?.EmployeeDialogHrTabComponent != null && CanManageHr)
-                {
-                    <MudToggleItem Value="1" Text="@(ActiveEmployeeUi.EmployeeDialogHrTabLabel ?? "HR Details")" />
-                }
-                @if (CanManageAccess)
-                {
-                    <MudToggleItem Value="2" Text="@Loc["Access"]" />
-                }
-                @if (CurrentUserIsAdmin)
-                {
-                    <MudToggleItem Value="3" Text="@Loc["Identity"]" />
-                }
-            </MudToggleGroup>
-
-            <MudPaper Elevation="0" Outlined="true" Class="pa-4">
-            @if (activeTabIndex == 0 && CanManageProfile)
-            {
+                    <MudTabPanel Text="@Loc["Profile"]" Icon="@Icons.Material.Filled.Person">
                     <MudGrid>
                         <MudItem xs="12" sm="6">
                             <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Employee.FirstName" Label="@Loc["First Name"]" Required="true" />
                         </MudItem>
                         <MudItem xs="12" sm="6">
-                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Employee.LastName" Label="@Loc["Last Name"]" Required="true" />
+                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Employee.LastName" Label="@Loc["Last Name"]" />
                         </MudItem>
                         <MudItem xs="12">
-                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Employee.Email" Label="@Loc["Email"]" Required="true" />
+                            <MudTextField Variant="Variant.Outlined" Margin="Margin.Dense" ShrinkLabel="true" @bind-Value="Employee.Email" Label="@Loc["Email"]" />
                         </MudItem>
                         @if (ActiveEmployeeUi?.EmployeeDialogProfileFieldsComponent != null)
                         {
@@ -54,14 +38,18 @@
                                               Parameters="@GetModuleSectionParameters()" />
                         }
                     </MudGrid>
-            }
-            else if (activeTabIndex == 1 && ActiveEmployeeUi?.EmployeeDialogHrTabComponent != null && CanManageHr)
-            {
+                    </MudTabPanel>
+                }
+                @if (ActiveEmployeeUi?.EmployeeDialogHrTabComponent != null && CanManageHr)
+                {
+                    <MudTabPanel Text="@(ActiveEmployeeUi.EmployeeDialogHrTabLabel ?? "HR Details")" Icon="@Icons.Material.Filled.Badge">
                     <DynamicComponent Type="@ActiveEmployeeUi.EmployeeDialogHrTabComponent"
                                       Parameters="@GetModuleSectionParameters()" />
-            }
-            else if (activeTabIndex == 2 && CanManageAccess)
-            {
+                    </MudTabPanel>
+                }
+                @if (CanManageAccess)
+                {
+                    <MudTabPanel Text="@Loc["Access"]" Icon="@Icons.Material.Filled.Security">
                     <MudGrid>
                         <MudItem xs="12">
                             <MudSwitch @bind-Value="Employee.IsActive" Color="Color.Success"
@@ -69,6 +57,32 @@
                             <MudSwitch @bind-Value="Employee.IsAdmin" Color="Color.Error"
                                 Label="@Loc["Global Administrator (Super User)"]" Disabled="@(!CurrentUserIsAdmin || IsEditingSoleActiveAdmin)" />
                         </MudItem>
+
+                        @if (_assignableSilos.Count > 0 || _unmanagedUserSilos.Count > 0)
+                        {
+                            <MudItem xs="12">
+                                <MudDivider Class="my-2" />
+                                <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["Silo Memberships"]</MudText>
+                                @if (_assignableSilos.Count > 0)
+                                {
+                                    <SiloMultiSelect AvailableSilos="@_assignableSilos"
+                                                     @bind-SelectedSiloIds="_selectedSiloIds"
+                                                     Label="@Loc["Assigned Silos"]"
+                                                     Placeholder="@Loc["None (Privacy Settings Only)"]"
+                                                     HelperText="@Loc["Select one or more silos this member belongs to. Clear all to leave them with no silo channels (access follows server privacy settings)."]" />
+                                }
+                                @if (_unmanagedUserSilos.Count > 0)
+                                {
+                                    <div class="d-flex align-center flex-wrap gap-1 mt-2">
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@Loc["Other silos:"]</MudText>
+                                        @foreach (var s in _unmanagedUserSilos)
+                                        {
+                                            <SiloChip @key="s.Id" Silo="@s" Style="margin-left: 0;" />
+                                        }
+                                    </div>
+                                }
+                            </MudItem>
+                        }
 
                         <MudItem xs="12">
                             <MudDivider Class="my-2" />
@@ -102,9 +116,11 @@
                                                     OnPermissionToggled="@HandlePermissionToggled" />
                         </MudItem>
                     </MudGrid>
-            }
-            else if (activeTabIndex == 3 && CurrentUserIsAdmin)
-            {
+                    </MudTabPanel>
+                }
+                @if (CurrentUserIsAdmin)
+                {
+                    <MudTabPanel Text="@Loc["Identity"]" Icon="@Icons.Material.Filled.Key">
                     <MudGrid>
                         <MudItem xs="12">
                             <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["Linked OpenID Accounts"]</MudText>
@@ -117,12 +133,16 @@
                                     <MudTable Elevation="0" Outlined="true" Items="@LinkedOpenIdAccounts" Dense="true" Hover="true" Striped="true"
                                         Class="mb-4">
                                         <HeaderContent>
+                                            <MudTh>@Loc["Provider"]</MudTh>
                                             <MudTh>@Loc["Name"]</MudTh>
                                             <MudTh>@Loc["Email"]</MudTh>
                                             <MudTh>@Loc["Last Login"]</MudTh>
                                             <MudTh>@Loc["Actions"]</MudTh>
                                         </HeaderContent>
                                         <RowTemplate>
+                                            <MudTd DataLabel="@Loc["Provider"]">
+                                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ma-0">@Spokes_Server.Core.Configuration.SocialAuthProviders.GetDisplayName(context.Provider)</MudChip>
+                                            </MudTd>
                                             <MudTd DataLabel="@Loc["Name"]">@context.Name</MudTd>
                                             <MudTd DataLabel="@Loc["Email"]">@context.Email</MudTd>
                                             <MudTd DataLabel="@Loc["Last Login"]">@context.LastLoginAt.ToString("g")</MudTd>
@@ -150,12 +170,16 @@
                             {
                                     <MudTable Elevation="0" Outlined="true" Items="@UnlinkedOpenIdAccounts" Dense="true" Hover="true" Class="mb-2">
                                         <HeaderContent>
+                                            <MudTh>@Loc["Provider"]</MudTh>
                                             <MudTh>@Loc["Name"]</MudTh>
                                             <MudTh>@Loc["Email"]</MudTh>
                                             <MudTh>@Loc["First Seen"]</MudTh>
                                             <MudTh>@Loc["Link"]</MudTh>
                                         </HeaderContent>
                                         <RowTemplate>
+                                            <MudTd DataLabel="@Loc["Provider"]">
+                                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ma-0">@Spokes_Server.Core.Configuration.SocialAuthProviders.GetDisplayName(context.Provider)</MudChip>
+                                            </MudTd>
                                             <MudTd DataLabel="@Loc["Name"]">@context.Name</MudTd>
                                             <MudTd DataLabel="@Loc["Email"]">@context.Email</MudTd>
                                             <MudTd DataLabel="@Loc["First Seen"]">@context.FirstSeenAt.ToString("d")</MudTd>
@@ -210,8 +234,9 @@
                             </MudTable>
                         </MudItem>
                     </MudGrid>
-            }
-            </MudPaper>
+                    </MudTabPanel>
+                }
+            </SpokesTabs>
         </MudForm>
     </DialogContent>
     <DialogActions>
@@ -226,9 +251,10 @@
     [Parameter] public List<Employee> AllEmployees { get; set; } = [];
     [Parameter] public List<Team> AllTeams { get; set; } = [];
     [Parameter] public List<OpenIdAccount> AllOpenIdAccounts { get; set; } = [];
+    [Parameter] public EmployeeDialogTab InitialTab { get; set; } = EmployeeDialogTab.Profile;
 
     private MudForm form = default!;
-    private bool success;
+    private int _activeTabIndex;
     private Employee? _currentEmployee;
     private HashSet<string> _callerPermissions = new(StringComparer.OrdinalIgnoreCase);
     private List<string> _initialPermissions = [];
@@ -236,8 +262,11 @@
     private bool _initialIsActive;
     private bool _initialIsAdmin;
     private bool CurrentUserIsAdmin;
+    private List<Silo> _assignableSilos = [];
+    private List<Silo> _unmanagedUserSilos = [];
+    private IReadOnlyCollection<string> _selectedSiloIds = [];
+    private HashSet<string> _initialSelectedSiloIds = new(StringComparer.Ordinal);
     private CompanyProfile Profile = default!;
-    private int activeTabIndex;
     private readonly ModuleFormSaveContext _moduleSaveContext = new();
     private IEmployeeUiContributionProvider? ActiveEmployeeUi =>
         EmployeeUiProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
@@ -267,22 +296,36 @@
         _initialGroupIds = Employee.PermissionGroupIds?.ToList() ?? [];
         _initialIsActive = Employee.IsActive;
         _initialIsAdmin = Employee.IsAdmin;
-        if (!CurrentUserIsAdmin && activeTabIndex == 3)
+
+        if (CanManageAccess)
         {
-            activeTabIndex = 0;
+            _assignableSilos = SiloService.GetAssignableSilos(_currentEmployee);
+            var userSilos = SiloService.GetUserSilos(Employee.Id);
+            var assignableIds = _assignableSilos.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            var initialManaged = userSilos
+                .Where(s => assignableIds.Contains(s.Id))
+                .Select(s => s.Id)
+                .ToList();
+            _selectedSiloIds = initialManaged;
+            _initialSelectedSiloIds = initialManaged.ToHashSet(StringComparer.Ordinal);
+            _unmanagedUserSilos = userSilos
+                .Where(s => !assignableIds.Contains(s.Id))
+                .ToList();
         }
-        if (activeTabIndex == 0 && !CanManageProfile)
-        {
-            activeTabIndex = CanManageAccess ? 2 : 0;
-        }
-        else if (activeTabIndex == 1 && (IsFriendEdition || !CanManageHr))
-        {
-            activeTabIndex = CanManageProfile ? 0 : (CanManageAccess ? 2 : 0);
-        }
-        else if (activeTabIndex == 2 && !CanManageAccess)
-        {
-            activeTabIndex = 0;
-        }
+
+        _activeTabIndex = ResolveTabIndex(InitialTab);
+    }
+
+    private int ResolveTabIndex(EmployeeDialogTab targetTab)
+    {
+        var visibleTabs = new List<EmployeeDialogTab>(4);
+        if (CanManageProfile) visibleTabs.Add(EmployeeDialogTab.Profile);
+        if (ActiveEmployeeUi?.EmployeeDialogHrTabComponent != null && CanManageHr) visibleTabs.Add(EmployeeDialogTab.HrDetails);
+        if (CanManageAccess) visibleTabs.Add(EmployeeDialogTab.Access);
+        if (CurrentUserIsAdmin) visibleTabs.Add(EmployeeDialogTab.Identity);
+
+        var idx = visibleTabs.IndexOf(targetTab);
+        return idx >= 0 ? idx : 0;
     }
 
     // OpenID Account Lists (computed from AllOpenIdAccounts)
@@ -308,44 +351,67 @@
         }
 
         await form.ValidateAsync();
-        if (success)
+        if (!form.IsValid)
         {
-            if (!CanManageAccess)
+            if (CanManageProfile && string.IsNullOrWhiteSpace(Employee.FirstName))
             {
-                Employee.IsActive = _initialIsActive;
-                Employee.IsAdmin = _initialIsAdmin;
-                Employee.Permissions = _initialPermissions;
-                Employee.PermissionGroupIds = _initialGroupIds;
+                _activeTabIndex = 0;
             }
-            else if (!CurrentUserIsAdmin)
-            {
-                Employee.IsAdmin = false;
-                Employee.Permissions = UserService.FilterAllowedPermissions(_currentEmployee, Employee.Permissions, _initialPermissions);
+            Snackbar.Add(Loc["Please check the highlighted fields before saving."].Value, Severity.Warning);
+            return;
+        }
 
-                var allGroups = Profile?.PermissionGroups ?? [];
-                Employee.PermissionGroupIds = Employee.PermissionGroupIds
-                    .Where(gid => _initialGroupIds.Contains(gid) ||
-                                  (allGroups.FirstOrDefault(g => g.Id == gid) is { } grp &&
-                                   UserService.CanAssignPermissionGroup(_currentEmployee, grp)))
-                    .ToList();
-            }
+        if (!CanManageAccess)
+        {
+            Employee.IsActive = _initialIsActive;
+            Employee.IsAdmin = _initialIsAdmin;
+            Employee.Permissions = _initialPermissions;
+            Employee.PermissionGroupIds = _initialGroupIds;
+        }
+        else if (!CurrentUserIsAdmin)
+        {
+            Employee.IsAdmin = false;
+            Employee.Permissions = UserService.FilterAllowedPermissions(_currentEmployee, Employee.Permissions, _initialPermissions);
 
-            if (Employee.IsAdmin)
-            {
-                Employee.IsSuspended = false;
-            }
+            var allGroups = Profile?.PermissionGroups ?? [];
+            Employee.PermissionGroupIds = Employee.PermissionGroupIds
+                .Where(gid => _initialGroupIds.Contains(gid) ||
+                              (allGroups.FirstOrDefault(g => g.Id == gid) is { } grp &&
+                               UserService.CanAssignPermissionGroup(_currentEmployee, grp)))
+                .ToList();
+        }
 
-            if (UserService.IsSoleActiveAdmin(Employees, Employee.Id) && (!Employee.IsActive || !Employee.IsAdmin))
+        if (Employee.IsAdmin)
+        {
+            Employee.IsSuspended = false;
+        }
+
+        if (UserService.IsSoleActiveAdmin(Employees, Employee.Id) && (!Employee.IsActive || !Employee.IsAdmin))
+        {
+            Employee.IsActive = true;
+            Employee.IsAdmin = true;
+            Snackbar.Add(Loc["Cannot deactivate or demote the sole active administrator account."].Value, Severity.Error);
+            return;
+        }
+
+        if (CanManageAccess && _assignableSilos.Count > 0 && HasSiloMembershipChanges() && _currentEmployee != null)
+        {
+            var siloRes = SiloService.SetUserSilos(Employee.Id, _selectedSiloIds, _currentEmployee.Id);
+            if (!siloRes.IsSuccess)
             {
-                Employee.IsActive = true;
-                Employee.IsAdmin = true;
-                Snackbar.Add(Loc["Cannot deactivate or demote the sole active administrator account."].Value, Severity.Error);
+                Snackbar.Add(siloRes.ErrorMessage ?? Loc["Failed to update silo memberships."].Value, Severity.Error);
                 return;
             }
-
-            await _moduleSaveContext.ExecuteSaveHandlersAsync();
-            MudDialog.Close(DialogResult.Ok(Employee));
         }
+
+        await _moduleSaveContext.ExecuteSaveHandlersAsync();
+        MudDialog.Close(DialogResult.Ok(Employee));
+    }
+
+    private bool HasSiloMembershipChanges()
+    {
+        var current = _selectedSiloIds?.ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
+        return !current.SetEquals(_initialSelectedSiloIds);
     }
 
     // Permission Helpers
@@ -353,7 +419,7 @@
         Profile?.PermissionGroups
             .Where(g => Employee.PermissionGroupIds.Contains(g.Id))
             .SelectMany(g => g.Permissions)
-            .ToHashSet(StringComparer.Ordinal) ?? [];
+            .ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
 
     private void HandlePermissionToggled((string Permission, bool Granted) change) =>
         TogglePerm(change.Permission, change.Granted);
@@ -387,11 +453,7 @@
         // Note: Actual save happens when dialog is closed successfully
     }
 
-    private IReadOnlyCollection<string> _selectedRoleIds
-    {
-        get => Employee.PermissionGroupIds;
-        set => Employee.PermissionGroupIds = value?.ToList() ?? [];
-    }
+    private IReadOnlyCollection<string> _selectedRoleIds => Employee.PermissionGroupIds;
 
     private void OnRolesChanged(IReadOnlyCollection<string> roleIds)
     {

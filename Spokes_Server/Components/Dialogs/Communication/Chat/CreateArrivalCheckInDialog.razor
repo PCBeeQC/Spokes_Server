@@ -1,0 +1,346 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Communication.Presence
+@inherits SpokesComponentBase
+@inject ArrivalCheckInService ArrivalService
+@inject UserCircuitContext CircuitContext
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.HomeWork" Color="Color.Primary" />
+            <MudText Typo="Typo.h6">@Loc["Home Safe"]</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3">
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                @Loc["Posts a quiet card in this chat and notifies everyone in the channel automatically when you arrive. Your location never leaves your phone."]
+            </MudText>
+
+            @if (_loadingNative)
+            {
+                <div class="d-flex align-center gap-2 py-2">
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                    <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@Loc["Loading saved places..."]</MudText>
+                </div>
+            }
+            else if (_capabilities.IsNativeSupported)
+            {
+                @if (!_showPlacesManager && _savedPlaces.Count > 0)
+                {
+                    <div class="arrival-places-scroll-row">
+                        @foreach (var place in _savedPlaces)
+                        {
+                            var isSelected = string.Equals(_selectedPlaceId, place.Id, StringComparison.Ordinal);
+                            <MudChip T="string"
+                                     Class="ma-0"
+                                     Color="@(isSelected ? Color.Primary : Color.Default)"
+                                     Variant="@(isSelected ? Variant.Filled : Variant.Outlined)"
+                                     Icon="@(place.HasWifi ? Icons.Material.Filled.Wifi : Icons.Material.Filled.Home)"
+                                     OnClick="@(() => SelectPlaceAsync(place))">
+                                @place.Name
+                            </MudChip>
+                        }
+                        <MudTooltip Text="@Loc["Manage Places"]">
+                            <MudIconButton Icon="@Icons.Material.Filled.Tune"
+                                           Size="Size.Small"
+                                           Variant="Variant.Outlined"
+                                           Color="Color.Default"
+                                           aria-label="@Loc["Manage Places"]"
+                                           OnClick="@(() => _showPlacesManager = true)" />
+                        </MudTooltip>
+                    </div>
+
+                    @if (!_capabilities.HasLocationPermission)
+                    {
+                        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Icon="@Icons.Material.Filled.MyLocation">
+                            @Loc["Starting a Home Safe check-in will request Precise Location on this device so Spokes can detect your arrival in the background. Coordinates never leave your phone."]
+                        </MudAlert>
+                    }
+
+                    @if (_alreadyAtSelectedPlace)
+                    {
+                        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true">
+                            @string.Format(Loc["You appear to already be at {0}. Arming will wait until you leave and return."].Value, SelectedPlaceLabel)
+                        </MudAlert>
+                    }
+                }
+                else
+                {
+                    <MudPaper Outlined="true" Class="pa-3">
+                        <div class="d-flex align-center justify-space-between mb-2">
+                            <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Your Saved Places"]</MudText>
+                            @if (_savedPlaces.Count > 0)
+                            {
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => _showPlacesManager = false)">
+                                    @Loc["Done"]
+                                </MudButton>
+                            }
+                        </div>
+                        <SavedArrivalPlacesEditor OnPlacesChanged="HandlePlacesChangedAsync" />
+                    </MudPaper>
+                }
+            }
+            else if (!CircuitContext.IsCapacitorApp)
+            {
+                <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Icon="@Icons.Material.Filled.Smartphone">
+                    @Loc["Home Safe destinations must be created and started from the Spokes mobile app on your phone."]
+                </MudAlert>
+            }
+            else
+            {
+                <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Icon="@Icons.Material.Filled.SystemUpdate">
+                    @Loc["Update the Spokes mobile app to save Home Safe destinations and use automatic arrival detection."]
+                </MudAlert>
+            }
+
+            @if (_capabilities.IsNativeSupported && _savedPlaces.Count > 0 && !_showPlacesManager)
+            {
+                <MudTextField @bind-Value="_note"
+                              Label="@Loc["Optional Note"]"
+                              Placeholder="@Loc["e.g., Heading out now, see you soon!"]"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              MaxLength="@ArrivalCheckIn.MaxNoteLength" />
+
+                <MudSelect T="int"
+                           @bind-Value="_expiryMinutes"
+                           Label="@Loc["Auto-Expire Check-In After"]"
+                           Variant="Variant.Outlined"
+                           Margin="Margin.Dense">
+                    <MudSelectItem Value="120">@Loc["2 hours"]</MudSelectItem>
+                    <MudSelectItem Value="240">@Loc["4 hours"]</MudSelectItem>
+                    <MudSelectItem Value="360">@Loc["6 hours"]</MudSelectItem>
+                    <MudSelectItem Value="720">@Loc["12 hours"]</MudSelectItem>
+                </MudSelect>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" Disabled="_isSubmitting" OnClick="Cancel">@Loc["Cancel"]</MudButton>
+        <MudButton Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.NotificationsActive"
+                   Disabled="@(_isSubmitting || !_capabilities.IsNativeSupported || SelectedNativePlace == null)"
+                   OnClick="StartCheckInAsync">
+            @Loc["Start"]
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public string ChannelId { get; set; } = string.Empty;
+    [Parameter] public string CurrentUserId { get; set; } = string.Empty;
+
+    private bool _loadingNative = true;
+    private bool _isSubmitting;
+    private bool _showPlacesManager;
+    private bool _alreadyAtSelectedPlace;
+    private ArrivalNativeCapabilities _capabilities = new();
+    private List<SavedArrivalPlaceDto> _savedPlaces = [];
+    private string? _selectedPlaceId;
+    private string _note = string.Empty;
+    private int _expiryMinutes = 360;
+
+    private SavedArrivalPlaceDto? SelectedNativePlace =>
+        _savedPlaces.FirstOrDefault(p => string.Equals(p.Id, _selectedPlaceId, StringComparison.Ordinal));
+
+    private string SelectedPlaceLabel =>
+        _capabilities.IsNativeSupported && SelectedNativePlace != null
+            ? SelectedNativePlace.Name
+            : string.Empty;
+
+    protected override void OnInitialized()
+    {
+        var defaultMinutes = ArrivalService.GetDefaultExpiryMinutes();
+        _expiryMinutes = defaultMinutes switch
+        {
+            <= 120 => 120,
+            <= 240 => 240,
+            <= 360 => 360,
+            _ => 720
+        };
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            _capabilities = await JS.InvokeAsync<ArrivalNativeCapabilities>("SpokesBridge.arrival.getCapabilities");
+            if (_capabilities.IsNativeSupported)
+            {
+                _savedPlaces = await JS.InvokeAsync<List<SavedArrivalPlaceDto>>("SpokesBridge.arrival.getPlaceSummaries") ?? [];
+                await SelectDefaultPlaceAsync();
+            }
+        }
+        catch
+        {
+            _capabilities = new ArrivalNativeCapabilities { IsNativeSupported = false };
+        }
+        finally
+        {
+            _loadingNative = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task HandlePlacesChangedAsync(List<SavedArrivalPlaceDto> updated)
+    {
+        _savedPlaces = updated ?? [];
+        try
+        {
+            _capabilities = await JS.InvokeAsync<ArrivalNativeCapabilities>("SpokesBridge.arrival.getCapabilities")
+                ?? _capabilities;
+        }
+        catch
+        {
+            // Keep prior capabilities snapshot
+        }
+
+        if (SelectedNativePlace == null)
+        {
+            await SelectDefaultPlaceAsync();
+        }
+        else
+        {
+            await SelectPlaceAsync(SelectedNativePlace);
+        }
+        await SafeInvokeAsync(StateHasChanged);
+    }
+
+    private async Task SelectDefaultPlaceAsync()
+    {
+        var defaultPlace = _savedPlaces.FirstOrDefault(p => p.IsDefault) ?? _savedPlaces.FirstOrDefault();
+        if (defaultPlace != null)
+        {
+            await SelectPlaceAsync(defaultPlace);
+        }
+        else
+        {
+            _selectedPlaceId = null;
+            _alreadyAtSelectedPlace = false;
+        }
+    }
+
+    private async Task SelectPlaceAsync(SavedArrivalPlaceDto place)
+    {
+        _selectedPlaceId = place.Id;
+        _alreadyAtSelectedPlace = false;
+        try
+        {
+            var check = await JS.InvokeAsync<CheckAtPlaceResultDto>("SpokesBridge.arrival.checkAtPlace", place.Id);
+            _alreadyAtSelectedPlace = check?.IsAtPlace == true;
+        }
+        catch
+        {
+            _alreadyAtSelectedPlace = false;
+        }
+    }
+
+    private async Task StartCheckInAsync()
+    {
+        if (_isSubmitting || string.IsNullOrWhiteSpace(ChannelId) || string.IsNullOrWhiteSpace(CurrentUserId))
+            return;
+
+        if (!_capabilities.IsNativeSupported || SelectedNativePlace == null)
+            return;
+
+        _isSubmitting = true;
+        try
+        {
+            // Re-check live location permission right before posting so "Ask every time" or revoked
+            // permissions prompt cleanly on Start without posting an unmonitored card on denial.
+            try
+            {
+                var latestCaps = await JS.InvokeAsync<ArrivalNativeCapabilities>("SpokesBridge.arrival.getCapabilities");
+                if (latestCaps != null)
+                {
+                    _capabilities = latestCaps;
+                }
+            }
+            catch
+            {
+                // Fall back to existing capabilities snapshot
+            }
+
+            if (!_capabilities.HasLocationPermission)
+            {
+                ArrivalPermissionResultDto? perm = null;
+                try
+                {
+                    perm = await JS.InvokeAsync<ArrivalPermissionResultDto>("SpokesBridge.arrival.requestPermissions");
+                }
+                catch
+                {
+                    perm = null;
+                }
+
+                _capabilities.HasLocationPermission = perm?.Granted == true;
+                _capabilities.HasAlwaysLocationPermission = perm?.AlwaysGranted == true;
+
+                if (!_capabilities.HasLocationPermission)
+                {
+                    Snackbar.Add(
+                        Loc["Precise location permission is required on this device to start automatic Home Safe monitoring."].Value,
+                        Severity.Warning);
+                    return;
+                }
+            }
+
+            string? deviceId = null;
+            try { deviceId = await JS.InvokeAsync<string>("SpokesBridge.getDeviceId"); } catch { }
+
+            var createResult = await ArrivalService.CreateCheckInAsync(
+                channelId: ChannelId,
+                senderId: CurrentUserId,
+                placeLabel: SelectedNativePlace.Name,
+                note: _note,
+                expiryMinutes: _expiryMinutes,
+                senderDeviceId: deviceId,
+                isAutomaticMonitoringArmed: true);
+
+            if (!createResult.IsSuccess || createResult.Value == null)
+            {
+                Snackbar.Add(createResult.ErrorMessage ?? Loc["Could not start Home Safe check-in."].Value, Severity.Error);
+                return;
+            }
+
+            var checkIn = createResult.Value;
+
+            try
+            {
+                var armRes = await JS.InvokeAsync<ArmCheckInResultDto>("SpokesBridge.arrival.armCheckIn", new
+                {
+                    checkInId = checkIn.Id,
+                    placeId = SelectedNativePlace.Id,
+                    placeLabel = SelectedNativePlace.Name,
+                    expiresAtUtc = checkIn.ExpiresAtUtc.ToString("O")
+                });
+
+                if (armRes == null || !armRes.Armed)
+                {
+                    Snackbar.Add(armRes?.Error ?? Loc["Check-in posted, but automatic monitoring could not be armed on this device. You can still tap \"I Made It Home\" manually."].Value, Severity.Warning);
+                }
+            }
+            catch
+            {
+                Snackbar.Add(Loc["Check-in posted, but automatic monitoring could not be armed on this device."].Value, Severity.Warning);
+            }
+
+            MudDialog.Close(DialogResult.Ok(checkIn));
+        }
+        finally
+        {
+            _isSubmitting = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

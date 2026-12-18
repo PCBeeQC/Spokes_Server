@@ -19,7 +19,14 @@
     <div class="d-flex justify-space-between align-start mb-4">
         <div>
             <MudText Typo="Typo.h5" GutterBottom="true">@string.Format(Loc["{0} Directory"].Value, AppLabels.Company)</MudText>
-            <MudText Typo="Typo.body1">@string.Format(Loc["View {0}, {1}, and organizational structure."].Value, AppLabels.Employees.ToLower(), AppLabels.Teams.ToLower())</MudText>
+            @if (IsFriendEdition)
+            {
+                <MudText Typo="Typo.body1">@string.Format(Loc["View {0} and personal contacts."].Value, AppLabels.Employees.ToLower())</MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.body1">@string.Format(Loc["View {0}, {1}, and organizational structure."].Value, AppLabels.Employees.ToLower(), AppLabels.Teams.ToLower())</MudText>
+            }
         </div>
         @if (IsFriendEdition && _hasAccess && Db.SystemConfigs.Get().ProviderType == IdpType.BuiltInCasdoor)
         {
@@ -29,20 +36,29 @@
 
     @{
         var moduleTabs = GetActiveModuleTabs();
+        var visibleTabKeys = BuildVisibleTabKeys(moduleTabs);
+        var activeTabIdx = Math.Max(0, visibleTabKeys.FindIndex(k => string.Equals(k, currentTab, StringComparison.OrdinalIgnoreCase)));
     }
 
-    <MudToggleGroup T="string" Value="@currentTab" ValueChanged="UpdateActiveTab" Outlined="true" Delimiters="true" CheckMark="false" Class="mb-6 flex-wrap">
-        @if (_canViewDirectory)
-        {
-            <MudToggleItem Value="@("employees")" Text="@AppLabels.Employees" UnselectedIcon="@Icons.Material.Filled.People" SelectedIcon="@Icons.Material.Filled.People" />
-            <MudToggleItem Value="@("teams")" Text="@AppLabels.Teams" UnselectedIcon="@Icons.Material.Filled.Diversity3" SelectedIcon="@Icons.Material.Filled.Diversity3" />
-            @foreach (var mt in moduleTabs)
+    <div class="mb-5">
+        <SpokesTabs HeaderOnly="true"
+                    ActivePanelIndex="@activeTabIdx"
+                    ActivePanelIndexChanged="@((int idx) => OnActiveTabIndexChanged(idx, visibleTabKeys))">
+            @if (_canViewDirectory)
             {
-                <MudToggleItem Value="@mt.TabKey" Text="@mt.Label" UnselectedIcon="@mt.Icon" SelectedIcon="@mt.Icon" />
+                <MudTabPanel Text="@AppLabels.Employees" Icon="@Icons.Material.Filled.People" />
+                @if (!IsFriendEdition)
+                {
+                    <MudTabPanel Text="@AppLabels.Teams" Icon="@Icons.Material.Filled.Diversity3" />
+                }
+                @foreach (var mt in moduleTabs)
+                {
+                    <MudTabPanel Text="@mt.Label" Icon="@mt.Icon" />
+                }
             }
-        }
-        <MudToggleItem Value="@("contacts")" Text="@Loc["My Contacts"]" UnselectedIcon="@Icons.Material.Filled.ContactPhone" SelectedIcon="@Icons.Material.Filled.ContactPhone" />
-    </MudToggleGroup>
+            <MudTabPanel Text="@Loc["My Contacts"]" Icon="@Icons.Material.Filled.ContactPhone" />
+        </SpokesTabs>
+    </div>
 
     @if (!_canViewDirectory && currentTab != "contacts")
     {
@@ -55,7 +71,7 @@
     {
         <EmployeesList ReadOnly="@(!IsFriendEdition)" />
     }
-    else if (currentTab == "teams" && _canViewDirectory)
+    else if (currentTab == "teams" && _canViewDirectory && !IsFriendEdition)
     {
         <TeamsList ReadOnly="@(!IsFriendEdition)" />
     }
@@ -112,7 +128,7 @@
             var moduleTabs = GetActiveModuleTabs();
             if (lower is "employees" or "members" && _canViewDirectory)
                 currentTab = "employees";
-            else if (lower == "teams" && _canViewDirectory)
+            else if (lower == "teams" && _canViewDirectory && !IsFriendEdition)
                 currentTab = "teams";
             else if (lower == "contacts")
                 currentTab = "contacts";
@@ -132,6 +148,33 @@
     public void Dispose()
     {
         _isDisposed = true;
+    }
+
+    private List<string> BuildVisibleTabKeys(List<OrganizationTabContribution> moduleTabs)
+    {
+        var keys = new List<string>();
+        if (_canViewDirectory)
+        {
+            keys.Add("employees");
+            if (!IsFriendEdition)
+            {
+                keys.Add("teams");
+            }
+            foreach (var mt in moduleTabs)
+            {
+                keys.Add(mt.TabKey);
+            }
+        }
+        keys.Add("contacts");
+        return keys;
+    }
+
+    private void OnActiveTabIndexChanged(int index, List<string> visibleTabKeys)
+    {
+        if (index >= 0 && index < visibleTabKeys.Count)
+        {
+            UpdateActiveTab(visibleTabKeys[index]);
+        }
     }
 
     private void UpdateActiveTab(string tabName)

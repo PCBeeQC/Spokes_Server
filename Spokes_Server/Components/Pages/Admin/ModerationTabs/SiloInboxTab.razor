@@ -1,0 +1,211 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Silos
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject IModerationReportService ModerationReports
+@inject ISiloJoinService SiloJoinService
+@inject ISiloService SiloService
+@inject IStringLocalizer<AppResources> Loc
+
+<HorizontalPillBar Class="gap-2 mb-4" Role="tablist" AriaLabel="@Loc["Filter Inbox"]">
+    <SiloFilterPill Label="@Loc["All Pending"]"
+                    IsActive="@(_filter == "all")"
+                    BadgeCount="@(_totalPending)"
+                    OnClick="@(() => SetFilter("all"))" />
+    <SiloFilterPill Label="@Loc["Reports"]"
+                    IsActive="@(_filter == "reports")"
+                    BadgeCount="@(_openReportsCount)"
+                    OnClick="@(() => SetFilter("reports"))" />
+    @if (CanViewSiloSections)
+    {
+        <SiloFilterPill Label="@Loc["Join"]"
+                        IsActive="@(_filter == "join")"
+                        BadgeCount="@(_pendingJoinCount)"
+                        OnClick="@(() => SetFilter("join"))" />
+    }
+    @if (CanManageSiloRequests)
+    {
+        <SiloFilterPill Label="@Loc["Silos"]"
+                        IsActive="@(_filter == "silos")"
+                        BadgeCount="@(_pendingSiloRequestsCount)"
+                        OnClick="@(() => SetFilter("silos"))" />
+    }
+    <SiloFilterPill Label="@Loc["History"]"
+                    IsActive="@(_filter == "history")"
+                    BadgeCount="0"
+                    OnClick="@(() => SetFilter("history"))" />
+</HorizontalPillBar>
+
+@if (_filter == "all")
+{
+    @if (_totalPending == 0)
+    {
+        <MudPaper Elevation="0" Outlined="true" Class="d-flex flex-column align-center justify-center pa-8 text-center rounded-lg">
+            <MudIcon Icon="@Icons.Material.Filled.CheckCircleOutline"
+                     Size="Size.Large"
+                     Color="Color.Success"
+                     Style="font-size: 52px; opacity: 0.78;"
+                     Class="mb-3" />
+            <MudText Typo="Typo.h6" Class="mb-1">@Loc["All Caught Up"]</MudText>
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary); max-width: 420px;">
+                @Loc["No open reports or pending requests need your attention right now."]
+            </MudText>
+        </MudPaper>
+    }
+    else
+    {
+        <MudStack Spacing="4">
+            @if (_openReportsCount > 0)
+            {
+                <SettingsCard Title="@string.Format(Loc["Reported Messages ({0})"].Value, _openReportsCount)"
+                              Icon="@Icons.Material.Filled.Flag"
+                              Description="@Loc["Review flagged messages and take moderation action."]">
+                    <ModerationReportsTab CurrentUser="@CurrentUser"
+                                          SelectedSiloId="@SelectedSiloId"
+                                          SearchQuery="@SearchQuery"
+                                          ForcedSubTab="open"
+                                          OnChanged="HandleChildChangedAsync" />
+                </SettingsCard>
+            }
+
+            @if (CanViewSiloSections && _pendingJoinCount > 0)
+            {
+                <SettingsCard Title="@string.Format(Loc["Join Requests ({0})"].Value, _pendingJoinCount)"
+                              Icon="@Icons.Material.Filled.PersonAdd"
+                              Description="@Loc["Approve or reject people requesting to join your silos."]">
+                    <SiloJoinRequestsTab CurrentUser="@CurrentUser"
+                                         SelectedSiloId="@SelectedSiloId"
+                                         IncludeServerWide="@IncludeServerWide"
+                                         SearchQuery="@SearchQuery"
+                                         ForcedSubTab="pending"
+                                         OnChanged="HandleChildChangedAsync" />
+                </SettingsCard>
+            }
+
+            @if (CanManageSiloRequests && _pendingSiloRequestsCount > 0)
+            {
+                <SettingsCard Title="@string.Format(Loc["Silo Requests ({0})"].Value, _pendingSiloRequestsCount)"
+                              Icon="@Icons.Material.Filled.Hub"
+                              Description="@Loc["Review member requests to create new silos."]">
+                    <SiloJoinRequestsTab CurrentUser="@CurrentUser"
+                                         SelectedSiloId="@SelectedSiloId"
+                                         IncludeServerWide="@IncludeServerWide"
+                                         SearchQuery="@SearchQuery"
+                                         ForcedSubTab="silo_requests"
+                                         OnChanged="HandleChildChangedAsync" />
+                </SettingsCard>
+            }
+        </MudStack>
+    }
+}
+else if (_filter == "reports")
+{
+    <ModerationReportsTab CurrentUser="@CurrentUser"
+                          SelectedSiloId="@SelectedSiloId"
+                          SearchQuery="@SearchQuery"
+                          ForcedSubTab="open"
+                          OnChanged="HandleChildChangedAsync" />
+}
+else if (_filter == "join" && CanViewSiloSections)
+{
+    <SiloJoinRequestsTab CurrentUser="@CurrentUser"
+                         SelectedSiloId="@SelectedSiloId"
+                         IncludeServerWide="@IncludeServerWide"
+                         SearchQuery="@SearchQuery"
+                         ForcedSubTab="pending"
+                         OnChanged="HandleChildChangedAsync" />
+}
+else if (_filter == "silos" && CanManageSiloRequests)
+{
+    <SiloJoinRequestsTab CurrentUser="@CurrentUser"
+                         SelectedSiloId="@SelectedSiloId"
+                         IncludeServerWide="@IncludeServerWide"
+                         SearchQuery="@SearchQuery"
+                         ForcedSubTab="silo_requests"
+                         OnChanged="HandleChildChangedAsync" />
+}
+else if (_filter == "history")
+{
+    <MudStack Spacing="4">
+        <SettingsCard Title="@Loc["Report History"]"
+                      Icon="@Icons.Material.Filled.Flag"
+                      Description="@Loc["Previously resolved or dismissed message reports."]">
+            <ModerationReportsTab CurrentUser="@CurrentUser"
+                                  SelectedSiloId="@SelectedSiloId"
+                                  SearchQuery="@SearchQuery"
+                                  ForcedSubTab="history"
+                                  OnChanged="HandleChildChangedAsync" />
+        </SettingsCard>
+
+        @if (CanViewSiloSections)
+        {
+            <SettingsCard Title="@Loc["Request History"]"
+                          Icon="@Icons.Material.Filled.History"
+                          Description="@Loc["Previously approved or rejected join and silo requests."]">
+                <SiloJoinRequestsTab CurrentUser="@CurrentUser"
+                                     SelectedSiloId="@SelectedSiloId"
+                                     IncludeServerWide="@IncludeServerWide"
+                                     SearchQuery="@SearchQuery"
+                                     ForcedSubTab="history"
+                                     OnChanged="HandleChildChangedAsync" />
+            </SettingsCard>
+        }
+    </MudStack>
+}
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public string? SelectedSiloId { get; set; }
+    [Parameter] public bool IncludeServerWide { get; set; }
+    [Parameter] public bool CanViewSiloSections { get; set; }
+    [Parameter] public string InitialFilter { get; set; } = "all";
+    [Parameter] public string SearchQuery { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private string _filter = "all";
+    private string? _lastInitialFilter;
+    private int _openReportsCount;
+    private int _pendingJoinCount;
+    private int _pendingSiloRequestsCount;
+
+    private bool CanManageSiloRequests => CanViewSiloSections && SiloService.CanManageAllSilos(CurrentUser);
+    private int _totalPending => _openReportsCount + (CanViewSiloSections ? _pendingJoinCount : 0) + (CanManageSiloRequests ? _pendingSiloRequestsCount : 0);
+
+    protected override void OnParametersSet()
+    {
+        if (!string.Equals(_lastInitialFilter, InitialFilter, StringComparison.Ordinal))
+        {
+            _lastInitialFilter = InitialFilter;
+            if (!string.IsNullOrWhiteSpace(InitialFilter))
+            {
+                _filter = InitialFilter;
+            }
+        }
+        RefreshCounts();
+    }
+
+    private void SetFilter(string filter)
+    {
+        _filter = filter;
+    }
+
+    private void RefreshCounts()
+    {
+        _openReportsCount = ModerationReports.GetCounts(CurrentUser?.Id, SelectedSiloId).Open;
+        _pendingJoinCount = CanViewSiloSections
+            ? SiloJoinService.GetPendingRequestCountForUser(CurrentUser, SelectedSiloId, IncludeServerWide)
+            : 0;
+        _pendingSiloRequestsCount = CanManageSiloRequests
+            ? SiloJoinService.GetPendingSiloCreationRequestCountForUser(CurrentUser)
+            : 0;
+    }
+
+    private async Task HandleChildChangedAsync()
+    {
+        RefreshCounts();
+        await OnChanged.InvokeAsync();
+    }
+}

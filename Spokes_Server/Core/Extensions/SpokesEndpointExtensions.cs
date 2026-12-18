@@ -19,6 +19,23 @@ public static class SpokesEndpointExtensions
         app.MapGet("/robots.txt", [AllowAnonymous, AllowDuringSetup] () =>
             Results.Text("User-agent: *\nDisallow: /\n", "text/plain"));
 
+        // Cached static catalog of Material icons for zero-RTT client-side IconPicker
+        app.MapGet("/spokesapi/ui/material-icons", [AllowAnonymous, AllowDuringSetup] (
+            HttpContext httpContext,
+            Spokes_Server.Core.Services.UI.MaterialIconCatalogService catalog) =>
+        {
+            var etag = catalog.GetETag();
+            httpContext.Response.Headers.CacheControl = "public, max-age=86400";
+            httpContext.Response.Headers.ETag = etag;
+
+            if (string.Equals(httpContext.Request.Headers.IfNoneMatch.ToString().Trim(), etag, StringComparison.Ordinal))
+            {
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            }
+
+            return Results.Bytes(catalog.GetCatalogJsonBytes(), "application/json; charset=utf-8");
+        });
+
         // TLS check handlers for Caddy reverse proxy on-demand certificates
         Delegate tlsAskHandler = [AllowAnonymous, AllowDuringSetup] (string? domain, SystemConfigRepository systemConfigs) =>
         {

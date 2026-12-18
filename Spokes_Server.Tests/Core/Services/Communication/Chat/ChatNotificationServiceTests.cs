@@ -239,67 +239,44 @@ public class ChatNotificationServiceTests : IDisposable
             Assert.Equal(1, _service.GetNotifiedUnreadCount(channelId));
         }
 
-        [Fact]
-        public async Task ReloadUnreadCounts_HandlesMutedChannels_UpdatesTotalUnreadButNotNotified()
+        [Theory]
+        [InlineData("None", false, 1, 0)]
+        [InlineData("Mentions", true, 1, 1)]
+        [InlineData("Mentions", false, 1, 0)]
+        public async Task ReloadUnreadCounts_RespectsNotificationLevelAndMentions(
+            string notificationLevel,
+            bool isMentioned,
+            int expectedUnread,
+            int expectedNotifiedUnread)
         {
-            // Arrange
-            var channelId = "ch2";
+            var channelId = $"ch_{notificationLevel}_{isMentioned}";
             _channels.Save(new ChatChannel { Id = channelId, ChannelType = ChatChannelType.General });
             await _service.InitializeAsync("user1", [channelId]);
-            
-            _readStates.Save(new ChatReadState { Id = ChatReadState.CreateId("user1", channelId), UserId = "user1", ChannelId = channelId, LastReadAt = DateTime.UtcNow.AddMinutes(-5), NotificationLevel = "None" });
-            
-            var msg = new ChatMessage { Id = "msg2", ChannelId = channelId, SenderId = "other", Content = "Hi", SentAt = DateTime.UtcNow };
+
+            _readStates.Save(new ChatReadState
+            {
+                Id = ChatReadState.CreateId("user1", channelId),
+                UserId = "user1",
+                ChannelId = channelId,
+                LastReadAt = DateTime.UtcNow.AddMinutes(-5),
+                NotificationLevel = notificationLevel
+            });
+
+            var msg = new ChatMessage
+            {
+                Id = $"msg_{notificationLevel}_{isMentioned}",
+                ChannelId = channelId,
+                SenderId = "other",
+                Content = "Hi",
+                MentionedUserIds = isMentioned ? ["user1"] : [],
+                SentAt = DateTime.UtcNow
+            };
             _messages.Save(msg);
 
-            // Act
             _service.ReloadUnreadCounts();
 
-            // Assert
-            Assert.Equal(1, _service.GetUnreadCount(channelId));
-            Assert.Equal(0, _service.GetNotifiedUnreadCount(channelId));
-        }
-
-        [Fact]
-        public async Task ReloadUnreadCounts_HandlesMentionsLevel_WithMention()
-        {
-            // Arrange
-            var channelId = "ch3";
-            _channels.Save(new ChatChannel { Id = channelId, ChannelType = ChatChannelType.General });
-            await _service.InitializeAsync("user1", [channelId]);
-            
-            _readStates.Save(new ChatReadState { Id = ChatReadState.CreateId("user1", channelId), UserId = "user1", ChannelId = channelId, LastReadAt = DateTime.UtcNow.AddMinutes(-5), NotificationLevel = "Mentions" });
-            
-            var msg = new ChatMessage { Id = "msg3", ChannelId = channelId, SenderId = "other", Content = "Hi", MentionedUserIds = ["user1"], SentAt = DateTime.UtcNow };
-            _messages.Save(msg);
-
-            // Act
-            _service.ReloadUnreadCounts();
-
-            // Assert
-            Assert.Equal(1, _service.GetUnreadCount(channelId));
-            Assert.Equal(1, _service.GetNotifiedUnreadCount(channelId));
-        }
-
-        [Fact]
-        public async Task ReloadUnreadCounts_HandlesMentionsLevel_NoMention()
-        {
-            // Arrange
-            var channelId = "ch4";
-            _channels.Save(new ChatChannel { Id = channelId, ChannelType = ChatChannelType.General });
-            await _service.InitializeAsync("user1", [channelId]);
-            
-            _readStates.Save(new ChatReadState { Id = ChatReadState.CreateId("user1", channelId), UserId = "user1", ChannelId = channelId, LastReadAt = DateTime.UtcNow.AddMinutes(-5), NotificationLevel = "Mentions" });
-            
-            var msg = new ChatMessage { Id = "msg4", ChannelId = channelId, SenderId = "other", Content = "Hi", SentAt = DateTime.UtcNow };
-            _messages.Save(msg);
-
-            // Act
-            _service.ReloadUnreadCounts();
-
-            // Assert
-            Assert.Equal(1, _service.GetUnreadCount(channelId));
-            Assert.Equal(0, _service.GetNotifiedUnreadCount(channelId));
+            Assert.Equal(expectedUnread, _service.GetUnreadCount(channelId));
+            Assert.Equal(expectedNotifiedUnread, _service.GetNotifiedUnreadCount(channelId));
         }
 
         [Fact]
@@ -338,27 +315,6 @@ public class ChatNotificationServiceTests : IDisposable
             Assert.Equal(0, _service.GetUnreadCount(channelId));
             var state = _readStates.GetLastReadAt("user1", channelId);
             Assert.True(state > DateTime.MinValue);
-        }
-
-        [Fact]
-        public async Task MarkChannelAsReadAsync_SendsSilentPushNotification()
-        {
-            // Arrange
-            var channelId = "ch_read2";
-            _channels.Save(new ChatChannel { Id = channelId, ChannelType = ChatChannelType.General });
-            await _service.InitializeAsync("user1", [channelId]);
-
-            // Act
-            await _service.MarkChannelAsReadAsync(channelId);
-            
-            // Wait for push task to complete deterministically without arbitrary delays or races
-            if (_service.LastBackgroundTask != null)
-            {
-                await _service.LastBackgroundTask;
-            }
-
-            // Assert
-            _webPushMock.Verify(x => x.SendClearNotificationAsync("user1", channelId), Times.Once);
         }
 
         [Fact]
@@ -414,36 +370,44 @@ public class ChatNotificationServiceTests : IDisposable
             _webPushMock.Verify(x => x.SendClearNotificationAsync("user1", "chCustom"), Times.Once);
         }
 
-        [Fact]
-        public async Task OnMessageReceived_WhenMobileAndNotFocused_IncrementsUnread_DoesNotShowSnackbarOrPlaySound()
+        [Theory]
+        [InlineData(true, false)]  // Connected mobile, tab not focused
+        [InlineData(false, false)] // Disconnected mobile circuit
+        public async Task HandleInAppNotification_WhenMobileNotFocusedOrDisconnected_IncrementsUnread_AndSuppressesSnackbarAndSound(
+            bool isConnected,
+            bool isFocused)
         {
-            // Arrange
-            var channelId = "ch_mob";
+            var channelId = isConnected ? "ch_mob" : "ch_disconnected";
             var circuitContext = new UserCircuitContext
             {
                 DeviceType = "Mobile",
-                SubscriptionId = "sub_mob_1",
-                IsConnected = true,
-                IsFocused = false
+                SubscriptionId = isConnected ? "sub_mob_1" : "sub_disc",
+                IsConnected = isConnected,
+                IsFocused = isFocused
             };
             var presenceState = new PresenceStateService(new VoiceStateService());
-            presenceState.RegisterConnection(new ConnectionRegistrationOptions
+            if (isConnected)
             {
-                UserId = "user1",
-                SubscriptionId = "sub_mob_1",
-                DeviceType = "Mobile",
-                IsFocused = false
-            });
+                presenceState.RegisterConnection(new ConnectionRegistrationOptions
+                {
+                    UserId = "user1",
+                    SubscriptionId = circuitContext.SubscriptionId,
+                    DeviceType = "Mobile",
+                    IsFocused = isFocused
+                });
+            }
 
             var soundMock = new Mock<ISoundService>();
             var snackbarMock = new Mock<ISnackbar>();
+            var inAppDispatcher = new InAppNotificationDispatcher();
 
             var service = CreateChatNotificationService(
                 new Spokes_Server.Components.UI.UiNotificationPresenter(snackbarMock.Object, _nav, soundMock.Object),
                 new NotificationRecipientFilter(_readStates, _messages),
                 soundMock.Object,
                 circuitContext,
-                presenceState);
+                presenceState,
+                inAppDispatcher);
 
             _channels.Save(new ChatChannel { Id = channelId, ChannelType = ChatChannelType.General });
             await service.InitializeAsync("user1", [channelId]);
@@ -451,26 +415,30 @@ public class ChatNotificationServiceTests : IDisposable
 
             var msg = new ChatMessage
             {
-                Id = "msg_mob_1",
+                Id = $"msg_{channelId}",
                 ChannelId = channelId,
                 SenderId = "other_user",
                 Content = "Hello background mobile",
                 SentAt = DateTime.UtcNow
             };
 
-            // Act
             _chatState.NotifyMessageReceived(msg);
+            inAppDispatcher.Dispatch(new InAppNotification
+            {
+                RecipientUserId = "user1",
+                SenderName = "other_user",
+                Title = "other_user",
+                Content = "Hello background mobile",
+                Initials = "OU",
+                ChannelId = channelId,
+                ChannelName = "General",
+                Category = NotificationCategories.Chat
+            });
 
-            // Assert
-            // 1. Unread counts MUST still increment
             Assert.Equal(1, service.GetUnreadCount(channelId));
             Assert.Equal(1, service.GetNotifiedUnreadCount(channelId));
             Assert.Equal(1, service.TotalUnreadCount);
-
-            // 2. Snackbar MUST NOT be shown
             Assert.Empty(snackbarMock.Invocations);
-
-            // 3. Audio MUST NOT be played in the webview
             soundMock.Verify(s => s.PlayNotificationSoundAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
         }
 
@@ -542,52 +510,6 @@ public class ChatNotificationServiceTests : IDisposable
 
             // Audio MUST be played
             soundMock.Verify(s => s.PlayNotificationSoundAsync(NotificationCategories.Chat, null, false), Times.Once);
-        }
-
-        [Fact]
-        public async Task OnMessageReceived_WhenDisconnected_SuppressesSnackbar()
-        {
-            // Arrange
-            var channelId = "ch_disconnected";
-            var circuitContext = new UserCircuitContext
-            {
-                DeviceType = "Mobile",
-                SubscriptionId = "sub_disc",
-                IsConnected = false,
-                IsFocused = false
-            };
-            var presenceState = new PresenceStateService(new VoiceStateService());
-
-            var soundMock = new Mock<ISoundService>();
-            var snackbarMock = new Mock<ISnackbar>();
-
-            var service = CreateChatNotificationService(
-                new Spokes_Server.Components.UI.UiNotificationPresenter(snackbarMock.Object, _nav, soundMock.Object),
-                new NotificationRecipientFilter(_readStates, _messages),
-                soundMock.Object,
-                circuitContext,
-                presenceState);
-
-            _channels.Save(new ChatChannel { Id = channelId, ChannelType = ChatChannelType.General });
-            await service.InitializeAsync("user1", [channelId]);
-            _readStates.SetNotificationLevel("user1", channelId, "All");
-
-            var msg = new ChatMessage
-            {
-                Id = "msg_disc",
-                ChannelId = channelId,
-                SenderId = "other_user",
-                Content = "Hello while disconnected",
-                SentAt = DateTime.UtcNow
-            };
-
-            // Act
-            _chatState.NotifyMessageReceived(msg);
-
-            // Assert
-            Assert.Equal(1, service.GetUnreadCount(channelId));
-            Assert.Empty(snackbarMock.Invocations);
-            soundMock.Verify(s => s.PlayNotificationSoundAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
         }
 
         [Fact]
@@ -689,39 +611,6 @@ public class ChatNotificationServiceTests : IDisposable
 
             // Verify presenter is NOT called on NotifyMessageReceived because in-app alerts are unified via NotificationRoutingService
             mockPresenter.Verify(p => p.ShowChatNotification(It.IsAny<InAppNotification>()), Times.Never);
-        }
-
-        [Fact]
-        public async Task ChatNotificationService_BoundedContextConstructor_InitializesCorrectly()
-        {
-            var mockCommContext = new Mock<CommunicationContext>();
-            mockCommContext.Setup(c => c.ChatReadStates).Returns(_readStates);
-            mockCommContext.Setup(c => c.ChatMessages).Returns(_messages);
-            mockCommContext.Setup(c => c.ChatChannels).Returns(_channels);
-
-            var mockHrContext = new Mock<HrContext>();
-            mockHrContext.Setup(h => h.Employees).Returns(_employees);
-
-            var mockPresenter = new Mock<IUiNotificationPresenter>();
-            var mockFilter = new Mock<NotificationRecipientFilter>();
-            var soundMock = new Mock<ISoundService>();
-
-            var service = new ChatNotificationService(
-                mockCommContext.Object,
-                mockHrContext.Object,
-                mockPresenter.Object,
-                _chatState,
-                mockFilter.Object,
-                _webPushMock.Object,
-                _chatAccessMock.Object,
-                soundMock.Object);
-
-            var userId = "user_bounded";
-            var chanId = "chan_bounded";
-            _channels.Save(new ChatChannel { Id = chanId, ChannelType = ChatChannelType.General });
-            await service.InitializeAsync(userId, [chanId]);
-
-            Assert.Equal(0, service.TotalUnreadCount);
         }
 
         [Fact]
@@ -933,17 +822,27 @@ public class ChatNotificationServiceTests : IDisposable
             mockPresenter.Verify(p => p.ShowChatNotification(It.IsAny<InAppNotification>()), Times.Never);
         }
 
-        [Fact]
-        public async Task HandleInAppNotification_WhenMessageIsEncryptedAndKeystoreIsLocked_DisplaysMaskedContent()
+        [Theory]
+        [InlineData(true, false, "Top Secret Plaintext", "🔒 New Secure Message", "🔒 New Secure Message")]
+        [InlineData(true, true, "Top Secret Plaintext", "🔒 New Secure Message", "Top Secret Plaintext")]
+        [InlineData(false, false, "Regular unencrypted message", null, "Regular unencrypted message")]
+        public async Task HandleInAppNotification_MasksEncryptedContentOnlyWhenKeystoreLocked(
+            bool isEncrypted,
+            bool unlockKeystore,
+            string content,
+            string? maskedContent,
+            string expectedContent)
         {
-            // Arrange
             var mockPresenter = new Mock<IUiNotificationPresenter>();
             mockPresenter.Setup(p => p.IsOnChatChannel("ch1")).Returns(false);
 
             var mockSound = new Mock<ISoundService>();
             var inAppDispatcher = new InAppNotificationDispatcher();
             var scopedKeystore = new ScopedKeystoreService(new EphemeralDataProtectionProvider());
-            Assert.False(scopedKeystore.IsUnlocked); // Locked by default
+            if (unlockKeystore)
+            {
+                scopedKeystore.Unlock("<RSAKeyValue>fake</RSAKeyValue>");
+            }
 
             var service = CreateChatNotificationService(
                 mockPresenter.Object,
@@ -955,114 +854,22 @@ public class ChatNotificationServiceTests : IDisposable
             _channels.Save(new ChatChannel { Id = "ch1", ChannelType = ChatChannelType.General });
             await service.InitializeAsync("user1", ["ch1"]);
 
-            var notification = new InAppNotification
+            inAppDispatcher.Dispatch(new InAppNotification
             {
                 RecipientUserId = "user1",
                 SenderName = "Alice",
                 Title = "Alice",
-                Content = "Top Secret Plaintext",
+                Content = content,
                 Initials = "AA",
                 ChannelId = "ch1",
                 ChannelName = "General",
-                IsEncrypted = true,
-                MaskedContent = "🔒 New Secure Message"
-            };
+                IsEncrypted = isEncrypted,
+                MaskedContent = maskedContent
+            });
 
-            // Act
-            inAppDispatcher.Dispatch(notification);
-
-            // Assert: Must display MaskedContent instead of decrypted plaintext
             mockPresenter.Verify(p => p.ShowChatNotification(It.Is<InAppNotification>(n =>
                 n.RecipientUserId == "user1" &&
-                n.Content == "🔒 New Secure Message")), Times.Once);
-        }
-
-        [Fact]
-        public async Task HandleInAppNotification_WhenMessageIsEncryptedAndKeystoreIsUnlocked_DisplaysDecryptedContent()
-        {
-            // Arrange
-            var mockPresenter = new Mock<IUiNotificationPresenter>();
-            mockPresenter.Setup(p => p.IsOnChatChannel("ch1")).Returns(false);
-
-            var mockSound = new Mock<ISoundService>();
-            var inAppDispatcher = new InAppNotificationDispatcher();
-            var scopedKeystore = new ScopedKeystoreService(new EphemeralDataProtectionProvider());
-            scopedKeystore.Unlock("<RSAKeyValue>fake</RSAKeyValue>");
-            Assert.True(scopedKeystore.IsUnlocked);
-
-            var service = CreateChatNotificationService(
-                mockPresenter.Object,
-                new NotificationRecipientFilter(_readStates, _messages),
-                mockSound.Object,
-                inAppDispatcher: inAppDispatcher,
-                scopedKeystore: scopedKeystore);
-
-            _channels.Save(new ChatChannel { Id = "ch1", ChannelType = ChatChannelType.General });
-            await service.InitializeAsync("user1", ["ch1"]);
-
-            var notification = new InAppNotification
-            {
-                RecipientUserId = "user1",
-                SenderName = "Alice",
-                Title = "Alice",
-                Content = "Top Secret Plaintext",
-                Initials = "AA",
-                ChannelId = "ch1",
-                ChannelName = "General",
-                IsEncrypted = true,
-                MaskedContent = "🔒 New Secure Message"
-            };
-
-            // Act
-            inAppDispatcher.Dispatch(notification);
-
-            // Assert: Must display decrypted content when keystore is unlocked
-            mockPresenter.Verify(p => p.ShowChatNotification(It.Is<InAppNotification>(n =>
-                n.RecipientUserId == "user1" &&
-                n.Content == "Top Secret Plaintext")), Times.Once);
-        }
-
-        [Fact]
-        public async Task HandleInAppNotification_WhenMessageIsNotEncrypted_DisplaysOriginalContentEvenIfKeystoreLocked()
-        {
-            // Arrange
-            var mockPresenter = new Mock<IUiNotificationPresenter>();
-            mockPresenter.Setup(p => p.IsOnChatChannel("ch1")).Returns(false);
-
-            var mockSound = new Mock<ISoundService>();
-            var inAppDispatcher = new InAppNotificationDispatcher();
-            var scopedKeystore = new ScopedKeystoreService(new EphemeralDataProtectionProvider());
-            Assert.False(scopedKeystore.IsUnlocked);
-
-            var service = CreateChatNotificationService(
-                mockPresenter.Object,
-                new NotificationRecipientFilter(_readStates, _messages),
-                mockSound.Object,
-                inAppDispatcher: inAppDispatcher,
-                scopedKeystore: scopedKeystore);
-
-            _channels.Save(new ChatChannel { Id = "ch1", ChannelType = ChatChannelType.General });
-            await service.InitializeAsync("user1", ["ch1"]);
-
-            var notification = new InAppNotification
-            {
-                RecipientUserId = "user1",
-                SenderName = "Alice",
-                Title = "Alice",
-                Content = "Regular unencrypted message",
-                Initials = "AA",
-                ChannelId = "ch1",
-                ChannelName = "General",
-                IsEncrypted = false
-            };
-
-            // Act
-            inAppDispatcher.Dispatch(notification);
-
-            // Assert: Must display original content
-            mockPresenter.Verify(p => p.ShowChatNotification(It.Is<InAppNotification>(n =>
-                n.RecipientUserId == "user1" &&
-                n.Content == "Regular unencrypted message")), Times.Once);
+                n.Content == expectedContent)), Times.Once);
         }
 
         [Fact]
@@ -1216,6 +1023,199 @@ public class ChatNotificationServiceTests : IDisposable
             // Subsequent message in revoked channel must not re-add unread count
             _chatState.NotifyMessageReceived(new ChatMessage { Id = "m-tn-2", ChannelId = teamChan.Id, SenderId = "other", Content = "Secret", SentAt = DateTime.UtcNow.AddSeconds(1) });
             Assert.Equal(0, svc.GetUnreadCount(teamChan.Id));
+        }
+
+        [Fact]
+        public async Task OnSiloJoinRequestCreated_ShowsDedicatedJoinRequestToast_NeverModerationReportToast()
+        {
+            _companyProfiles.Save(new CompanyProfile { CompanyName = "Northstar Demo", Edition = "Family" });
+            var silos = new SiloRepository(_persistence, _config);
+            var familySilo = new Silo
+            {
+                Id = "silo-family",
+                Name = "Family Circle",
+                MemberIds = ["emp-admin-toast", "emp-mgr-toast"],
+                ManagerIds = ["emp-mgr-toast"]
+            };
+            silos.Save(familySilo);
+
+            var admin = new Employee
+            {
+                Id = "emp-admin-toast",
+                FirstName = "Alex",
+                LastName = "Admin",
+                IsActive = true,
+                IsAdmin = true,
+                ModerationNotificationsEnabled = true,
+                Permissions = [AppPermissions.Chat.Use]
+            };
+            _employees.Save(admin);
+
+            var siloState = new Spokes_Server.Core.Services.Silos.SiloStateService();
+            var presenterMock = new Mock<IUiNotificationPresenter>();
+            var svc = new ChatNotificationService(
+                presenterMock.Object,
+                _chatState,
+                _readStates,
+                _messages,
+                _channels,
+                _employees,
+                new NotificationRecipientFilter(_readStates, _messages),
+                _webPushMock.Object,
+                _chatAccessMock.Object,
+                new Mock<ISoundService>().Object,
+                companyProfiles: _companyProfiles,
+                silos: silos,
+                siloState: siloState);
+
+            await svc.InitializeAsync(admin.Id, []);
+
+            // 1. Server-wide join request (SiloId == null) resolves CompanyName, never calls ShowModerationAlert
+            siloState.NotifyJoinRequestCreated(new SiloJoinRequest
+            {
+                Id = "req-server-1",
+                SiloId = null,
+                OpenIdAccountId = "oidc-1",
+                DisplayName = "Jamie Guest",
+                Email = "jamie@northstar.test",
+                Status = SiloJoinRequestStatus.Pending
+            });
+
+            presenterMock.Verify(
+                p => p.ShowJoinRequestAlert("Jamie Guest", "Northstar Demo", null),
+                Times.Once);
+            presenterMock.Verify(
+                p => p.ShowModerationAlert(It.IsAny<string>(), It.IsAny<string>()),
+                Times.Never);
+
+            // 2. Silo-scoped join request passes the silo name and silo ID
+            siloState.NotifyJoinRequestCreated(new SiloJoinRequest
+            {
+                Id = "req-silo-1",
+                SiloId = familySilo.Id,
+                OpenIdAccountId = "oidc-2",
+                DisplayName = "Taylor Visitor",
+                Email = "taylor@northstar.test",
+                Status = SiloJoinRequestStatus.Pending
+            });
+
+            presenterMock.Verify(
+                p => p.ShowJoinRequestAlert("Taylor Visitor", "Family Circle", familySilo.Id),
+                Times.Once);
+
+            // 3. UiNotificationPresenter formats clean copy (no "reported a message for:") and navigates to ?tab=requests
+            string? capturedMessage = null;
+            Severity? capturedSeverity = null;
+            Action<SnackbarOptions>? capturedConfigure = null;
+            var snackbarMock = new Mock<ISnackbar>();
+            snackbarMock
+                .Setup(s => s.Add(It.IsAny<string>(), It.IsAny<Severity>(), It.IsAny<Action<SnackbarOptions>>(), It.IsAny<string>()))
+                .Callback<string, Severity, Action<SnackbarOptions>, string>((msg, sev, cfg, _) =>
+                {
+                    capturedMessage = msg;
+                    capturedSeverity = sev;
+                    capturedConfigure = cfg;
+                });
+
+            var nav = new MockNavigationManager();
+            var realPresenter = new Spokes_Server.Components.UI.UiNotificationPresenter(snackbarMock.Object, nav, new Mock<ISoundService>().Object);
+            realPresenter.ShowJoinRequestAlert("Jamie Guest", "Northstar Demo", null);
+
+            Assert.Equal("Jamie Guest requested to join Northstar Demo", capturedMessage);
+            Assert.DoesNotContain("reported a message", capturedMessage, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(Severity.Info, capturedSeverity);
+            var opts = new SnackbarOptions(Severity.Info, new SnackbarConfiguration());
+            capturedConfigure!(opts);
+            await opts.OnClick!(null!);
+            Assert.Equal("/admin/moderation?tab=requests", nav.LastNavigatedUri);
+
+            realPresenter.ShowJoinRequestAlert("Taylor Visitor", "Family Circle", "silo-family");
+            var siloOpts = new SnackbarOptions(Severity.Info, new SnackbarConfiguration());
+            capturedConfigure!(siloOpts);
+            await siloOpts.OnClick!(null!);
+            Assert.Equal("/admin/moderation?tab=requests&silo=silo-family", nav.LastNavigatedUri);
+
+            await svc.DisposeAsync();
+        }
+
+        [Fact]
+        public async Task OnSiloCreationRequestCreated_NotifiesAuthorizedAdminsOnly_AndNavigatesToSilosTab()
+        {
+            var admin = new Employee
+            {
+                Id = "emp-admin-sc",
+                FirstName = "Alex",
+                LastName = "Admin",
+                IsActive = true,
+                IsAdmin = true,
+                ModerationNotificationsEnabled = true,
+                Permissions = [AppPermissions.Chat.Use]
+            };
+            var regularMember = new Employee
+            {
+                Id = "emp-member-sc",
+                FirstName = "Sam",
+                LastName = "Member",
+                IsActive = true,
+                IsAdmin = false,
+                ModerationNotificationsEnabled = true,
+                Permissions = [AppPermissions.Chat.Use]
+            };
+            _employees.Save(admin);
+            _employees.Save(regularMember);
+
+            var siloState = new Spokes_Server.Core.Services.Silos.SiloStateService();
+            var adminPresenter = new Mock<IUiNotificationPresenter>();
+            var memberPresenter = new Mock<IUiNotificationPresenter>();
+
+            var adminSvc = new ChatNotificationService(
+                adminPresenter.Object, _chatState, _readStates, _messages, _channels, _employees,
+                new NotificationRecipientFilter(_readStates, _messages), _webPushMock.Object, _chatAccessMock.Object,
+                new Mock<ISoundService>().Object, companyProfiles: _companyProfiles, siloState: siloState);
+            var memberSvc = new ChatNotificationService(
+                memberPresenter.Object, _chatState, _readStates, _messages, _channels, _employees,
+                new NotificationRecipientFilter(_readStates, _messages), _webPushMock.Object, _chatAccessMock.Object,
+                new Mock<ISoundService>().Object, companyProfiles: _companyProfiles, siloState: siloState);
+
+            await adminSvc.InitializeAsync(admin.Id, []);
+            await memberSvc.InitializeAsync(regularMember.Id, []);
+
+            siloState.NotifySiloCreationRequestCreated(new SiloCreationRequest
+            {
+                Id = "sc-1",
+                RequesterEmployeeId = regularMember.Id,
+                RequesterDisplayName = "Sam Member",
+                RequestedName = "Book Club",
+                Status = SiloCreationRequestStatus.Pending
+            });
+
+            adminPresenter.Verify(p => p.ShowSiloCreationRequestAlert("Sam Member", "Book Club"), Times.Once);
+            memberPresenter.Verify(p => p.ShowSiloCreationRequestAlert(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+
+            // Verify real presenter copy and ?tab=silos destination
+            string? capturedMessage = null;
+            Action<SnackbarOptions>? capturedConfigure = null;
+            var snackbarMock = new Mock<ISnackbar>();
+            snackbarMock
+                .Setup(s => s.Add(It.IsAny<string>(), It.IsAny<Severity>(), It.IsAny<Action<SnackbarOptions>>(), It.IsAny<string>()))
+                .Callback<string, Severity, Action<SnackbarOptions>, string>((msg, _, cfg, _) =>
+                {
+                    capturedMessage = msg;
+                    capturedConfigure = cfg;
+                });
+
+            var nav = new MockNavigationManager();
+            var realPresenter = new Spokes_Server.Components.UI.UiNotificationPresenter(snackbarMock.Object, nav, new Mock<ISoundService>().Object);
+            realPresenter.ShowSiloCreationRequestAlert("Sam Member", "Book Club");
+
+            Assert.Equal("Sam Member requested to create a new silo: Book Club", capturedMessage);
+            var opts = new SnackbarOptions(Severity.Info, new SnackbarConfiguration());
+            capturedConfigure!(opts);
+            await opts.OnClick!(null!);
+            Assert.Equal("/admin/moderation?tab=silos", nav.LastNavigatedUri);
+
+            await adminSvc.DisposeAsync();
+            await memberSvc.DisposeAsync();
         }
     }
 

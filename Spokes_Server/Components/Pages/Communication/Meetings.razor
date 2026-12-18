@@ -211,10 +211,9 @@ else
             }
         </div>
 
-        <SpokesTabs MobileDropdown="true">
+        <SpokesTabs>
             <MudTabPanel Text="@Loc["Active Meetings"]" Icon="@Icons.Material.Filled.VideoCall">
-                <div class="pa-4">
-                    @if (_activeMeetings.Count == 0)
+                @if (_activeMeetings.Count == 0)
                     {
                         <MudStack AlignItems="AlignItems.Center" Class="py-8" Spacing="2">
                             <MudIcon Icon="@Icons.Material.Filled.VideoCall" Size="Size.Large" Color="Color.Secondary" />
@@ -282,18 +281,15 @@ else
                             }
                         </MudGrid>
                     }
-                </div>
             </MudTabPanel>
 
             @if (IsGuestMeetingSharingEnabled)
             {
                 <MudTabPanel Text="@Loc["My Shared Links"]" Icon="@Icons.Material.Filled.Link">
-                    <div class="pa-4">
-                        <ActiveSharedLinksPanel @ref="_linksPanel"
-                                                CurrentUser="@_currentUser"
-                                                ShowAllUsers="false"
-                                                FilterMeetingTargetKind="MeetingTargetKind.StandaloneMeeting" />
-                    </div>
+                    <ActiveSharedLinksPanel @ref="_linksPanel"
+                                            CurrentUser="@_currentUser"
+                                            ShowAllUsers="false"
+                                            FilterMeetingTargetKind="MeetingTargetKind.StandaloneMeeting" />
                 </MudTabPanel>
             }
         </SpokesTabs>
@@ -630,48 +626,23 @@ else
         return result is { Canceled: false };
     }
 
-    private async Task HandleEndMeetingAsync()
+    private Task HandleEndMeetingAsync()
     {
-        if (_activeMeeting == null || _isEndingMeeting) return;
-        if (!await ConfirmEndMeetingAsync(_activeMeeting.Title)) return;
-
-        _isEndingMeeting = true;
-        StateHasChanged();
-        try
+        if (_activeMeeting == null) return Task.CompletedTask;
+        return EndMeetingCoreAsync(_activeMeeting.Id, _activeMeeting, () =>
         {
-            var meetingId = _activeMeeting.Id;
-            var roomKey = LiveKitService.GetMeetingRoomName(meetingId);
-            if (MeetingService.CanControlMeetingLifecycle(_currentUser, _activeMeeting) &&
-                VoiceService.IsInVoiceCall &&
-                string.Equals(VoiceService.CurrentChannelId, roomKey, StringComparison.Ordinal))
-            {
-                await VoiceService.DisconnectAsync();
-            }
-
-            var res = await MeetingService.EndMeetingAsync(meetingId, _currentUser);
-            if (res.IsSuccess)
-            {
-                _chatOpen = false;
-                _unreadChatCount = 0;
-                Snackbar.Add(Loc["Meeting ended."].Value, Severity.Info);
-                Nav.NavigateTo("/meetings");
-            }
-            else
-            {
-                Snackbar.Add(res.ErrorMessage ?? Loc["Unable to end meeting."].Value, Severity.Error);
-            }
-        }
-        finally
-        {
-            _isEndingMeeting = false;
-            StateHasChanged();
-        }
+            _chatOpen = false;
+            _unreadChatCount = 0;
+            Nav.NavigateTo("/meetings");
+        });
     }
 
-    private async Task EndMeetingFromListAsync(string meetingId)
+    private Task EndMeetingFromListAsync(string meetingId) =>
+        EndMeetingCoreAsync(meetingId, Db.MeetingRooms.GetById(meetingId), RefreshState);
+
+    private async Task EndMeetingCoreAsync(string meetingId, MeetingRoom? targetMeeting, Action onSucceeded)
     {
         if (_isEndingMeeting) return;
-        var targetMeeting = Db.MeetingRooms.GetById(meetingId);
         if (!await ConfirmEndMeetingAsync(targetMeeting?.Title)) return;
 
         _isEndingMeeting = true;
@@ -690,7 +661,7 @@ else
             if (res.IsSuccess)
             {
                 Snackbar.Add(Loc["Meeting ended."].Value, Severity.Info);
-                RefreshState();
+                onSucceeded();
             }
             else
             {

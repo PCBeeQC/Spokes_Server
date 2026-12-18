@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 using Moq;
+using MudBlazor;
 using MudBlazor.Services;
 using Spokes_Server.Aggregate;
 using Spokes_Server.Components.Shared;
@@ -108,6 +109,7 @@ public class GlobalVoiceBarTests : BunitContext
         Services.AddSingleton<EncryptionService>();
         Services.AddSpokesDatabase();
         Services.AddSingleton(voiceService);
+        Services.AddSingleton(voiceState);
         Services.AddSingleton(chatState);
         Services.AddSingleton<IVoiceDeviceService>(deviceService);
         Services.AddSingleton<IDemoVoiceAdapter>(Mock.Of<IDemoVoiceAdapter>());
@@ -543,6 +545,7 @@ public class GlobalVoiceBarTests : BunitContext
         Services.AddSingleton<EncryptionService>();
         Services.AddSpokesDatabase();
         Services.AddSingleton(voiceService);
+        Services.AddSingleton(voiceState);
         Services.AddSingleton(chatState);
         Services.AddSingleton<IVoiceDeviceService>(deviceService);
         Services.AddSingleton<IDemoVoiceAdapter>(Mock.Of<IDemoVoiceAdapter>());
@@ -721,5 +724,142 @@ public class GlobalVoiceBarTests : BunitContext
         }));
         cut.WaitForAssertion(() => Assert.False(voiceService.IsInVoiceCall));
         Assert.NotNull(cut.Find("#voice-audio-container"));
+    }
+
+    [Fact]
+    public async Task VoiceSessionHost_IdleWarningAndEviction_ShowsWarningClearsAndDisconnects()
+    {
+        var (voiceService, _, _, _, _) = SetupVoiceBarServices(demoMode: false);
+        var voiceState = Services.GetRequiredService<VoiceStateService>();
+        var snackbar = Services.GetRequiredService<ISnackbar>();
+
+        var cut = Render<VoiceSessionHost>();
+
+        await cut.InvokeAsync(async () =>
+        {
+            await voiceService.ConnectAsync(new VoiceConnectionOptions
+            {
+                Token = "tok",
+                Url = "wss://livekit.test",
+                ChannelId = "vc-idle-ui",
+                UserId = "u1",
+                DeviceId = "dev1",
+                DeviceName = "PC"
+            });
+        });
+        Assert.True(voiceService.IsInVoiceCall);
+        voiceState.NotifyVoiceMemberJoined("vc-idle-ui", "u1");
+
+        // Idle warning displays Warning snackbar with Stay Connected action
+        await cut.InvokeAsync(() => voiceState.TryMarkIdleWarningSent("vc-idle-ui", "u1", null, 60));
+        cut.WaitForAssertion(() => Assert.Contains(snackbar.ShownSnackbars, s => s.Severity == Severity.Warning));
+
+        // Clearing idle warning dismisses the warning snackbar
+        await cut.InvokeAsync(() => voiceState.RecordVoiceHumanActivity("vc-idle-ui", "u1"));
+        cut.WaitForAssertion(() => Assert.DoesNotContain(snackbar.ShownSnackbars, s => s.Severity == Severity.Warning));
+
+        // Server idle eviction disconnects local call and displays inactivity Info snackbar
+        await cut.InvokeAsync(() => voiceState.NotifyVoiceMemberIdleDisconnected("vc-idle-ui", "u1"));
+        cut.WaitForAssertion(() => Assert.False(voiceService.IsInVoiceCall));
+        cut.WaitForAssertion(() => Assert.Contains(snackbar.ShownSnackbars, s => s.Severity == Severity.Info));
+    }
+
+    [Fact]
+    public async Task GlobalVoiceBar_DesktopPushToTalkMode_ShowsKeybindChipAndMuteTooltip_AndHidesChipWhenHardMuted()
+    {
+        var tempDataDir = Path.Combine(Path.GetTempPath(), $"Spokes_GlobalVoiceBarPtt_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDataDir);
+        _tempDirs.Add(tempDataDir);
+
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DataPath"] = tempDataDir,
+            ["SPOKES_MASTER_PASSWORD"] = "UnitTest-Master-Password-2026!",
+            ["Spokes_DemoMode"] = "false"
+        }).Build();
+
+        var voiceJsMock = new Mock<IVoiceJsInteropService>();
+        bool isLoaded = false;
+        voiceJsMock.SetupGet(x => x.IsModuleLoaded).Returns(() => isLoaded);
+        voiceJsMock.Setup(x => x.InitializeAsync(It.IsAny<DotNetObjectReference<GlobalVoiceService>>()))
+            .Callback(() => isLoaded = true)
+            .Returns(Task.CompletedTask);
+        voiceJsMock.Setup(x => x.GetClientVoiceBootstrapAsync())
+            .ReturnsAsync(new VoiceClientBootstrapInfo
+            {
+                IsDesktopClient = true,
+                DeviceId = "dev-desk-1",
+                DeviceName = "Windows PC (Spokes Desktop)",
+                VoiceInputMode = "pushToTalk",
+                PttKeybindLabel = "Mouse 4",
+                PttReleaseDelayMs = 200
+            });
+        voiceJsMock.Setup(x => x.ConnectToVoiceAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DotNetObjectReference<GlobalVoiceService>>(),
+                It.IsAny<int>(), It.IsAny<string>(), It.IsAny<VoicePreJoinContext?>()))
+            .ReturnsAsync(true);
+
+        var voiceState = new VoiceStateService();
+        var chatState = new ChatStateService();
+        var voiceChannelMock = new Mock<VoiceChannelService>();
+        var deviceService = new VoiceDeviceService(voiceJsMock.Object, NullLogger<VoiceDeviceService>.Instance);
+        var voiceService = new GlobalVoiceService(
+            voiceJsMock.Object,
+            voiceChannelMock.Object,
+            voiceState,
+            chatState,
+            NullLogger<GlobalVoiceService>.Instance,
+            deviceService);
+
+        var uiStateMock = new Mock<IVoiceUiStateService>();
+        uiStateMock.SetupGet(x => x.AvailableMicrophones).Returns([]);
+        uiStateMock.SetupGet(x => x.AvailableSpeakers).Returns([]);
+        uiStateMock.SetupGet(x => x.AvailableCameras).Returns([]);
+
+        var drawerModule = JSInterop.SetupModule(inv =>
+            inv.Arguments.Count > 0 &&
+            inv.Arguments[0]?.ToString()?.Contains("GlobalVoiceBar.razor.js", StringComparison.Ordinal) == true);
+        drawerModule.Mode = JSRuntimeMode.Loose;
+
+        Services.AddLogging();
+        Services.AddSingleton<IConfiguration>(config);
+        Services.AddSingleton<EncryptionService>();
+        Services.AddSpokesDatabase();
+        Services.AddSingleton(voiceService);
+        Services.AddSingleton(voiceState);
+        Services.AddSingleton(chatState);
+        Services.AddSingleton<IVoiceDeviceService>(deviceService);
+        Services.AddSingleton<IDemoVoiceAdapter>(Mock.Of<IDemoVoiceAdapter>());
+        Services.AddSingleton<IVoiceUiStateService>(uiStateMock.Object);
+        Services.AddScoped<UserCircuitContext>();
+        Services.AddScoped<StartupTimingService>();
+        Services.AddScoped<AuthenticationStateProvider>(_ => Mock.Of<AuthenticationStateProvider>());
+        Services.AddScoped<UserService>(sp =>
+        {
+            var db = sp.GetRequiredService<Database>();
+            return new UserService(sp.GetRequiredService<AuthenticationStateProvider>(), db.HrContext, db.CoreContext);
+        });
+
+        var cut = Render<GlobalVoiceBar>();
+        await cut.InvokeAsync(async () =>
+        {
+            await voiceService.ConnectAsync(new VoiceConnectionOptions
+            {
+                Token = "tok",
+                Url = "wss://livekit.test",
+                ChannelId = "vc-ptt-bar",
+                UserId = "u1",
+                DeviceId = "dev-desk-1",
+                DeviceName = "Windows PC (Spokes Desktop)"
+            });
+        });
+
+        Assert.True(voiceService.IsPushToTalkMode);
+        Assert.Contains("PTT: Mouse 4", cut.Markup, StringComparison.Ordinal);
+        Assert.Contains("Mute (Push-to-Talk: Mouse 4)", cut.Markup, StringComparison.Ordinal);
+
+        await cut.InvokeAsync(() => voiceService.ToggleMuteAsync());
+        Assert.True(voiceService.IsMuted);
+        Assert.DoesNotContain("PTT: Mouse 4", cut.Markup, StringComparison.Ordinal);
     }
 }

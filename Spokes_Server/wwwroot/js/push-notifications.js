@@ -706,15 +706,10 @@ window.pushNotifications = {
                          if (errorListener) errorListener.remove();
                      };
 
-                     tokenListener = await pushPlugin.addListener('tokenReceived', async (event) => {
-                         if (isResolved) return;
-                         isResolved = true;
-                         clearTimeout(timeoutId);
-                         cleanupListeners();
-                         log('Native: tokenReceived event fired. Token present: ' + (event.token ? 'yes' : 'no'));
+                     const finalizeNativeToken = async (token) => {
                          try {
                              localStorage.removeItem('spokes_push_disabled');
-                             localStorage.setItem('spokes_native_push_token', event.token);
+                             localStorage.setItem('spokes_native_push_token', token);
                              localStorage.setItem('spokes_native_push_type', 'NativeRelay');
                          } catch (e) {}
 
@@ -725,7 +720,16 @@ window.pushNotifications = {
                              resolve({ success: false, error: 'Failed to obtain native push encryption public key.' });
                              return;
                          }
-                         resolve(self._buildNativeRelaySubscription(event.token, nativePublicKey));
+                         resolve(self._buildNativeRelaySubscription(token, nativePublicKey));
+                     };
+
+                     tokenListener = await pushPlugin.addListener('tokenReceived', async (event) => {
+                         if (isResolved) return;
+                         isResolved = true;
+                         clearTimeout(timeoutId);
+                         cleanupListeners();
+                         log('Native: tokenReceived event fired. Token present: ' + (event.token ? 'yes' : 'no'));
+                         await finalizeNativeToken(event.token);
                      });
                      
                      // Not strictly required by FirebaseMessaging but good practice if available
@@ -754,20 +758,7 @@ window.pushNotifications = {
                              isResolved = true;
                              clearTimeout(timeoutId);
                              cleanupListeners();
-                             try {
-                                 localStorage.removeItem('spokes_push_disabled');
-                                 localStorage.setItem('spokes_native_push_token', result.token);
-                                 localStorage.setItem('spokes_native_push_type', 'NativeRelay');
-                             } catch (e) {}
-
-                             const keyInfo = await self._getNativePublicKeyInfo(log);
-                             const nativePublicKey = (keyInfo && keyInfo.publicKey ? keyInfo.publicKey : '').trim();
-                             if (!nativePublicKey) {
-                                 log('Native: refusing NativeRelay registration without a device RSA public key.');
-                                 resolve({ success: false, error: 'Failed to obtain native push encryption public key.' });
-                                 return;
-                             }
-                             resolve(self._buildNativeRelaySubscription(result.token, nativePublicKey));
+                             await finalizeNativeToken(result.token);
                          }
                      } catch (e) {
                          log('Native: getToken() threw exception: ' + e.message + '. Waiting for events...');
@@ -1102,6 +1093,15 @@ window.pushNotifications = {
             var hdrs = (window.spokesAuth && typeof window.spokesAuth.getHeaders === 'function')
                 ? await window.spokesAuth.getHeaders({ 'Content-Type': 'application/json' })
                 : { 'Content-Type': 'application/json' };
+
+            if (isCapacitor && window.spokesVault && typeof window.spokesVault.getStoredVaultKey === 'function') {
+                try {
+                    const vaultObj = await window.spokesVault.getStoredVaultKey();
+                    if (vaultObj && typeof vaultObj.key === 'string' && vaultObj.key.length > 0) {
+                        hdrs['X-Chat-Vault-Key'] = vaultObj.key;
+                    }
+                } catch (e) {}
+            }
 
             const subscriptionType = subscription.subscriptionType || subscription.SubscriptionType || (isCapacitor ? 'NativeRelay' : 'WebPush');
             const publicKey = (subscription.publicKey || subscription.PublicKey || '').trim();

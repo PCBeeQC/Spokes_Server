@@ -12,9 +12,12 @@ export const MAX_RECENT_EMOJIS = 27;
 export const MAX_RECENT_GIFS = 20;
 export const AUTOCOMPLETE_LIMIT = 10;
 export const AUTOCOMPLETE_MIN_QUERY = 2;
+export const GIF_AUTO_SEARCH_MIN_QUERY = 2;
 
 const API_BASE = '/spokesapi/chat/picker';
-const GIF_SEARCH_DEBOUNCE_MS = 250;
+const GIF_SEARCH_DEBOUNCE_MS = 400;
+const GIF_CACHE_MAX_ENTRIES = 50;
+const GIF_CACHE_TTL_MS = 10 * 60 * 1000;
 const BACKSTACK_KEY = 'emojiPicker';
 const RECENT_CATEGORY = 'Recent';
 
@@ -127,6 +130,49 @@ export function promoteRecent(list, value, max) {
 // Module state
 // ---------------------------------------------------------------------------------------------
 
+/** Normalizes a GIF search query to match server/relay cache key normalization. */
+export function normalizeGifQuery(query) {
+    return (query || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** Returns true when a query is long enough to trigger automatic search-as-you-type. */
+export function shouldAutoSearchGif(query, minLength = GIF_AUTO_SEARCH_MIN_QUERY) {
+    return normalizeGifQuery(query).length >= minLength;
+}
+
+/** Bounded LRU + TTL cache for client-side GIF search pages. */
+export function createGifSearchCache(maxEntries = GIF_CACHE_MAX_ENTRIES, ttlMs = GIF_CACHE_TTL_MS) {
+    const entries = new Map();
+    return {
+        get(key, now = Date.now()) {
+            const entry = entries.get(key);
+            if (!entry) return null;
+            if (now - entry.storedAt > ttlMs) {
+                entries.delete(key);
+                return null;
+            }
+            // Promote to most-recently-used.
+            entries.delete(key);
+            entries.set(key, entry);
+            return entry.value;
+        },
+        set(key, value, now = Date.now()) {
+            if (entries.has(key)) entries.delete(key);
+            entries.set(key, { value, storedAt: now });
+            while (entries.size > maxEntries) {
+                const oldestKey = entries.keys().next().value;
+                entries.delete(oldestKey);
+            }
+        },
+        clear() {
+            entries.clear();
+        },
+        get size() {
+            return entries.size;
+        }
+    };
+}
+
 const state = {
     config: { strings: {}, categories: {}, gifs: { enabled: false, provider: '' } },
     dataUrl: '/data/emoji.json',
@@ -134,16 +180,22 @@ const state = {
     indexPromise: null,
     recents: { emojis: [], gifs: [] },
     recentsPromise: null,
+    gifCache: createGifSearchCache(),
     picker: null,
     escapeBound: false
 };
 
 export function configure(config, dataUrl) {
     if (config && typeof config === 'object') {
+        const prevProvider = state.config.gifs && state.config.gifs.provider;
+        const nextGifs = config.gifs || { enabled: false, provider: '' };
+        if (prevProvider !== nextGifs.provider) {
+            state.gifCache.clear();
+        }
         state.config = {
             strings: config.strings || {},
             categories: config.categories || {},
-            gifs: config.gifs || { enabled: false, provider: '' }
+            gifs: nextGifs
         };
     }
     if (dataUrl) state.dataUrl = dataUrl;
@@ -372,6 +424,10 @@ export function open(anchor, options) {
                 const first = picker.body.querySelector('.emoji-item');
                 if (first) pickEmoji(picker, first.dataset.emoji);
             } else {
+                if (picker.gif.timer) {
+                    clearTimeout(picker.gif.timer);
+                    picker.gif.timer = null;
+                }
                 runGifSearch(picker, false, true);
             }
         }
@@ -513,7 +569,7 @@ function onBodyClick(picker, e) {
     }
     const retry = e.target.closest('[data-gif-retry]');
     if (retry) {
-        runGifSearch(picker, retry.dataset.gifRetry === 'append', true);
+        runGifSearch(picker, retry.dataset.gifRetry === 'append', true, true);
     }
 }
 
@@ -657,14 +713,17 @@ function renderGifBody(picker) {
             body.appendChild(sentinel);
             if (typeof IntersectionObserver === 'function') {
                 g.observer = new IntersectionObserver((entries) => {
-                    if (entries.some((en) => en.isIntersecting)) runGifSearch(picker, true);
-                }, { root: body, rootMargin: '200px' });
+                    if (!entries.some((en) => en.isIntersecting)) return;
+                    // Never eagerly auto-fetch page 2 before the user scrolls when page 1 already fills the viewport.
+                    if (body.scrollTop === 0 && body.scrollHeight > body.clientHeight) return;
+                    runGifSearch(picker, true);
+                }, { root: body, rootMargin: '60px' });
                 g.observer.observe(sentinel);
             }
         }
         return;
     }
-    if (query) {
+    if (query && g.lastQuery === query) {
         body.appendChild(el('div', 'spokes-emoji-empty', t('noGifs', 'No GIFs found')));
         return;
     }
@@ -679,17 +738,54 @@ function renderGifBody(picker) {
     body.appendChild(el('div', 'spokes-emoji-empty', t('typeToSearchGifs', 'Type to search GIFs')));
 }
 
-async function runGifSearch(picker, append, force) {
+function applyGifSearchPayload(g, payload, append) {
+    const seen = new Set(g.results.map((r) => r.url));
+    let added = 0;
+    for (const item of (payload && payload.results) || []) {
+        if (item && item.url && !seen.has(item.url)) {
+            seen.add(item.url);
+            g.results.push(item);
+            added++;
+        }
+    }
+    g.hasMore = Boolean(payload && payload.hasMore) && !(append && added === 0);
+    g.nextOffset = (payload && payload.nextOffset) || 0;
+    g.nextCursor = (payload && payload.nextCursor) || '';
+}
+
+async function runGifSearch(picker, append, force, bypassCache) {
     const g = picker.gif;
     const query = (picker.search.value || '').trim();
-    if (!query) {
+    if (!query || (!append && !force && !shouldAutoSearchGif(query))) {
         if (g.controller) g.controller.abort();
-        Object.assign(g, { results: [], hasMore: false, nextOffset: 0, nextCursor: '', loading: false, error: '', appendError: '' });
+        Object.assign(g, { results: [], hasMore: false, nextOffset: 0, nextCursor: '', loading: false, error: '', appendError: '', lastQuery: '' });
         renderBody(picker);
         return;
     }
     if (append && (!g.hasMore || g.loading)) return;
+    if (!append && !bypassCache && g.loading && g.lastQuery === query) return;
     if (!append && !force && g.lastQuery === query && g.results.length > 0) return;
+
+    const normalizedQuery = normalizeGifQuery(query);
+    const cacheKey = append
+        ? `${normalizedQuery}|a|${g.nextCursor || g.nextOffset || 0}`
+        : `${normalizedQuery}|p1`;
+
+    if (!bypassCache) {
+        const cachedPayload = state.gifCache.get(cacheKey);
+        if (cachedPayload) {
+            if (g.controller) g.controller.abort();
+            g.controller = null;
+            g.loading = false;
+            g.appendError = '';
+            if (!append) {
+                Object.assign(g, { results: [], hasMore: false, nextOffset: 0, nextCursor: '', error: '', lastQuery: query });
+            }
+            applyGifSearchPayload(g, cachedPayload, append);
+            renderBody(picker);
+            return;
+        }
+    }
 
     if (g.controller) g.controller.abort();
     const controller = new AbortController();
@@ -722,18 +818,10 @@ async function runGifSearch(picker, append, force) {
             const message = (payload && payload.error) || t('gifError', 'Error fetching GIFs. Please check your connection.');
             if (append) g.appendError = message; else g.error = message;
         } else {
-            const seen = new Set(g.results.map((r) => r.url));
-            let added = 0;
-            for (const item of (payload && payload.results) || []) {
-                if (item && item.url && !seen.has(item.url)) {
-                    seen.add(item.url);
-                    g.results.push(item);
-                    added++;
-                }
+            if (payload && Array.isArray(payload.results) && payload.results.length > 0) {
+                state.gifCache.set(cacheKey, payload);
             }
-            g.hasMore = Boolean(payload && payload.hasMore) && !(append && added === 0);
-            g.nextOffset = (payload && payload.nextOffset) || 0;
-            g.nextCursor = (payload && payload.nextCursor) || '';
+            applyGifSearchPayload(g, payload, append);
         }
     } catch (err) {
         if (err && err.name === 'AbortError') return;

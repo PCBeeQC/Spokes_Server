@@ -4,33 +4,15 @@
  */
 window.spokesAuth = window.spokesAuth || {};
 
-window.spokesAuth._getOriginPrefAsync = async function(Prefs, baseKey, currentOrigin, allowLegacyHost) {
+window.spokesAuth._getOriginPrefAsync = async function(Prefs, baseKey, currentOrigin) {
+    if (!Prefs || !baseKey || !currentOrigin) {
+        return null;
+    }
     const scopedKey = baseKey + '::' + currentOrigin;
     const res = await Prefs.get({ key: scopedKey });
     if (res && res.value) {
         return res.value;
     }
-
-    // Copy legacy host/global fallbacks into the origin-scoped key without deleting the legacy keys.
-    // On newer mobile shells, OriginPreferencesPlugin already isolates this WebView to its own
-    // per-origin store so retaining the legacy key carries zero cross-origin risk; on older mobile
-    // binaries without OriginPreferencesPlugin, Preferences is shared with switcher.js / index.html
-    // and other configured servers, so deleting legacy keys would break unread badges and device IDs.
-    if (allowLegacyHost && window.location && window.location.hostname) {
-        const legacyHostKey = baseKey + '_' + window.location.hostname;
-        const legacyHostRes = await Prefs.get({ key: legacyHostKey });
-        if (legacyHostRes && legacyHostRes.value) {
-            await Prefs.set({ key: scopedKey, value: legacyHostRes.value }).catch(() => {});
-            return legacyHostRes.value;
-        }
-    }
-
-    const legacyGlobalRes = await Prefs.get({ key: baseKey });
-    if (legacyGlobalRes && legacyGlobalRes.value) {
-        await Prefs.set({ key: scopedKey, value: legacyGlobalRes.value }).catch(() => {});
-        return legacyGlobalRes.value;
-    }
-
     return null;
 };
 
@@ -61,8 +43,8 @@ window.spokesAuth.getHeaders = async function(extraHeaders, targetHostname) {
                 return hdrs;
             }
             const [refreshToken, deviceId] = await Promise.all([
-                window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_refresh', currentOrigin, true),
-                window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_device_id', currentOrigin, false)
+                window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_refresh', currentOrigin),
+                window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_device_id', currentOrigin)
             ]);
             if (refreshToken) {
                 hdrs['Authorization'] = 'Bearer ' + refreshToken;
@@ -144,6 +126,10 @@ window.spokesAuth.setRefreshToken = async function(token, targetOrigin) {
     const key = 'spokes_refresh::' + resolvedOrigin;
     if (!token) {
         await window.Capacitor.Plugins.Preferences.remove({ key });
+        if (window.location && window.location.hostname) {
+            await window.Capacitor.Plugins.Preferences.remove({ key: 'spokes_refresh_' + window.location.hostname }).catch(() => {});
+        }
+        await window.Capacitor.Plugins.Preferences.remove({ key: 'spokes_refresh' }).catch(() => {});
     } else {
         await window.Capacitor.Plugins.Preferences.set({ key, value: token });
     }
@@ -157,11 +143,48 @@ window.spokesAuth.getRefreshToken = async function() {
         const currentOrigin = window.spokesAuth.getCanonicalOrigin();
         if (!Prefs || !currentOrigin) return null;
 
-        return await window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_refresh', currentOrigin, true);
+        return await window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_refresh', currentOrigin);
     } catch (e) {
         console.warn('[SpokesAuth] Failed to read refresh token:', e);
         return null;
     }
+};
+
+/**
+ * Resolve the stable mobile device ID for the current origin.
+ * Tries pushNotifications.getDeviceId(), then falls back to origin-scoped Preferences.
+ * Generates and persists a new UUID only when options.createIfMissing === true.
+ * @param {{ createIfMissing?: boolean }} [options]
+ * @returns {Promise<string>}
+ */
+window.spokesAuth.resolveMobileDeviceIdAsync = async function(options) {
+    const createIfMissing = Boolean(options && options.createIfMissing === true);
+    let deviceId = '';
+    try {
+        if (window.pushNotifications && typeof window.pushNotifications.getDeviceId === 'function') {
+            deviceId = (await window.pushNotifications.getDeviceId()) || '';
+        }
+    } catch (e) {}
+
+    if (!deviceId) {
+        const origin = window.spokesAuth.getCanonicalOrigin();
+        const Prefs = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Preferences;
+        if (origin && Prefs) {
+            const devPrefKey = 'spokes_device_id::' + origin;
+            try {
+                const existing = await Prefs.get({ key: devPrefKey });
+                deviceId = (existing && existing.value) || '';
+            } catch (e) {}
+            if (!deviceId && createIfMissing) {
+                deviceId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+                    ? crypto.randomUUID()
+                    : (Date.now().toString(36) + Math.random().toString(36).slice(2));
+                try { await Prefs.set({ key: devPrefKey, value: deviceId }); } catch (e) {}
+            }
+        }
+    }
+
+    return deviceId || '';
 };
 
 /**
@@ -227,8 +250,8 @@ window.spokesAuth.refreshSessionAsync = async function() {
             }
             const deviceIdKey = 'spokes_device_id::' + currentOrigin;
             const [refreshToken, initialDeviceId] = await Promise.all([
-                withTimeout(window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_refresh', currentOrigin, true), PREFS_TIMEOUT_MS, null),
-                withTimeout(window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_device_id', currentOrigin, false), PREFS_TIMEOUT_MS, null)
+                withTimeout(window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_refresh', currentOrigin), PREFS_TIMEOUT_MS, null),
+                withTimeout(window.spokesAuth._getOriginPrefAsync(Prefs, 'spokes_device_id', currentOrigin), PREFS_TIMEOUT_MS, null)
             ]);
 
             if (!refreshToken) {
@@ -373,12 +396,84 @@ window.spokesAuth.isCapacitorNative = function() {
     return Boolean(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 };
 
-window.spokesAuth.isRedirectingToLogin = function() {
-    return Boolean(window._spokesRedirectingToLogin);
+const AUTO_LOGIN_LOOP_KEY = 'spokes_auto_login_attempts';
+const AUTO_LOGIN_LOOP_WINDOW_MS = 15000;
+const AUTO_LOGIN_LOOP_MAX_ATTEMPTS = 2;
+
+window.spokesAuth.clearAutoLoginLoopState = function() {
+    try {
+        sessionStorage.removeItem(AUTO_LOGIN_LOOP_KEY);
+    } catch (e) {}
 };
 
-window.spokesAuth.hasOpenSsoAuth = function() {
-    return typeof window.openSsoAuth === 'function';
+/**
+ * Resolves the canonical navigation target when an interactive Blazor circuit renders
+ * <RedirectToLogin /> as unauthenticated. Deterministically catches HTTP-on-HTTPS mismatches,
+ * reverse-proxy WebSocket cookie drops (HTTP authenticated, /_blazor unauthenticated), and
+ * rapid redirect loops (via sessionStorage so it still breaks loops when cookies are blocked).
+ *
+ * @param {string|null} rawReturnUrl
+ * @param {string|null} deviceId
+ * @param {{ now?: number, protocol?: string }} [options]
+ * @returns {string} Relative redirect target URL
+ */
+window.spokesAuth.resolveUnauthenticatedRedirectTarget = function(rawReturnUrl, deviceId, options) {
+    var safeReturnUrl = window.spokesAuth.getSafeRedirectUrl(rawReturnUrl, '/');
+    var buildRecoveryUrl = function(reason) {
+        var params = [];
+        if (reason && reason !== 'session_expired') {
+            params.push('reason=' + encodeURIComponent(reason));
+        }
+        if (safeReturnUrl && safeReturnUrl !== '/') {
+            params.push('returnUrl=' + encodeURIComponent(safeReturnUrl));
+        }
+        return '/session-expired' + (params.length > 0 ? '?' + params.join('&') : '');
+    };
+
+    var session = window.__spokesSession || {};
+    var bootSession = (window.__spokesBootConfig && window.__spokesBootConfig.session) || {};
+    var httpsRequiredMismatch = Boolean(session.httpsRequiredMismatch || bootSession.httpsRequiredMismatch);
+    var isHttpAuthenticated = Boolean(session.authenticated || bootSession.authenticated);
+    var protocol = (options && typeof options.protocol === 'string')
+        ? options.protocol
+        : (window.location ? window.location.protocol : '');
+
+    if (httpsRequiredMismatch && protocol === 'http:') {
+        window.spokesAuth.clearAutoLoginLoopState();
+        console.warn('[SSO] Plain HTTP detected against HTTPS-configured server; routing to diagnostic page.');
+        return buildRecoveryUrl('http_required');
+    }
+
+    if (isHttpAuthenticated) {
+        window.spokesAuth.clearAutoLoginLoopState();
+        console.warn('[SSO] HTTP page request was authenticated, but /_blazor circuit was unauthenticated; routing to diagnostic page.');
+        return buildRecoveryUrl('ws_auth_missing');
+    }
+
+    var now = (options && typeof options.now === 'number') ? options.now : Date.now();
+    try {
+        var rawState = sessionStorage.getItem(AUTO_LOGIN_LOOP_KEY);
+        var state = rawState ? JSON.parse(rawState) : null;
+        if (state && typeof state.count === 'number' && typeof state.firstAt === 'number' &&
+            (now - state.firstAt) >= 0 && (now - state.firstAt) < AUTO_LOGIN_LOOP_WINDOW_MS) {
+            if (state.count >= AUTO_LOGIN_LOOP_MAX_ATTEMPTS) {
+                window.spokesAuth.clearAutoLoginLoopState();
+                console.warn('[SSO] Rapid auto-login redirect loop detected; routing to diagnostic page.');
+                return buildRecoveryUrl('cookie_loop');
+            }
+            sessionStorage.setItem(AUTO_LOGIN_LOOP_KEY, JSON.stringify({
+                count: state.count + 1,
+                firstAt: state.firstAt
+            }));
+        } else {
+            sessionStorage.setItem(AUTO_LOGIN_LOOP_KEY, JSON.stringify({
+                count: 1,
+                firstAt: now
+            }));
+        }
+    } catch (e) {}
+
+    return '/sso/login/auto?deviceId=' + encodeURIComponent(deviceId || '') + '&returnUrl=' + encodeURIComponent(safeReturnUrl);
 };
 
 window.spokesAuth.completeDemoAccountDeletionLogout = function(isCapacitor) {

@@ -494,6 +494,7 @@
         SessionService.OnTvVideoDurationKnown += HandleTvVideoDurationKnown;
         SessionService.OnTvVideoTimeUpdated += HandleTvVideoTimeUpdated;
         SessionService.OnTvVideoEnded += HandleTvVideoEnded;
+        SessionService.OnPlaylistUpdated += HandlePlaylistUpdated;
     }
 
     private void HandleTvVideoDurationKnown(string sessionId, double duration)
@@ -534,6 +535,20 @@
         });
     }
 
+    private void HandlePlaylistUpdated(string sessionId, SlideshowStagePayload payload)
+    {
+        if (sessionId != SessionId) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            var liveAlbum = Db.Albums.GetById(AlbumId);
+            if (liveAlbum == null) return;
+            _album = liveAlbum;
+            _mediaItems = liveAlbum.Media;
+            _decryptedMediaMetadata = AlbumService.DecryptAllMediaMetadata(liveAlbum, _cachedPlainAlbumKey);
+            _currentIndex = payload.InitialIndex;
+        });
+    }
+
     private void HandleTvVideoEnded(string sessionId)
     {
         if (sessionId != SessionId) return;
@@ -552,12 +567,22 @@
             return false;
         }
 
-        var liveUser = Db.Employees.GetById(_currentUser.Id);
-        if (liveUser is not { IsActiveUnsuspended: true } ||
-            !liveUser.HasPermission(AppPermissions.Albums.View) ||
-            !string.Equals(session.HostUserId, liveUser.Id, StringComparison.OrdinalIgnoreCase) ||
+        if (!string.Equals(session.HostUserId, _currentUser.Id, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(session.AlbumId, AlbumId, StringComparison.OrdinalIgnoreCase) ||
-            !AlbumService.CanUserViewAlbum(AlbumId, liveUser.Id))
+            !SlideshowSessionService.ValidateLiveHostSessionAccess(
+                ServiceProvider,
+                _currentUser.Id,
+                AlbumId,
+                session.HostDeviceSessionId,
+                requiresUnlockedVault: session.RequiresUnlockedVault,
+                out var liveUser,
+                fallbackUser: _currentUser,
+                employeeRepo: Db.Employees,
+                deviceSessionRepo: Db.DeviceSessions,
+                albumRepo: Db.Albums,
+                albumService: AlbumService,
+                companyProfileRepo: Db.CompanyProfile) ||
+            liveUser == null)
         {
             _authorized = false;
             SessionService.EndSession(SessionId);
@@ -573,17 +598,35 @@
         _currentUser = await UserService.GetEmployeeAsync();
         var session = SessionService.GetSessionById(SessionId);
 
-        if (_currentUser is not { IsActiveUnsuspended: true } ||
-            !_currentUser.HasPermission(AppPermissions.Albums.View) ||
+        if (_currentUser == null ||
             session == null ||
             !string.Equals(session.HostUserId, _currentUser.Id, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(session.AlbumId, AlbumId, StringComparison.OrdinalIgnoreCase) ||
-            !AlbumService.CanUserViewAlbum(AlbumId, _currentUser.Id))
+            !SlideshowSessionService.ValidateLiveHostSessionAccess(
+                ServiceProvider,
+                _currentUser.Id,
+                AlbumId,
+                session.HostDeviceSessionId,
+                requiresUnlockedVault: session.RequiresUnlockedVault,
+                out var liveUser,
+                fallbackUser: _currentUser,
+                employeeRepo: Db.Employees,
+                deviceSessionRepo: Db.DeviceSessions,
+                albumRepo: Db.Albums,
+                albumService: AlbumService,
+                companyProfileRepo: Db.CompanyProfile) ||
+            liveUser == null)
         {
             _authorized = false;
+            if (session != null && _currentUser != null && string.Equals(session.HostUserId, _currentUser.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                SessionService.EndSession(SessionId);
+            }
             Nav.NavigateTo("/albums");
             return;
         }
+
+        _currentUser = liveUser;
 
         _authorized = true;
         _displayKind = session.DisplayKind;
@@ -948,6 +991,7 @@
         SessionService.OnTvVideoDurationKnown -= HandleTvVideoDurationKnown;
         SessionService.OnTvVideoTimeUpdated -= HandleTvVideoTimeUpdated;
         SessionService.OnTvVideoEnded -= HandleTvVideoEnded;
+        SessionService.OnPlaylistUpdated -= HandlePlaylistUpdated;
         if (_externalDisplayListenerRegistered)
         {
             _externalDisplayListenerRegistered = false;

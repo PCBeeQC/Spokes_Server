@@ -22,7 +22,7 @@ public class VersionMetadata
     /// <summary>
     /// The release channel: "server", "beta", "test", or "unknown" (dev builds).
     /// </summary>
-    public string Channel { get; internal set; }
+    public string Channel { get; }
 
     /// <summary>
     /// True if this build is tagged as a security patch release.
@@ -72,12 +72,6 @@ public class VersionMetadata
         }
 
         return candidate;
-    }
-
-    // Internal constructor for unit testing with explicit version string and channel
-    internal VersionMetadata(string rawVersion, string channel) : this(rawVersion)
-    {
-        Channel = channel;
     }
 
     public static string GetCleanVersion(string version)

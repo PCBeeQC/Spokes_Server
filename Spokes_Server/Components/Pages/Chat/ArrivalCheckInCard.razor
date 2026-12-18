@@ -1,0 +1,245 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@inject ArrivalCheckInService ArrivalService
+@inject ChatStateService ChatState
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inherits SpokesComponentBase
+
+@if (_checkIn == null)
+{
+    <MudCard Class="pa-3 chat-card-unavailable">
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.HomeWork" Style="color: var(--mud-palette-text-secondary);" Size="Size.Small" />
+            <MudText Typo="Typo.body2" Class="chat-card-italic chat-arrival-muted">@Loc["This arrival check-in is no longer available."]</MudText>
+        </div>
+    </MudCard>
+}
+else if (CompactConfirmation)
+{
+    var senderName = ResolveSenderFirstName();
+    var arrivedLocal = FormatLocalTime(_checkIn.ArrivedAtUtc ?? _checkIn.CreatedAtUtc);
+    <div class="chat-arrival-confirmation-pill d-inline-flex align-center gap-2 px-3 py-2 rounded-lg" data-arrival-confirmation="@_checkIn.Id">
+        <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Size="Size.Small" />
+        <MudText Typo="Typo.body2" Class="chat-arrival-confirmation-text">
+            @string.Format(Loc["{0} made it to {1} safely at {2}"].Value, senderName, _checkIn.PlaceLabel, arrivedLocal)
+        </MudText>
+    </div>
+}
+else
+{
+    var senderName = ResolveSenderFirstName();
+    var isSender = !string.IsNullOrEmpty(CurrentUserId) && string.Equals(CurrentUserId, _checkIn.SenderId, StringComparison.Ordinal);
+    var statusCss = _checkIn.Status switch
+    {
+        ArrivalCheckInStatus.Arrived => "is-arrived",
+        ArrivalCheckInStatus.Cancelled => "is-cancelled",
+        ArrivalCheckInStatus.Expired => "is-expired",
+        _ => "is-on-the-way"
+    };
+
+    var alignClass = (_checkIn.Status is ArrivalCheckInStatus.Cancelled or ArrivalCheckInStatus.Expired) && string.IsNullOrWhiteSpace(_checkIn.Note)
+        ? "align-center"
+        : "align-start";
+
+    <MudCard Class="@($"pa-3 chat-arrival-card {statusCss}")" data-arrival-checkin-id="@_checkIn.Id" data-arrival-status="@_checkIn.Status.ToString()">
+        <div class="@($"d-flex {alignClass} gap-3")">
+            <MudAvatar Size="Size.Medium" Class="@($"flex-shrink-0 chat-arrival-avatar {statusCss}")">
+                <MudIcon Icon="@GetStatusIcon(_checkIn.Status)" Size="Size.Small" />
+            </MudAvatar>
+
+            <div class="chat-flex-min0 flex-grow-1">
+                @if (_checkIn.Status == ArrivalCheckInStatus.OnTheWay)
+                {
+                    <MudText Typo="Typo.subtitle1" Class="chat-arrival-title">
+                        @string.Format(Loc["{0} is on the way to {1}"].Value, senderName, _checkIn.PlaceLabel)
+                    </MudText>
+                    <MudText Typo="Typo.caption" Class="d-block mt-1 chat-arrival-muted">
+                        @(_checkIn.IsAutomaticMonitoringArmed
+                            ? Loc["Will notify this chat automatically upon arrival"]
+                            : Loc["Started at {0} • Manual check-in"].Value.Replace("{0}", FormatLocalTime(_checkIn.CreatedAtUtc)))
+                    </MudText>
+                }
+                else if (_checkIn.Status == ArrivalCheckInStatus.Arrived)
+                {
+                    <MudText Typo="Typo.subtitle1" Class="chat-arrival-title">
+                        @string.Format(Loc["{0} made it to {1} safely!"].Value, senderName, _checkIn.PlaceLabel)
+                    </MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Success" Class="d-block mt-1" Style="font-weight: 600;">
+                        @string.Format(Loc["Arrived at {0}"].Value, FormatLocalTime(_checkIn.ArrivedAtUtc ?? _checkIn.CreatedAtUtc))
+                        @if (_checkIn.ArrivalMethod is ArrivalTriggerMethod.AutoWifi or ArrivalTriggerMethod.AutoGeofence)
+                        {
+                            <span> · @Loc["Confirmed automatically"]</span>
+                        }
+                    </MudText>
+                }
+                else if (_checkIn.Status == ArrivalCheckInStatus.Cancelled)
+                {
+                    <MudText Typo="Typo.subtitle2" Class="chat-arrival-title chat-arrival-muted">
+                        @string.Format(Loc["{0}'s check-in to {1} was cancelled"].Value, senderName, _checkIn.PlaceLabel)
+                    </MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.subtitle2" Class="chat-arrival-title chat-arrival-muted">
+                        @string.Format(Loc["{0}'s check-in to {1} expired"].Value, senderName, _checkIn.PlaceLabel)
+                    </MudText>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(_checkIn.Note))
+                {
+                    <MudText Typo="Typo.body2" Class="mt-2 chat-arrival-note">@_checkIn.Note</MudText>
+                }
+
+                @if (_checkIn.Status == ArrivalCheckInStatus.OnTheWay && isSender)
+                {
+                    <div class="d-flex flex-wrap align-center gap-2 mt-3">
+                        <MudButton Variant="Variant.Filled"
+                                   Color="Color.Success"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.Home"
+                                   Disabled="_isUpdating"
+                                   OnClick="MarkMadeItHomeAsync">
+                            @Loc["I Made It Home"]
+                        </MudButton>
+                        <MudButton Variant="Variant.Text"
+                                   Color="Color.Default"
+                                   Size="Size.Small"
+                                   Disabled="_isUpdating"
+                                   OnClick="CancelCheckInAsync">
+                            @Loc["Cancel"]
+                        </MudButton>
+                    </div>
+                }
+            </div>
+        </div>
+    </MudCard>
+}
+
+@code {
+    [Parameter] public string CheckInId { get; set; } = string.Empty;
+    [Parameter] public string? CurrentUserId { get; set; }
+    [Parameter] public List<Employee> Employees { get; set; } = [];
+    [Parameter] public bool CompactConfirmation { get; set; }
+
+    private ArrivalCheckIn? _checkIn;
+    private bool _isUpdating;
+
+    protected override void OnInitialized()
+    {
+        ChatState.ArrivalCheckInUpdated += HandleCheckInUpdated;
+        LoadCheckIn();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (_checkIn == null || !string.Equals(_checkIn.Id, CheckInId, StringComparison.Ordinal))
+        {
+            LoadCheckIn();
+        }
+    }
+
+    private void LoadCheckIn()
+    {
+        _checkIn = string.IsNullOrWhiteSpace(CheckInId)
+            ? null
+            : ArrivalService.GetById(CheckInId);
+    }
+
+    private void HandleCheckInUpdated(ArrivalCheckIn updated)
+    {
+        if (!string.Equals(updated.Id, CheckInId, StringComparison.Ordinal)) return;
+
+        _checkIn = updated;
+        _ = SafeInvokeAsync(StateHasChanged);
+    }
+
+    private async Task MarkMadeItHomeAsync()
+    {
+        if (_checkIn == null || string.IsNullOrEmpty(CurrentUserId) || _isUpdating) return;
+
+        _isUpdating = true;
+        try
+        {
+            var result = await ArrivalService.MarkArrivedAsync(_checkIn.Id, CurrentUserId, ArrivalTriggerMethod.Manual);
+            if (!result.IsSuccess || result.Value == null)
+            {
+                Snackbar.Add(result.ErrorMessage ?? Loc["Could not confirm arrival."].Value, Severity.Error);
+                return;
+            }
+
+            _checkIn = result.Value.CheckIn;
+            await DisarmNativeBestEffortAsync(_checkIn.Id);
+        }
+        finally
+        {
+            _isUpdating = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task CancelCheckInAsync()
+    {
+        if (_checkIn == null || string.IsNullOrEmpty(CurrentUserId) || _isUpdating) return;
+
+        _isUpdating = true;
+        try
+        {
+            var result = await ArrivalService.CancelCheckInAsync(_checkIn.Id, CurrentUserId);
+            if (!result.IsSuccess || result.Value == null)
+            {
+                Snackbar.Add(result.ErrorMessage ?? Loc["Could not cancel check-in."].Value, Severity.Error);
+                return;
+            }
+
+            _checkIn = result.Value.CheckIn;
+            await DisarmNativeBestEffortAsync(_checkIn.Id);
+        }
+        finally
+        {
+            _isUpdating = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task DisarmNativeBestEffortAsync(string checkInId)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("SpokesBridge.arrival.disarmCheckIn", checkInId);
+        }
+        catch
+        {
+            // Non-mobile or disconnected circuit: safe no-op
+        }
+    }
+
+    private string ResolveSenderFirstName()
+    {
+        if (_checkIn == null) return Loc["Someone"].Value;
+        var emp = Employees.FirstOrDefault(e => string.Equals(e.Id, _checkIn.SenderId, StringComparison.Ordinal));
+        if (emp == null) return Loc["Someone"].Value;
+        return !string.IsNullOrWhiteSpace(emp.FirstName) ? emp.FirstName : emp.FullName;
+    }
+
+    private static string FormatLocalTime(DateTime utcTime)
+    {
+        var utc = utcTime.Kind == DateTimeKind.Utc ? utcTime : DateTime.SpecifyKind(utcTime, DateTimeKind.Utc);
+        return utc.ToLocalTime().ToString("t");
+    }
+
+    private static string GetStatusIcon(ArrivalCheckInStatus status) => status switch
+    {
+        ArrivalCheckInStatus.Arrived => Icons.Material.Filled.CheckCircle,
+        ArrivalCheckInStatus.Cancelled => Icons.Material.Filled.Cancel,
+        ArrivalCheckInStatus.Expired => Icons.Material.Filled.Schedule,
+        _ => Icons.Material.Filled.DirectionsCar
+    };
+
+    public override ValueTask DisposeAsync()
+    {
+        ChatState.ArrivalCheckInUpdated -= HandleCheckInUpdated;
+        return base.DisposeAsync();
+    }
+}

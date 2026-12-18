@@ -78,6 +78,7 @@ public class Employee : IDataEntity, IHasAssociatedFiles
 
     // Custom Sidebar Ordering
     public bool UsesCustomSidebarOrder { get; set; }
+    public Dictionary<string, int> CustomSiloOrder { get; set; } = [];
     public Dictionary<string, int> CustomCategoryOrder { get; set; } = [];
     public Dictionary<string, int> CustomChannelOrder { get; set; } = [];
 
@@ -147,7 +148,10 @@ public class Employee : IDataEntity, IHasAssociatedFiles
     // Dynamic Permission Group Links (Multi-role support)
     public List<string> PermissionGroupIds { get; set; } = [];
 
-    // Backward-compatibility property for single PermissionGroupId in JSON
+    // Backward-compatibility accessor for single PermissionGroupId in C# callers.
+    // Excluded from JSON serialization so ThreeWayJsonMerger and deserialization never emit or
+    // merge a redundant alias that could overwrite PermissionGroupIds.
+    [JsonIgnore]
     public string? PermissionGroupId
     {
         get => PermissionGroupIds.FirstOrDefault();
@@ -161,6 +165,22 @@ public class Employee : IDataEntity, IHasAssociatedFiles
             else if (!PermissionGroupIds.Contains(value))
             {
                 PermissionGroupIds = [value];
+            }
+        }
+    }
+
+    // Legacy read-only JSON migration hook for pre-multi-role Employee JSON files that stored only "PermissionGroupId".
+    // Never written back to JSON (getter always returns null with WhenWritingNull).
+    [JsonPropertyName("PermissionGroupId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacyPermissionGroupId
+    {
+        get => null;
+        set
+        {
+            if (!string.IsNullOrEmpty(value) && PermissionGroupIds.Count == 0)
+            {
+                PermissionGroupIds.Add(value);
             }
         }
     }

@@ -16,6 +16,8 @@ export class NoiseSuppressionManager {
                 noiseReductionLevel: 40,
                 enabled: true,
                 autoGainEnabled: options.autoGainEnabled !== false,
+                initialTransmitGateOpen: options.initialTransmitGateOpen !== false,
+                initialMuted: Boolean(options.initialMuted),
                 assetConfig: { cdnUrl: '/lib/noise-suppression/deepfilternet3' }
             });
         });

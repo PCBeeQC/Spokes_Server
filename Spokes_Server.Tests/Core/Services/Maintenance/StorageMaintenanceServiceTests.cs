@@ -323,4 +323,117 @@ public class StorageMaintenanceServiceTests : TestDataTestBase
         Assert.Null(_db.DeviceSessions.GetById("user-old-revoked"));
         Assert.NotNull(_db.DeviceSessions.GetById("user-active"));
     }
+
+    [Fact]
+    public async Task PurgeOrphanedUploadsAsync_WhenContributorThrows_AbortsFailClosedWithoutDeletingFiles()
+    {
+        var projectDir = Path.Combine(_uploadsDir, "projects", "proj-1");
+        Directory.CreateDirectory(projectDir);
+        var imageFile = Path.Combine(projectDir, "quote-cover.png");
+        await File.WriteAllTextAsync(imageFile, "image-bytes");
+        File.SetLastWriteTimeUtc(imageFile, DateTime.UtcNow.AddHours(-2));
+
+        var failingContributor = new Mock<Spokes_Server.Core.Modules.IStorageMaintenanceContributor>();
+        failingContributor.SetupGet(c => c.ModuleId).Returns("FailingModule");
+        failingContributor.Setup(c => c.CollectReferencedFilePaths(It.IsAny<HashSet<string>>()))
+            .Throws(new InvalidOperationException("Simulated repository read failure"));
+
+        var config = _serviceProvider.GetRequiredService<IConfiguration>();
+        var service = new StorageMaintenanceService(
+            _db,
+            config,
+            NullLogger<StorageMaintenanceService>.Instance,
+            [failingContributor.Object]);
+
+        var result = await service.PurgeOrphanedUploadsAsync(TimeSpan.Zero);
+
+        Assert.Equal(0, result.OrphansDeleted);
+        Assert.NotEmpty(result.Errors);
+        Assert.True(File.Exists(imageFile), "Fail-closed abort must preserve all upload files when a contributor throws.");
+    }
+
+    [Fact]
+    public async Task PurgeOrphanedPdfsAsync_WhenContributorThrows_AbortsFailClosedWithoutDeletingFiles()
+    {
+        var pdfsDir = Path.Combine(_testDataPath, "PDFs", "Quotes");
+        Directory.CreateDirectory(pdfsDir);
+        var quotePdf = Path.Combine(pdfsDir, "quote-1.pdf");
+        await File.WriteAllTextAsync(quotePdf, "%PDF-1.4");
+        File.SetLastWriteTimeUtc(quotePdf, DateTime.UtcNow.AddHours(-2));
+
+        var failingContributor = new Mock<Spokes_Server.Core.Modules.IStorageMaintenanceContributor>();
+        failingContributor.SetupGet(c => c.ModuleId).Returns("FailingModule");
+        failingContributor.Setup(c => c.CollectActivePdfRelativePaths(It.IsAny<HashSet<string>>()))
+            .Throws(new InvalidOperationException("Simulated PDF harvest failure"));
+
+        var config = _serviceProvider.GetRequiredService<IConfiguration>();
+        var service = new StorageMaintenanceService(
+            _db,
+            config,
+            NullLogger<StorageMaintenanceService>.Instance,
+            [failingContributor.Object]);
+
+        var result = await service.PurgeOrphanedPdfsAsync(TimeSpan.Zero);
+
+        Assert.Equal(0, result.OrphansDeleted);
+        Assert.NotEmpty(result.Errors);
+        Assert.True(File.Exists(quotePdf), "Fail-closed abort must preserve all cached PDFs when a contributor throws.");
+    }
+
+    [Fact]
+    public async Task PurgeOrphanedUploadsAsync_PreservesPercentEncodedEmbeddedUrls()
+    {
+        var projectDir = Path.Combine(_uploadsDir, "projects", "proj-enc");
+        Directory.CreateDirectory(projectDir);
+        var physicalFile = Path.Combine(projectDir, "cell layout 01.png");
+        await File.WriteAllTextAsync(physicalFile, "png-data");
+        File.SetLastWriteTimeUtc(physicalFile, DateTime.UtcNow.AddHours(-2));
+
+        var extracted = StorageMaintenanceService.ExtractEmbeddedFileUrls(
+            "See diagram ![Cell](/spokesapi/files/projects/proj-enc/cell%20layout%2001.png?sig=abc).");
+        var contributor = new Mock<Spokes_Server.Core.Modules.IStorageMaintenanceContributor>();
+        contributor.SetupGet(c => c.ModuleId).Returns("EncodedTest");
+        contributor.Setup(c => c.CollectReferencedFilePaths(It.IsAny<HashSet<string>>()))
+            .Callback<HashSet<string>>(set =>
+            {
+                foreach (var url in extracted) set.Add(url);
+            });
+
+        var config = _serviceProvider.GetRequiredService<IConfiguration>();
+        var service = new StorageMaintenanceService(
+            _db,
+            config,
+            NullLogger<StorageMaintenanceService>.Instance,
+            [contributor.Object]);
+
+        var result = await service.PurgeOrphanedUploadsAsync(TimeSpan.Zero);
+
+        Assert.Equal(0, result.OrphansDeleted);
+        Assert.True(File.Exists(physicalFile));
+    }
+
+    [Fact]
+    public void Database_AllRepositoriesWithAssociatedFiles_AreAccountedForByCoreMaintenance()
+    {
+        var associatedFileRepos = typeof(Database)
+            .GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Where(p =>
+            {
+                var getAll = p.PropertyType.GetMethod("GetAll", Type.EmptyTypes);
+                if (getAll == null) return false;
+                var enumInterface = getAll.ReturnType.GetInterfaces()
+                    .Prepend(getAll.ReturnType)
+                    .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEnumerable<>));
+                if (enumInterface == null) return false;
+                var entityType = enumInterface.GetGenericArguments()[0];
+                return typeof(IHasAssociatedFiles).IsAssignableFrom(entityType);
+            })
+            .Select(p => p.Name)
+            .OrderBy(n => n, StringComparer.Ordinal)
+            .ToArray();
+
+        // Guardrail: If a new IHasAssociatedFiles repository is added to Database,
+        // wire it into StorageMaintenanceService.CollectAllActiveReferencedPaths before updating this list.
+        Assert.Equal(new[] { "Albums", "ChatMessages", "Employees" }, associatedFileRepos);
+    }
 }

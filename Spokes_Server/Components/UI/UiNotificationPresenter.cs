@@ -47,7 +47,6 @@ public class UiNotificationPresenter : IUiNotificationPresenter
                 { "SenderName", notification.SenderName },
                 { "Content", notification.Content },
                 { "Initials", notification.Initials },
-                { "ChannelId", notification.ChannelId },
                 { "ChannelName", notification.ChannelName },
                 { "AvatarUrl", notification.SenderAvatarUrl! },
                 { "IsReaction", notification.IsReaction },
@@ -61,20 +60,47 @@ public class UiNotificationPresenter : IUiNotificationPresenter
                 _nav.NavigateTo($"/chat/{notification.ChannelId}");
             });
 
-    public void ShowModerationAlert(string reporterName, string reason)
-    {
-        _snackbar.Add(
+    public void ShowModerationAlert(string reporterName, string reason) =>
+        AddModerationActionSnackbar(
             string.Format(_loc?["{0} reported a message for: {1}"].Value ?? "{0} reported a message for: {1}", reporterName, reason),
             Severity.Warning,
+            Color.Warning,
+            "/admin/moderation");
+
+    public void ShowJoinRequestAlert(string requesterName, string targetName, string? siloId = null)
+    {
+        var targetUrl = !string.IsNullOrWhiteSpace(siloId)
+            ? $"/admin/moderation?tab=requests&silo={Uri.EscapeDataString(siloId)}"
+            : "/admin/moderation?tab=requests";
+
+        AddModerationActionSnackbar(
+            string.Format(_loc?["{0} requested to join {1}"].Value ?? "{0} requested to join {1}", requesterName, targetName),
+            Severity.Info,
+            Color.Primary,
+            targetUrl);
+    }
+
+    public void ShowSiloCreationRequestAlert(string requesterName, string requestedSiloName) =>
+        AddModerationActionSnackbar(
+            string.Format(_loc?["{0} requested to create a new silo: {1}"].Value ?? "{0} requested to create a new silo: {1}", requesterName, requestedSiloName),
+            Severity.Info,
+            Color.Primary,
+            "/admin/moderation?tab=silos");
+
+    private void AddModerationActionSnackbar(string message, Severity severity, Color actionColor, string targetUrl)
+    {
+        _snackbar.Add(
+            message,
+            severity,
             config =>
             {
                 config.VisibleStateDuration = 10000;
                 config.ShowCloseIcon = true;
                 config.Action = _loc?["Review"].Value ?? "Review";
-                config.ActionColor = Color.Warning;
+                config.ActionColor = actionColor;
                 config.OnClick = _ =>
                 {
-                    _nav.NavigateTo("/admin/moderation");
+                    _nav.NavigateTo(targetUrl);
                     return Task.CompletedTask;
                 };
             });

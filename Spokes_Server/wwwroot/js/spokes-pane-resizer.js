@@ -97,7 +97,7 @@
         }
         const rawStorageKey = handle.getAttribute('data-resize-storage-key') || cssVar.slice(2);
         const storageKey = isSafeStorageKey(rawStorageKey) ? rawStorageKey : null;
-        const defaultWidth = Math.round(toFiniteNumber(handle.getAttribute('data-resize-default'), 260));
+        const defaultWidth = Math.round(toFiniteNumber(handle.getAttribute('data-resize-default'), 390));
         const min = Math.round(toFiniteNumber(handle.getAttribute('data-resize-min'), 160));
         const rawMax = toFiniteNumber(handle.getAttribute('data-resize-max'), Infinity);
         const max = rawMax > 0 && Number.isFinite(rawMax) ? Math.round(rawMax) : Infinity;

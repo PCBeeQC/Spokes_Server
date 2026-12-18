@@ -20,5 +20,4 @@ public class MigrationRunSummary
     public int TotalSteps { get; set; }
     public int ExecutedSteps { get; set; }
     public int SkippedSteps { get; set; }
-    public List<string> AppliedKeys { get; set; } = [];
 }

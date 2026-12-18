@@ -49,6 +49,49 @@ export function createMonoMediaStreamDestination(audioContext) {
     return destination;
 }
 
+/**
+ * Click-free transmit gate (4 ms linear fade-in, 8 ms linear fade-out) placed post-denoiser so
+ * RNNoise / DeepFilterNet3 stay continuously calibrated during Push-to-Talk standby while emitting
+ * pure digital silence with zero pop/click on press or release.
+ */
+export function createClickFreeTransmitGate(audioContext, initialOpen = true) {
+    const gainNode = audioContext.createGain();
+    let isOpen = Boolean(initialOpen);
+    gainNode.gain.value = isOpen ? 1.0 : 0.0;
+
+    return {
+        node: gainNode,
+        isOpen() {
+            return isOpen;
+        },
+        setOpen(open, immediate = false) {
+            const next = Boolean(open);
+            const target = next ? 1.0 : 0.0;
+            if (next === isOpen && !immediate) {
+                return;
+            }
+            isOpen = next;
+            try {
+                const now = audioContext.currentTime;
+                gainNode.gain.cancelScheduledValues(now);
+                if (immediate) {
+                    gainNode.gain.setValueAtTime(target, now);
+                } else {
+                    const current = Number.isFinite(gainNode.gain.value) ? gainNode.gain.value : (next ? 0.0 : 1.0);
+                    const rampSec = next ? 0.004 : 0.008;
+                    gainNode.gain.setValueAtTime(current, now);
+                    gainNode.gain.linearRampToValueAtTime(target, now + rampSec);
+                }
+            } catch (_) {
+                gainNode.gain.value = target;
+            }
+        },
+        disconnect() {
+            try { gainNode.disconnect(); } catch (_) {}
+        }
+    };
+}
+
 export async function createVoiceConditioningStage(audioContext, initialAutoGainEnabled = true) {
     await ensureVoiceLevelerWorkletLoaded(audioContext);
 

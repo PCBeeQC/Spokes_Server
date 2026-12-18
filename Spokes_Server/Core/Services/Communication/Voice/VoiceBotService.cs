@@ -352,21 +352,20 @@ public class VoiceBotService : IVoiceBotService
         try
         {
             var roomName = LiveKitService.GetRoomName(channelId);
-            var token = new AccessToken(apiKey, apiSecret)
-                .WithIdentity("bot:spokes-voice")
-                .WithName("Spokes Voice Bot");
-
-            token.WithGrants(new VideoGrants
-            {
-                RoomJoin = true,
-                Room = roomName,
-                CanPublish = true,
-                CanPublishData = true,
-                CanSubscribe = true,
-                Hidden = false
-            });
-
-            var jwt = token.ToJwt();
+            var jwt = LiveKitService.MintAccessTokenJwt(
+                apiKey,
+                apiSecret,
+                "bot:spokes-voice",
+                "Spokes Voice Bot",
+                new VideoGrants
+                {
+                    RoomJoin = true,
+                    Room = roomName,
+                    CanPublish = true,
+                    CanPublishData = true,
+                    CanSubscribe = true,
+                    Hidden = false
+                });
             var port = GetVoicePort();
             var liveKitUrl = $"ws://127.0.0.1:{port}";
 
@@ -831,21 +830,20 @@ public class VoiceBotService : IVoiceBotService
             string jwt;
             try
             {
-                var token = new AccessToken(apiKey, apiSecret)
-                    .WithIdentity("bot:spokes-selftest")
-                    .WithName("Spokes Voice Bot Self-Test");
-
-                token.WithGrants(new VideoGrants
-                {
-                    RoomJoin = true,
-                    Room = diagRoomName,
-                    CanPublish = true,
-                    CanPublishData = false,
-                    CanSubscribe = false,
-                    Hidden = true
-                });
-
-                jwt = token.ToJwt();
+                jwt = LiveKitService.MintAccessTokenJwt(
+                    apiKey,
+                    apiSecret,
+                    "bot:spokes-selftest",
+                    "Spokes Voice Bot Self-Test",
+                    new VideoGrants
+                    {
+                        RoomJoin = true,
+                        Room = diagRoomName,
+                        CanPublish = true,
+                        CanPublishData = false,
+                        CanSubscribe = false,
+                        Hidden = true
+                    });
             }
             catch (Exception ex)
             {

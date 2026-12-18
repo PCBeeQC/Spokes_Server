@@ -15,6 +15,10 @@ public class CoreContext : ISpokesDataContext
     public virtual DemoConfigRepository DemoConfigs { get; }
     public virtual ExternalShareLinkRepository ExternalShareLinks { get; }
     public virtual ExternalGuestSessionRepository ExternalGuestSessions { get; }
+    public virtual SiloRepository Silos { get; }
+    public virtual SiloInviteLinkRepository SiloInviteLinks { get; }
+    public virtual SiloJoinRequestRepository SiloJoinRequests { get; }
+    public virtual SiloCreationRequestRepository SiloCreationRequests { get; }
 
     protected CoreContext()
     {
@@ -26,6 +30,10 @@ public class CoreContext : ISpokesDataContext
         DemoConfigs = null!;
         ExternalShareLinks = null!;
         ExternalGuestSessions = null!;
+        Silos = null!;
+        SiloInviteLinks = null!;
+        SiloJoinRequests = null!;
+        SiloCreationRequests = null!;
     }
 
     [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
@@ -37,7 +45,11 @@ public class CoreContext : ISpokesDataContext
         DeviceSessionRepository deviceSessions,
         DemoConfigRepository demoConfigs,
         ExternalShareLinkRepository? externalShareLinks = null,
-        ExternalGuestSessionRepository? externalGuestSessions = null)
+        ExternalGuestSessionRepository? externalGuestSessions = null,
+        SiloRepository? silos = null,
+        SiloInviteLinkRepository? siloInviteLinks = null,
+        SiloJoinRequestRepository? siloJoinRequests = null,
+        SiloCreationRequestRepository? siloCreationRequests = null)
     {
         CompanyProfile = companyProfile;
         OpenIdAccounts = openIdAccounts;
@@ -47,6 +59,10 @@ public class CoreContext : ISpokesDataContext
         DemoConfigs = demoConfigs;
         ExternalShareLinks = externalShareLinks!;
         ExternalGuestSessions = externalGuestSessions!;
+        Silos = silos!;
+        SiloInviteLinks = siloInviteLinks!;
+        SiloJoinRequests = siloJoinRequests!;
+        SiloCreationRequests = siloCreationRequests!;
     }
 
     public virtual BrandingConfig GetBranding() => CompanyProfile?.GetBranding() ?? new BrandingConfig();
@@ -75,7 +91,11 @@ public class CoreContext : ISpokesDataContext
             () => DeviceSessions.LoadFromDisk(),
             () => DemoConfigs.LoadFromDisk(),
             () => ExternalShareLinks?.LoadFromDisk(),
-            () => ExternalGuestSessions?.LoadFromDisk()
+            () => ExternalGuestSessions?.LoadFromDisk(),
+            () => Silos?.LoadFromDisk(),
+            () => SiloInviteLinks?.LoadFromDisk(),
+            () => SiloJoinRequests?.LoadFromDisk(),
+            () => SiloCreationRequests?.LoadFromDisk()
         );
     }
 }

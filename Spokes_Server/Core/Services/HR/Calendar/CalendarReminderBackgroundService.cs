@@ -11,7 +11,6 @@ using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication.Notifications;
-using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Communication.Notifications.Presentation;
 using Spokes_Server.Core.Services.Communication.Notifications.Routing;
@@ -77,11 +76,17 @@ public class CalendarReminderBackgroundService : BackgroundService
         using var scope = _serviceProvider.CreateScope();
         var hrContext = scope.ServiceProvider.GetRequiredService<HrContext>();
         var companyProfileRepo = scope.ServiceProvider.GetRequiredService<CompanyProfileRepository>();
+        if (!(companyProfileRepo.Get()?.IsCalendarEnabled ?? true))
+        {
+            return Task.CompletedTask;
+        }
+
         var webPush = scope.ServiceProvider.GetService<IWebPushService>();
         var pushDecision = scope.ServiceProvider.GetService<IPushDecisionService>();
 
         var notificationQueue = scope.ServiceProvider.GetService<NotificationQueueService>();
         var teams = scope.ServiceProvider.GetService<TeamRepository>()?.GetAll();
+        var silos = scope.ServiceProvider.GetService<SiloRepository>();
 
         var now = TimeZoneHelper.GetCompanyTime(companyProfileRepo);
         var minDate = now.Date.AddDays(-1);
@@ -99,7 +104,7 @@ public class CalendarReminderBackgroundService : BackgroundService
 
         foreach (var evt in events)
         {
-            var recipientIds = ResolveRecipients(evt, employees.Values, teams);
+            var recipientIds = ResolveRecipients(evt, employees.Values, teams, silos);
 
             foreach (var userId in recipientIds)
             {
@@ -209,7 +214,11 @@ public class CalendarReminderBackgroundService : BackgroundService
         }
     }
 
-    private static HashSet<string> ResolveRecipients(CalendarEvent evt, IEnumerable<Employee> activeEmployees, IEnumerable<Team>? teams = null)
+    private static HashSet<string> ResolveRecipients(
+        CalendarEvent evt,
+        IEnumerable<Employee> activeEmployees,
+        IEnumerable<Team>? teams = null,
+        SiloRepository? silos = null)
     {
         var recipientIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -252,11 +261,23 @@ public class CalendarReminderBackgroundService : BackgroundService
             }
         }
 
-        if (evt.IsCompanyWide)
+        var effectiveSilos = evt.GetEffectiveSiloIds();
+        if (evt.IsServerWideAllSilos)
         {
             foreach (var emp in activeEmployees)
             {
                 recipientIds.Add(emp.Id);
+            }
+        }
+        else if (effectiveSilos.Count > 0)
+        {
+            bool hasSilos = silos != null && silos.HasAnySilos();
+            foreach (var emp in activeEmployees)
+            {
+                if (!hasSilos || silos!.GetUserSiloIds(emp.Id).Overlaps(effectiveSilos))
+                {
+                    recipientIds.Add(emp.Id);
+                }
             }
         }
 

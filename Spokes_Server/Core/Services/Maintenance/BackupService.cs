@@ -22,32 +22,15 @@ public class BackupService : BackgroundService
         "Employees",
         "Teams",
         "CalendarEvents",
-        "HourBankAdjustments",
-        "WeeklyPlans",
         "DeviceSessions",
         "OpenIdAccounts",
         "PushSubscriptions",
-        "Projects",
-        "ProjectGroups",
-        "Boards",
-        "BoardCards",
-        "Bills",
-        "CommissionLedgerRecords",
-        "EmployerContributions",
-        "Expenses",
-        "Invoices",
-        "Purchases",
-        "RecurringExpenses",
         "Albums",
         "Polls",
         "chat",
         "chat-categories",
         "physical-voice-rooms",
-        "PublicContacts",
         "Communication",
-        "EmailAccounts",
-        "EmailInboxes",
-        "EmailSendingIdentities",
         "Uploads",
         "Attachments",
         "casdoor"
@@ -63,6 +46,7 @@ public class BackupService : BackgroundService
     private readonly BackupDestinationCoordinator? _destinationCoordinator;
     private readonly ISystemLogService? _systemLog;
     private readonly IEnumerable<Spokes_Server.Core.Modules.IBackupScopeContributor> _backupScopeContributors;
+    private readonly ICasdoorProcessController _casdoorProcessController;
 
     private int _isRunningState;
 
@@ -144,7 +128,8 @@ public class BackupService : BackgroundService
         IBackupEncryptionService? encryption,
         BackupDestinationCoordinator? destinationCoordinator,
         ISystemLogService? systemLog = null,
-        IEnumerable<Spokes_Server.Core.Modules.IBackupScopeContributor>? backupScopeContributors = null)
+        IEnumerable<Spokes_Server.Core.Modules.IBackupScopeContributor>? backupScopeContributors = null,
+        ICasdoorProcessController? casdoorProcessController = null)
     {
         _logger = logger;
         _companyProfiles = companyProfiles;
@@ -156,6 +141,7 @@ public class BackupService : BackgroundService
         _destinationCoordinator = destinationCoordinator;
         _systemLog = systemLog;
         _backupScopeContributors = backupScopeContributors ?? [];
+        _casdoorProcessController = casdoorProcessController ?? new SupervisorCasdoorProcessController(logger);
 
         PurgeLeftoverStaging();
     }
@@ -204,19 +190,21 @@ public class BackupService : BackgroundService
     private static bool IsCompletedBackupArchive(FileInfo f) =>
         BackupFileScanner.IsCompletedBackupArchiveFileName(f.Name);
 
+    private const int MaxRestoreArchiveEntries = 50_000;
+    private const long MaxRestoreUncompressedBytes = 20L * 1024 * 1024 * 1024; // 20 GB safety ceiling
+    private const long ZipBombRatioMinEntryBytes = 1024 * 1024; // Only enforce ratio check on entries > 1 MB
+    private const double MaxCompressionRatio = 100.0;
+
     private static void CreateRestrictedStagingDirectory(string dirPath, ILogger logger)
     {
         Directory.CreateDirectory(dirPath);
-        if (OperatingSystem.IsLinux())
+        try
         {
-            try
-            {
-                File.SetUnixFileMode(dirPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Failed to apply restrictive Unix permissions on staging directory: {Dir}", dirPath);
-            }
+            FileHelper.SetOwnerOnlyPermissions(dirPath, isDirectory: true);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to apply restrictive permissions on staging directory: {Dir}", dirPath);
         }
     }
 
@@ -285,14 +273,14 @@ public class BackupService : BackgroundService
             }
 
             var backupDir = Path.Combine(_dataPath, "Backups");
-            Directory.CreateDirectory(backupDir);
+            CreateRestrictedStagingDirectory(backupDir, _logger);
 
             var timestamp = DateTime.UtcNow.ToString("yyyy-MM-dd_HHmmss");
             var prefix = isManual ? "Spokes_Backup_Manual_" : "Spokes_Backup_";
 
             var extension = encrypt ? ".spkbackup" : ".zip";
             var finalBackupPath = Path.Combine(backupDir, $"{prefix}{timestamp}{extension}");
-            var tempZipPath = Path.Combine(backupDir, $"{prefix}{timestamp}.tmp.zip");
+            var tempZipPath = Path.Combine(backupDir, $"{prefix}{timestamp}.{Guid.NewGuid():N}.tmp.zip");
 
             // Scan candidate files to determine total bytes and file count
             var includeEmployeeEmails = _backupScopeContributors.Any(c => c.ShouldBackupEmployeeEmails());
@@ -309,33 +297,37 @@ public class BackupService : BackgroundService
                 // Create the zip, streaming entries and reporting progress
                 await Task.Run(async () =>
                 {
-                    using var zip = ZipFile.Open(tempZipPath, ZipArchiveMode.Create);
-                    long bytesProcessed = 0;
-                    int filesProcessed = 0;
-                    var buffer = new byte[81920];
-
-                    foreach (var (file, zipEntryName) in candidateFiles)
+                    using (var createStream = new FileStream(tempZipPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
                     {
-                        var entry = zip.CreateEntry(zipEntryName, CompressionLevel.Optimal);
-                        try
-                        {
-                            using var fileStream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 81920, useAsync: true);
-                            using var entryStream = entry.Open();
-                            int bytesRead;
-                            while ((bytesRead = await fileStream.ReadAsync(buffer)) > 0)
-                            {
-                                await entryStream.WriteAsync(buffer.AsMemory(0, bytesRead));
-                                bytesProcessed += bytesRead;
-                                ReportProgress(LocalBackupStage.Archiving, bytesProcessed, totalUncompressedBytes, filesProcessed, totalFiles, zipEntryName);
-                            }
-                        }
-                        catch (FileNotFoundException)
-                        {
-                            // File was removed concurrently between pre-scan and zip, continue gracefully
-                        }
+                        FileHelper.SetOwnerOnlyPermissions(tempZipPath, isDirectory: false);
+                        using var zip = new ZipArchive(createStream, ZipArchiveMode.Create, leaveOpen: false);
+                        long bytesProcessed = 0;
+                        int filesProcessed = 0;
+                        var buffer = new byte[81920];
 
-                        filesProcessed++;
-                        ReportProgress(LocalBackupStage.Archiving, bytesProcessed, totalUncompressedBytes, filesProcessed, totalFiles, zipEntryName);
+                        foreach (var (file, zipEntryName) in candidateFiles)
+                        {
+                            var entry = zip.CreateEntry(zipEntryName, CompressionLevel.Optimal);
+                            try
+                            {
+                                using var fileStream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 81920, useAsync: true);
+                                using var entryStream = entry.Open();
+                                int bytesRead;
+                                while ((bytesRead = await fileStream.ReadAsync(buffer)) > 0)
+                                {
+                                    await entryStream.WriteAsync(buffer.AsMemory(0, bytesRead));
+                                    bytesProcessed += bytesRead;
+                                    ReportProgress(LocalBackupStage.Archiving, bytesProcessed, totalUncompressedBytes, filesProcessed, totalFiles, zipEntryName);
+                                }
+                            }
+                            catch (FileNotFoundException)
+                            {
+                                // File was removed concurrently between pre-scan and zip, continue gracefully
+                            }
+
+                            filesProcessed++;
+                            ReportProgress(LocalBackupStage.Archiving, bytesProcessed, totalUncompressedBytes, filesProcessed, totalFiles, zipEntryName);
+                        }
                     }
                 });
 
@@ -351,8 +343,9 @@ public class BackupService : BackgroundService
                     });
 
                     await using (var input = File.OpenRead(tempZipPath))
-                    await using (var output = File.Create(finalBackupPath))
+                    await using (var output = new FileStream(finalBackupPath, FileMode.Create, FileAccess.Write, FileShare.None))
                     {
+                        FileHelper.SetOwnerOnlyPermissions(finalBackupPath, isDirectory: false);
                         await _encryption!.EncryptBackupAsync(input, output, masterPassword!, encProgress);
                     }
                 }
@@ -360,6 +353,7 @@ public class BackupService : BackgroundService
                 {
                     // Atomic move
                     File.Move(tempZipPath, finalBackupPath, overwrite: true);
+                    FileHelper.SetOwnerOnlyPermissions(finalBackupPath, isDirectory: false);
                 }
             }
             catch
@@ -575,14 +569,10 @@ public class BackupService : BackgroundService
                 CreateRestrictedStagingDirectory(stagingRootDir, targetLogger);
                 tempDecryptedZip = Path.Combine(stagingRootDir, $"spokes_decrypted_{Guid.NewGuid():N}.zip");
                 await using (var input = File.OpenRead(fullFilePath))
-                await using (var output = File.Create(tempDecryptedZip))
+                await using (var output = new FileStream(tempDecryptedZip, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
+                    FileHelper.SetOwnerOnlyPermissions(tempDecryptedZip, isDirectory: false);
                     await _encryption.DecryptBackupAsync(input, output, masterPassword, cancellationToken);
-                }
-
-                if (OperatingSystem.IsLinux())
-                {
-                    try { File.SetUnixFileMode(tempDecryptedZip, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
                 }
 
                 effectiveZipPath = tempDecryptedZip;
@@ -594,6 +584,13 @@ public class BackupService : BackgroundService
             try
             {
                 using var zip = ZipFile.OpenRead(effectiveZipPath);
+                if (zip.Entries.Count > MaxRestoreArchiveEntries)
+                {
+                    targetLogger.LogError("RestoreBackupAsync failed: archive exceeds max entry count ({Count} > {Limit})", zip.Entries.Count, MaxRestoreArchiveEntries);
+                    return BackupRestoreResult.Failed("Backup archive exceeds maximum allowed entry count.", exception: new IOException("Backup archive exceeds maximum allowed entry count."));
+                }
+
+                long declaredTotalBytes = 0;
                 foreach (var entry in zip.Entries)
                 {
                     // Reject Unix symlink entries (S_IFLNK = 0xA000 in upper 16 bits of ExternalAttributes)
@@ -601,6 +598,21 @@ public class BackupService : BackgroundService
                     {
                         targetLogger.LogError("RestoreBackupAsync failed: zip entry '{Entry}' is a symbolic link", entry.FullName);
                         return BackupRestoreResult.Failed("Backup archive contains prohibited symbolic link entries.", exception: new IOException("Backup archive contains prohibited symbolic link entries."));
+                    }
+
+                    declaredTotalBytes += Math.Max(0L, entry.Length);
+                    if (declaredTotalBytes > MaxRestoreUncompressedBytes)
+                    {
+                        targetLogger.LogError("RestoreBackupAsync failed: archive declared uncompressed size exceeds safety cap");
+                        return BackupRestoreResult.Failed("Backup archive exceeds maximum allowed uncompressed size.", exception: new IOException("Backup archive exceeds maximum allowed uncompressed size."));
+                    }
+
+                    if (entry.Length >= ZipBombRatioMinEntryBytes &&
+                        entry.CompressedLength > 0 &&
+                        (double)entry.Length / entry.CompressedLength > MaxCompressionRatio)
+                    {
+                        targetLogger.LogError("RestoreBackupAsync failed: zip entry '{Entry}' exceeded compression ratio safety limit", entry.FullName);
+                        return BackupRestoreResult.Failed("Backup archive failed compression safety verification.", exception: new IOException("Backup archive failed compression safety verification."));
                     }
 
                     var safeEntryName = entry.FullName.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
@@ -641,6 +653,8 @@ public class BackupService : BackgroundService
                 {
                     int totalEntries = zip.Entries.Count;
                     int extractedCount = 0;
+                    long totalExtractedBytes = 0;
+                    var copyBuffer = new byte[81920];
 
                     foreach (var entry in zip.Entries)
                     {
@@ -667,10 +681,25 @@ public class BackupService : BackgroundService
                                 Directory.CreateDirectory(dir);
                             }
 
+                            long entryExtractedBytes = 0;
                             await using (var entryStream = entry.Open())
                             await using (var outputStream = new FileStream(stagedEntryPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
                             {
-                                await entryStream.CopyToAsync(outputStream, cancellationToken);
+                                int read;
+                                while ((read = await entryStream.ReadAsync(copyBuffer, cancellationToken)) > 0)
+                                {
+                                    entryExtractedBytes += read;
+                                    totalExtractedBytes += read;
+                                    if (totalExtractedBytes > MaxRestoreUncompressedBytes ||
+                                        (entryExtractedBytes >= ZipBombRatioMinEntryBytes &&
+                                         entry.CompressedLength > 0 &&
+                                         (double)entryExtractedBytes / entry.CompressedLength > MaxCompressionRatio))
+                                    {
+                                        targetLogger.LogError("RestoreBackupAsync aborted: zip-bomb safety threshold exceeded during extraction of '{Entry}'", entry.FullName);
+                                        return BackupRestoreResult.Failed("Backup archive exceeded safety extraction limits.", exception: new IOException("Backup archive exceeded safety extraction limits."));
+                                    }
+                                    await outputStream.WriteAsync(copyBuffer.AsMemory(0, read), cancellationToken);
+                                }
                             }
                         }
 
@@ -683,7 +712,8 @@ public class BackupService : BackgroundService
                 // 2b. Unwrap GitHub zipball top-level directory (e.g. "owner-repo-sha/" + optional "TargetFolder/")
                 var stagingRootWithoutTrailingSep = fullStagingPath.TrimEnd(Path.DirectorySeparatorChar);
                 var configuredGitHubFolder = _companyProfiles.Get()?.Backup.GitHub.TargetFolder;
-                var effectiveStagingRoot = ResolveEffectiveBackupStagingRoot(stagingRootWithoutTrailingSep, configuredGitHubFolder);
+                var moduleRootMarkers = _backupScopeContributors.SelectMany(c => c.GetDataDirectoryNames());
+                var effectiveStagingRoot = ResolveEffectiveBackupStagingRoot(stagingRootWithoutTrailingSep, configuredGitHubFolder, moduleRootMarkers);
                 if (!effectiveStagingRoot.StartsWith(stagingRootWithoutTrailingSep, StringComparison.OrdinalIgnoreCase))
                 {
                     effectiveStagingRoot = stagingRootWithoutTrailingSep;
@@ -800,7 +830,10 @@ public class BackupService : BackgroundService
         }
     }
 
-    internal static string ResolveEffectiveBackupStagingRoot(string stagingRoot, string? configuredGitHubTargetFolder = null)
+    internal static string ResolveEffectiveBackupStagingRoot(
+        string stagingRoot,
+        string? configuredGitHubTargetFolder = null,
+        IEnumerable<string>? additionalRootMarkers = null)
     {
         var fullRoot = Path.GetFullPath(stagingRoot);
         if (!Directory.Exists(fullRoot))
@@ -808,8 +841,22 @@ public class BackupService : BackgroundService
             return fullRoot;
         }
 
+        HashSet<string> rootMarkers = PrimarySpokesRootMarkers;
+        if (additionalRootMarkers != null)
+        {
+            var merged = new HashSet<string>(PrimarySpokesRootMarkers, StringComparer.OrdinalIgnoreCase);
+            foreach (var marker in additionalRootMarkers)
+            {
+                if (!string.IsNullOrWhiteSpace(marker))
+                {
+                    merged.Add(marker);
+                }
+            }
+            rootMarkers = merged;
+        }
+
         // Standard backup archive: root already contains Spokes data folders or direct files
-        if (HasPrimarySpokesMarkers(fullRoot))
+        if (HasPrimarySpokesMarkers(fullRoot, rootMarkers))
         {
             return fullRoot;
         }
@@ -830,7 +877,7 @@ public class BackupService : BackgroundService
 
         // Unwrap GitHub zipball top-level wrapper directory (e.g. "owner-repo-sha/")
         var repoRoot = topDirs[0];
-        if (HasPrimarySpokesMarkers(repoRoot))
+        if (HasPrimarySpokesMarkers(repoRoot, rootMarkers))
         {
             return repoRoot;
         }
@@ -851,7 +898,7 @@ public class BackupService : BackgroundService
         var current = repoRoot;
         for (int depth = 0; depth < 8; depth++)
         {
-            if (HasPrimarySpokesMarkers(current))
+            if (HasPrimarySpokesMarkers(current, rootMarkers))
             {
                 return current;
             }
@@ -868,7 +915,7 @@ public class BackupService : BackgroundService
 
             var nextDir = subDirs[0];
             if (Path.GetFileName(nextDir).Equals("Data", StringComparison.OrdinalIgnoreCase) &&
-                !HasPrimarySpokesMarkers(nextDir))
+                !HasPrimarySpokesMarkers(nextDir, rootMarkers))
             {
                 break;
             }
@@ -876,14 +923,14 @@ public class BackupService : BackgroundService
             current = nextDir;
         }
 
-        if (HasPrimarySpokesMarkers(current))
+        if (HasPrimarySpokesMarkers(current, rootMarkers))
         {
             return current;
         }
 
         // Fallback when repository also contains sibling files/folders (e.g. README.md) alongside TargetFolder:
         // locate a unique directory under repoRoot containing Spokes core markers (Settings/company.json, Settings/system_config.json, or keys/).
-        var matchingRoots = FindCandidateSpokesRootsBreadthFirst(repoRoot, maxDepth: 5);
+        var matchingRoots = FindCandidateSpokesRootsBreadthFirst(repoRoot, maxDepth: 5, rootMarkers);
         if (matchingRoots.Count == 1)
         {
             return matchingRoots[0];
@@ -892,7 +939,7 @@ public class BackupService : BackgroundService
         return current;
     }
 
-    private static List<string> FindCandidateSpokesRootsBreadthFirst(string startDir, int maxDepth)
+    private static List<string> FindCandidateSpokesRootsBreadthFirst(string startDir, int maxDepth, HashSet<string> rootMarkers)
     {
         var matches = new List<string>();
         var queue = new Queue<(string Dir, int Depth)>();
@@ -901,7 +948,7 @@ public class BackupService : BackgroundService
         while (queue.Count > 0)
         {
             var (dir, depth) = queue.Dequeue();
-            if (depth > 0 && HasPrimarySpokesMarkers(dir))
+            if (depth > 0 && HasPrimarySpokesMarkers(dir, rootMarkers))
             {
                 matches.Add(dir);
                 continue; // Do not descend into an identified Spokes root
@@ -918,7 +965,7 @@ public class BackupService : BackgroundService
         return matches;
     }
 
-    private static bool HasPrimarySpokesMarkers(string dir)
+    private static bool HasPrimarySpokesMarkers(string dir, HashSet<string> rootMarkers)
     {
         if (File.Exists(Path.Combine(dir, "casdoor.enabled")))
         {
@@ -928,7 +975,7 @@ public class BackupService : BackgroundService
         foreach (var subDir in Directory.GetDirectories(dir))
         {
             var name = Path.GetFileName(subDir);
-            if (PrimarySpokesRootMarkers.Contains(name))
+            if (rootMarkers.Contains(name))
             {
                 return true;
             }
@@ -999,60 +1046,11 @@ public class BackupService : BackgroundService
                 targetLogger.LogWarning(syncEx, "Could not sync restored Casdoor configuration to /app/casdoor.");
             }
 
-            // 3. Restart Casdoor via supervisorctl and wait for exit
-            var psi = new System.Diagnostics.ProcessStartInfo("supervisorctl", "restart casdoor")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-
-            using var process = System.Diagnostics.Process.Start(psi);
-            if (process == null)
-            {
-                return false;
-            }
-
-            var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
-            var output = await outputTask;
-            var error = await errorTask;
-            targetLogger.LogInformation("Restarted builtin Casdoor after backup restore (exit code {ExitCode}, output: {Output}).", process.ExitCode, output.Trim());
-            if (!string.IsNullOrWhiteSpace(error))
-            {
-                targetLogger.LogWarning("Supervisor restart casdoor stderr: {Error}", error.Trim());
-            }
-
-            // Note: When casdoor was previously in STOPPED state (such as on an unconfigured container),
-            // 'supervisorctl restart casdoor' outputs 'casdoor: ERROR (not running)' followed by 'casdoor: started'
-            // and exits with a non-zero status code even though Casdoor was started.
-            var casdoorStarted = process.ExitCode == 0 || output.Contains("started", StringComparison.OrdinalIgnoreCase);
+            // 3. Restart Casdoor via canonical ICasdoorProcessController and wait for OIDC readiness
+            var casdoorStarted = await _casdoorProcessController.RestartAsync(cancellationToken);
             if (casdoorStarted)
             {
-                // 4. Wait until Casdoor's OIDC discovery endpoint is listening on port 8000 so that
-                // when Spokes_Server restarts and redirects to /sso/login/auto, OIDC Challenge() succeeds immediately.
-                using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                while (sw.Elapsed < TimeSpan.FromSeconds(15) && !cancellationToken.IsCancellationRequested)
-                {
-                    try
-                    {
-                        using var response = await httpClient.GetAsync("http://127.0.0.1:8000/.well-known/openid-configuration", cancellationToken);
-                        if (response.IsSuccessStatusCode)
-                        {
-                            targetLogger.LogInformation("Builtin Casdoor OIDC discovery ready after {Elapsed:0.0}s.", sw.Elapsed.TotalSeconds);
-                            break;
-                        }
-                    }
-                    catch
-                    {
-                        // Casdoor is still starting up
-                    }
-
-                    await Task.Delay(250, cancellationToken);
-                }
+                await _casdoorProcessController.WaitForOidcReadyAsync(TimeSpan.FromSeconds(15), cancellationToken);
             }
 
             return casdoorStarted;

@@ -12,6 +12,7 @@ using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Communication;
+using Spokes_Server.Core.Models.Communication.Integrations;
 using Spokes_Server.Core.Models.Communication.Notifications;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
@@ -22,6 +23,7 @@ using Spokes_Server.Core.Services.Communication.Notifications.Presentation;
 using Spokes_Server.Core.Services.Communication.Notifications.WebPush;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Silos;
 using Spokes_Server.Core.Services.Storage;
 
 namespace Spokes_Server.Core.Services.Communication.Notifications.Routing;
@@ -43,7 +45,13 @@ public class NotificationRoutingService : INotificationRoutingService
     private readonly ChatChannelRepository _chatChannels;
     private readonly ChatMessageRepository _chatMessages;
     private readonly ReportedMessageRepository? _reportedMessages;
+    private readonly BotIntegrationRepository? _bots;
+    private readonly ChannelWebhookRepository? _webhooks;
     private readonly CompanyProfileRepository _companyProfile;
+    private readonly SiloRepository? _silos;
+    private readonly SiloJoinRequestRepository? _siloJoinRequests;
+    private readonly SiloCreationRequestRepository? _siloCreationRequests;
+    private readonly OpenIdAccountRepository? _openIdAccounts;
     private readonly ILogger<NotificationRoutingService> _logger;
     private readonly IChatChannelAccessService _chatAccess;
 
@@ -136,9 +144,15 @@ public class NotificationRoutingService : INotificationRoutingService
         _crypto = crypto;
         _pushTokenService = pushTokenService ?? (dataProtection != null ? new PushTokenService(dataProtection) : null);
         _companyProfile = coreContext.CompanyProfile;
+        _silos = coreContext.Silos;
+        _siloJoinRequests = coreContext.SiloJoinRequests;
+        _siloCreationRequests = coreContext.SiloCreationRequests;
+        _openIdAccounts = coreContext.OpenIdAccounts;
         _chatChannels = communicationContext.ChatChannels;
         _chatMessages = communicationContext.ChatMessages;
         _reportedMessages = communicationContext.ReportedMessages;
+        _bots = communicationContext.BotIntegrations;
+        _webhooks = communicationContext.ChannelWebhooks;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<NotificationRoutingService>.Instance;
         _chatAccess = chatAccess;
         _recipientFilter = recipientFilter ?? new NotificationRecipientFilter(_readStates, _chatMessages);
@@ -182,7 +196,7 @@ public class NotificationRoutingService : INotificationRoutingService
         var channels = _chatAccess.GetChannelsForUser(userId).Where(c => !c.IsArchived).ToList();
         foreach (var channel in channels)
         {
-            var notifLevel = _readStates.GetNotificationLevel(userId, channel.Id, channel.ChannelType.ToString(), channel.IsVoiceChannel);
+            var notifLevel = _readStates.GetNotificationLevel(userId, channel);
             if (notifLevel == ChatNotificationLevel.None) continue;
 
             var lastReadAt = _readStates.GetLastReadAt(userId, channel.Id);
@@ -224,19 +238,63 @@ public class NotificationRoutingService : INotificationRoutingService
             }
         }
 
-        // 3. Open Moderation Reports (populated in UnreadByThread for wake push reconciliation without altering email+chat badge total)
+        // 3. Open Moderation Reports, Pending Join Requests & Pending Silo Creation Requests
+        //    (populated in UnreadByThread for wake push reconciliation without altering email+chat badge total)
         if (includeDetails &&
-            _reportedMessages != null &&
-            ModerationAuthorizationHelper.CanModerateAny(employee) &&
-            employee!.ModerationNotificationsEnabled)
+            employee != null &&
+            employee.ModerationNotificationsEnabled &&
+            ModerationAuthorizationHelper.CanReceiveModerationAlerts(employee, _silos))
         {
-            foreach (var report in _reportedMessages.GetAll())
+            if (_reportedMessages != null && ModerationAuthorizationHelper.CanModerateAny(employee, _silos))
             {
-                var channel = ModerationAuthorizationHelper.ResolveReportChannel(report, _chatChannels, _chatMessages);
-                if (string.Equals(report.Status, ReportedMessageStatus.Open, StringComparison.OrdinalIgnoreCase) &&
-                    ModerationAuthorizationHelper.CanViewReport(employee, report, channel, _chatAccess))
+                foreach (var report in _reportedMessages.GetAll())
                 {
-                    unreadByThread![$"mod-{report.Id}"] = 1;
+                    var channel = ModerationAuthorizationHelper.ResolveReportChannel(report, _chatChannels, _chatMessages);
+                    if (string.Equals(report.Status, ReportedMessageStatus.Open, StringComparison.OrdinalIgnoreCase) &&
+                        ModerationAuthorizationHelper.CanViewReport(employee, report, channel, _chatAccess, _silos, _employees))
+                    {
+                        unreadByThread![ModerationNotificationTags.ForReport(report.Id)] = 1;
+                    }
+                }
+            }
+
+            if (_siloJoinRequests != null)
+            {
+                foreach (var joinReq in _siloJoinRequests.GetAll())
+                {
+                    if (!string.Equals(joinReq.Status, SiloJoinRequestStatus.Pending, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(joinReq.EmployeeId) &&
+                        string.Equals(joinReq.EmployeeId, employee.Id, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (SiloAuthorizationHelper.CanReviewJoinRequest(employee, joinReq, _silos, _employees, _openIdAccounts))
+                    {
+                        unreadByThread![ModerationNotificationTags.ForJoinRequest(joinReq.Id)] = 1;
+                    }
+                }
+            }
+
+            if (_siloCreationRequests != null && SiloAuthorizationHelper.CanManageAllSilos(employee))
+            {
+                foreach (var creationReq in _siloCreationRequests.GetAll())
+                {
+                    if (!string.Equals(creationReq.Status, SiloCreationRequestStatus.Pending, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(creationReq.RequesterEmployeeId, employee.Id, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    unreadByThread![ModerationNotificationTags.ForSiloCreationRequest(creationReq.Id)] = 1;
                 }
             }
         }
@@ -254,37 +312,147 @@ public class NotificationRoutingService : INotificationRoutingService
     /// <summary>
     /// Evaluates recipients and routes notifications to both in-app circuits (snackbars/audio) and WebPush.
     /// </summary>
-    public async Task RouteChatNotificationAsync(ChatMessage message, ChatChannel channel, Employee sender)
+    public Task RouteChatNotificationAsync(ChatMessage message, ChatChannel channel, Employee sender)
     {
-        var recipientIds = _chatAccess.GetUsersForChannel(channel.Id).Where(id => id != sender.Id).ToHashSet();
-        var serverName = _companyProfile.Get()?.CompanyName ?? "Spokes";
-        var isGroupChat = channel.ChannelType != ChatChannelType.Direct;
-        var channelName = isGroupChat ? channel.Name : null;
+        var (serverName, isGroupChat, channelName, formattedChannelName) = ResolveChannelNotificationMetadata(channel, sender, "Unknown Channel");
+        var baseName = $"{sender.FirstName} {sender.LastName}".Trim();
+        var isIntegration = message.IsIntegrationMessage || IntegrationIdentityHelper.IsIntegrationIdentity(sender.Id);
+        var formattedSenderName = isIntegration && !baseName.EndsWith("(BOT)", StringComparison.OrdinalIgnoreCase)
+            ? $"{baseName} (BOT)"
+            : baseName;
+        var pushTitle = formattedSenderName;
+        var inAppTitle = formattedSenderName;
+        var iconOverride = ResolveIntegrationNotificationIcon(message, sender);
+        var maskedBody = message.IsEncrypted ? "🔒 New Secure Message" : null;
+        bool isCall = message.MessageType == ChatMessageType.CallInvite;
+        string category = isCall ? NotificationCategories.Call : NotificationCategories.Chat;
+        var sentAtUtc = message.SentAt == default ? DateTime.UtcNow : message.SentAt;
 
-        var tasks = recipientIds.Select(async userId =>
-        {
-            var employee = _employees.GetById(userId);
-            if (!_recipientFilter.ShouldNotifyChat(employee, sender, channel, message))
+        return DispatchToChannelRecipientsAsync(
+            channel,
+            sender,
+            employee => _recipientFilter.ShouldNotifyChat(employee, sender, channel, message),
+            employee =>
             {
-                return;
+                bool isSilent = _rateLimiter.ShouldSuppressSound(employee, channel.Id);
+                var body = _contentDecryptor.DecryptAndFormatContent(message, channel, employee.Id, 100);
+                return DispatchChatOrReactionNotificationAsync(
+                    recipient: employee,
+                    actor: sender,
+                    message: message,
+                    channel: channel,
+                    inAppTitle: inAppTitle,
+                    pushTitle: pushTitle,
+                    inAppContent: body,
+                    pushBody: body,
+                    inAppChannelName: formattedChannelName,
+                    pushChannelName: channelName,
+                    serverName: serverName,
+                    isGroupChat: isGroupChat,
+                    isReaction: false,
+                    isCall: isCall,
+                    category: category,
+                    isSilent: isSilent,
+                    maskedBody: maskedBody,
+                    sentAtUtc: sentAtUtc,
+                    actorNameOverride: isIntegration ? formattedSenderName : null,
+                    iconOverride: iconOverride);
+            });
+    }
+
+    private string? ResolveIntegrationNotificationIcon(ChatMessage message, Employee sender)
+    {
+        var senderId = !string.IsNullOrWhiteSpace(message.SenderId) ? message.SenderId : sender.Id;
+        if (!message.IsIntegrationMessage && !IntegrationIdentityHelper.IsIntegrationIdentity(senderId))
+        {
+            return null;
+        }
+
+        // If a webhook payload explicitly overrode the avatar with a sanitized external http(s) URL, honor it.
+        if (message.IsWebhookMessage && !string.IsNullOrWhiteSpace(message.IntegrationAvatarUrl))
+        {
+            return message.IntegrationAvatarUrl;
+        }
+
+        int avatarVersion = 0;
+        if (IntegrationIdentityHelper.IsBotIdentity(senderId))
+        {
+            var botId = IntegrationIdentityHelper.ExtractBotId(senderId);
+            var bot = !string.IsNullOrEmpty(botId) ? _bots?.GetById(botId) : null;
+            if (bot != null)
+            {
+                avatarVersion = bot.AvatarVersion;
+                if (!bot.HasCustomAvatar && !string.IsNullOrWhiteSpace(bot.AvatarUrl))
+                {
+                    return bot.AvatarUrl;
+                }
             }
+        }
+        else if (IntegrationIdentityHelper.IsWebhookIdentity(senderId))
+        {
+            var webhookId = IntegrationIdentityHelper.ExtractWebhookId(senderId);
+            var webhook = !string.IsNullOrEmpty(webhookId) ? _webhooks?.GetById(webhookId) : null;
+            if (webhook != null)
+            {
+                avatarVersion = webhook.AvatarVersion;
+                if (!webhook.HasCustomAvatar && !string.IsNullOrWhiteSpace(webhook.AvatarUrl))
+                {
+                    return webhook.AvatarUrl;
+                }
+            }
+        }
 
-            bool isSilent = _rateLimiter.ShouldSuppressSound(employee!, channel.Id);
-            var title = $"{sender.FirstName} {sender.LastName}".Trim();
-            var body = _contentDecryptor.DecryptAndFormatContent(message, channel, userId, 100);
-            var maskedBody = message.IsEncrypted ? "🔒 New Secure Message" : null;
-            bool isCall = message.MessageType == ChatMessageType.CallInvite;
-            string category = isCall ? NotificationCategories.Call : NotificationCategories.Chat;
-            var formattedChannelName = channel.ChannelType == ChatChannelType.Direct && channel.ParticipantIds.Count == 2
-                ? $"DM with {sender.FullName}"
-                : (channel.Name ?? "Unknown Channel");
+        var baseUrl = GenerateAvatarUrl(senderId);
+        if (avatarVersion > 0)
+        {
+            return baseUrl.Contains('?', StringComparison.Ordinal)
+                ? $"{baseUrl}&v={avatarVersion}"
+                : $"{baseUrl}?v={avatarVersion}";
+        }
+        return baseUrl;
+    }
 
-            await DispatchChatOrReactionNotificationAsync(
-                recipient: employee!,
+    /// <summary>
+    /// Routes a Safe Arrival check-in confirmation notification to all eligible participants in the channel (excluding the sender).
+    /// </summary>
+    public Task RouteArrivalCheckInNotificationAsync(
+        ArrivalCheckIn checkIn,
+        ChatChannel channel,
+        Employee sender,
+        ChatMessage? anchorMessage = null)
+    {
+        if (checkIn == null || channel == null || sender == null) return Task.CompletedTask;
+
+        var (serverName, isGroupChat, channelName, formattedChannelName) = ResolveChannelNotificationMetadata(channel, sender, "Chat");
+        var senderFirstName = string.IsNullOrWhiteSpace(sender.FirstName) ? sender.FullName : sender.FirstName;
+        var placeLabel = string.IsNullOrWhiteSpace(checkIn.PlaceLabel) ? "Home" : checkIn.PlaceLabel.Trim();
+        var arrivedUtc = checkIn.ArrivedAtUtc ?? DateTime.UtcNow;
+        var title = $"{senderFirstName} made it to {placeLabel} safely";
+        var body = string.IsNullOrWhiteSpace(checkIn.Note)
+            ? $"Arrived safely at {placeLabel}."
+            : $"{checkIn.Note.Trim()} — Arrived safely at {placeLabel}.";
+
+        var syntheticMessage = new ChatMessage
+        {
+            Id = anchorMessage != null
+                ? anchorMessage.Id
+                : (string.IsNullOrWhiteSpace(checkIn.MessageId) ? checkIn.Id : checkIn.MessageId),
+            ChannelId = channel.Id,
+            SenderId = sender.Id,
+            SentAt = arrivedUtc,
+            IsEncrypted = false
+        };
+
+        return DispatchToChannelRecipientsAsync(
+            channel,
+            sender,
+            employee => _recipientFilter.ShouldNotifyArrival(employee, sender, channel),
+            employee => DispatchChatOrReactionNotificationAsync(
+                recipient: employee,
                 actor: sender,
-                message: message,
+                message: syntheticMessage,
                 channel: channel,
-                inAppTitle: sender.FullName,
+                inAppTitle: title,
                 pushTitle: title,
                 inAppContent: body,
                 pushBody: body,
@@ -293,14 +461,46 @@ public class NotificationRoutingService : INotificationRoutingService
                 serverName: serverName,
                 isGroupChat: isGroupChat,
                 isReaction: false,
-                isCall: isCall,
-                category: category,
-                isSilent: isSilent,
-                maskedBody: maskedBody,
-                sentAtUtc: message.SentAt == default ? DateTime.UtcNow : message.SentAt);
+                isCall: false,
+                category: NotificationCategories.Chat,
+                isSilent: false,
+                maskedBody: null,
+                sentAtUtc: arrivedUtc));
+    }
+
+    private (string ServerName, bool IsGroupChat, string? ChannelName, string FormattedChannelName) ResolveChannelNotificationMetadata(
+        ChatChannel channel,
+        Employee sender,
+        string fallbackChannelName)
+    {
+        var serverName = _companyProfile.Get()?.CompanyName ?? "Spokes";
+        var isGroupChat = channel.ChannelType != ChatChannelType.Direct;
+        var channelName = isGroupChat ? channel.Name : null;
+        var formattedChannelName = channel.ChannelType == ChatChannelType.Direct && channel.ParticipantIds.Count == 2
+            ? $"DM with {sender.FullName}"
+            : (channel.Name ?? fallbackChannelName);
+        return (serverName, isGroupChat, channelName, formattedChannelName);
+    }
+
+    private Task DispatchToChannelRecipientsAsync(
+        ChatChannel channel,
+        Employee sender,
+        Func<Employee?, bool> shouldNotify,
+        Func<Employee, Task> dispatch)
+    {
+        var recipientIds = _chatAccess.GetUsersForChannel(channel.Id)
+            .Where(id => !string.Equals(id, sender.Id, StringComparison.Ordinal))
+            .ToHashSet();
+
+        if (recipientIds.Count == 0) return Task.CompletedTask;
+
+        var tasks = recipientIds.Select(userId =>
+        {
+            var employee = _employees.GetById(userId);
+            return shouldNotify(employee) ? dispatch(employee!) : Task.CompletedTask;
         });
 
-        await Task.WhenAll(tasks);
+        return Task.WhenAll(tasks);
     }
 
     private async Task DispatchChatOrReactionNotificationAsync(
@@ -580,26 +780,186 @@ public class NotificationRoutingService : INotificationRoutingService
     }
 
     /// <summary>
-    /// Routes moderation notifications to all admins and moderators.
+    /// Routes moderation report notifications to all eligible admins, moderators, and silo managers.
     /// </summary>
     public async Task RouteModerationNotificationAsync(ReportedMessage report)
     {
         var channel = ModerationAuthorizationHelper.ResolveReportChannel(report, _chatChannels, _chatMessages);
-        var moderators = _employees.GetAll().Where(e => ModerationAuthorizationHelper.CanViewReport(e, report, channel, _chatAccess));
+        var moderators = _employees.GetAll()
+            .Where(e => ModerationAuthorizationHelper.CanViewReport(e, report, channel, _chatAccess, _silos, _employees))
+            .ToList();
 
-        foreach (var mod in moderators)
+        var tag = ModerationNotificationTags.ForReport(report.Id);
+        await DispatchModerationAlertPushAsync(
+            recipients: moderators,
+            title: "New Moderation Report",
+            body: $"A message was reported for {report.Reason}",
+            url: "/admin/moderation",
+            tag: tag,
+            delayedMessageId: report.Id,
+            sentAtUtc: report.ReportedAt == default ? DateTime.UtcNow : report.ReportedAt,
+            iconResolver: mod => GenerateAvatarUrl(mod.Id),
+            sourceReportId: report.Id,
+            sourceChannelId: channel?.Id ?? report.ChannelId,
+            sourceMessageId: report.MessageId);
+    }
+
+    /// <summary>
+    /// Routes server-wide and silo join request notifications to all eligible admins and silo managers.
+    /// </summary>
+    public async Task RouteSiloJoinRequestNotificationAsync(
+        SiloJoinRequest joinRequest,
+        string siloName,
+        string requesterName,
+        IReadOnlyCollection<string> recipientEmployeeIds,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        if (joinRequest == null || recipientEmployeeIds == null || recipientEmployeeIds.Count == 0)
         {
+            return;
+        }
+
+        var recipients = ResolveActiveEmployees(recipientEmployeeIds);
+        if (recipients.Count == 0)
+        {
+            return;
+        }
+
+        var tag = ModerationNotificationTags.ForJoinRequest(joinRequest.Id);
+        var title = $"Join Request: {siloName}";
+        var body = $"{requesterName} requested to join {siloName}.";
+        var url = !string.IsNullOrWhiteSpace(joinRequest.SiloId)
+            ? $"/admin/moderation?tab=requests&silo={Uri.EscapeDataString(joinRequest.SiloId)}"
+            : "/admin/moderation?tab=requests";
+
+        await DispatchModerationAlertPushAsync(
+            recipients: recipients,
+            title: title,
+            body: body,
+            url: url,
+            tag: tag,
+            delayedMessageId: tag,
+            sentAtUtc: joinRequest.CreatedAtUtc == default ? DateTime.UtcNow : joinRequest.CreatedAtUtc,
+            iconResolver: mod => !string.IsNullOrWhiteSpace(joinRequest.EmployeeId)
+                ? GenerateAvatarUrl(joinRequest.EmployeeId)
+                : (_pushTokenService?.GetDefaultIconUrl(mod.Id) ?? "/spokesapi/Media/Icon"),
+            sourceJoinRequestId: joinRequest.Id,
+            cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    /// Routes new silo creation request notifications to all eligible server admins and Silos.ManageAll users.
+    /// </summary>
+    public async Task RouteSiloCreationRequestNotificationAsync(
+        SiloCreationRequest creationRequest,
+        string requesterName,
+        IReadOnlyCollection<string> recipientEmployeeIds,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        if (creationRequest == null || recipientEmployeeIds == null || recipientEmployeeIds.Count == 0)
+        {
+            return;
+        }
+
+        var recipients = ResolveActiveEmployees(recipientEmployeeIds);
+        if (recipients.Count == 0)
+        {
+            return;
+        }
+
+        var siloName = string.IsNullOrWhiteSpace(creationRequest.RequestedName) ? "New Silo" : creationRequest.RequestedName.Trim();
+        var tag = ModerationNotificationTags.ForSiloCreationRequest(creationRequest.Id);
+        var title = $"New Silo Request: {siloName}";
+        var body = $"{requesterName} requested to create a new silo: {siloName}.";
+
+        await DispatchModerationAlertPushAsync(
+            recipients: recipients,
+            title: title,
+            body: body,
+            url: "/admin/moderation?tab=silos",
+            tag: tag,
+            delayedMessageId: tag,
+            sentAtUtc: creationRequest.CreatedAtUtc == default ? DateTime.UtcNow : creationRequest.CreatedAtUtc,
+            iconResolver: mod => !string.IsNullOrWhiteSpace(creationRequest.RequesterEmployeeId)
+                ? GenerateAvatarUrl(creationRequest.RequesterEmployeeId)
+                : (_pushTokenService?.GetDefaultIconUrl(mod.Id) ?? "/spokesapi/Media/Icon"),
+            sourceSiloCreationRequestId: creationRequest.Id,
+            cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    /// Sends a silent cross-device clear_notification push for a resolved moderation inbox item
+    /// (report, join request, or silo creation request).
+    /// </summary>
+    public async Task ClearModerationNotificationAsync(
+        string threadId,
+        IReadOnlyCollection<string> recipientEmployeeIds,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(threadId) || recipientEmployeeIds == null || recipientEmployeeIds.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var userId in recipientEmployeeIds.Distinct(StringComparer.Ordinal))
+        {
+            if (cancellationToken.IsCancellationRequested) break;
+            if (string.IsNullOrWhiteSpace(userId)) continue;
+
+            try
+            {
+                await _webPush.SendClearNotificationAsync(userId, threadId, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to send moderation clear notification for thread {ThreadId} to user {UserId}", threadId, userId);
+            }
+        }
+    }
+
+    private List<Employee> ResolveActiveEmployees(IReadOnlyCollection<string> employeeIds)
+    {
+        var results = new List<Employee>(employeeIds.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in employeeIds)
+        {
+            if (string.IsNullOrWhiteSpace(id) || !seen.Add(id)) continue;
+            var emp = _employees.GetById(id);
+            if (emp is { IsActive: true, IsSuspended: false, IsBanned: false })
+            {
+                results.Add(emp);
+            }
+        }
+        return results;
+    }
+
+    private async Task DispatchModerationAlertPushAsync(
+        IEnumerable<Employee> recipients,
+        string title,
+        string body,
+        string url,
+        string tag,
+        string delayedMessageId,
+        DateTime sentAtUtc,
+        Func<Employee, string> iconResolver,
+        string? sourceReportId = null,
+        string? sourceChannelId = null,
+        string? sourceMessageId = null,
+        string? sourceJoinRequestId = null,
+        string? sourceSiloCreationRequestId = null,
+        System.Threading.CancellationToken cancellationToken = default)
+    {
+        var serverName = _companyProfile.Get()?.CompanyName ?? "Spokes";
+        var actions = new object[] { new { action = "open", title = "Review" } };
+
+        foreach (var mod in recipients)
+        {
+            if (cancellationToken.IsCancellationRequested) break;
+            if (mod is not { IsActive: true, IsSuspended: false, IsBanned: false }) continue;
             if (!mod.PushNotificationsEnabled || !mod.ModerationNotificationsEnabled) continue;
 
             var tier = _pushDecision?.DetermineNotificationTier(mod.Id) ?? PresenceTier.All;
             if (tier == PresenceTier.None) continue;
-
-            var title = "New Moderation Report";
-            var body = $"A message was reported for {report.Reason}";
-            var url = "/admin/moderation";
-            var icon = GenerateAvatarUrl(mod.Id);
-            var tag = $"mod-{report.Id}";
-            var actions = new object[] { new { action = "open", title = "Review" } };
 
             var badgeCount = GetTotalBadgeCount(mod.Id);
             var request = new PushNotificationRequest
@@ -608,23 +968,26 @@ public class NotificationRoutingService : INotificationRoutingService
                 Title = title,
                 Body = body,
                 Url = url,
-                Icon = icon,
+                Icon = iconResolver(mod),
                 Tier = tier,
                 Tag = tag,
                 ThreadId = tag,
+                ServerName = serverName,
                 Actions = actions,
                 Category = "moderation",
                 Badge = badgeCount,
-                SentAtUtc = report.ReportedAt == default ? DateTime.UtcNow : report.ReportedAt,
-                SourceReportId = report.Id,
-                SourceChannelId = channel?.Id ?? report.ChannelId,
-                SourceMessageId = report.MessageId
+                SentAtUtc = sentAtUtc,
+                SourceReportId = sourceReportId,
+                SourceChannelId = sourceChannelId,
+                SourceMessageId = sourceMessageId,
+                SourceJoinRequestId = sourceJoinRequestId,
+                SourceSiloCreationRequestId = sourceSiloCreationRequestId
             };
 
             await DispatchPushWithDelayedMobileAsync(
                 request,
                 tier,
-                () => new DelayedMobileNotification(request, report.Id, "moderation", "Moderation", TimeSpan.FromMinutes(1)));
+                () => new DelayedMobileNotification(request, delayedMessageId, tag, "Moderation", TimeSpan.FromMinutes(1)));
         }
     }
 

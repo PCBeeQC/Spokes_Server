@@ -82,12 +82,8 @@ public class BackupController : SpokesControllerBase
         var accessError = ValidateAdminBackupAccess("restore backups", out var caller);
         if (accessError != null) return accessError;
         if (_uploadService == null) return StatusCodeError(StatusCodes.Status503ServiceUnavailable, "Backup upload service unavailable.");
-        if (request == null) return BadRequestError("Upload initialization payload is required.");
 
-        var result = _uploadService.InitSession(request.FileName, request.TotalBytes, request.ChunkSizeBytes, BackupUploadScope.Admin, caller!.Id);
-        if (!result.Success) return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
-
-        return Ok(new BackupUploadInitResponse(result.UploadId, result.ChunkSizeBytes, result.TotalChunks));
+        return ExecuteInitRestoreUpload(_uploadService, request, BackupUploadScope.Admin, caller!.Id);
     }
 
     [HttpPut("restore-upload/{uploadId}/chunks/{chunkIndex:int}")]
@@ -99,18 +95,7 @@ public class BackupController : SpokesControllerBase
         if (accessError != null) return accessError;
         if (_uploadService == null) return StatusCodeError(StatusCodes.Status503ServiceUnavailable, "Backup upload service unavailable.");
 
-        var result = await _uploadService.AppendChunkAsync(
-            uploadId,
-            chunkIndex,
-            Request.Body,
-            Request.ContentLength,
-            BackupUploadScope.Admin,
-            caller!.Id,
-            ct);
-
-        if (!result.Success) return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
-
-        return Ok(new BackupUploadChunkResponse(result.ChunkIndex, result.BytesReceived, result.ExpectedTotalBytes));
+        return await ExecuteUploadRestoreChunkAsync(_uploadService, uploadId, chunkIndex, BackupUploadScope.Admin, caller!.Id, ct);
     }
 
     [HttpPost("restore-upload/{uploadId}/complete")]
@@ -121,10 +106,7 @@ public class BackupController : SpokesControllerBase
         if (accessError != null) return accessError;
         if (_uploadService == null) return StatusCodeError(StatusCodes.Status503ServiceUnavailable, "Backup upload service unavailable.");
 
-        var result = await _uploadService.CompleteSessionAsync(uploadId, BackupUploadScope.Admin, caller!.Id, ct);
-        if (!result.Success) return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
-
-        return Ok(new BackupUploadCompleteResponse(result.UploadId, result.FileName, result.FileSizeBytes));
+        return await ExecuteCompleteRestoreUploadAsync(_uploadService, uploadId, BackupUploadScope.Admin, caller!.Id, ct);
     }
 
     [HttpDelete("restore-upload/{uploadId}")]

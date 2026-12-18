@@ -28,6 +28,7 @@
     private string? _lastLobbyRoomKey;
     private MeetingService? _meetingService;
     private ISoundService? _soundService;
+    private Snackbar? _idleWarningSnackbar;
 
     protected override void OnInitialized()
     {
@@ -36,6 +37,9 @@
         _soundService = Services.GetService<ISoundService>();
         VoiceService.OnChange += OnVoiceServiceChanged;
         VoiceService.OnOutgoingCallDeclined += OnOutgoingCallDeclined;
+        VoiceService.OnIdleDisconnectWarning += OnIdleDisconnectWarning;
+        VoiceService.OnIdleDisconnectWarningCleared += OnIdleDisconnectWarningCleared;
+        VoiceService.OnDisconnectedForInactivity += OnDisconnectedForInactivity;
         if (_meetingService != null)
         {
             _meetingService.OnLobbyUpdated += OnLobbyUpdated;
@@ -84,6 +88,7 @@
                 _hasCheckedIosViPrompt = false;
                 _lastLobbyCount = 0;
                 _lastLobbyRoomKey = null;
+                _ = SafeInvokeAsync(DismissIdleWarningSnackbar);
             }
             else
             {
@@ -161,6 +166,72 @@
         });
     }
 
+    private void DismissIdleWarningSnackbar()
+    {
+        var active = _idleWarningSnackbar;
+        _idleWarningSnackbar = null;
+        if (active != null)
+        {
+            Snackbar.Remove(active);
+        }
+    }
+
+    private void OnIdleDisconnectWarning(string channelId, int remainingSeconds)
+    {
+        _ = SafeInvokeAsync(() =>
+        {
+            if (!VoiceService.IsInVoiceCall || !string.Equals(VoiceService.CurrentChannelId, channelId, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            DismissIdleWarningSnackbar();
+            int durationMs = Math.Max(remainingSeconds, 10) * 1000;
+            _idleWarningSnackbar = Snackbar.Add(
+                Loc["You've been inactive in this call and will be disconnected in 1 minute."].Value,
+                Severity.Warning,
+                config =>
+                {
+                    config.VisibleStateDuration = durationMs;
+                    config.ShowCloseIcon = true;
+                    config.Action = Loc["Stay Connected"].Value;
+                    config.ActionVariant = Variant.Filled;
+                    config.ActionColor = Color.Warning;
+                    config.OnClick = _ =>
+                    {
+                        VoiceService.AcknowledgeIdleWarning();
+                        DismissIdleWarningSnackbar();
+                        return Task.CompletedTask;
+                    };
+                });
+        });
+    }
+
+    private void OnIdleDisconnectWarningCleared(string channelId)
+    {
+        _ = SafeInvokeAsync(DismissIdleWarningSnackbar);
+    }
+
+    private void OnDisconnectedForInactivity(string channelId)
+    {
+        _ = SafeInvokeAsync(async () =>
+        {
+            DismissIdleWarningSnackbar();
+            if (VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, channelId, StringComparison.Ordinal))
+            {
+                if (Config.GetValue<bool>("Spokes_DemoMode"))
+                {
+                    DemoVoiceAdapter.DisconnectMock();
+                }
+                else
+                {
+                    await VoiceService.DisconnectAsync();
+                }
+            }
+            Snackbar.Add(Loc["You were disconnected from the voice call due to inactivity."].Value, Severity.Info);
+        });
+    }
+
     private async Task PrewarmVoiceContextAsync()
     {
         try
@@ -229,6 +300,10 @@
     {
         VoiceService.OnChange -= OnVoiceServiceChanged;
         VoiceService.OnOutgoingCallDeclined -= OnOutgoingCallDeclined;
+        VoiceService.OnIdleDisconnectWarning -= OnIdleDisconnectWarning;
+        VoiceService.OnIdleDisconnectWarningCleared -= OnIdleDisconnectWarningCleared;
+        VoiceService.OnDisconnectedForInactivity -= OnDisconnectedForInactivity;
+        DismissIdleWarningSnackbar();
         if (_meetingService != null)
         {
             _meetingService.OnLobbyUpdated -= OnLobbyUpdated;

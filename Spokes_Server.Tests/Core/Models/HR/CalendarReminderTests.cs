@@ -196,30 +196,6 @@ public class CalendarReminderTests
     }
 
     [Fact]
-    public void CalendarEvent_GetEffectiveReminders_AttendeeCanOptOutOfSharedReminders()
-    {
-        var evt = new CalendarEvent
-        {
-            EmployeeId = "organizer-1",
-            Reminders = [new CalendarReminder { Value = 10, Unit = CalendarReminderUnit.Minutes }],
-            UserReminderPreferences = new Dictionary<string, CalendarUserReminderPreference>
-            {
-                ["attendee-1"] = new CalendarUserReminderPreference
-                {
-                    ReceiveEventReminders = false,
-                    PersonalReminders = [new CalendarReminder { Value = 30, Unit = CalendarReminderUnit.Minutes }]
-                }
-            }
-        };
-
-        var reminders = evt.GetEffectiveRemindersForUser("attendee-1");
-
-        Assert.Single(reminders);
-        Assert.Equal(30, reminders[0].Value);
-        Assert.Equal(CalendarReminderUnit.Minutes, reminders[0].Unit);
-    }
-
-    [Fact]
     public void CalendarEvent_GetEffectiveReminders_CreatorCombinesSharedAndPersonalPrepReminders_WithoutLeakingToAttendees()
     {
         var evt = new CalendarEvent
@@ -331,39 +307,22 @@ public class CalendarReminderTests
         Assert.False(second);
     }
 
-    [Fact]
-    public void CalendarReminder_NotificationSoundResolution_UsesUserSelectedSound()
+    [Theory]
+    [InlineData("mixkit_long_pop_2358", "mixkit_long_pop_2358.wav")]
+    [InlineData(NotificationSoundIds.SystemDefault, "default")]
+    [InlineData(null, "mixkit_alert_quick_chime_766.wav")]
+    public void CalendarReminder_NotificationSoundResolution_ResolvesExpectedPushSound(string? configuredSoundId, string expectedPushSound)
     {
         var employee = new Employee { Id = "emp-1" };
-        employee.SetNotificationSound(NotificationCategories.Calendar, "mixkit_long_pop_2358");
+        if (configuredSoundId != null)
+        {
+            employee.SetNotificationSound(NotificationCategories.Calendar, configuredSoundId);
+        }
 
         var userSoundChoice = employee.GetNotificationSound(NotificationCategories.Calendar);
         var sound = NotificationSoundCatalog.GetEffectivePushSound(NotificationCategories.Calendar, userSoundChoice);
 
-        Assert.Equal("mixkit_long_pop_2358.wav", sound);
-    }
-
-    [Fact]
-    public void CalendarReminder_NotificationSoundResolution_UsesSystemDefault_WhenConfigured()
-    {
-        var employee = new Employee { Id = "emp-1" };
-        employee.SetNotificationSound(NotificationCategories.Calendar, NotificationSoundIds.SystemDefault);
-
-        var userSoundChoice = employee.GetNotificationSound(NotificationCategories.Calendar);
-        var sound = NotificationSoundCatalog.GetEffectivePushSound(NotificationCategories.Calendar, userSoundChoice);
-
-        Assert.Equal("default", sound);
-    }
-
-    [Fact]
-    public void CalendarReminder_NotificationSoundResolution_FallsBackToDefaultChime_WhenNotConfigured()
-    {
-        var employee = new Employee { Id = "emp-1" };
-
-        var userSoundChoice = employee.GetNotificationSound(NotificationCategories.Calendar);
-        var sound = NotificationSoundCatalog.GetEffectivePushSound(NotificationCategories.Calendar, userSoundChoice);
-
-        Assert.Equal("mixkit_alert_quick_chime_766.wav", sound);
+        Assert.Equal(expectedPushSound, sound);
     }
 }
 

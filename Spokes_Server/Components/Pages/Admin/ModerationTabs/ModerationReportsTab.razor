@@ -1,0 +1,515 @@
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Components.Dialogs.Common
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject IModerationReportService ModerationReports
+@inject ISiloService SiloService
+@inject Database Db
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject UserService UserService
+@inject FileUrlSigner FileUrls
+@inject IStringLocalizer<AppResources> Loc
+
+@if (CurrentUser?.IsEffectiveAdmin == true && _orphanedOpenCount > 0 && string.IsNullOrWhiteSpace(SelectedSiloId))
+{
+    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-4 rounded-lg">
+        <div class="d-flex flex-wrap align-center justify-space-between gap-2 w-100">
+            <MudText Typo="Typo.body2">
+                @string.Format(Loc["{0} open report(s) exist in silos you haven't joined that have no active silo manager."].Value, _orphanedOpenCount)
+            </MudText>
+            <MudSwitch T="bool"
+                       Value="@_includeOrphanedUnmanagedSilos"
+                       ValueChanged="OnToggleOrphanedFallback"
+                       Color="Color.Warning"
+                       Label="@Loc["Show Unmanaged Silo Reports"]"
+                       Class="ma-0" />
+        </div>
+    </MudAlert>
+}
+
+@if (_subTab == "history" && _counts.History > 0)
+{
+    <div class="d-flex justify-end mb-3">
+        <MudButton Variant="Variant.Outlined"
+                   Color="Color.Error"
+                   Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.DeleteSweep"
+                   OnClick="PromptClearHistoryAsync">
+            @Loc["Clear History"]
+        </MudButton>
+    </div>
+}
+
+@if (_subTab == "history")
+{
+    <div class="d-flex align-center flex-wrap gap-2 mb-4">
+        <MudChipSet T="string"
+                    SelectedValue="@_historyStatusFilter"
+                    SelectedValueChanged="OnHistoryFilterChanged"
+                    SelectionMode="SelectionMode.SingleSelection"
+                    CheckMark="false">
+            <MudChip T="string" Value="@("all")" Color="Color.Primary" Variant="@(_historyStatusFilter == "all" ? Variant.Filled : Variant.Outlined)" Size="Size.Small">
+                @string.Format(Loc["All ({0})"].Value, _counts.History)
+            </MudChip>
+            <MudChip T="string" Value="@ReportedMessageStatus.Resolved" Color="Color.Success" Variant="@(_historyStatusFilter == ReportedMessageStatus.Resolved ? Variant.Filled : Variant.Outlined)" Size="Size.Small">
+                @string.Format(Loc["Resolved ({0})"].Value, _counts.Resolved)
+            </MudChip>
+            <MudChip T="string" Value="@ReportedMessageStatus.Dismissed" Color="Color.Default" Variant="@(_historyStatusFilter == ReportedMessageStatus.Dismissed ? Variant.Filled : Variant.Outlined)" Size="Size.Small">
+                @string.Format(Loc["Dismissed ({0})"].Value, _counts.Dismissed)
+            </MudChip>
+        </MudChipSet>
+    </div>
+}
+
+@if (_subTab == "open" && _counts.Open == 0)
+{
+    <div class="d-flex flex-column align-center justify-center pa-8 text-center" style="background: var(--mud-palette-background-grey); border-radius: 16px;">
+        <MudIcon Icon="@Icons.Material.Filled.CheckCircleOutline" Size="Size.Large" Color="Color.Success" Style="font-size: 56px; opacity: 0.8;" Class="mb-3" />
+        <MudText Typo="Typo.h6" Class="mb-1">@Loc["All Clear!"]</MudText>
+        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@Loc["There are no reported messages to review."]</MudText>
+    </div>
+}
+else if (_subTab == "history" && GetActiveHistoryBucketCount() == 0)
+{
+    <div class="d-flex flex-column align-center justify-center pa-8 text-center" style="background: var(--mud-palette-background-grey); border-radius: 16px;">
+        <MudIcon Icon="@Icons.Material.Filled.History" Size="Size.Large" Style="font-size: 56px; opacity: 0.65; color: var(--mud-palette-text-secondary);" Class="mb-3" />
+        <MudText Typo="Typo.h6" Class="mb-1">@Loc["No Moderation History"]</MudText>
+        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@Loc["Resolved and dismissed reports will appear here."]</MudText>
+    </div>
+}
+else if (_filteredReports.Count == 0)
+{
+    <div class="d-flex flex-column align-center justify-center pa-8 text-center" style="background: var(--mud-palette-background-grey); border-radius: 16px;">
+        <MudIcon Icon="@Icons.Material.Filled.SearchOff" Size="Size.Large" Style="font-size: 56px; opacity: 0.65; color: var(--mud-palette-text-secondary);" Class="mb-3" />
+        <MudText Typo="Typo.h6" Class="mb-1">@Loc["No matching reports"]</MudText>
+        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@Loc["Try adjusting or clearing your search filter."]</MudText>
+    </div>
+}
+else
+{
+    <MudGrid Spacing="3">
+        @foreach (var item in _filteredReports)
+        {
+            var report = item.Report;
+            var isOpen = item.IsOpen;
+            var reportSilo = ResolveReportSilo(report);
+            var canKickFromSilo = isOpen &&
+                                  reportSilo != null &&
+                                  item.ReportedUser != null &&
+                                  reportSilo.IsMember(item.ReportedUser.Id) &&
+                                  !item.ReportedUser.IsEffectiveAdmin &&
+                                  !string.Equals(item.ReportedUser.Id, CurrentUser?.Id, StringComparison.Ordinal) &&
+                                  (CurrentUser?.IsEffectiveAdmin == true ||
+                                   (SiloService.CanManageSilo(CurrentUser, reportSilo.Id) && !reportSilo.IsManager(item.ReportedUser.Id)));
+            var canSuspendInSilo = isOpen &&
+                                   reportSilo != null &&
+                                   item.ReportedUser != null &&
+                                   reportSilo.IsMember(item.ReportedUser.Id) &&
+                                   !item.ReportedUser.IsEffectiveAdmin &&
+                                   !string.Equals(item.ReportedUser.Id, CurrentUser?.Id, StringComparison.Ordinal) &&
+                                   !reportSilo.IsManager(item.ReportedUser.Id) &&
+                                   (CurrentUser?.IsEffectiveAdmin == true ||
+                                    (SiloService.CanManageSilo(CurrentUser, reportSilo.Id) &&
+                                     !item.ReportedUser.HasAssignedPermission(AppPermissions.Admin.ManageSettings) &&
+                                     !item.ReportedUser.HasAssignedPermission(AppPermissions.Silos.ManageAll)));
+            var isSiloSuspended = reportSilo != null &&
+                                  item.ReportedUser != null &&
+                                  reportSilo.IsSuspendedMember(item.ReportedUser.Id);
+            var canGlobalSuspendBan = isOpen &&
+                                      item.ReportedUser != null &&
+                                      item.CanModerateReportedUser &&
+                                      (CurrentUser?.IsEffectiveAdmin == true || CurrentUser?.HasPermission(AppPermissions.Chat.Moderator) == true) &&
+                                      UserService.CanModerateUserTarget(CurrentUser, item.ReportedUser);
+            var hasSecondaryUserActions = canSuspendInSilo || canKickFromSilo || canGlobalSuspendBan;
+
+            <MudItem @key="report.Id" xs="12" sm="6" md="4">
+                <MudCard Elevation="0" Outlined="true" Class="h-100 d-flex flex-column moderation-card" Style="border-radius: 16px;">
+                    <MudCardContent Class="pa-4 flex-grow-1">
+                        <div class="d-flex justify-space-between align-start flex-wrap gap-2 mb-3">
+                            <div class="d-flex align-center gap-1 flex-wrap">
+                                <MudChip T="string"
+                                         Size="Size.Small"
+                                         Color="@(isOpen ? Color.Error : (string.Equals(report.Status, ReportedMessageStatus.Dismissed, StringComparison.OrdinalIgnoreCase) ? Color.Default : Color.Success))"
+                                         Class="ma-0">
+                                    @item.LocalizedStatus
+                                </MudChip>
+                                @if (report.IsDirectModerationAction)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info" Class="ma-0">
+                                        @Loc["Direct Action"]
+                                    </MudChip>
+                                }
+                                @if (reportSilo != null && string.IsNullOrWhiteSpace(SelectedSiloId))
+                                {
+                                    <SiloChip Silo="@reportSilo" Style="margin-left: 2px;" />
+                                }
+                            </div>
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@report.ReportedAt.ToLocalTime().ToString("MMM dd, h:mm tt")</MudText>
+                        </div>
+
+                        <MudText Typo="Typo.subtitle1" Style="font-weight: 700;" Class="mb-3">@string.Format(Loc["Reason: {0}"].Value, item.LocalizedReason)</MudText>
+
+                        <div class="d-flex align-center gap-2 mb-2">
+                            <EmployeeAvatar Employee="@item.ReportedUser" Size="Size.Small" ShowPresence="false" />
+                            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                                @Loc["Reported User:"] <strong style="color: var(--mud-palette-text-primary);">@item.ReportedUserName</strong>
+                            </MudText>
+                        </div>
+
+                        <div class="d-flex align-center gap-2 mb-4">
+                            <EmployeeAvatar Employee="@item.Reporter" Size="Size.Small" ShowPresence="false" />
+                            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                                @(report.IsDirectModerationAction ? Loc["Moderated By:"] : Loc["Reported By:"]) <strong style="color: var(--mud-palette-text-primary);">@item.ReporterName</strong>
+                            </MudText>
+                        </div>
+
+                        <MudText Typo="Typo.subtitle2" Class="mb-1" Style="font-weight: 600; color: var(--mud-palette-text-secondary);">@Loc["Message Snapshot"]</MudText>
+                        <div class="pa-3 rounded" style="background-color: var(--mud-palette-background-grey); max-height: 200px; overflow-y: auto; border: 1px solid var(--mud-palette-lines-default);">
+                            <MudText Typo="Typo.body2" Style="word-break: break-word;">
+                                @item.LocalizedSnapshotContent
+                            </MudText>
+                            @if (report.Attachments != null && report.Attachments.Any())
+                            {
+                                <div class="mt-2 d-flex flex-wrap gap-2">
+                                    @foreach (var att in report.Attachments)
+                                    {
+                                        if (IsSafeAttachmentUrl(att.FilePath) && att.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <img src="@FileUrls.SignUrl(att.FilePath)" alt="@att.FileName" style="max-height: 100px; max-width: 100%; border-radius: 4px;" />
+                                        }
+                                        else if (IsSafeAttachmentUrl(att.FilePath) && att.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <video playsinline webkit-playsinline src="@FileUrls.SignUrl(att.FilePath)" controls style="max-height: 100px; max-width: 100%; border-radius: 4px;"></video>
+                                        }
+                                        else
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Icon="@Icons.Material.Filled.AttachFile">@att.FileName</MudChip>
+                                        }
+                                    }
+                                </div>
+                            }
+                        </div>
+                        @if (!isOpen)
+                        {
+                            <div class="mt-4 pt-3" style="border-top: 1px solid var(--mud-palette-lines-default);">
+                                <div class="d-flex align-center justify-space-between">
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600;">@Loc["RESOLUTION"]</MudText>
+                                    @if (report.ResolvedAt.HasValue)
+                                    {
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@report.ResolvedAt.Value.ToLocalTime().ToString("MMM dd, h:mm tt")</MudText>
+                                    }
+                                </div>
+                                <div class="d-flex align-center justify-space-between mt-1">
+                                    <MudText Typo="Typo.body2">@Loc["Action:"] <strong>@item.LocalizedResolutionAction</strong></MudText>
+                                    <MudText Typo="Typo.body2">@Loc["By:"] <strong>@item.ResolvedByName</strong></MudText>
+                                </div>
+                            </div>
+                        }
+                    </MudCardContent>
+                    <MudCardActions Class="px-4 pb-4 pt-0 justify-end align-center gap-2 flex-wrap">
+                        @if (isOpen)
+                        {
+                            @if (item.CanAct)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default" OnClick="@(() => DismissReportAsync(report))">@Loc["Dismiss"]</MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete" DropShadow="false" Style="font-weight: 600;" OnClick="@(() => DeleteMessageAsync(report))">@Loc["Delete Message"]</MudButton>
+                            }
+
+                            @if (hasSecondaryUserActions)
+                            {
+                                <LazyMudMenu Icon="@Icons.Material.Filled.MoreVert"
+                                             Size="Size.Small"
+                                             Dense="true"
+                                             AnchorOrigin="Origin.BottomRight"
+                                             TransformOrigin="Origin.TopRight"
+                                             MinWidth="195px"
+                                             AriaLabel="@Loc["More user actions"]"
+                                             ContentVersion="@HashCode.Combine(report.Id, isSiloSuspended, item.ReportedUser?.IsSuspended, item.ReportedUser?.IsBanned)"
+                                             Context="closeMenu">
+                                    @if (canSuspendInSilo && reportSilo != null && item.ReportedUser != null)
+                                    {
+                                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await ToggleSiloSuspendAsync(reportSilo, item.ReportedUser); })">
+                                            <div class="d-flex align-center gap-2">
+                                                <MudIcon Icon="@Icons.Material.Filled.Gavel" Size="Size.Small" Color="@(isSiloSuspended ? Color.Success : Color.Warning)" />
+                                                <span>@(isSiloSuspended ? Loc["Unsuspend in Silo"] : Loc["Suspend in Silo"])</span>
+                                            </div>
+                                        </MudListItem>
+                                    }
+                                    @if (canKickFromSilo && reportSilo != null && item.ReportedUser != null)
+                                    {
+                                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await RemoveFromSiloAsync(reportSilo, item.ReportedUser); })">
+                                            <div class="d-flex align-center gap-2">
+                                                <MudIcon Icon="@Icons.Material.Filled.PersonRemove" Size="Size.Small" Color="Color.Error" />
+                                                <span>@Loc["Remove from Silo"]</span>
+                                            </div>
+                                        </MudListItem>
+                                    }
+                                    @if (canGlobalSuspendBan && item.ReportedUser != null)
+                                    {
+                                        @if (canSuspendInSilo || canKickFromSilo)
+                                        {
+                                            <MudDivider Class="my-1" />
+                                        }
+                                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await ToggleSuspend(item.ReportedUser.Id); })">
+                                            <div class="d-flex align-center gap-2">
+                                                <MudIcon Icon="@Icons.Material.Filled.PauseCircleOutline" Size="Size.Small" Color="@(item.ReportedUser.IsSuspended ? Color.Success : Color.Warning)" />
+                                                <span>@(item.ReportedUser.IsSuspended ? Loc["Unsuspend User"] : Loc["Suspend User"])</span>
+                                            </div>
+                                        </MudListItem>
+                                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await ToggleBan(item.ReportedUser.Id); })">
+                                            <div class="d-flex align-center gap-2">
+                                                <MudIcon Icon="@Icons.Material.Filled.Block" Size="Size.Small" Color="@(item.ReportedUser.IsBanned ? Color.Success : Color.Error)" />
+                                                <span>@(item.ReportedUser.IsBanned ? Loc["Unban User"] : Loc["Ban User"])</span>
+                                            </div>
+                                        </MudListItem>
+                                    }
+                                </LazyMudMenu>
+                            }
+                        }
+                        else if (item.CanAct)
+                        {
+                            @if (item.CanReinstateMessage)
+                            {
+                                <MudButton Size="Size.Small"
+                                           Variant="Variant.Outlined"
+                                           Color="Color.Primary"
+                                           StartIcon="@Icons.Material.Filled.Restore"
+                                           OnClick="@(() => ReinstateMessageAsync(report))">
+                                    @Loc["Reinstate Message"]
+                                </MudButton>
+                            }
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default" StartIcon="@Icons.Material.Filled.DeleteOutline" OnClick="@(() => RemoveHistoryReportAsync(item))">
+                                @Loc["Remove"]
+                            </MudButton>
+                        }
+                    </MudCardActions>
+                </MudCard>
+            </MudItem>
+        }
+    </MudGrid>
+}
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public string? SelectedSiloId { get; set; }
+    [Parameter] public string SearchQuery { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public string? ForcedSubTab { get; set; }
+
+    private string _subTab = "open";
+    private string _historyStatusFilter = "all";
+    private bool _includeOrphanedUnmanagedSilos = true;
+    private int _orphanedOpenCount;
+    private ModerationReportCounts _counts = new(0, 0, 0);
+    private IReadOnlyList<ModerationReportItem> _activeBucketItems = [];
+    private IReadOnlyList<ModerationReportItem> _filteredReports = [];
+
+    private static bool IsSafeAttachmentUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.StartsWith("//", StringComparison.Ordinal)) return false;
+        return url.StartsWith("/media/", StringComparison.OrdinalIgnoreCase) ||
+               url.StartsWith("/spokesapi/files/", StringComparison.OrdinalIgnoreCase) ||
+               url.StartsWith("/uploads/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    protected override void OnParametersSet()
+    {
+        _subTab = !string.IsNullOrWhiteSpace(ForcedSubTab) ? ForcedSubTab : "open";
+        LoadReports();
+    }
+
+    private void OnHistoryFilterChanged(string? selectedStatus)
+    {
+        _historyStatusFilter = string.IsNullOrWhiteSpace(selectedStatus) ? "all" : selectedStatus;
+        LoadReports();
+    }
+
+    private void OnToggleOrphanedFallback(bool enabled)
+    {
+        _includeOrphanedUnmanagedSilos = enabled;
+        LoadReports();
+    }
+
+    private void LoadReports()
+    {
+        var viewerId = CurrentUser?.Id;
+        _orphanedOpenCount = ModerationReports.GetOrphanedUnmanagedOpenReportCount(viewerId);
+        _counts = ModerationReports.GetCounts(viewerId, SelectedSiloId, _includeOrphanedUnmanagedSilos);
+        var activeQueueTab = _subTab == "history" ? ModerationQueueTab.History : ModerationQueueTab.Open;
+        _activeBucketItems = ModerationReports.GetReportItems(
+            activeQueueTab,
+            _historyStatusFilter,
+            searchQuery: null,
+            unknownUserLabel: Loc["Unknown"].Value,
+            localize: key => Loc[key].Value,
+            viewerEmployeeId: viewerId,
+            siloIdFilter: SelectedSiloId,
+            includeOrphanedUnmanagedSilos: _includeOrphanedUnmanagedSilos);
+        _filteredReports = ModerationReportFilterHelper.Filter(_activeBucketItems, SearchQuery);
+    }
+
+    private int GetActiveHistoryBucketCount() => _historyStatusFilter switch
+    {
+        ReportedMessageStatus.Resolved => _counts.Resolved,
+        ReportedMessageStatus.Dismissed => _counts.Dismissed,
+        _ => _counts.History
+    };
+
+    private Silo? ResolveReportSilo(ReportedMessage report)
+    {
+        var ch = ModerationAuthorizationHelper.ResolveReportChannel(report, Db.ChatChannels, Db.ChatMessages);
+        if (ch == null || (ch.ChannelType != ChatChannelType.General && ch.ChannelType != ChatChannelType.Team)) return null;
+        return SiloService.GetSilo(SiloConstants.NormalizeSiloId(ch.SiloId));
+    }
+
+    private async Task DismissReportAsync(ReportedMessage report)
+    {
+        if (CurrentUser == null) return;
+        var res = ModerationReports.DismissReport(report.Id, CurrentUser.Id);
+        if (!res.IsSuccess) { Snackbar.Add(res.ErrorMessage ?? Loc["Failed to dismiss report."].Value, Severity.Error); return; }
+        Snackbar.Add(Loc["Report dismissed."].Value, Severity.Info);
+        LoadReports();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task DeleteMessageAsync(ReportedMessage report)
+    {
+        if (CurrentUser == null) return;
+        var res = await ModerationReports.ResolveAndDeleteMessageAsync(report.Id, CurrentUser.Id);
+        if (!res.IsSuccess) { Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete message."].Value, Severity.Error); return; }
+        Snackbar.Add(Loc["Message deleted and logged in Moderation History."].Value, Severity.Success);
+        LoadReports();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task ReinstateMessageAsync(ReportedMessage report)
+    {
+        if (CurrentUser == null) return;
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Reinstate Message?"].Value,
+            Loc["Restore this message and make it visible to channel members again?"].Value,
+            yesText: Loc["Reinstate"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmed != true) return;
+
+        var res = await ModerationReports.ReinstateDeletedMessageAsync(report.Id, CurrentUser.Id);
+        if (!res.IsSuccess) { Snackbar.Add(res.ErrorMessage ?? Loc["Failed to reinstate message."].Value, Severity.Error); return; }
+        Snackbar.Add(Loc["Message reinstated."].Value, Severity.Success);
+        LoadReports();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task ToggleSiloSuspendAsync(Silo silo, Employee target)
+    {
+        if (CurrentUser == null) return;
+        var res = SiloService.ToggleSiloMemberSuspension(silo.Id, target.Id, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update silo suspension."].Value, Severity.Error);
+            return;
+        }
+        Snackbar.Add(
+            res.Value
+                ? string.Format(Loc["Suspended {0} in '{1}'."].Value, target.FullName, silo.Name)
+                : string.Format(Loc["Unsuspended {0} in '{1}'."].Value, target.FullName, silo.Name),
+            Severity.Success);
+        LoadReports();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task RemoveFromSiloAsync(Silo silo, Employee target)
+    {
+        if (CurrentUser == null) return;
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Remove from Silo?"].Value,
+            string.Format(Loc["Remove {0} from '{1}'? They will lose access to this silo's channels but keep access to any other silos they belong to."].Value, target.FullName, silo.Name),
+            yesText: Loc["Remove from Silo"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmed == true)
+        {
+            var res = SiloService.RemoveMember(silo.Id, target.Id, CurrentUser.Id);
+            if (!res.IsSuccess) { Snackbar.Add(res.ErrorMessage ?? Loc["Failed to remove user from silo."].Value, Severity.Error); return; }
+            Snackbar.Add(string.Format(Loc["Removed {0} from '{1}'."].Value, target.FullName, silo.Name), Severity.Success);
+            LoadReports();
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    private async Task RemoveHistoryReportAsync(ModerationReportItem item)
+    {
+        if (CurrentUser == null) return;
+        if (item.CanReinstateMessage)
+        {
+            var confirmed = await DialogService.ShowMessageBoxAsync(
+                Loc["Permanently Remove Report?"].Value,
+                Loc["Removing this history entry will permanently delete the moderated message and its attachments so it can no longer be reinstated."].Value,
+                yesText: Loc["Remove"].Value,
+                cancelText: Loc["Cancel"].Value);
+            if (confirmed != true) return;
+        }
+
+        var res = await ModerationReports.DeleteHistoryReportAsync(item.Report.Id, CurrentUser.Id);
+        if (!res.IsSuccess) { Snackbar.Add(res.ErrorMessage ?? Loc["Failed to remove report."].Value, Severity.Error); return; }
+        Snackbar.Add(Loc["Report removed from history."].Value, Severity.Info);
+        LoadReports();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task PromptClearHistoryAsync()
+    {
+        if (CurrentUser == null || _counts.History == 0) return;
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { x => x.ContentText, Loc["Are you sure you want to permanently remove all resolved and dismissed reports? Any deleted messages still in history will also be permanently scrubbed."].Value },
+            { x => x.ButtonText, Loc["Clear History"].Value },
+            { x => x.Color, Color.Error }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(Loc["Clear Moderation History"].Value, parameters, new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        var dialogResult = await dialog.Result;
+        if (dialogResult is { Canceled: false })
+        {
+            var clearResult = await ModerationReports.ClearHistoryAsync(CurrentUser.Id);
+            if (!clearResult.IsSuccess) { Snackbar.Add(clearResult.ErrorMessage ?? Loc["Failed to clear history."].Value, Severity.Error); return; }
+            Snackbar.Add(Loc["Moderation history cleared."].Value, Severity.Success);
+            LoadReports();
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    private async Task ToggleSuspend(string employeeId)
+    {
+        if (CurrentUser == null) return;
+        var result = UserService.ToggleModerationSuspension(CurrentUser.Id, employeeId);
+        if (!result.IsSuccess)
+        {
+            Snackbar.Add(result.Code == "FORBIDDEN_TARGET" ? Loc["Cannot suspend another moderator or admin."].Value : (result.ErrorMessage ?? Loc["Failed to update user status."].Value), Severity.Error);
+            return;
+        }
+        Snackbar.Add(result.Value ? Loc["User suspended."].Value : Loc["User unsuspended."].Value, Severity.Success);
+        LoadReports();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task ToggleBan(string employeeId)
+    {
+        if (CurrentUser == null) return;
+        var result = UserService.ToggleModerationBan(CurrentUser.Id, employeeId);
+        if (!result.IsSuccess)
+        {
+            Snackbar.Add(result.Code == "FORBIDDEN_TARGET" ? Loc["Cannot ban another moderator or admin."].Value : (result.ErrorMessage ?? Loc["Failed to update user status."].Value), Severity.Error);
+            return;
+        }
+        Snackbar.Add(result.Value ? Loc["User banned."].Value : Loc["User unbanned."].Value, Severity.Success);
+        LoadReports();
+        await OnChanged.InvokeAsync();
+    }
+}

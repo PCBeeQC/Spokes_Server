@@ -21,6 +21,7 @@
 @inject Spokes_Server.Core.Services.Security.FileTokenService FileTokens
 @inject Spokes_Server.Core.Services.Communication.Presence.UserCircuitContext CircuitContext
 @inject Spokes_Server.Core.Services.HR.CalendarService CalendarSvc
+@inject Spokes_Server.Core.Services.Security.IUserPrivacyService PrivacyService
 @inherits SpokesComponentBase
 
 @* Archived Channel Notice *@
@@ -31,6 +32,16 @@
         <MudIcon Icon="@Icons.Material.Filled.Archive" Class="mr-2" Color="Color.Secondary" />
         <MudText Typo="Typo.body2" Color="Color.Secondary">
             @Loc["This channel is archived and read-only."]
+        </MudText>
+    </MudPaper>
+}
+else if (IsSiloSuspended)
+{
+    <MudPaper Elevation="2" Class="pa-3 d-flex align-center justify-center"
+        Style="border-top: 1px solid var(--mud-palette-divider);">
+        <MudIcon Icon="@Icons.Material.Filled.Gavel" Class="mr-2" Color="Color.Warning" />
+        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+            @Loc["You are suspended in this silo and cannot send messages."]
         </MudText>
     </MudPaper>
 }
@@ -46,13 +57,30 @@ else if (IsAnnouncementOnly && !CanPost)
 }
 else
 {
-    <MudPaper Elevation="2" Class="chat-composer-bar px-1 pt-1 pb-1 flex-shrink-0" Style="border-top: 1px solid var(--mud-palette-divider); position: relative; z-index: 100;" data-edit-mode="@(IsEditMode ? "true" : null)">
+    <MudPaper Elevation="2" Class="chat-composer-bar px-1 pt-1 pb-1 flex-shrink-0" Style="border-top: 1px solid var(--mud-palette-divider); position: relative; z-index: 100;" data-edit-mode="@(EffectiveEditMode ? "true" : null)" data-inline-edit="@(IsEditMode ? "true" : null)">
         @if (Disabled)
         {
             <MudOverlay Visible="true" Absolute="true" DarkBackground="true" ZIndex="10" />
         }
+        @* Editing Message Strip (Mobile Discord-style bottom composer edit mode) *@
+        @if (EditingMessage != null)
+        {
+            <div class="d-flex align-center gap-2 mb-2 pa-2 rounded chat-editing-banner">
+                <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" Color="Color.Primary" />
+                <MudText Typo="Typo.caption" Style="font-weight: 600; color: var(--mud-palette-primary); white-space: nowrap;">
+                    @Loc["Editing message"]
+                </MudText>
+                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;">
+                    @TruncateContent(DecryptedEditingContent ?? EditingMessage.Content ?? "", 80)
+                </MudText>
+                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
+                               title="@Loc["Cancel"]"
+                               aria-label="@Loc["Cancel"]"
+                               OnClick="CancelEdit" />
+            </div>
+        }
         @* Reply Preview Strip *@
-        @if (ReplyingTo != null)
+        else if (ReplyingTo != null)
         {
             <div class="d-flex align-center gap-2 mb-2 pa-2 rounded" 
                  style="background: var(--mud-palette-background-grey); border-left: 3px solid var(--mud-palette-primary);">
@@ -171,7 +199,7 @@ else
                          style="@(idx == _mentionSelectedIndex ? "background: var(--mud-palette-action-default-hover);" : "")">
                         @if (mention.IsSpecial)
                         {
-                            <MudAvatar Size="Size.Small" Style="@($"background: {mention.ProfileColor ?? "var(--mud-palette-warning)"}; color: white;")">
+                            <MudAvatar Size="Size.Small" Style="@($"background: {HexColorHelper.NormalizeOrNull(mention.ProfileColor) ?? "var(--mud-palette-warning)"}; color: white;")">
                                 <MudIcon Icon="@Icons.Material.Filled.Group" Size="Size.Small" />
                             </MudAvatar>
                             <MudText Typo="Typo.body2" Style="font-weight: 600;">@@@mention.DisplayName</MudText>
@@ -182,6 +210,24 @@ else
                                 <MudIcon Icon="@Icons.Material.Filled.Campaign" Size="Size.Small" />
                             </MudAvatar>
                             <MudText Typo="Typo.body2" Style="font-weight: 600;">@@everyone</MudText>
+                        }
+                        else if (mention.IsBot)
+                        {
+                            <IntegrationAvatar SenderId="@Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ToBotSenderId(mention.Id)"
+                                               ProfileColor="@mention.ProfileColor"
+                                               HasCustomAvatar="@mention.HasCustomAvatar"
+                                               AvatarVersion="@((int)mention.AvatarVersion)"
+                                               ExternalAvatarUrl="@mention.ExternalAvatarUrl"
+                                               Size="Size.Small"
+                                               Alt="@mention.DisplayName" />
+                            <div class="d-flex align-center gap-1">
+                                <MudText Typo="Typo.body2" Style="font-weight: 600;">@mention.DisplayName</MudText>
+                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled" Class="ma-0" Style="height: 16px; font-size: 0.6rem; padding: 0 5px; text-transform: uppercase;">@Loc["Bot"]</MudChip>
+                                @if (!string.IsNullOrEmpty(mention.BotHandle))
+                                {
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@@@mention.BotHandle</MudText>
+                                }
+                            </div>
                         }
                         else
                         {
@@ -194,7 +240,7 @@ else
                             else
                             {
                                 <MudAvatar Size="Size.Small"
-                                           Style="@($"background-color: {mention.ProfileColor ?? Colors.DeepPurple.Default}; color: white;")">
+                                           Style="@($"background-color: {HexColorHelper.NormalizeOrDefault(mention.ProfileColor, Colors.DeepPurple.Default)}; color: white;")">
                                     @(mention.DisplayName.FirstOrDefault())
                                 </MudAvatar>
                             }
@@ -281,31 +327,62 @@ else
                     }
                     
                     <div class="@(_isRecordingVoice && !_isDesktopRecording ? "d-none" : "d-flex") mobile-composer-row flex-row align-center gap-1">
-                        @* + Attach button *@
-                        @if (!IsEditMode)
+                        @* + Attach button (hidden during edit mode) *@
+                        @if (!EffectiveEditMode)
                         {
-                            <div class="flex-shrink-0" style="margin-left: -4px;">
-                                <MudFabMenu StartIcon="@Icons.Material.Filled.Add" OpenOnMouseHover="false" DropShadow="false"  AlignItems="AlignItems.Start" Color="Color.Default" Size="Size.Small" DampenItemsBackgroundColor="false" UseCloseIcon="false">
-                                    <MudFabMenuItem StartIcon="@Icons.Material.Filled.PhotoLibrary"  Color="Color.Primary" Size="Size.Small" Label="@Loc["Photo"]" OnClick="@(() => TriggerMobileUpload("chat-mobile-pic-upload"))" />
-                                    <MudFabMenuItem StartIcon="@Icons.Material.Filled.AttachFile" Color="Color.Primary" Size="Size.Small" Label="@Loc["File"]" OnClick="@(() => TriggerMobileUpload("chat-mobile-file-upload"))" />
-                                    <MudFabMenuItem StartIcon="@Icons.Material.Filled.Mic" Color="Color.Primary" Size="Size.Small" Label="@Loc["Memo"]" OnClick="@(() => StartVoiceRecording(false))" />
-                                    <MudFabMenuItem StartIcon="@Icons.Material.Filled.Poll" Color="Color.Primary" Size="Size.Small" Label="@Loc["Poll"]" OnClick="OpenCreatePollDialog" />
+                            var hasSecondaryFabPage = HasSecondaryMobileFabPage;
+                            <div id="@($"mobile-fab-wrap-{IdSuffix}")"
+                                 class="flex-shrink-0 chat-mobile-fab-wrap"
+                                 data-fab-page="@_mobileFabPage"
+                                 data-fab-has-pages="@(hasSecondaryFabPage ? "true" : "false")"
+                                 style="margin-left: -4px;">
+                                <MudFabMenu StartIcon="@Icons.Material.Filled.Add"
+                                            Open="@_mobileFabOpen"
+                                            OpenChanged="OnMobileFabOpenChanged"
+                                            CloseOnMenuItemClicked="false"
+                                            OpenOnMouseHover="false"
+                                            DropShadow="false"
+                                            AlignItems="AlignItems.Start"
+                                            Color="Color.Default"
+                                            Size="Size.Small"
+                                            DampenItemsBackgroundColor="false"
+                                            UseCloseIcon="false"
+                                            MenuClass="@MobileFabMenuClass">
+                                    @if (!hasSecondaryFabPage || _mobileFabPage == 0)
+                                    {
+                                        <MudFabMenuItem @key="@("fab-photo")" StartIcon="@Icons.Material.Filled.PhotoLibrary" Color="Color.Primary" Size="Size.Small" Label="@Loc["Photo"]" OnClick="@(() => RunMobileFabActionAsync(() => TriggerMobileUpload("chat-mobile-pic-upload")))" />
+                                        <MudFabMenuItem @key="@("fab-file")" StartIcon="@Icons.Material.Filled.AttachFile" Color="Color.Primary" Size="Size.Small" Label="@Loc["File"]" OnClick="@(() => RunMobileFabActionAsync(() => TriggerMobileUpload("chat-mobile-file-upload")))" />
+                                        <MudFabMenuItem @key="@("fab-memo")" StartIcon="@Icons.Material.Filled.Mic" Color="Color.Primary" Size="Size.Small" Label="@Loc["Memo"]" OnClick="@(() => RunMobileFabAction(() => StartVoiceRecording(false)))" />
+                                        @if (hasSecondaryFabPage)
+                                        {
+                                            <MudFabMenuItem @key="@("fab-more")" Class="chat-fab-pager-item" StartIcon="@Icons.Material.Filled.KeyboardArrowUp" Color="Color.Default" Size="Size.Small" Label="@Loc["More"]" OnClick="@(() => SwitchMobileFabPage(1))" />
+                                        }
+                                        else
+                                        {
+                                            <MudFabMenuItem @key="@("fab-poll-single")" StartIcon="@Icons.Material.Filled.Poll" Color="Color.Primary" Size="Size.Small" Label="@Loc["Poll"]" OnClick="@(() => RunMobileFabActionAsync(OpenCreatePollDialog))" />
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <MudFabMenuItem @key="@("fab-back")" Class="chat-fab-pager-item" StartIcon="@Icons.Material.Filled.KeyboardArrowDown" Color="Color.Default" Size="Size.Small" Label="@Loc["Back"]" OnClick="@(() => SwitchMobileFabPage(0))" />
+                                        <MudFabMenuItem @key="@("fab-poll")" StartIcon="@Icons.Material.Filled.Poll" Color="Color.Primary" Size="Size.Small" Label="@Loc["Poll"]" OnClick="@(() => RunMobileFabActionAsync(OpenCreatePollDialog))" />
+                                        @if (CanUserCreateEvents)
+                                        {
+                                            <MudFabMenuItem @key="@("fab-event")" StartIcon="@Icons.Material.Filled.Event" Color="Color.Primary" Size="Size.Small" Label="@Loc["Event"]" OnClick="@(() => RunMobileFabActionAsync(OpenCreateEventDialog))" />
+                                        }
+                                        @if (CanUseArrivalCheckIns)
+                                        {
+                                            <MudFabMenuItem @key="@("fab-homesafe")" Class="chat-fab-menu-item-nowrap" StartIcon="@Icons.Material.Filled.HomeWork" Color="Color.Primary" Size="Size.Small" Label="@Loc["Home Safe"]" OnClick="@(() => RunMobileFabActionAsync(OpenCreateArrivalCheckInDialog))" />
+                                        }
+                                    }
                                 </MudFabMenu>
                             </div>
-                        }
-                        else
-                        {
-                            <MudIconButton Icon="@Icons.Material.Filled.Close" 
-                                           Size="Size.Medium"
-                                           Class="pa-n2 flex-shrink-0"
-                                           Color="Color.Secondary" 
-                                           OnClick="CancelEdit" />
                         }
 
                         @* Input box with an inline client-side emoji trigger (Lines="2" ensures MudBlazor renders a <textarea> for multi-line auto-grow; CSS/JS sizes it to 1 row when empty) *@
                         <div class="composer-mobile-field">
                             <MudTextField @ref="_messageField" T="string" id="@($"chat-message-input-{IdSuffix}")" Value="@_renderedTextValue"
-                                Placeholder="@Loc["Message..."]" Variant="Variant.Outlined" FullWidth="true"
+                                Placeholder="@(EffectiveEditMode ? Loc["Edit message..."] : Loc["Message..."])" Variant="Variant.Outlined" FullWidth="true"
                                 Lines="2" MaxLines="10"
                                 Class="flex-grow-1 rounded-pill composer-autosize"
                                 Immediate="false"
@@ -316,22 +393,22 @@ else
                                                Mode="EmojiPickerMode.Insert"
                                                TargetId="@($"chat-message-input-{IdSuffix}")"
                                                AnchorSelector=".chat-composer-bar"
-                                               EnableGifs="true"
+                                               EnableGifs="@(!EffectiveEditMode)"
                                                Presentation="EmojiPickerPresentation.Anchored"
                                                OnGifSelected="AddPendingGif" />
                         </div>
 
-                        @* Send button (wrapped to prevent keyboard collapse on mobile) *@
+                        @* Send / Save button (wrapped to prevent keyboard collapse on mobile) *@
                         <div id="@($"mobile-send-btn-{IdSuffix}")"
                              class="d-flex align-center cursor-pointer flex-shrink-0"
                              data-has-attachments="@(HasPendingAttachments ? "true" : "false")"
                              data-is-uploading="@(_pendingFiles.Any(f => f.IsUploading) ? "true" : "false")"
                              data-has-channel="@(ChannelId != null ? "true" : "false")"
                              style="opacity: @(string.IsNullOrWhiteSpace(_messageText) && !HasPendingAttachments || ChannelId == null || _pendingFiles.Any(f => f.IsUploading) ? "0.5" : "1"); pointer-events: @(string.IsNullOrWhiteSpace(_messageText) && !HasPendingAttachments || ChannelId == null || _pendingFiles.Any(f => f.IsUploading) ? "none" : "auto");">
-                            <MudIconButton Icon="@Icons.Material.Filled.Send" 
+                            <MudIconButton Icon="@(EffectiveEditMode ? Icons.Material.Filled.Check : Icons.Material.Filled.Send)" 
                                            Size="Size.Medium" 
                                            Class="pa-n2"
-                                           Color="Color.Primary"
+                                           Color="@(EffectiveEditMode ? Color.Success : Color.Primary)"
                                            Style="pointer-events: none;" />
                         </div>
                     </div>
@@ -399,7 +476,7 @@ else
                                                    Mode="EmojiPickerMode.Insert"
                                                    TargetId="@($"chat-message-input-desktop-{IdSuffix}")"
                                                    AnchorSelector=".chat-composer-bar"
-                                                   EnableGifs="true"
+                                                   EnableGifs="@(!EffectiveEditMode)"
                                                    Presentation="EmojiPickerPresentation.Anchored"
                                                    OnGifSelected="AddPendingGif" />
 
@@ -413,6 +490,18 @@ else
                                     <MudIconButton Icon="@Icons.Material.Filled.Poll" Size="Size.Small" Color="Color.Default"
                                                    title="@Loc["Create Poll"]" aria-label="@Loc["Create Poll"]"
                                                    OnClick="OpenCreatePollDialog" />
+                                    @if (CanUserCreateEvents)
+                                    {
+                                        <MudIconButton Icon="@Icons.Material.Filled.Event" Size="Size.Small" Color="Color.Default"
+                                                       title="@Loc["Create Event"]" aria-label="@Loc["Create Event"]"
+                                                       OnClick="OpenCreateEventDialog" />
+                                    }
+                                    @if (CanUseArrivalCheckIns)
+                                    {
+                                        <MudIconButton Icon="@Icons.Material.Filled.HomeWork" Size="Size.Small" Color="Color.Default"
+                                                       title="@Loc["Home Safe"]" aria-label="@Loc["Home Safe"]"
+                                                       OnClick="OpenCreateArrivalCheckInDialog" />
+                                    }
 
                                     <ApiFileUpload @ref="_desktopUpload" Id="chat-desktop-upload" Category="chat" ContextId="@ChannelId" MaximumFileCount="5"
                                         UploadUrl="@UploadUrl"
@@ -427,18 +516,17 @@ else
                                     </ApiFileUpload>
                                 }
 
-                                <div id="@($"desktop-send-btn-{IdSuffix}")"
-                                     class="d-inline-flex align-center"
-                                     data-has-attachments="@(HasPendingAttachments ? "true" : "false")"
-                                     data-is-uploading="@(_pendingFiles.Any(f => f.IsUploading) ? "true" : "false")"
-                                     data-has-channel="@(ChannelId != null ? "true" : "false")">
-                                    <MudIconButton Icon="@Icons.Material.Filled.Send" Size="Size.Small" Color="Color.Primary"
-                                                   title="@Loc["Send (Enter)"]" aria-label="@Loc["Send (Enter)"]"
-                                                   Disabled="@(string.IsNullOrWhiteSpace(_messageText) && !HasPendingAttachments || ChannelId == null || _pendingFiles.Any(f => f.IsUploading))" />
-                                </div>
-                                @if (IsEditMode)
+                                @if (!EffectiveEditMode)
                                 {
-                                    <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Secondary" OnClick="CancelEdit">@Loc["Cancel"]</MudButton>
+                                    <div id="@($"desktop-send-btn-{IdSuffix}")"
+                                         class="d-inline-flex align-center"
+                                         data-has-attachments="@(HasPendingAttachments ? "true" : "false")"
+                                         data-is-uploading="@(_pendingFiles.Any(f => f.IsUploading) ? "true" : "false")"
+                                         data-has-channel="@(ChannelId != null ? "true" : "false")">
+                                        <MudIconButton Icon="@Icons.Material.Filled.Send" Size="Size.Small" Color="Color.Primary"
+                                                       title="@Loc["Send (Enter)"]" aria-label="@Loc["Send (Enter)"]"
+                                                       Disabled="@(string.IsNullOrWhiteSpace(_messageText) && !HasPendingAttachments || ChannelId == null || _pendingFiles.Any(f => f.IsUploading))" />
+                                    </div>
                                 }
                             </div>
                         </div>
@@ -458,10 +546,35 @@ else
                         }
                     </div>
                 </div>
-                @* Hide helper text on mobile *@
-                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-1 d-none d-md-block">
-                    @Loc["Enter to send • Shift+Enter for new line • @ to mention • # for events, albums, and polls"]
-                </MudText>
+                @* Desktop footer: Discord-style Esc/Enter bar in edit mode, channel hint otherwise *@
+                @if (EffectiveEditMode)
+                {
+                    <div class="d-none d-md-flex align-center justify-space-between gap-2 mt-2 px-1">
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                            @Loc["Escape to cancel • Enter to save"]
+                        </MudText>
+                        <div class="d-flex align-center gap-2">
+                            <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Default" OnClick="CancelEdit">@Loc["Cancel"]</MudButton>
+                            <div id="@($"desktop-send-btn-{IdSuffix}")"
+                                 class="d-inline-flex align-center"
+                                 data-has-attachments="false"
+                                 data-is-uploading="false"
+                                 data-has-channel="@(ChannelId != null ? "true" : "false")">
+                                <MudButton Variant="Variant.Filled" Size="Size.Small" Color="Color.Primary"
+                                           StartIcon="@Icons.Material.Filled.Check"
+                                           Disabled="@(string.IsNullOrWhiteSpace(_messageText) || ChannelId == null)">
+                                    @Loc["Save"]
+                                </MudButton>
+                            </div>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="mt-1 d-none d-md-block">
+                        @Loc["Enter to send • Shift+Enter for new line • @ to mention • # for events, albums, and polls"]
+                    </MudText>
+                }
             }
     </MudPaper>
 }
@@ -476,6 +589,7 @@ else
     [Parameter] public string? ChannelId { get; set; }
     [Parameter] public string? CurrentUserId { get; set; }
     [Parameter] public bool IsArchived { get; set; }
+    [Parameter] public bool IsSiloSuspended { get; set; }
     [Parameter] public bool IsAnnouncementOnly { get; set; }
     [Parameter] public bool CanPost { get; set; } = true;
     [Parameter] public List<Employee> Employees { get; set; } = [];
@@ -483,7 +597,10 @@ else
     [Parameter] public ChatMessage? ReplyingTo { get; set; }
     [Parameter] public string? DecryptedReplyContent { get; set; }
     [Parameter] public string? ReplyToSenderName { get; set; }
+    [Parameter] public ChatMessage? EditingMessage { get; set; }
+    [Parameter] public string? DecryptedEditingContent { get; set; }
     [Parameter] public EventCallback<(string Content, List<ChatAttachment> Attachments)> OnSendMessage { get; set; }
+    [Parameter] public EventCallback<(ChatMessage Message, string NewContent)> OnSaveEditMessage { get; set; }
     [Parameter] public EventCallback OnCancelReply { get; set; }
     [Parameter] public bool Disabled { get; set; }
     [Parameter] public string IdSuffix { get; set; } = "";
@@ -491,6 +608,10 @@ else
     [Parameter] public string InitialText { get; set; } = "";
     [Parameter] public EventCallback OnEditLastMessage { get; set; }
     [Parameter] public EventCallback OnCancelEdit { get; set; }
+
+    private bool EffectiveEditMode => IsEditMode || EditingMessage != null;
+    private string? _previousEditingMessageId;
+    private string? _stashedDraftBeforeEdit;
     [Parameter] public string? UploadUrl { get; set; }
     [Parameter] public string? ChannelKey { get; set; }
     [Parameter] public string? ChannelDisplayName { get; set; }
@@ -509,11 +630,18 @@ else
         Db.Employees.GetById(CurrentUserId) is { IsActive: true, IsSuspended: false, IsBanned: false } u &&
         u.HasPermission(AppPermissions.Albums.View);
 
+    private bool CanUserCreateEvents =>
+        Db.CompanyProfile.Get().IsCalendarEnabled &&
+        !string.IsNullOrEmpty(CurrentUserId) &&
+        Db.Employees.GetById(CurrentUserId) is { } u &&
+        (Spokes_Server.Core.Services.HR.CalendarService.CanCreateOrParticipateInCalendar(u) ||
+         Spokes_Server.Core.Services.HR.CalendarService.HasCalendarAdminOverride(u));
+
     [Parameter] public Album? SuggestedSameDayAlbum { get; set; }
     private bool _isImportingToAlbum;
 
     private bool ShouldShowAlbumSuggestion =>
-        !IsEditMode &&
+        !EffectiveEditMode &&
         !Disabled &&
         !_dismissedAlbumSuggestion &&
         !_pendingFiles.Any(f => f.IsUploading) &&
@@ -537,7 +665,7 @@ else
         }
         bool isUploading = _pendingFiles.Any(f => f.IsUploading);
         int pendingMediaCount = CompletedPendingMedia.Count;
-        return $"{CanPost}|{IsAnnouncementOnly}|{CanUserUseAlbums}|{ScopedKeystore.IsUnlocked}|{ChannelId}|{UploadUrl}|{ChannelKey}|{IsArchived}|{Disabled}|{ReplyingTo?.Id}|{IsEditMode}|{IsMobile}|{InitialText}|{isTextEmpty}|{pendingCount}|{pendingGifCount}|{pendingEntityCount}|{pendingEntitiesHash}|{pendingMediaCount}|{_dismissedAlbumSuggestion}|{SuggestedSameDayAlbum?.Id}|{SuggestedSameDayAlbum?.Title}|{_isImportingToAlbum}|{isUploading}|{_showMentionPopover}|{_mentionSearchText}|{_mentionSelectedIndex}|{_showEventPopover}|{_eventSearchText}|{_eventSelectedIndex}|{_showSnippetPopover}|{_snippetSearchText}|{_snippetSelectedIndex}|{_isRecordingVoice}|{_isDesktopRecording}|{_recordingDurationText}";
+        return $"{CanPost}|{IsAnnouncementOnly}|{CanUserUseAlbums}|{CanUserCreateEvents}|{CanUseArrivalCheckIns}|{ScopedKeystore.IsUnlocked}|{ChannelId}|{UploadUrl}|{ChannelKey}|{IsArchived}|{Disabled}|{ReplyingTo?.Id}|{EditingMessage?.Id}|{IsEditMode}|{IsMobile}|{InitialText}|{isTextEmpty}|{pendingCount}|{pendingGifCount}|{pendingEntityCount}|{pendingEntitiesHash}|{pendingMediaCount}|{_dismissedAlbumSuggestion}|{SuggestedSameDayAlbum?.Id}|{SuggestedSameDayAlbum?.Title}|{_isImportingToAlbum}|{isUploading}|{_showMentionPopover}|{_mentionSearchText}|{_mentionSelectedIndex}|{_showEventPopover}|{_eventSearchText}|{_eventSelectedIndex}|{_showSnippetPopover}|{_snippetSearchText}|{_snippetSelectedIndex}|{_isRecordingVoice}|{_isDesktopRecording}|{_recordingDurationText}|{_mobileFabOpen}|{_mobileFabPage}|{_mobileFabAnimClass}";
     }
 
     protected override bool ShouldRender()
@@ -589,11 +717,41 @@ else
                     _showMentionPopover = false;
                     _showEventPopover = false;
                     _showSnippetPopover = false;
+                    ResetMobileFabState();
                 }
             }
 
             _previousChannelId = ChannelId;
             _dismissedAlbumSuggestion = false;
+            _needsDomTextSync = true;
+            _forceComposerRender = true;
+        }
+
+        // Sync mobile bottom-composer edit transitions (enter / switch / exit edit mode)
+        var currentEditingId = EditingMessage?.Id;
+        if (!string.Equals(_previousEditingMessageId, currentEditingId, StringComparison.Ordinal))
+        {
+            if (currentEditingId != null)
+            {
+                if (_previousEditingMessageId == null)
+                {
+                    _stashedDraftBeforeEdit = _messageText;
+                }
+                _messageText = DecryptedEditingContent ?? EditingMessage?.Content ?? string.Empty;
+                _renderedTextValue = _messageText;
+            }
+            else
+            {
+                var restore = _stashedDraftBeforeEdit;
+                _stashedDraftBeforeEdit = null;
+                if (string.IsNullOrEmpty(restore) && CurrentUserId != null && ChannelId != null)
+                {
+                    restore = UserClientStateService.GetDraft(CurrentUserId, ChannelId);
+                }
+                _messageText = restore ?? string.Empty;
+                _renderedTextValue = _messageText;
+            }
+            _previousEditingMessageId = currentEditingId;
             _needsDomTextSync = true;
             _forceComposerRender = true;
         }
@@ -618,6 +776,13 @@ else
         }
         _renderedTextValue = _messageText;
         ShareTargetStateService.OnPayloadReceived += HandlePayloadReceived;
+        CircuitContext.OnDeviceTypeChanged += HandleDeviceTypeChanged;
+    }
+
+    private void HandleDeviceTypeChanged()
+    {
+        _forceComposerRender = true;
+        _ = SafeInvokeAsync(StateHasChanged);
     }
 
     private void HandlePayloadReceived()
@@ -842,9 +1007,6 @@ else
         await CheckPendingPayloadAsync();
     }
 
-    internal static string BuildMessageContentWithGifs(string? text, IReadOnlyList<string> gifs)
-        => BuildMessageContentWithPendingAttachments(text, gifs, []);
-
     internal static string BuildMessageContentWithPendingAttachments(
         string? text,
         IReadOnlyList<string> gifs,
@@ -970,21 +1132,28 @@ else
             StateHasChanged();
         }
 
-        if (!IsEditMode)
+        if (!EffectiveEditMode)
         {
             UserClientStateService.ClearDraft(CurrentUserId, ChannelId);
         }
 
         try
         {
-            await OnSendMessage.InvokeAsync((contentToSend, attachmentsToSend));
+            if (EditingMessage != null && OnSaveEditMessage.HasDelegate)
+            {
+                await OnSaveEditMessage.InvokeAsync((EditingMessage, contentToSend));
+            }
+            else
+            {
+                await OnSendMessage.InvokeAsync((contentToSend, attachmentsToSend));
+            }
         }
         catch (Exception ex)
         {
             _pendingFiles = pendingBackup;
             _pendingGifs = pendingGifsBackup;
             _pendingEntities = pendingEntitiesBackup;
-            if (!IsEditMode)
+            if (!EffectiveEditMode)
             {
                 UserClientStateService.UpdateDraftInMemory(CurrentUserId, ChannelId, originalText);
             }
@@ -1079,14 +1248,14 @@ else
             return;
         }
 
-        if (key == "ArrowUp" && string.IsNullOrEmpty(_messageText) && !IsEditMode)
+        if (key == "ArrowUp" && string.IsNullOrEmpty(_messageText) && !EffectiveEditMode)
         {
             if (OnEditLastMessage.HasDelegate)
             {
                 await OnEditLastMessage.InvokeAsync();
             }
         }
-        else if (key == "Escape" && IsEditMode)
+        else if (key == "Escape" && EffectiveEditMode)
         {
             await CancelEdit();
         }
@@ -1110,7 +1279,7 @@ else
         {
             if (string.IsNullOrWhiteSpace(_messageText))
             {
-                if (!IsEditMode)
+                if (!EffectiveEditMode)
                 {
                     UserClientStateService.ClearDraft(CurrentUserId, ChannelId);
                     UserClientStateService.SetTyping(CurrentUserId, ChannelId, false);
@@ -1123,7 +1292,7 @@ else
             }
             else
             {
-                if (!IsEditMode)
+                if (!EffectiveEditMode)
                 {
                     UserClientStateService.UpdateDraftInMemory(CurrentUserId, ChannelId, _messageText);
                 }
@@ -1168,7 +1337,8 @@ else
         else
         {
             _filteredMentions = GetAllMentionCandidates()
-                .Where(m => m.DisplayName.Contains(_mentionSearchText, StringComparison.OrdinalIgnoreCase))
+                .Where(m => m.DisplayName.Contains(_mentionSearchText, StringComparison.OrdinalIgnoreCase) ||
+                            (!string.IsNullOrEmpty(m.BotHandle) && m.BotHandle.Contains(_mentionSearchText, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
         }
 
@@ -1191,6 +1361,24 @@ else
                 IsSpecial = true,
                 ProfileColor = team.Color
             });
+        }
+
+        if (Db.CompanyProfile?.Get()?.IsBotsAndIntegrationsEnabled == true && !string.IsNullOrEmpty(ChannelId))
+        {
+            foreach (var bot in Db.BotIntegrations?.GetForChannel(ChannelId, enabledOnly: true) ?? [])
+            {
+                candidates.Add(new MentionCandidate
+                {
+                    Id = bot.Id,
+                    DisplayName = bot.DisplayName,
+                    BotHandle = bot.Handle,
+                    ProfileColor = bot.ProfileColor,
+                    HasCustomAvatar = bot.HasCustomAvatar,
+                    AvatarVersion = (uint)Math.Max(0, bot.AvatarVersion),
+                    ExternalAvatarUrl = bot.AvatarUrl,
+                    IsBot = true
+                });
+            }
         }
 
         foreach (var emp in Employees.Where(e => e.Id != CurrentUserId).OrderBy(e => e.FullName))
@@ -1219,6 +1407,10 @@ else
             if (mention.IsEveryone)
             {
                 _messageText = before + "@everyone ";
+            }
+            else if (mention.IsBot && !string.IsNullOrWhiteSpace(mention.BotHandle))
+            {
+                _messageText = before + $"@{mention.BotHandle} ";
             }
             else
             {
@@ -1313,6 +1505,12 @@ else
 
         foreach (var e in events)
         {
+            if (!string.IsNullOrEmpty(ChannelId) &&
+                !CalendarSvc.CanUserShareEventToChannel(e, currentUser, ChannelId))
+            {
+                continue;
+            }
+
             candidates.Add(new HashTagCandidate
             {
                 Id = e.Id,
@@ -1332,6 +1530,12 @@ else
                 
             foreach (var a in albums)
             {
+                if (!string.IsNullOrEmpty(ChannelId) &&
+                    !PrivacyService.CanShareContentToChannel(a.SharedWithChannelIds, ChannelId))
+                {
+                    continue;
+                }
+
                 candidates.Add(new HashTagCandidate
                 {
                     Id = a.Id,
@@ -1568,6 +1772,7 @@ else
 
     private async Task HandleApiUploadStarted()
     {
+        ResetMobileFabState();
         _pendingFiles.Add(new PendingFile { FileName = "Uploading...", StageText = "Uploading...", IsUploading = true, UploadProgress = 0 });
         StateHasChanged();
 
@@ -1684,7 +1889,7 @@ else
             var results = System.Text.Json.JsonSerializer.Deserialize<List<ApiFileUpload.UploadResult>>(resultJson, options);
             if (results == null || results.Count == 0 || string.IsNullOrWhiteSpace(ChannelId)) return;
             var verifier = ServiceProvider.GetRequiredService<Spokes_Server.Core.Services.Security.UploadCompletionVerifier>();
-            var verification = await verifier.VerifyAndNormalizeAsync(results, "chat", ChannelId, UploadUrl);
+            var verification = await verifier.VerifyAndNormalizeAsync(results, "chat", ChannelId);
             if (verification.IsSuccess && verification.VerifiedResults.Count > 0) HandleApiUploadCompleted(verification.VerifiedResults);
         }
         catch { }
@@ -1750,6 +1955,7 @@ else
     {
         StartupTimings.AddChatTransition($"Server: ChatComposer[{_diagTag}] DisposeAsync"); // DIAG-TEMP
         ShareTargetStateService.OnPayloadReceived -= HandlePayloadReceived;
+        CircuitContext.OnDeviceTypeChanged -= HandleDeviceTypeChanged;
         if (_typingTimer != null && _typingTimer.Enabled && ChannelId != null && CurrentUserId != null)
         {
             _typingTimer.Stop();
@@ -1779,6 +1985,9 @@ else
         public string? Position { get; set; }
         public bool IsSpecial { get; set; }
         public bool IsEveryone { get; set; }
+        public bool IsBot { get; set; }
+        public string? BotHandle { get; set; }
+        public string? ExternalAvatarUrl { get; set; }
     }
 
     private class HashTagCandidate
@@ -1909,6 +2118,86 @@ else
         }
     }
 
+    private bool CanUseArrivalCheckIns =>
+        CircuitContext.IsCapacitorApp &&
+        !string.IsNullOrEmpty(ChannelId) &&
+        !string.IsNullOrEmpty(CurrentUserId) &&
+        (Db.CompanyProfile.Get()?.IsArrivalCheckInsEnabled ?? true);
+
+    private bool _mobileFabOpen;
+    private int _mobileFabPage;
+    private string _mobileFabAnimClass = string.Empty;
+
+    private bool HasSecondaryMobileFabPage => CanUserCreateEvents || CanUseArrivalCheckIns;
+
+    private string MobileFabMenuClass => string.IsNullOrEmpty(_mobileFabAnimClass)
+        ? "chat-mobile-fab-menu"
+        : $"chat-mobile-fab-menu {_mobileFabAnimClass}";
+
+    private void ResetMobileFabState()
+    {
+        _mobileFabOpen = false;
+        _mobileFabPage = 0;
+        _mobileFabAnimClass = string.Empty;
+    }
+
+    private void OnMobileFabOpenChanged(bool open)
+    {
+        _mobileFabOpen = open;
+        if (!open)
+        {
+            _mobileFabPage = 0;
+            _mobileFabAnimClass = string.Empty;
+        }
+    }
+
+    private void SwitchMobileFabPage(int page)
+    {
+        if (!HasSecondaryMobileFabPage) return;
+        int clamped = page > 0 ? 1 : 0;
+        if (_mobileFabPage == clamped) return;
+        _mobileFabAnimClass = clamped > _mobileFabPage ? "chat-fab-anim-up" : "chat-fab-anim-down";
+        _mobileFabPage = clamped;
+        _mobileFabOpen = true;
+    }
+
+    [JSInvokable]
+    public void SetMobileFabPageFromSwipe(int page)
+    {
+        if (!_mobileFabOpen || !HasSecondaryMobileFabPage) return;
+        SwitchMobileFabPage(page);
+        StateHasChanged();
+    }
+
+    private void RunMobileFabAction(Action action)
+    {
+        ResetMobileFabState();
+        StateHasChanged();
+        action();
+    }
+
+    private async Task RunMobileFabActionAsync(Func<Task> action)
+    {
+        ResetMobileFabState();
+        StateHasChanged();
+        await action();
+    }
+
+    private async Task OpenCreateArrivalCheckInDialog()
+    {
+        if (!CanUseArrivalCheckIns)
+            return;
+
+        var parameters = new DialogParameters<Spokes_Server.Components.Dialogs.Communication.Chat.CreateArrivalCheckInDialog>
+        {
+            { x => x.ChannelId, ChannelId! },
+            { x => x.CurrentUserId, CurrentUserId! }
+        };
+        var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true };
+        await DialogService.ShowAsync<Spokes_Server.Components.Dialogs.Communication.Chat.CreateArrivalCheckInDialog>(
+            Loc["Home Safe"].Value, parameters, options);
+    }
+
     private async Task OpenCreatePollDialog()
     {
         if (string.IsNullOrEmpty(ChannelId) || string.IsNullOrEmpty(CurrentUserId))
@@ -1931,6 +2220,62 @@ else
             var displayPoll = PollService.DecryptPollForDisplay(createdPoll, ChannelId, ChannelKey, CurrentUserId, privateKey);
             var pollContent = ChatEntityTagHelper.FormatTag("poll", createdPoll.Id, displayPoll.Question);
             await OnSendMessage.InvokeAsync((pollContent, new List<ChatAttachment>()));
+        }
+    }
+
+    private async Task OpenCreateEventDialog()
+    {
+        if (string.IsNullOrEmpty(ChannelId) || string.IsNullOrEmpty(CurrentUserId) || !CanUserCreateEvents)
+            return;
+
+        var companyNow = Spokes_Server.Core.Helpers.TimeZoneHelper.GetCompanyTime(Db.CompanyProfile);
+        var defaultStart = new DateTime(companyNow.Year, companyNow.Month, companyNow.Day, companyNow.Hour, 0, 0).AddHours(1);
+        var newEvent = new CalendarEvent
+        {
+            EmployeeId = CurrentUserId,
+            Start = defaultStart,
+            End = defaultStart.AddHours(1)
+        };
+
+        var parameters = new DialogParameters<Spokes_Server.Components.Dialogs.HR.CalendarEventDialog>
+        {
+            { x => x.Event, newEvent },
+            { x => x.IsNew, true },
+            { x => x.HideParticipantsSection, true }
+        };
+        var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true };
+        var dialog = await DialogService.ShowAsync<Spokes_Server.Components.Dialogs.HR.CalendarEventDialog>(Loc["New Event"].Value, parameters, options);
+        var result = await dialog.Result;
+
+        if (result is { Canceled: false, Data: CalendarEvent createdEvent })
+        {
+            try
+            {
+                CalendarSvc.SaveEvent(createdEvent, CurrentUserId);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Snackbar.Add(Loc["You do not have permission to modify this calendar event."].Value, Severity.Warning);
+                return;
+            }
+
+            if (!_pendingEntities.Any(e => string.Equals(e.Type, "event", StringComparison.OrdinalIgnoreCase) &&
+                                           string.Equals(e.Id, createdEvent.Id, StringComparison.Ordinal)))
+            {
+                _pendingEntities.Add(new HashTagCandidate
+                {
+                    Id = createdEvent.Id,
+                    Title = createdEvent.Title,
+                    Subtitle = createdEvent.IsAllDay
+                        ? createdEvent.Start.ToString("MMM d")
+                        : createdEvent.Start.ToString("MMM d, h:mm tt"),
+                    Type = "event"
+                });
+            }
+
+            _forceComposerRender = true;
+            StateHasChanged();
+            await FocusInputAsync();
         }
     }
 

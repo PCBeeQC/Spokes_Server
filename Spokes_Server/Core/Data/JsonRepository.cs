@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Spokes_Server.Core.Extensions;
+using Spokes_Server.Core.Services.Collaboration;
 
 namespace Spokes_Server.Core.Data;
 
@@ -15,6 +17,7 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
 {
     protected readonly DiskPersistenceService _writer;
     private readonly ConcurrentDictionary<string, T> _storage = new();
+    private readonly ConcurrentDictionary<string, long> _revisions = new();
     protected readonly string _basePath;
     protected readonly ILogger? _logger;
 
@@ -104,11 +107,25 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
     protected virtual void QueueSaveWrite(T item) => _writer.QueueWrite(GetFilePath(item), item);
 
     /// <summary>
+    /// Returns the monotonic in-process revision counter for the specified entity ID (0 if never saved/loaded).
+    /// </summary>
+    public long GetRevision(string id)
+    {
+        EnsureLoaded();
+        return _revisions.TryGetValue(id, out var rev) ? rev : 0;
+    }
+
+    /// <summary>
     /// Persists the entity to the in-memory cache and disk queue without firing <see cref="OnSaved"/>.
     /// Use for private, non-structural preference updates (e.g. recent emojis/GIFs) that must survive
     /// restarts without triggering layout, nav, or access-topology re-renders across the circuit.
     /// </summary>
     public virtual void SaveWithoutNotify(T item)
+    {
+        SaveWithoutNotifyInternal(item);
+    }
+
+    private long SaveWithoutNotifyInternal(T item)
     {
         ArgumentNullException.ThrowIfNull(item);
         EnsureLoaded();
@@ -116,14 +133,115 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
         {
             PrepareForSave(item);
             _cache[item.Id] = item;
+            var revision = _revisions.AddOrUpdate(item.Id, 1, (_, current) => current + 1);
             QueueSaveWrite(item);
+            return revision;
         }
     }
 
-    public virtual void Save(T item)
+    public virtual void Save(T item) => Save(item, originCircuitId: null, actorEmployeeId: null);
+
+    public virtual void Save(T item, string? originCircuitId, string? actorEmployeeId = null)
     {
-        SaveWithoutNotify(item);
+        var revision = SaveWithoutNotifyInternal(item);
         RaiseOnSaved(item);
+        PublishEntityChange(item.Id, revision, EntityChangeKind.Saved, originCircuitId, actorEmployeeId);
+    }
+
+    /// <summary>
+    /// Atomically clones the current cached entity under its entity lock, applies <paramref name="mutator"/>,
+    /// and persists the result if <paramref name="mutator"/> returns true. Prevents lost updates and
+    /// partial in-memory cache mutation races across concurrent Blazor circuits.
+    /// </summary>
+    public virtual bool TryUpdate(
+        string id,
+        Func<T, bool> mutator,
+        out T? updated,
+        string? originCircuitId = null,
+        string? actorEmployeeId = null)
+    {
+        ArgumentNullException.ThrowIfNull(mutator);
+        EnsureLoaded();
+
+        long revision = 0;
+        T? saved = null;
+
+        lock (GetEntityLock(id))
+        {
+            if (!_cache.TryGetValue(id, out var current))
+            {
+                updated = null;
+                return false;
+            }
+
+            var candidate = current.DeepClone()!;
+            if (!mutator(candidate))
+            {
+                updated = current;
+                return false;
+            }
+
+            PrepareForSave(candidate);
+            _cache[candidate.Id] = candidate;
+            revision = _revisions.AddOrUpdate(candidate.Id, 1, (_, rev) => rev + 1);
+            QueueSaveWrite(candidate);
+            saved = candidate;
+        }
+
+        updated = saved;
+        if (saved != null)
+        {
+            RaiseOnSaved(saved);
+            PublishEntityChange(saved.Id, revision, EntityChangeKind.Saved, originCircuitId, actorEmployeeId);
+        }
+
+        return saved != null;
+    }
+
+    /// <summary>
+    /// Persists <paramref name="localDraft"/> using an atomic 3-way structural JSON merge against the
+    /// current cached entity whenever concurrent edits occurred after <paramref name="baseSnapshot"/> was captured.
+    /// </summary>
+    public virtual void SaveWithMerge(
+        T baseSnapshot,
+        T localDraft,
+        out ThreeWayMergeResult<T> mergeResult,
+        string? originCircuitId = null,
+        string? actorEmployeeId = null)
+    {
+        ArgumentNullException.ThrowIfNull(baseSnapshot);
+        ArgumentNullException.ThrowIfNull(localDraft);
+        EnsureLoaded();
+
+        long revision = 0;
+        T? entityToPublish = null;
+
+        lock (GetEntityLock(localDraft.Id))
+        {
+            if (!_cache.TryGetValue(localDraft.Id, out var remoteCurrent))
+            {
+                // Do not resurrect an entity that was deleted concurrently after baseSnapshot was captured.
+                var cloned = localDraft.DeepClone()!;
+                mergeResult = new ThreeWayMergeResult<T>(
+                    cloned,
+                    HadConcurrentChanges: true,
+                    AutoMerged: false,
+                    ConflictingPaths: ["$"],
+                    SkippedDeleted: true);
+                return;
+            }
+
+            mergeResult = ThreeWayJsonMerger.Merge(baseSnapshot, localDraft, remoteCurrent);
+            entityToPublish = mergeResult.MergedEntity;
+
+            PrepareForSave(entityToPublish);
+            _cache[entityToPublish.Id] = entityToPublish;
+            revision = _revisions.AddOrUpdate(entityToPublish.Id, 1, (_, rev) => rev + 1);
+            QueueSaveWrite(entityToPublish);
+        }
+
+        RaiseOnSaved(entityToPublish);
+        PublishEntityChange(entityToPublish.Id, revision, EntityChangeKind.Saved, originCircuitId, actorEmployeeId);
     }
 
     public virtual void SaveBatch(IEnumerable<T> items)
@@ -139,15 +257,19 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
     protected virtual void RaiseOnSaved(T item) => OnSaved?.Invoke(item);
     protected virtual void RaiseOnLoaded() => OnLoaded?.Invoke();
 
-    public virtual void Delete(string id)
+    public virtual void Delete(string id) => Delete(id, originCircuitId: null, actorEmployeeId: null);
+
+    public virtual void Delete(string id, string? originCircuitId, string? actorEmployeeId = null)
     {
         EnsureLoaded();
         T? removed = null;
+        long revision = 0;
         lock (GetEntityLock(id))
         {
             if (_cache.TryRemove(id, out var item))
             {
                 removed = item;
+                revision = _revisions.AddOrUpdate(id, 1, (_, rev) => rev + 1);
                 var path = GetFilePath(item);
                 _writer.QueueDelete(path);
             }
@@ -155,7 +277,25 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
         if (removed != null)
         {
             RaiseOnDeleted(removed);
+            PublishEntityChange(removed.Id, revision, EntityChangeKind.Deleted, originCircuitId, actorEmployeeId);
         }
+    }
+
+    private void PublishEntityChange(
+        string entityId,
+        long revision,
+        EntityChangeKind kind,
+        string? originCircuitId,
+        string? actorEmployeeId)
+    {
+        var ambient = EntityMutationContext.Current;
+        _writer.NotifyEntityChanged(
+            typeof(T),
+            entityId,
+            revision,
+            kind,
+            actorEmployeeId ?? ambient?.ActorEmployeeId,
+            originCircuitId ?? ambient?.OriginCircuitId);
     }
 
     protected virtual void RaiseOnDeleted(T item)
@@ -169,6 +309,12 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
 
     protected abstract string GetFilePath(T item);
 
+    protected virtual T? DeserializeLoadedFile(string filePath, string json, out bool needsMigrationWrite)
+    {
+        needsMigrationWrite = false;
+        return JsonSerializer.Deserialize<T>(json);
+    }
+
     // --- THE SMART LOADER ---
     public virtual void LoadFromDisk()
     {
@@ -177,6 +323,7 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
             if (!Directory.Exists(_basePath))
             {
                 _storage.Clear();
+                _revisions.Clear();
                 _isLoaded = true;
                 RaiseOnLoaded();
                 return;
@@ -195,33 +342,45 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
             }
 
             var tempItems = new List<T>();
+            var itemsToResave = new List<T>();
             foreach (var file in files)
             {
                 try
                 {
                     var json = File.ReadAllText(file);
-                    var item = JsonSerializer.Deserialize<T>(json);
+                    var item = DeserializeLoadedFile(file, json, out var needsMigrationWrite);
                     if (item != null)
                     {
                         tempItems.Add(item);
+                        if (needsMigrationWrite)
+                        {
+                            itemsToResave.Add(item);
+                        }
                     }
-                }
-                catch (JsonException ex)
-                {
-                    _logger?.LogWarning(ex, "[JsonRepo] Failed to deserialize {File}", file);
                 }
                 catch (IOException ex)
                 {
                     _logger?.LogWarning(ex, "[JsonRepo] Failed to read {File}", file);
                 }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "[JsonRepo] Failed to deserialize {File}", file);
+                }
             }
 
             _storage.Clear();
+            _revisions.Clear();
             foreach (var item in tempItems)
             {
                 _storage[item.Id] = item;
+                _revisions[item.Id] = 1;
             }
             _isLoaded = true;
+
+            foreach (var item in itemsToResave)
+            {
+                QueueSaveWrite(item);
+            }
         }
         RaiseOnLoaded();
     }
@@ -264,9 +423,11 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
         {
             var items = ReadProjectSubfolderFromDisk(subfolderName, entityLabel);
             RawCache.Clear();
+            _revisions.Clear();
             foreach (var item in items)
             {
                 RawCache[item.Id] = item;
+                _revisions[item.Id] = 1;
             }
             _isLoaded = true;
         }
@@ -279,6 +440,7 @@ public abstract class JsonRepository<T> where T : class, IDataEntity
         lock (_loadLock)
         {
             _storage.Clear();
+            _revisions.Clear();
             _isLoaded = true;
         }
         RaiseOnLoaded();

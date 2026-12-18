@@ -220,9 +220,7 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
 
         if (msg != null)
         {
-            _cache[msg.Id] = msg;
-            _cacheService.TrackAccess(msg);
-            NotifyCacheItemAdded();
+            CacheLoadedMessage(msg);
         }
 
         return msg;
@@ -241,9 +239,7 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
             var msg = GetMessageFromDisk(channelId, messageId);
             if (msg != null)
             {
-                _cache[msg.Id] = msg;
-                _cacheService.TrackAccess(msg);
-                NotifyCacheItemAdded();
+                CacheLoadedMessage(msg);
                 return msg;
             }
         }
@@ -251,10 +247,12 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
         return GetById(messageId);
     }
 
-    /// <summary>
-    /// Retrieves a message by ID across all channels, checking cache first, falling back to index and orphaned storage.
-    /// </summary>
-    public ChatMessage? GetByIdOrLoad(string messageId) => GetByIdOrLoad(null, messageId);
+    private void CacheLoadedMessage(ChatMessage msg)
+    {
+        _cache[msg.Id] = msg;
+        _cacheService.TrackAccess(msg);
+        NotifyCacheItemAdded();
+    }
 
     public override void Delete(string id)
     {
@@ -635,12 +633,24 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
         }
     }
 
-    private List<ChatIndexEntry>? GetOrderedChannelEntries(string channelId, int? limit)
+    private static bool IsEntryVisibleToViewer(ChatIndexEntry entry, string? viewerUserId) =>
+        !entry.IsDeleted ||
+        (entry.IsModerationDeleted &&
+         !string.IsNullOrEmpty(viewerUserId) &&
+         string.Equals(entry.SenderId, viewerUserId, StringComparison.Ordinal));
+
+    private static bool IsMessageVisibleToViewer(ChatMessage message, string? viewerUserId) =>
+        !message.IsDeleted ||
+        (message.IsModerationDeleted &&
+         !string.IsNullOrEmpty(viewerUserId) &&
+         string.Equals(message.SenderId, viewerUserId, StringComparison.Ordinal));
+
+    private List<ChatIndexEntry>? GetOrderedChannelEntries(string channelId, int? limit, string? viewerUserId = null)
     {
         var channelIndex = _indexService.GetIndexForChannel(channelId);
         if (channelIndex.Count == 0) return null;
 
-        var query = channelIndex.Where(e => !e.IsDeleted).OrderByDescending(e => e.SentAt);
+        var query = channelIndex.Where(e => IsEntryVisibleToViewer(e, viewerUserId)).OrderByDescending(e => e.SentAt);
         return (limit.HasValue ? query.Take(limit.Value) : query).ToList();
     }
 
@@ -799,16 +809,28 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
         }, cancellationToken);
     }
 
-    public List<ChatMessage> GetByChannel(string channelId, int? limit = null)
+    public List<ChatMessage> GetByChannel(string channelId, int? limit = null, string? viewerUserId = null)
     {
-        var targetEntries = GetOrderedChannelEntries(channelId, limit);
+        var targetEntries = GetOrderedChannelEntries(channelId, limit, viewerUserId);
         if (targetEntries == null) return [];
         if (!limit.HasValue) return GetCachedMessagesForEntries(targetEntries);
 
         return LoadMessagesForEntries(channelId, targetEntries);
     }
 
-    public Task<ChannelMessageLoadResult> GetByChannelWithStatsAsync(string channelId, int? limit = null, CancellationToken cancellationToken = default)
+    public Task<ChannelMessageLoadResult> GetByChannelWithStatsAsync(string channelId, int? limit = null, CancellationToken cancellationToken = default, string? viewerUserId = null) =>
+        GetChannelPageWithStatsAsync(channelId, limit, before: null, cancellationToken, viewerUserId);
+
+    public async Task<List<ChatMessage>> GetByChannelAsync(string channelId, int? limit = null, CancellationToken cancellationToken = default, string? viewerUserId = null)
+    {
+        var result = await GetByChannelWithStatsAsync(channelId, limit, cancellationToken, viewerUserId).ConfigureAwait(false);
+        return result.Messages;
+    }
+
+    public Task<ChannelMessageLoadResult> GetByChannelBeforeWithStatsAsync(string channelId, DateTime before, int count = 50, CancellationToken cancellationToken = default, string? viewerUserId = null) =>
+        GetChannelPageWithStatsAsync(channelId, count, before, cancellationToken, viewerUserId);
+
+    private Task<ChannelMessageLoadResult> GetChannelPageWithStatsAsync(string channelId, int? limit, DateTime? before, CancellationToken cancellationToken, string? viewerUserId = null)
     {
         var indexSw = Stopwatch.StartNew();
         var channelIndex = _indexService.GetIndexForChannel(channelId);
@@ -818,7 +840,11 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
             return Task.FromResult(new ChannelMessageLoadResult([], 0, 0, indexSw.Elapsed.TotalMilliseconds, 0, false));
         }
 
-        var ordered = channelIndex.Where(e => !e.IsDeleted).OrderByDescending(e => e.SentAt);
+        var filtered = before.HasValue
+            ? channelIndex.Where(e => IsEntryVisibleToViewer(e, viewerUserId) && e.SentAt < before.Value)
+            : channelIndex.Where(e => IsEntryVisibleToViewer(e, viewerUserId));
+        var ordered = filtered.OrderByDescending(e => e.SentAt);
+
         if (!limit.HasValue)
         {
             var allEntries = ordered.ToList();
@@ -836,57 +862,6 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
         indexSw.Stop();
 
         return LoadMessagesForEntriesWithStatsAsync(channelId, taken, hasMore, indexSw.Elapsed.TotalMilliseconds, cancellationToken);
-    }
-
-    public async Task<List<ChatMessage>> GetByChannelAsync(string channelId, int? limit = null, CancellationToken cancellationToken = default)
-    {
-        var result = await GetByChannelWithStatsAsync(channelId, limit, cancellationToken).ConfigureAwait(false);
-        return result.Messages;
-    }
-
-    public List<ChatMessage> GetByChannelBefore(string channelId, DateTime before, int count = 50)
-    {
-        var channelIndex = _indexService.GetIndexForChannel(channelId);
-        if (channelIndex.Count == 0) return [];
-
-        var targetEntries = channelIndex
-            .Where(e => !e.IsDeleted && e.SentAt < before)
-            .OrderByDescending(e => e.SentAt)
-            .Take(count)
-            .ToList();
-
-        return LoadMessagesForEntries(channelId, targetEntries);
-    }
-
-    public Task<ChannelMessageLoadResult> GetByChannelBeforeWithStatsAsync(string channelId, DateTime before, int count = 50, CancellationToken cancellationToken = default)
-    {
-        var indexSw = Stopwatch.StartNew();
-        var channelIndex = _indexService.GetIndexForChannel(channelId);
-        if (channelIndex.Count == 0)
-        {
-            indexSw.Stop();
-            return Task.FromResult(new ChannelMessageLoadResult([], 0, 0, indexSw.Elapsed.TotalMilliseconds, 0, false));
-        }
-
-        var taken = channelIndex
-            .Where(e => !e.IsDeleted && e.SentAt < before)
-            .OrderByDescending(e => e.SentAt)
-            .Take(count + 1)
-            .ToList();
-        bool hasMore = taken.Count > count;
-        if (hasMore)
-        {
-            taken.RemoveAt(taken.Count - 1);
-        }
-        indexSw.Stop();
-
-        return LoadMessagesForEntriesWithStatsAsync(channelId, taken, hasMore, indexSw.Elapsed.TotalMilliseconds, cancellationToken);
-    }
-
-    public async Task<List<ChatMessage>> GetByChannelBeforeAsync(string channelId, DateTime before, int count = 50, CancellationToken cancellationToken = default)
-    {
-        var result = await GetByChannelBeforeWithStatsAsync(channelId, before, count, cancellationToken).ConfigureAwait(false);
-        return result.Messages;
     }
 
     public ChatMessage? GetLatestInChannel(string channelId)
@@ -993,15 +968,15 @@ public class ChatMessageRepository : JsonRepository<ChatMessage>, IChatMessageLo
         return results;
     }
 
-    public bool HasMessagesBefore(string channelId, DateTime before)
+    public bool HasMessagesBefore(string channelId, DateTime before, string? viewerUserId = null)
     {
         EnsureIndexBuilt(channelId);
         var channelIndex = _indexService.GetIndexForChannel(channelId);
         if (channelIndex.Count > 0)
         {
-            return channelIndex.Any(e => !e.IsDeleted && e.SentAt < before);
+            return channelIndex.Any(e => IsEntryVisibleToViewer(e, viewerUserId) && e.SentAt < before);
         }
-        return _cache.Values.Any(m => m.ChannelId == channelId && !m.IsDeleted && m.SentAt < before);
+        return _cache.Values.Any(m => m.ChannelId == channelId && IsMessageVisibleToViewer(m, viewerUserId) && m.SentAt < before);
     }
 
     public int GetUnreadCountSince(string channelId, DateTime since, string? excludeUserId = null)

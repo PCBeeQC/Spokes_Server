@@ -1,11 +1,20 @@
 @using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Silos
 @using Microsoft.Extensions.Configuration
 @inject Database Db
 @inject IConfiguration Config
 @inject UserService UserService
 @inject IUserPrivacyService PrivacyService
 @inject ChatNotificationService ChatNotifications
+@inject ChatStateService ChatState
+@inject IModerationReportService ModerationReports
+@inject ISiloService SiloService
+@inject ISiloJoinService SiloJoinService
+@inject SiloStateService SiloState
 @inject AppLabelService AppLabels
 @inject StartupTimingService StartupTimings
 @inject IJSRuntime JS
@@ -19,34 +28,32 @@
     @foreach (var href in _availableLinks)
     {
         var meta = GetLinkMetadata(href);
-        <MudNavLink Href="@href" Match="@(href == "" ? NavLinkMatch.All : NavLinkMatch.Prefix)" Icon="@meta.Icon">
-            <div class="d-flex align-center" style="width: 100%;">
-                <span style="flex: 1;">@meta.Title</span>
-                
-                @if (href == "chat" && _unreadCount > 0)
-                {
-                    <span style="display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; margin-right: 8px; border-radius: 10px; background: var(--mud-palette-error); color: white; font-size: 11px; font-weight: 700;">@_unreadCount</span>
-                }
-            </div>
-        </MudNavLink>
+        var badge = href == "chat" ? _unreadCount : (href == "admin/moderation" ? _moderationBadgeCount : 0);
+        <SpokesNavLink Href="@href" Match="NavLinkMatch.Prefix" Icon="@meta.Icon" Title="@meta.Title" BadgeCount="@badge" />
     }
 </MudNavMenu>
 
 @code {
     private Employee? _currentUser;
     private int _unreadCount = 0;
+    private int _moderationBadgeCount = 0;
     private List<string> _availableLinks = new();
+
+    private bool CanAccessModerationHub =>
+        HasPerm(AppPermissions.Chat.Moderator) ||
+        HasPerm(AppPermissions.Silos.ManageAll) ||
+        _currentUser?.IsAdmin == true ||
+        SiloService.IsAnySiloManager(_currentUser);
 
     private (string Title, string Icon) GetLinkMetadata(string href) => href switch
     {
-        "" => (Loc["Home"].Value, Icons.Material.Filled.Home),
         "chat" => (Loc["Chat"].Value, Icons.Material.Filled.Chat),
         "meetings" => (Loc["Meetings"].Value, Icons.Material.Filled.VideoCall),
         "planning/calendar" => (Loc["Calendar"].Value, Icons.Material.Filled.CalendarMonth),
-        "organization" => ($"{AppLabels.Employees} & {AppLabels.Teams}", @Icons.Material.Filled.People),
+        "organization" => (AppLabels.Employees, @Icons.Material.Filled.People),
         "admin/settings" => (Loc["Settings"].Value, Icons.Material.Filled.Settings),
         "admin/demo-settings" => (Loc["DemoSettings"].Value, Icons.Material.Filled.Build),
-        "admin/moderation" => (Loc["Moderation"].Value, Icons.Material.Filled.Security),
+        "admin/moderation" => ((SiloService.GetManagedSilos(_currentUser).Count > 0 || SiloService.CanManageAllSilos(_currentUser)) ? Loc["Silo Admin"].Value : Loc["Moderation"].Value, Icons.Material.Filled.Hub),
         "albums" => (Loc["Albums"].Value, @Icons.Material.Filled.PhotoLibrary),
         _ => (Loc["Unknown"].Value, Icons.Material.Filled.Link)
     };
@@ -60,6 +67,12 @@
         {
             RebuildAvailableLinks(persistFavorites: true);
             Db.CompanyProfile.OnSaved += OnCompanyProfileSaved;
+            ChatState.ModerationAlertReceived += OnModerationBadgeChanged;
+            ChatState.ModerationReportUpdated += OnModerationBadgeChanged;
+            SiloState.JoinRequestChanged += OnSiloBadgeChanged;
+            SiloState.SiloCreationRequestChanged += OnSiloCreationRequestBadgeChanged;
+            SiloState.SiloChanged += OnSiloTopologyChanged;
+            SiloState.SiloDeleted += OnSiloDeleted;
 
             // Subscribe to unread count changes (lifecycle owned by MainLayout)
             if (_currentUser.HasEffectivePermission(AppPermissions.Chat.Use, allowSuspended: true))
@@ -67,6 +80,8 @@
                 ChatNotifications.OnUnreadCountChanged += UpdateUnreadCount;
                 _unreadCount = ChatNotifications.TotalUnreadCount;
             }
+
+            RefreshModerationBadgeCount();
         }
         StartupTimings.Add($"Server: NavMenu_Friend OnInitializedAsync Done (+{sw.ElapsedMilliseconds}ms)");
     }
@@ -95,7 +110,7 @@
             allowed.Add("organization");
         }
 
-        if (HasPerm(AppPermissions.Chat.Moderator))
+        if (CanAccessModerationHub)
         {
             allowed.Add("admin/moderation");
         }
@@ -115,6 +130,36 @@
             _currentUser.FavoriteLinks = _availableLinks.ToList();
             Db.Employees.Save(_currentUser);
         }
+    }
+
+    private void RefreshModerationBadgeCount()
+    {
+        if (_currentUser == null || !CanAccessModerationHub)
+        {
+            _moderationBadgeCount = 0;
+            return;
+        }
+
+        _moderationBadgeCount = ModerationReports.GetCounts(_currentUser.Id).Open +
+                                SiloJoinService.GetPendingRequestCountForUser(_currentUser) +
+                                SiloJoinService.GetPendingSiloCreationRequestCountForUser(_currentUser);
+    }
+
+    private void OnModerationBadgeChanged(ReportedMessage _) => RefreshNavAndBadge();
+    private void OnSiloBadgeChanged(SiloJoinRequest _) => RefreshNavAndBadge();
+    private void OnSiloCreationRequestBadgeChanged(SiloCreationRequest _) => RefreshNavAndBadge();
+    private void OnSiloTopologyChanged(Silo _) => RefreshNavAndBadge();
+    private void OnSiloDeleted(string _) => RefreshNavAndBadge();
+
+    private void RefreshNavAndBadge()
+    {
+        if (_currentUser == null || IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            RebuildAvailableLinks(persistFavorites: false);
+            RefreshModerationBadgeCount();
+            StateHasChanged();
+        });
     }
 
     private void OnCompanyProfileSaved(CompanyProfile profile)
@@ -156,6 +201,12 @@
     {
         Db.CompanyProfile.OnSaved -= OnCompanyProfileSaved;
         ChatNotifications.OnUnreadCountChanged -= UpdateUnreadCount;
+        ChatState.ModerationAlertReceived -= OnModerationBadgeChanged;
+        ChatState.ModerationReportUpdated -= OnModerationBadgeChanged;
+        SiloState.JoinRequestChanged -= OnSiloBadgeChanged;
+        SiloState.SiloCreationRequestChanged -= OnSiloCreationRequestBadgeChanged;
+        SiloState.SiloChanged -= OnSiloTopologyChanged;
+        SiloState.SiloDeleted -= OnSiloDeleted;
         return base.DisposeAsync();
     }
 }

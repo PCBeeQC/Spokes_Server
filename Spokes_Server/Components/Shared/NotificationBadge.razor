@@ -1,6 +1,6 @@
 @if (Count > 0)
 {
-    <span class="@CssClass" style="@Style">
+    <span class="@CssClass" style="@Style" @attributes="AdditionalAttributes">
         @DisplayText
     </span>
 }
@@ -27,12 +27,12 @@
     [Parameter] public string Color { get; set; } = "var(--mud-palette-error)";
     
     [Parameter] public string Class { get; set; } = "";
-    
-    [Parameter] public string StyleOverride { get; set; } = "";
+
+    [Parameter(CaptureUnmatchedValues = true)] public Dictionary<string, object>? AdditionalAttributes { get; set; }
 
     private string DisplayText => Count > MaxCount ? $"{MaxCount}+" : Count.ToString();
 
     private string CssClass => $"notification-badge {(Small ? "notification-badge-small" : "notification-badge-medium")} {Class}".Trim();
 
-    private string Style => $"background: {Color}; {StyleOverride}".Trim();
+    private string Style => $"background: {Color};";
 }

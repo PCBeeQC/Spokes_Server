@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Spokes_Server.Core.Services.Collaboration;
 
 namespace Spokes_Server.Core.Data;
 
@@ -16,15 +17,38 @@ public class DiskPersistenceService : BackgroundService
     private readonly IStorageHealthNotifier? _storageHealth;
     private readonly IStoragePersistenceLogger? _systemLog;
     private volatile RepositoryFileCascade? _fileCascade;
+    private volatile EntityChangeBus? _entityChangeBus;
 
     public void AttachFileCascade(RepositoryFileCascade cascade)
     {
         _fileCascade = cascade ?? throw new ArgumentNullException(nameof(cascade));
     }
 
+    public void AttachEntityChangeBus(EntityChangeBus changeBus)
+    {
+        _entityChangeBus = changeBus ?? throw new ArgumentNullException(nameof(changeBus));
+    }
+
     internal void NotifyEntityDeleted(IHasAssociatedFiles entity)
     {
         _fileCascade?.HandleEntityDeleted(entity);
+    }
+
+    internal void NotifyEntityChanged(
+        Type entityType,
+        string entityId,
+        long revision,
+        EntityChangeKind kind,
+        string? actorEmployeeId = null,
+        string? originCircuitId = null)
+    {
+        _entityChangeBus?.Publish(new EntityChangeEvent(
+            entityType,
+            entityId,
+            revision,
+            kind,
+            actorEmployeeId,
+            originCircuitId));
     }
 
     public DiskPersistenceService(ILogger<DiskPersistenceService> logger)

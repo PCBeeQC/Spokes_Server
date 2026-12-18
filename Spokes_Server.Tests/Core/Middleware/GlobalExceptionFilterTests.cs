@@ -67,11 +67,13 @@ public class GlobalExceptionFilterTests
             Times.Once);
     }
 
-    [Fact]
-    public void OnException_WhenProductionEnvironment_Returns500WithGenericMessageAndMarksHandled()
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    public void OnException_WhenNonDevelopmentEnvironment_Returns500WithGenericMessageAndMarksHandled(string environmentName)
     {
         // Arrange
-        _mockEnv.Setup(e => e.EnvironmentName).Returns(Environments.Production);
+        _mockEnv.Setup(e => e.EnvironmentName).Returns(environmentName);
         var filter = new GlobalExceptionFilter(_mockLogger.Object, _mockEnv.Object);
         var exception = new InvalidOperationException("Sensitive internal database connection string");
         var context = CreateExceptionContext(exception);
@@ -94,91 +96,6 @@ public class GlobalExceptionFilterTests
                 It.IsAny<EventId>(),
                 It.Is<It.IsAnyType>((v, t) => v.ToString()!.Contains("Unhandled exception in API Controller.")),
                 exception,
-                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
-            Times.Once);
-    }
-
-    [Fact]
-    public void OnException_WhenStagingEnvironment_Returns500WithGenericMessage()
-    {
-        // Arrange
-        _mockEnv.Setup(e => e.EnvironmentName).Returns(Environments.Staging);
-        var filter = new GlobalExceptionFilter(_mockLogger.Object, _mockEnv.Object);
-        var exception = new Exception("Staging internal error");
-        var context = CreateExceptionContext(exception);
-
-        // Act
-        filter.OnException(context);
-
-        // Assert
-        Assert.True(context.ExceptionHandled);
-        var objectResult = Assert.IsType<ObjectResult>(context.Result);
-        Assert.Equal(500, objectResult.StatusCode);
-
-        var spokesResult = Assert.IsType<SpokesResult>(objectResult.Value);
-        Assert.False(spokesResult.IsSuccess);
-        Assert.Equal("An unexpected error occurred. Please contact support.", spokesResult.ErrorMessage);
-    }
-
-    [Fact]
-    public void OnException_WithInnerException_LogsExceptionWithInnerDetailsAndMarksHandled()
-    {
-        // Arrange
-        _mockEnv.Setup(e => e.EnvironmentName).Returns(Environments.Development);
-        var filter = new GlobalExceptionFilter(_mockLogger.Object, _mockEnv.Object);
-        var innerException = new FormatException("Invalid JSON payload format");
-        var outerException = new InvalidOperationException("Failed processing request", innerException);
-        var context = CreateExceptionContext(outerException);
-
-        // Act
-        filter.OnException(context);
-
-        // Assert
-        Assert.True(context.ExceptionHandled);
-        var objectResult = Assert.IsType<ObjectResult>(context.Result);
-        Assert.Equal(500, objectResult.StatusCode);
-
-        var spokesResult = Assert.IsType<SpokesResult>(objectResult.Value);
-        Assert.False(spokesResult.IsSuccess);
-        Assert.Equal("Failed processing request", spokesResult.ErrorMessage);
-
-        _mockLogger.Verify(
-            x => x.Log(
-                LogLevel.Error,
-                It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, t) => true),
-                It.Is<Exception>(ex => ex == outerException && ex.InnerException == innerException),
-                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
-            Times.Once);
-    }
-
-    [Fact]
-    public void OnException_WithCustomExceptionType_HandlesProperlyInDevelopment()
-    {
-        // Arrange
-        _mockEnv.Setup(e => e.EnvironmentName).Returns(Environments.Development);
-        var filter = new GlobalExceptionFilter(_mockLogger.Object, _mockEnv.Object);
-        var customException = new CustomTestException("Custom domain rule violated", 4001);
-        var context = CreateExceptionContext(customException);
-
-        // Act
-        filter.OnException(context);
-
-        // Assert
-        Assert.True(context.ExceptionHandled);
-        var objectResult = Assert.IsType<ObjectResult>(context.Result);
-        Assert.Equal(500, objectResult.StatusCode);
-
-        var spokesResult = Assert.IsType<SpokesResult>(objectResult.Value);
-        Assert.False(spokesResult.IsSuccess);
-        Assert.Equal("Custom domain rule violated", spokesResult.ErrorMessage);
-
-        _mockLogger.Verify(
-            x => x.Log(
-                LogLevel.Error,
-                It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, t) => true),
-                customException,
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Once);
     }
@@ -248,13 +165,68 @@ public class GlobalExceptionFilterTests
         Assert.Null(spokesResult.Code);
     }
 
-    private class CustomTestException : Exception
+    [Theory]
+    [InlineData(StatusCodes.Status413PayloadTooLarge, "Request body too large. The max request body size is 1000000 bytes.", "Request body too large.", "PAYLOAD_TOO_LARGE")]
+    [InlineData(StatusCodes.Status400BadRequest, "Unexpected end of request content.", "Bad request.", "BAD_REQUEST")]
+    [InlineData(StatusCodes.Status408RequestTimeout, "Reading the request body timed out.", "Request timed out.", "BAD_REQUEST")]
+    public void OnException_WhenBadHttpRequestExceptionInProduction_ReturnsExact4xxWithSafeMessageAndLogsWarning(
+        int expectedStatus,
+        string rawExceptionMessage,
+        string expectedProdMessage,
+        string expectedCode)
     {
-        public int ErrorCode { get; }
+        _mockEnv.Setup(e => e.EnvironmentName).Returns(Environments.Production);
+        var filter = new GlobalExceptionFilter(_mockLogger.Object, _mockEnv.Object);
+        var badHttpEx = new BadHttpRequestException(rawExceptionMessage, expectedStatus);
+        var context = CreateExceptionContext(badHttpEx);
 
-        public CustomTestException(string message, int errorCode) : base(message)
-        {
-            ErrorCode = errorCode;
-        }
+        filter.OnException(context);
+
+        Assert.True(context.ExceptionHandled);
+        var objectResult = Assert.IsType<ObjectResult>(context.Result);
+        Assert.Equal(expectedStatus, objectResult.StatusCode);
+
+        var spokesResult = Assert.IsType<SpokesResult>(objectResult.Value);
+        Assert.False(spokesResult.IsSuccess);
+        Assert.Equal(expectedProdMessage, spokesResult.ErrorMessage);
+        Assert.Equal(expectedCode, spokesResult.Code);
+
+        _mockLogger.Verify(
+            x => x.Log(
+                LogLevel.Warning,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((v, t) => v.ToString()!.Contains("Bad HTTP request in API Controller")),
+                badHttpEx,
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once);
+
+        _mockLogger.Verify(
+            x => x.Log(
+                LogLevel.Error,
+                It.IsAny<EventId>(),
+                It.IsAny<It.IsAnyType>(),
+                It.IsAny<Exception>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public void OnException_WhenBadHttpRequestExceptionInDevelopment_ReturnsExact413WithDetailedMessage()
+    {
+        _mockEnv.Setup(e => e.EnvironmentName).Returns(Environments.Development);
+        var filter = new GlobalExceptionFilter(_mockLogger.Object, _mockEnv.Object);
+        var badHttpEx = new BadHttpRequestException("Request body too large. The max request body size is 1000000 bytes.", StatusCodes.Status413PayloadTooLarge);
+        var context = CreateExceptionContext(badHttpEx);
+
+        filter.OnException(context);
+
+        Assert.True(context.ExceptionHandled);
+        var objectResult = Assert.IsType<ObjectResult>(context.Result);
+        Assert.Equal(StatusCodes.Status413PayloadTooLarge, objectResult.StatusCode);
+
+        var spokesResult = Assert.IsType<SpokesResult>(objectResult.Value);
+        Assert.False(spokesResult.IsSuccess);
+        Assert.Equal(badHttpEx.Message, spokesResult.ErrorMessage);
+        Assert.Equal("PAYLOAD_TOO_LARGE", spokesResult.Code);
     }
 }

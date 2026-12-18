@@ -24,7 +24,6 @@ public class PermissionRequirement : IAuthorizationRequirement
 public class PermissionAuthorizationHandler : AuthorizationHandler<PermissionRequirement>
 {
     private readonly EmployeeRepository _employees;
-    private readonly TeamRepository? _teams;
     private readonly CompanyProfileRepository? _companyProfile;
     private readonly Spokes_Server.Core.Services.Security.SessionService? _sessionService;
     private readonly IPermissionCatalogService? _permissionCatalog;
@@ -43,7 +42,6 @@ public class PermissionAuthorizationHandler : AuthorizationHandler<PermissionReq
         IServiceProvider? services = null)
     {
         _employees = hrContext.Employees;
-        _teams = hrContext.Teams;
         _companyProfile = companyProfile;
         _sessionService = sessionService;
         _permissionCatalog = permissionCatalog;
@@ -54,7 +52,6 @@ public class PermissionAuthorizationHandler : AuthorizationHandler<PermissionReq
 
     internal PermissionAuthorizationHandler(
         EmployeeRepository employees,
-        TeamRepository? teams = null,
         CompanyProfileRepository? companyProfile = null,
         Spokes_Server.Core.Services.Security.SessionService? sessionService = null,
         IPermissionCatalogService? permissionCatalog = null,
@@ -63,7 +60,6 @@ public class PermissionAuthorizationHandler : AuthorizationHandler<PermissionReq
         IServiceProvider? services = null)
     {
         _employees = employees;
-        _teams = teams;
         _companyProfile = companyProfile;
         _sessionService = sessionService;
         _permissionCatalog = permissionCatalog;

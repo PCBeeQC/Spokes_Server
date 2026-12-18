@@ -16,39 +16,87 @@ namespace Spokes_Server.Core.Security;
 /// </summary>
 public sealed class SafeExternalHttpHandler : DelegatingHandler
 {
+    private sealed class RequestPolicyState
+    {
+        public SafeExternalHttpPolicy Policy { get; set; } = SafeExternalHttpPolicy.StrictPublic;
+        public bool ConnectedToPublicIp { get; set; }
+        public bool ConnectedToAnyIp { get; set; }
+    }
+
+    private static readonly HttpRequestOptionsKey<RequestPolicyState> RequestPolicyStateKey = new("Spokes.SafeExternalHttpPolicyState");
+
     private readonly int _maxRedirects;
     private readonly bool _requireHttps;
+    private readonly SafeExternalHttpPolicy _policy;
 
-    public SafeExternalHttpHandler(int maxRedirects = 3, bool requireHttps = false, bool allowRedirects = true)
-        : base(CreateSocketsHttpHandler())
+    public SafeExternalHttpHandler(
+        int maxRedirects = 3,
+        bool requireHttps = false,
+        bool allowRedirects = true,
+        SafeExternalHttpPolicy? policy = null,
+        DecompressionMethods automaticDecompression = DecompressionMethods.All)
+        : base(CreateSocketsHttpHandler(policy ?? SafeExternalHttpPolicy.StrictPublic, automaticDecompression))
     {
         _maxRedirects = allowRedirects ? maxRedirects : 0;
         _requireHttps = requireHttps;
+        _policy = policy ?? SafeExternalHttpPolicy.StrictPublic;
     }
 
-    public SafeExternalHttpHandler(HttpMessageHandler innerHandler, int maxRedirects = 3, bool requireHttps = false, bool allowRedirects = true)
+    public SafeExternalHttpHandler(
+        HttpMessageHandler innerHandler,
+        int maxRedirects = 3,
+        bool requireHttps = false,
+        bool allowRedirects = true,
+        SafeExternalHttpPolicy? policy = null)
         : base(innerHandler)
     {
         _maxRedirects = allowRedirects ? maxRedirects : 0;
         _requireHttps = requireHttps;
+        _policy = policy ?? SafeExternalHttpPolicy.StrictPublic;
     }
 
-    public static SocketsHttpHandler CreateSocketsHttpHandler()
+    public static SocketsHttpHandler CreateSocketsHttpHandler(
+        SafeExternalHttpPolicy? policy = null,
+        DecompressionMethods automaticDecompression = DecompressionMethods.All)
     {
+        var effectivePolicy = policy ?? SafeExternalHttpPolicy.StrictPublic;
         return new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
-            AutomaticDecompression = DecompressionMethods.All,
+            AutomaticDecompression = automaticDecompression,
             ConnectTimeout = TimeSpan.FromSeconds(5),
             ConnectCallback = async (context, cancellationToken) =>
             {
                 try
                 {
-                    var socket = await ConnectSafeExternalTcpSocketAsync(
+                    RequestPolicyState? state = null;
+                    context.InitialRequestMessage?.Options.TryGetValue(RequestPolicyStateKey, out state);
+                    var activePolicy = state?.Policy ?? effectivePolicy;
+                    var addresses = await ResolveSafeExternalAddressesAsync(
                         context.DnsEndPoint.Host,
-                        context.DnsEndPoint.Port,
+                        activePolicy,
                         cancellationToken);
-                    return new NetworkStream(socket, ownsSocket: true);
+
+                    if (state != null)
+                    {
+                        state.ConnectedToAnyIp = true;
+                        state.ConnectedToPublicIp = addresses.Length > 0 && addresses.All(IsPublicIpAddress);
+                    }
+
+                    var socket = new Socket(SocketType.Stream, ProtocolType.Tcp)
+                    {
+                        NoDelay = true
+                    };
+                    try
+                    {
+                        await socket.ConnectAsync(addresses, context.DnsEndPoint.Port, cancellationToken);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
                 }
                 catch (InvalidOperationException ex)
                 {
@@ -59,13 +107,20 @@ public sealed class SafeExternalHttpHandler : DelegatingHandler
     }
 
     /// <summary>
-    /// Resolves <paramref name="host"/> once, verifies every resolved IP address is publicly routable
-    /// (blocking loopback, RFC1918, link-local/metadata, CGNAT, multicast, and IPv6 ULA/mapped ranges),
+    /// Resolves <paramref name="host"/> once, verifies every resolved IP address satisfies the policy
+    /// (blocking loopback, RFC1918, link-local/metadata, CGNAT, multicast, and IPv6 ULA/mapped ranges under default strict policy),
     /// and opens a TCP <see cref="Socket"/> directly to those validated addresses to prevent DNS-rebinding TOCTOU attacks.
     /// </summary>
+    public static Task<Socket> ConnectSafeExternalTcpSocketAsync(
+        string host,
+        int port,
+        CancellationToken cancellationToken = default) =>
+        ConnectSafeExternalTcpSocketAsync(host, port, SafeExternalHttpPolicy.StrictPublic, cancellationToken);
+
     public static async Task<Socket> ConnectSafeExternalTcpSocketAsync(
         string host,
         int port,
+        SafeExternalHttpPolicy policy,
         CancellationToken cancellationToken = default)
     {
         if (port is <= 0 or > 65535)
@@ -73,7 +128,7 @@ public sealed class SafeExternalHttpHandler : DelegatingHandler
             throw new InvalidOperationException($"Blocked outbound connection to invalid TCP port '{port}'.");
         }
 
-        var addresses = await ResolveSafeExternalAddressesAsync(host, cancellationToken);
+        var addresses = await ResolveSafeExternalAddressesAsync(host, policy ?? SafeExternalHttpPolicy.StrictPublic, cancellationToken);
 
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp)
         {
@@ -94,14 +149,20 @@ public sealed class SafeExternalHttpHandler : DelegatingHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        if (!(_requireHttps ? IsSafeExternalHttpsUri(request.RequestUri) : IsSafeExternalHttpUri(request.RequestUri)))
+        if (!IsSafeUriForPolicy(request.RequestUri, _requireHttps, _policy))
         {
             throw new HttpRequestException("Blocked outbound HTTP request to unsafe URI.");
         }
 
         var currentUri = request.RequestUri!;
+        var activePolicy = _policy;
+        bool lockedToStrictPublic = !activePolicy.AllowPrivateNetworkTargets;
+
         for (int redirectCount = 0; ; redirectCount++)
         {
+            var hopState = new RequestPolicyState { Policy = activePolicy };
+            request.Options.Set(RequestPolicyStateKey, hopState);
+
             var response = await base.SendAsync(request, cancellationToken);
 
             if (!IsRedirectStatusCode(response.StatusCode) || response.Headers.Location == null)
@@ -115,6 +176,21 @@ public sealed class SafeExternalHttpHandler : DelegatingHandler
                 throw new HttpRequestException("Maximum safe redirect count exceeded.");
             }
 
+            // Zone-lock redirects: if the initial hop resolved/connected to a public host/IP,
+            // lock all subsequent redirect hops to StrictPublic so a public server can never
+            // redirect an AllowLocalNetworkOutgoingTargets request into private LAN/Docker IPs.
+            if (!lockedToStrictPublic)
+            {
+                bool initialHopWasPublic = hopState.ConnectedToAnyIp
+                    ? hopState.ConnectedToPublicIp
+                    : IsUriPublicByHostOrLiteral(currentUri);
+                if (initialHopWasPublic)
+                {
+                    lockedToStrictPublic = true;
+                    activePolicy = SafeExternalHttpPolicy.StrictPublic;
+                }
+            }
+
             var location = response.Headers.Location;
             if (!location.IsAbsoluteUri)
             {
@@ -126,7 +202,7 @@ public sealed class SafeExternalHttpHandler : DelegatingHandler
                 location = resolvedLocation;
             }
 
-            if (!IsSafeExternalHttpUri(location))
+            if (!IsSafeUriForPolicy(location, _requireHttps, activePolicy))
             {
                 response.Dispose();
                 throw new HttpRequestException("Blocked redirect to unsafe or internal URI.");
@@ -156,6 +232,17 @@ public sealed class SafeExternalHttpHandler : DelegatingHandler
         }
     }
 
+    private static bool IsUriPublicByHostOrLiteral(Uri uri)
+    {
+        var host = uri.DnsSafeHost;
+        if (IPAddress.TryParse(host, out var ip))
+        {
+            return IsPublicIpAddress(ip);
+        }
+
+        return !IsBlockedHostname(host);
+    }
+
     private static bool IsRedirectStatusCode(HttpStatusCode statusCode) =>
         statusCode is HttpStatusCode.MovedPermanently
             or HttpStatusCode.Found
@@ -163,57 +250,55 @@ public sealed class SafeExternalHttpHandler : DelegatingHandler
             or HttpStatusCode.TemporaryRedirect
             or HttpStatusCode.PermanentRedirect;
 
-    public static bool IsSafeExternalUrl(string? rawUrl, bool requireHttps = false)
-    {
-        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
-        if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri)) return false;
-        return requireHttps ? IsSafeExternalHttpsUri(uri) : IsSafeExternalHttpUri(uri);
-    }
-
-    public static bool IsSafeExternalHttpsUri(Uri? uri)
+    public static bool IsSafeUriForPolicy(Uri? uri, bool requireHttps, SafeExternalHttpPolicy? policy)
     {
         if (uri == null || !uri.IsAbsoluteUri) return false;
-        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
-        return IsSafeUriHost(uri);
-    }
-
-    public static bool IsSafeExternalHttpUri(Uri? uri)
-    {
-        if (uri == null || !uri.IsAbsoluteUri) return false;
-        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        if (requireHttps)
+        {
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        else if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        return IsSafeUriHost(uri);
-    }
-
-    private static bool IsSafeUriHost(Uri uri)
-    {
         if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
 
+        var effectivePolicy = policy ?? SafeExternalHttpPolicy.StrictPublic;
         var host = uri.DnsSafeHost;
-        if (IsBlockedHostname(host)) return false;
+        if (!effectivePolicy.IsHostnameAllowed(host)) return false;
 
         if (IPAddress.TryParse(host, out var ip))
         {
-            return IsPublicIpAddress(ip);
+            return effectivePolicy.IsIpAddressAllowed(ip, host);
         }
 
         return true;
     }
 
-    public static async Task AssertSafeExternalHostAsync(string? host, CancellationToken cancellationToken = default)
+    public static bool IsSafeExternalUrl(string? rawUrl, bool requireHttps = false, SafeExternalHttpPolicy? policy = null)
     {
-        await ResolveSafeExternalAddressesAsync(host, cancellationToken);
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri)) return false;
+        return IsSafeUriForPolicy(uri, requireHttps, policy ?? SafeExternalHttpPolicy.StrictPublic);
     }
 
-    private static async Task<IPAddress[]> ResolveSafeExternalAddressesAsync(
-        string? host,
-        CancellationToken cancellationToken)
+    public static bool IsSafeExternalHttpUri(Uri? uri) =>
+        IsSafeUriForPolicy(uri, requireHttps: false, SafeExternalHttpPolicy.StrictPublic);
+
+    public static async Task AssertSafeExternalHostAsync(string? host, CancellationToken cancellationToken = default)
     {
-        if (IsBlockedHostname(host))
+        await ResolveSafeExternalAddressesAsync(host, SafeExternalHttpPolicy.StrictPublic, cancellationToken);
+    }
+
+    public static async Task<IPAddress[]> ResolveSafeExternalAddressesAsync(
+        string? host,
+        SafeExternalHttpPolicy policy,
+        CancellationToken cancellationToken = default)
+    {
+        var effectivePolicy = policy ?? SafeExternalHttpPolicy.StrictPublic;
+        if (!effectivePolicy.IsHostnameAllowed(host))
         {
             throw new InvalidOperationException($"Blocked outbound connection to restricted host '{host}'.");
         }
@@ -229,9 +314,9 @@ public sealed class SafeExternalHttpHandler : DelegatingHandler
             addresses = await Dns.GetHostAddressesAsync(trimmed, cancellationToken);
         }
 
-        if (addresses.Length == 0 || !addresses.All(IsPublicIpAddress))
+        if (addresses.Length == 0 || !addresses.All(ip => effectivePolicy.IsIpAddressAllowed(ip, trimmed)))
         {
-            throw new InvalidOperationException($"Blocked outbound connection to non-public address for host '{host}'.");
+            throw new InvalidOperationException($"Blocked outbound connection to disallowed address for host '{host}'.");
         }
 
         return addresses;
@@ -308,6 +393,8 @@ public sealed class SafeExternalHttpHandler : DelegatingHandler
             }
 
             var bytes = ip.GetAddressBytes();
+            // Block NAT64 (64:ff9b::/96, 64:ff9b:1::/48), SIIT (::ffff:0:0:0/96), IPv4-compatible (::/96), and 6to4 (2002::/16)
+            if (SafeExternalHttpPolicy.IsBlockedIpv6TransitionPrefix(bytes)) return false;
             // fc00::/7 Unique Local Address (ULA)
             if ((bytes[0] & 0xFE) == 0xFC) return false;
             // fe80::/10 Link-Local

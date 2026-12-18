@@ -398,19 +398,9 @@
     <value>{0} van {1}</value>
 
   </data>
-  <data name="{0} people" xml:space="preserve">
-
-    <value>{0} personen</value>
-
-  </data>
   <data name="{0} permission(s)" xml:space="preserve">
 
     <value>{0} machtiging(en)</value>
-
-  </data>
-  <data name="{0} person" xml:space="preserve">
-
-    <value>{0} persoon</value>
 
   </data>
   <data name="{0} Profile" xml:space="preserve">
@@ -761,11 +751,6 @@
   <data name="Album deleted" xml:space="preserve">
 
     <value>Album verwijderd</value>
-
-  </data>
-  <data name="Album Shared With" xml:space="preserve">
-
-    <value>Album gedeeld met</value>
 
   </data>
   <data name="Albums shared with you by other members will appear here." xml:space="preserve">
@@ -1238,16 +1223,6 @@
     <value>Provider wijzigen</value>
 
   </data>
-  <data name="Channel" xml:space="preserve">
-
-    <value>Kanaal</value>
-
-  </data>
-  <data name="Channel access removed." xml:space="preserve">
-
-    <value>Kanaaltoegang verwijderd.</value>
-
-  </data>
   <data name="Channel archived" xml:space="preserve">
 
     <value>Kanaal gearchiveerd</value>
@@ -1288,11 +1263,6 @@
     <value>Kanaal is nu openbaar voor alle leden</value>
 
   </data>
-  <data name="Channel is now restricted. You can add specific teams and members." xml:space="preserve">
-
-    <value>Kanaal is nu beperkt. U kunt specifieke teams en leden toevoegen.</value>
-
-  </data>
   <data name="Channel Name" xml:space="preserve">
 
     <value>Kanaalnaam</value>
@@ -1316,11 +1286,6 @@
   <data name="Chat Reactions" xml:space="preserve">
 
     <value>Chatreacties</value>
-
-  </data>
-  <data name="Chat Settings" xml:space="preserve">
-
-    <value>Chatinstellingen</value>
 
   </data>
   <data name="Checking for locally stored credentials" xml:space="preserve">
@@ -1466,11 +1431,6 @@
   <data name="Contributors updated" xml:space="preserve">
 
     <value>Bijdragers bijgewerkt</value>
-
-  </data>
-  <data name="Control how {0} can discover and contact one another on this {1}." xml:space="preserve">
-
-    <value>Bepaal hoe {0} elkaar kunnen vinden en contacteren in uw {1}.</value>
 
   </data>
   <data name="Copied to clipboard" xml:space="preserve">
@@ -2238,11 +2198,6 @@
     <value>Abonneren op pushmeldingen mislukt.</value>
 
   </data>
-  <data name="Failed to unshare channel." xml:space="preserve">
-
-    <value>Delen van kanaal opheffen mislukt.</value>
-
-  </data>
   <data name="Failed to update calendar categories." xml:space="preserve">
 
     <value>Kan agendacategorieën niet bijwerken.</value>
@@ -2426,11 +2381,6 @@
   <data name="Identity" xml:space="preserve">
 
     <value>Identiteit</value>
-
-  </data>
-  <data name="Identity Provider" xml:space="preserve">
-
-    <value>Identiteitsprovider</value>
 
   </data>
   <data name="Identity Provider settings saved. A server restart is required for changes to take effect." xml:space="preserve">
@@ -2683,11 +2633,6 @@
     <value>Logboekdatum</value>
 
   </data>
-  <data name="Log In" xml:space="preserve">
-
-    <value>Inloggen</value>
-
-  </data>
   <data name="Log Out" xml:space="preserve">
 
     <value>Uitloggen</value>
@@ -2788,11 +2733,6 @@
     <value>Media verwijderd</value>
 
   </data>
-  <data name="Members with Access" xml:space="preserve">
-
-    <value>Leden met toegang</value>
-
-  </data>
   <data name="Memo" xml:space="preserve">
 
     <value>Memo</value>
@@ -2806,11 +2746,6 @@
   <data name="Message" xml:space="preserve">
 
     <value>Bericht</value>
-
-  </data>
-  <data name="Message deleted globally." xml:space="preserve">
-
-    <value>Bericht globaal verwijderd.</value>
 
   </data>
   <data name="Message reported successfully." xml:space="preserve">
@@ -2853,11 +2788,6 @@
     <value>Mobiel</value>
 
   </data>
-  <data name="Mobile Login" xml:space="preserve">
-
-    <value>Mobiel inloggen</value>
-
-  </data>
   <data name="Mobile Notifications Paused" xml:space="preserve">
 
     <value>Mobiele meldingen gepauzeerd</value>
@@ -2881,11 +2811,6 @@
   <data name="Moderation Dashboard" xml:space="preserve">
 
     <value>Moderatiedashboard</value>
-
-  </data>
-  <data name="Modify Default Order" xml:space="preserve">
-
-    <value>Standaardvolgorde wijzigen</value>
 
   </data>
   <data name="Mon" xml:space="preserve">
@@ -3243,11 +3168,6 @@
     <value>Oudere back-ups worden automatisch verwijderd</value>
 
   </data>
-  <data name="Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes." xml:space="preserve">
-
-    <value>Zodra een beheerder uw OpenID-account aan uw {0}-profiel koppelt, heeft u volledige toegang tot Spokes.</value>
-
-  </data>
   <data name="Online" xml:space="preserve">
 
     <value>Online</value>
@@ -3286,11 +3206,6 @@
   <data name="Only when you're @mentioned" xml:space="preserve">
 
     <value>Alleen wanneer u wordt @vermeld</value>
-
-  </data>
-  <data name="Only you will see this event unless shared with {0} or other people." xml:space="preserve">
-
-    <value>Alleen u ziet dit evenement, tenzij het wordt gedeeld met {0} of andere personen.</value>
 
   </data>
   <data name="Open" xml:space="preserve">
@@ -3378,11 +3293,6 @@
     <value>Machtigingen</value>
 
   </data>
-  <data name="Permissions Count" xml:space="preserve">
-
-    <value>Aantal machtigingen</value>
-
-  </data>
   <data name="person" xml:space="preserve">
 
     <value>persoon</value>
@@ -3441,11 +3351,6 @@
   <data name="Please select a reason for reporting this message." xml:space="preserve">
 
     <value>Selecteer een reden om dit bericht te rapporteren.</value>
-
-  </data>
-  <data name="Please sign in to access the management portal." xml:space="preserve">
-
-    <value>Log in om toegang te krijgen tot het beheerportaal.</value>
 
   </data>
   <data name="Preview" xml:space="preserve">
@@ -3628,16 +3533,6 @@
     <value>Reden: {0}</value>
 
   </data>
-  <data name="Reattach to Default" xml:space="preserve">
-
-    <value>Terugzetten naar standaard</value>
-
-  </data>
-  <data name="Receive notifications when a user reports a message." xml:space="preserve">
-
-    <value>Ontvang meldingen wanneer een gebruiker een bericht rapporteert.</value>
-
-  </data>
   <data name="Receive notifications when another user reacts to your messages." xml:space="preserve">
 
     <value>Ontvang meldingen wanneer een andere gebruiker op uw berichten reageert.</value>
@@ -3751,11 +3646,6 @@
   <data name="Rename" xml:space="preserve">
 
     <value>Naam wijzigen</value>
-
-  </data>
-  <data name="Reorder Channels" xml:space="preserve">
-
-    <value>Kanalen herschikken</value>
 
   </data>
   <data name="Reply" xml:space="preserve">
@@ -3923,11 +3813,6 @@
     <value>Configuratie opslaan</value>
 
   </data>
-  <data name="Save Order" xml:space="preserve">
-
-    <value>Volgorde opslaan</value>
-
-  </data>
   <data name="Save Settings" xml:space="preserve">
 
     <value>Instellingen opslaan</value>
@@ -4001,11 +3886,6 @@
   <data name="Search messages" xml:space="preserve">
 
     <value>Berichten zoeken</value>
-
-  </data>
-  <data name="Search Reports..." xml:space="preserve">
-
-    <value>Meldingen zoeken...</value>
 
   </data>
   <data name="Search..." xml:space="preserve">
@@ -4181,11 +4061,6 @@
   <data name="Shared Calendar Alerts" xml:space="preserve">
 
     <value>Meldingen voor gedeelde agenda's</value>
-
-  </data>
-  <data name="Shared Channels" xml:space="preserve">
-
-    <value>Gedeelde kanalen</value>
 
   </data>
   <data name="Shared event reminders updated" xml:space="preserve">
@@ -4506,11 +4381,6 @@
   <data name="This album is no longer available." xml:space="preserve">
 
     <value>Dit album is niet meer beschikbaar.</value>
-
-  </data>
-  <data name="This album is not shared with any channels." xml:space="preserve">
-
-    <value>Dit album wordt met geen enkel kanaal gedeeld.</value>
 
   </data>
   <data name="this category" xml:space="preserve">
@@ -4863,11 +4733,6 @@
     <value>Gebruiker geblokkeerd. Berichten van deze gebruiker zijn verborgen.</value>
 
   </data>
-  <data name="User Privacy &amp; Discovery" xml:space="preserve">
-
-    <value>Gebruikersprivacy en vindbaarheid</value>
-
-  </data>
   <data name="User suspended." xml:space="preserve">
 
     <value>Gebruiker geschorst.</value>
@@ -5048,11 +4913,6 @@
     <value>Weken ervoor</value>
 
   </data>
-  <data name="Welcome back. Please log in to continue." xml:space="preserve">
-
-    <value>Welkom terug. Log in om door te gaan.</value>
-
-  </data>
   <data name="Welcome to Spokes! Before we begin, please review and accept our End User License Agreement." xml:space="preserve">
 
     <value>Welkom bij Spokes! Lees en accepteer onze licentieovereenkomst voor eindgebruikers voordat u begint.</value>
@@ -5218,11 +5078,6 @@
     <value>{0}-breed</value>
 
   </data>
-  <data name="{0}-wide events are restricted to administrators by server privacy policy." xml:space="preserve">
-
-    <value>{0}-brede gebeurtenissen zijn beperkt tot beheerders door het privacybeleid van de server.</value>
-
-  </data>
   <data name="A restricted channel must have at least one {0} or {1}. Switch access type to Public if you want everyone to access." xml:space="preserve">
 
     <value>Een beperkt kanaal moet ten minste één {0} of {1} bevatten. Wijzig het toegangstype naar Openbaar als u wilt dat iedereen toegang heeft.</value>
@@ -5236,21 +5091,6 @@
   <data name="Add Contact" xml:space="preserve">
 
     <value>Contact toevoegen</value>
-
-  </data>
-  <data name="Admin Visibility" xml:space="preserve">
-
-    <value>Zichtbaarheid van beheerders</value>
-
-  </data>
-  <data name="All (Everyone visible)" xml:space="preserve">
-
-    <value>Allemaal (iedereen zichtbaar)</value>
-
-  </data>
-  <data name="All Admins Discoverable" xml:space="preserve">
-
-    <value>Alle beheerders vindbaar</value>
 
   </data>
   <data name="Are you sure you want to delete the {0} '{1}'? This action cannot be undone. Any OpenID accounts linked to this {0} will be unlinked." xml:space="preserve">
@@ -5268,11 +5108,6 @@
     <value>Weet u zeker dat u {0} uit uw contacten wilt verwijderen? U kunt elkaar niet meer zien of berichten sturen, tenzij u elkaar opnieuw toevoegt.</value>
 
   </data>
-  <data name="Base Network Scope" xml:space="preserve">
-
-    <value>Basisnetwerkbereik</value>
-
-  </data>
   <data name="Contact added successfully!" xml:space="preserve">
 
     <value>Contact succesvol toegevoegd!</value>
@@ -5286,21 +5121,6 @@
   <data name="Contacts Only" xml:space="preserve">
 
     <value>Alleen contacten</value>
-
-  </data>
-  <data name="Custom Configuration" xml:space="preserve">
-
-    <value>Aangepaste configuratie</value>
-
-  </data>
-  <data name="Designated Admins Only" xml:space="preserve">
-
-    <value>Alleen aangewezen beheerders</value>
-
-  </data>
-  <data name="Designated Support Admins" xml:space="preserve">
-
-    <value>Aangewezen ondersteuningsbeheerders</value>
 
   </data>
   <data name="Disabled" xml:space="preserve">
@@ -5321,11 +5141,6 @@
   <data name="Exact Email Only" xml:space="preserve">
 
     <value>Alleen exact e-mailadres</value>
-
-  </data>
-  <data name="Hidden (Follows base scope)" xml:space="preserve">
-
-    <value>Verborgen (volgt basisbereik)</value>
 
   </data>
   <data name="Link to this {0}" xml:space="preserve">
@@ -5363,34 +5178,14 @@
     <value>Er zijn geen OpenID-accounts gekoppeld aan {0}.</value>
 
   </data>
-  <data name="None (Isolated)" xml:space="preserve">
-
-    <value>Geen (geïsoleerd)</value>
-
-  </data>
   <data name="Open Partial Search" xml:space="preserve">
 
     <value>Open gedeeltelijk zoeken</value>
 
   </data>
-  <data name="Out-of-Band Discovery Method" xml:space="preserve">
-
-    <value>Externe vindbaarheidsmethode</value>
-
-  </data>
   <data name="Phone Number" xml:space="preserve">
 
     <value>Telefoonnummer</value>
-
-  </data>
-  <data name="Privacy Preset" xml:space="preserve">
-
-    <value>Privacyvoorinstelling</value>
-
-  </data>
-  <data name="Private Contacts Only (No directory; connect via exact credentials)" xml:space="preserve">
-
-    <value>Alleen privécontacten (geen overzicht; verbinden via exacte gegevens)</value>
 
   </data>
   <data name="Remove Contact" xml:space="preserve">
@@ -5403,19 +5198,9 @@
     <value>{0} verwijderd uit contacten.</value>
 
   </data>
-  <data name="Same {0} Only" xml:space="preserve">
-
-    <value>Alleen zelfde {0}</value>
-
-  </data>
   <data name="Search Contacts..." xml:space="preserve">
 
     <value>Contacten zoeken...</value>
-
-  </data>
-  <data name="This event is marked &lt;strong&gt;{0}-Wide&lt;/strong&gt; and will appear on all {0} calendars. You can still tag specific attendees or {1} below." xml:space="preserve">
-
-    <value>Deze gebeurtenis is gemarkeerd als &lt;strong&gt;{0}-breed&lt;/strong&gt; en wordt weergegeven in alle {0}-agenda's. U kunt hieronder nog steeds specifieke deelnemers of {1} taggen.</value>
 
   </data>
   <data name="User is already in your contacts." xml:space="preserve">
@@ -5523,16 +5308,6 @@
     <value>Uitgeschakeld (geen openbare kanalen)</value>
 
   </data>
-  <data name="Public channels on this server are restricted to announcements only. Only authorized users or teams can post." xml:space="preserve">
-
-    <value>Openbare kanalen op deze server zijn beperkt tot alleen aankondigingen. Alleen geautoriseerde gebruikers of teams kunnen berichten plaatsen.</value>
-
-  </data>
-  <data name="Public Channels Policy" xml:space="preserve">
-
-    <value>Beleid voor openbare kanalen</value>
-
-  </data>
   <data name="User identities are hidden in this channel." xml:space="preserve">
 
     <value>Gebruikersidentiteiten zijn verborgen in dit kanaal.</value>
@@ -5543,139 +5318,9 @@
     <value>Openbare kanalen moeten volgens het serverbeleid alleen voor aankondigingen blijven.</value>
 
   </data>
-  <data name="Channel Audience" xml:space="preserve">
-
-    <value>Kanaalpubliek</value>
-
-  </data>
   <data name="Public Audience" xml:space="preserve">
 
     <value>Openbaar publiek</value>
-
-  </data>
-  <data name="Public Channel" xml:space="preserve">
-
-    <value>Openbaar kanaal</value>
-
-  </data>
-  <data name="This album is shared with an announcement or public channel and is accessible to all members with channel access." xml:space="preserve">
-
-    <value>Dit album wordt gedeeld met een aankondigings- of openbaar kanaal en is toegankelijk voor alle leden met kanaaltoegang.</value>
-
-  </data>
-  <data name="Active Preset:" xml:space="preserve">
-
-    <value>Actieve voorinstelling:</value>
-
-  </data>
-  <data name="Calendar &amp; Media Sharing" xml:space="preserve">
-
-    <value>Agenda en media delen</value>
-
-  </data>
-  <data name="Control event creation permissions and photo album audience visibility." xml:space="preserve">
-
-    <value>Bepaal de rechten voor het aanmaken van afspraken en de zichtbaarheid van fotoalbums.</value>
-
-  </data>
-  <data name="Custom Configuration Active" xml:space="preserve">
-
-    <value>Aangepaste configuratie actief</value>
-
-  </data>
-  <data name="Customize Settings" xml:space="preserve">
-
-    <value>Instellingen aanpassen</value>
-
-  </data>
-  <data name="Individual privacy, channel, and discovery policies can be customized below." xml:space="preserve">
-
-    <value>Afzonderlijke beleidsregels voor privacy, kanalen en vindbaarheid kunnen hieronder worden aangepast.</value>
-
-  </data>
-  <data name="Manage public channel posting, member roster privacy, and broadcast announcement reactions." xml:space="preserve">
-
-    <value>Beheer berichten in openbare kanalen, de privacy van deelnemerslijsten en reacties op aankondigingen.</value>
-
-  </data>
-  <data name="Private Contacts Only" xml:space="preserve">
-
-    <value>Alleen privécontacten</value>
-
-  </data>
-  <data name="Public Channels &amp; Chat" xml:space="preserve">
-
-    <value>Openbare kanalen en chat</value>
-
-  </data>
-  <data name="Select administrators who will appear in the directory as reachable support contacts." xml:space="preserve">
-
-    <value>Selecteer beheerders die in de directory verschijnen als bereikbare ondersteuningscontacten.</value>
-
-  </data>
-  <data name="Staff &amp; Support Access" xml:space="preserve">
-
-    <value>Toegang tot beheerders en ondersteuning</value>
-
-  </data>
-  <data name="Stealth / Support Only" xml:space="preserve">
-
-    <value>Verborgen / Alleen ondersteuning</value>
-
-  </data>
-  <data name="{0} + Exact Discovery" xml:space="preserve">
-
-    <value>{0} + exact zoeken</value>
-
-  </data>
-  <data name="{0} + Exact Discovery ({1} silo with exact email or full name lookup)" xml:space="preserve">
-
-    <value>{0} + exact zoeken (silo per {1} met zoeken op exact e-mailadres of volledige naam)</value>
-
-  </data>
-  <data name="{0} are isolated from each other and can only discover and contact designated administrators for support." xml:space="preserve">
-
-    <value>{0} zijn van elkaar geïsoleerd en kunnen alleen aangewezen beheerders vinden en contacteren voor ondersteuning.</value>
-
-  </data>
-  <data name="{0} are scoped to shared {1}, but can connect across {2} by searching exact emails or full names." xml:space="preserve">
-
-    <value>{0} zijn beperkt tot gedeelde {1}, maar kunnen over {2} heen contact leggen door te zoeken op exacte e-mailadressen of volledige namen.</value>
-
-  </data>
-  <data name="{0} are strictly scoped to shared {1}. Directory browsing and out-of-band discovery are disabled." xml:space="preserve">
-
-    <value>{0} zijn strikt beperkt tot gedeelde {1}. Bladeren door de directory en extern zoeken zijn uitgeschakeld.</value>
-
-  </data>
-  <data name="{0} directory and public channels are disabled. {1} only see and reach explicit private contacts." xml:space="preserve">
-
-    <value>Directory van {0} en openbare kanalen zijn uitgeschakeld. {1} zien en bereiken alleen expliciete privécontacten.</value>
-
-  </data>
-  <data name="{0} Silo" xml:space="preserve">
-
-    <value>Silo per {0}</value>
-
-  </data>
-  <data name="{0} Silo (Isolated to members within shared {1})" xml:space="preserve">
-
-    <value>Silo per {0} (beperkt tot deelnemers binnen gedeelde {1})</value>
-
-  </data>
-  <data name="All {0} are discoverable across the {1} with open search and directory browsing." xml:space="preserve">
-
-    <value>Alle {0} zijn overal binnen {1} vindbaar met vrij zoeken en bladeren door de directory.</value>
-
-  </data>
-  <data name="Allow {0} Directory Browsing" xml:space="preserve">
-
-    <value>Bladeren in directory van {0} toestaan</value>
-
-  </data>
-  <data name="Allow Regular {0} to Create {1}-Wide Calendar Events" xml:space="preserve">
-
-    <value>Standaard {0} toestaan om agenda-afspraken binnen {1} aan te maken</value>
 
   </data>
   <data name="Allowed (All {0} can post &amp; chat)" xml:space="preserve">
@@ -5683,54 +5328,9 @@
     <value>Toegestaan (alle {0} kunnen berichten plaatsen en chatten)</value>
 
   </data>
-  <data name="Allowed (Standard with {0} names)" xml:space="preserve">
-
-    <value>Toegestaan (standaard met namen per {0})</value>
-
-  </data>
-  <data name="Announcement Only (Staff post, {0} read)" xml:space="preserve">
-
-    <value>Alleen aankondigingen (beheerders plaatsen, {0} lezen)</value>
-
-  </data>
-  <data name="Configure default {0} visibility and how {1} find and connect with one another." xml:space="preserve">
-
-    <value>Stel de standaardzichtbaarheid per {0} in en hoe {1} elkaar kunnen vinden en contact leggen.</value>
-
-  </data>
   <data name="Control whether announcement reactions display {0} names or anonymous counts." xml:space="preserve">
 
     <value>Bepaal of reacties op aankondigingen namen per {0} of anonieme aantallen tonen.</value>
-
-  </data>
-  <data name="Controls whether staff can be discovered even when {0} discovery is restricted." xml:space="preserve">
-
-    <value>Bepaalt of beheerders vindbaar zijn, zelfs wanneer vindbaarheid per {0} beperkt is.</value>
-
-  </data>
-  <data name="Default visibility boundary for {0}." xml:space="preserve">
-
-    <value>Standaard zichtbaarheidsgrens voor {0}.</value>
-
-  </data>
-  <data name="Define who can participate in public {0} channels." xml:space="preserve">
-
-    <value>Bepaal wie kan deelnemen aan openbare kanalen binnen {0}.</value>
-
-  </data>
-  <data name="Determine if {0} can find administrators and contact support when discovery is limited." xml:space="preserve">
-
-    <value>Bepaal of {0} beheerders kunnen vinden en contact kunnen opnemen met ondersteuning wanneer vindbaarheid beperkt is.</value>
-
-  </data>
-  <data name="Directory &amp; {0} Discovery" xml:space="preserve">
-
-    <value>Directory en vindbaarheid ({0})</value>
-
-  </data>
-  <data name="Enable {0} to browse the {1} directory." xml:space="preserve">
-
-    <value>Sta {0} toe om door de directory van {1} te bladeren.</value>
 
   </data>
   <data name="Hide Public Channel {0} List" xml:space="preserve">
@@ -5738,39 +5338,9 @@
     <value>Lijst per {0} in openbare kanalen verbergen</value>
 
   </data>
-  <data name="Hides viewer and shared {0} lists on photo albums linked to public channels." xml:space="preserve">
-
-    <value>Verbergt lijsten van kijkers en gedeelde {0} bij fotoalbums die aan openbare kanalen zijn gekoppeld.</value>
-
-  </data>
-  <data name="How {0} find people outside their base network." xml:space="preserve">
-
-    <value>Hoe {0} mensen buiten hun basisnetwerk kunnen vinden.</value>
-
-  </data>
-  <data name="Open (Standard {0} directory and search)" xml:space="preserve">
-
-    <value>Open (standaard directory en zoeken binnen {0})</value>
-
-  </data>
-  <data name="Prevents non-admin {0} from viewing the complete roster in public channels." xml:space="preserve">
-
-    <value>Voorkomt dat {0} zonder beheerdersrechten de volledige deelnemerslijst in openbare kanalen kunnen zien.</value>
-
-  </data>
   <data name="Restrict Album {0} List on Public Channels" xml:space="preserve">
 
     <value>Albumlijst ({0}) in openbare kanalen beperken</value>
-
-  </data>
-  <data name="Stealth / Support Only ({0} can only see and reach staff)" xml:space="preserve">
-
-    <value>Verborgen / Alleen ondersteuning ({0} kunnen alleen beheerders zien en bereiken)</value>
-
-  </data>
-  <data name="When enabled, standard {0} can schedule events visible on the {1} calendar." xml:space="preserve">
-
-    <value>Indien ingeschakeld kunnen standaard {0} afspraken plannen die zichtbaar zijn in de agenda van {1}.</value>
 
   </data>
   <data name="Detecting device status..." xml:space="preserve">
@@ -5996,11 +5566,6 @@
   <data name="Configure real-time exception transmission and debugging options." xml:space="preserve">
 
     <value>Configureer realtime verzending van uitzonderingen en opties voor foutopsporing.</value>
-
-  </data>
-  <data name="Configure the system's global identity provider (Built-in Casdoor or External OIDC)." xml:space="preserve">
-
-    <value>Configureer de algemene identiteitsprovider van het systeem (ingebouwde Casdoor of externe OIDC).</value>
 
   </data>
   <data name="File Storage &amp; Uploads" xml:space="preserve">
@@ -7158,11 +6723,6 @@
     <value>Beveiligde inhoud</value>
 
   </data>
-  <data name="Some selected contributors have not yet set up their Secure Vault. They will be prompted to set up their vault before they can view or contribute media." xml:space="preserve">
-
-    <value>Sommige geselecteerde bijdragers hebben hun Beveiligde Kluis nog niet ingesteld. Zij worden gevraagd hun kluis in te stellen voordat zij media kunnen bekijken of bijdragen.</value>
-
-  </data>
   <data name="This album is end-to-end encrypted. Enter your vault password to unlock your vault and view photos." xml:space="preserve">
 
     <value>Dit album is end-to-end versleuteld. Voer uw kluiswachtwoord in om uw kluis te ontgrendelen en foto's te bekijken.</value>
@@ -8238,11 +7798,6 @@
     <value>Alle ({0})</value>
 
   </data>
-  <data name="Are you sure you want to permanently remove all resolved and dismissed reports?" xml:space="preserve">
-
-    <value>Weet u zeker dat u alle opgeloste en genegeerde meldingen permanent wilt verwijderen?</value>
-
-  </data>
   <data name="Clear History" xml:space="preserve">
 
     <value>Geschiedenis wissen</value>
@@ -8283,11 +7838,6 @@
     <value>Kan gebruikersstatus niet bijwerken.</value>
 
   </data>
-  <data name="History ({0})" xml:space="preserve">
-
-    <value>Geschiedenis ({0})</value>
-
-  </data>
   <data name="Moderation history cleared." xml:space="preserve">
 
     <value>Moderatiegeschiedenis gewist.</value>
@@ -8301,11 +7851,6 @@
   <data name="No Moderation History" xml:space="preserve">
 
     <value>Geen moderatiegeschiedenis</value>
-
-  </data>
-  <data name="Open ({0})" xml:space="preserve">
-
-    <value>Open ({0})</value>
 
   </data>
   <data name="Report removed from history." xml:space="preserve">
@@ -8928,11 +8473,6 @@
     <value>+{0} meer</value>
 
   </data>
-  <data name="No users to display." xml:space="preserve">
-
-    <value>Geen gebruikers om weer te geven.</value>
-
-  </data>
   <data name="People" xml:space="preserve">
 
     <value>Personen</value>
@@ -8956,11 +8496,6 @@
   <data name="Channel Configuration" xml:space="preserve">
 
     <value>Kanaalconfiguratie</value>
-
-  </data>
-  <data name="Channel Details" xml:space="preserve">
-
-    <value>Kanaalgegevens</value>
 
   </data>
   <data name="Only affects you" xml:space="preserve">
@@ -9793,11 +9328,6 @@
     <value>Kan de vergrendeling van de vergadering niet bijwerken.</value>
 
   </data>
-  <data name="Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room." xml:space="preserve">
-
-    <value>Gebruik een korte code (bijv. abcd-efgh) — vereist toegangscode of wachtruimte.</value>
-
-  </data>
   <data name="Waiting Room (Lobby)" xml:space="preserve">
 
     <value>Wachtruimte (lobby)</value>
@@ -9908,19 +9438,9 @@
     <value>Niet beschikbaar voor versleutelde spraakkanalen.</value>
 
   </data>
-  <data name="Apps &amp; Features" xml:space="preserve">
-
-    <value>Apps en functies</value>
-
-  </data>
   <data name="Collapse" xml:space="preserve">
 
     <value>Samenvouwen</value>
-
-  </data>
-  <data name="Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests." xml:space="preserve">
-
-    <value>Bepaal of leden openbare deellinks (zoals gastvergaderingen en uitnodigingen voor spraakkanalen) kunnen aanmaken voor mensen zonder account. Uitschakelen blokkeert onmiddellijk alle bestaande deellinks en verbreekt de verbinding met actieve gasten.</value>
 
   </data>
   <data name="Disabled in Features" xml:space="preserve">
@@ -9951,11 +9471,6 @@
   <data name="Meetings are currently disabled" xml:space="preserve">
 
     <value>Vergaderingen zijn momenteel uitgeschakeld</value>
-
-  </data>
-  <data name="Server Administration" xml:space="preserve">
-
-    <value>Serverbeheer</value>
 
   </data>
   <data name="{0} - Shared by {1}" xml:space="preserve">
@@ -10063,16 +9578,6 @@
     <value>Hiermee hebt u toegang tot de agenda.</value>
 
   </data>
-  <data name="Allows creating new chat channels." xml:space="preserve">
-
-    <value>Hiermee kunt u nieuwe chatkanalen aanmaken.</value>
-
-  </data>
-  <data name="Allows editing all public channels, even if not the creator." xml:space="preserve">
-
-    <value>Hiermee kunt u alle openbare kanalen bewerken, ook als u niet de maker bent.</value>
-
-  </data>
   <data name="Allows using the {0} chat." xml:space="preserve">
 
     <value>Hiermee kunt u de chat van {0} gebruiken.</value>
@@ -10081,11 +9586,6 @@
   <data name="Allows viewing and interacting with albums." xml:space="preserve">
 
     <value>Hiermee kunt u albums bekijken en ermee werken.</value>
-
-  </data>
-  <data name="Allows viewing archived chat channels." xml:space="preserve">
-
-    <value>Hiermee kunt u gearchiveerde chatkanalen bekijken.</value>
 
   </data>
   <data name="Auto-Login User Pool" xml:space="preserve">
@@ -10533,16 +10033,6 @@
     <value>Mapnaam</value>
 
   </data>
-  <data name="Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}." xml:space="preserve">
-
-    <value>Als u bijwerkt naar de nieuwste versie, wordt uw server vergrendeld. Uw huidige licentie staat geen updates toe na {0}. U kunt zo lang als u wilt op {0} blijven, of u kunt een nieuwe licentie aanschaffen op {1}.</value>
-
-  </data>
-  <data name="Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}." xml:space="preserve">
-
-    <value>Als u bijwerkt naar de nieuwste versie, wordt uw server vergrendeld. Uw demoserver staat geen updates toe na {0}. U kunt zo lang als u wilt op {0} blijven, of u kunt een licentie aanschaffen op {1}.</value>
-
-  </data>
   <data name="Change Landing Page" xml:space="preserve">
 
     <value>Startpagina wijzigen</value>
@@ -10708,11 +10198,6 @@
     <value>Schakel losstaande video- en spraakvergaderingen in. Als u dit uitschakelt, wordt Vergaderingen verborgen in de navigatie, worden actieve vergaderingen beëindigd en worden machtigingen voor Vergaderingen uitgeschakeld zonder invloed op spraakkanalen.</value>
 
   </data>
-  <data name="Enable the Meetings feature below to allow guest meeting links." xml:space="preserve">
-
-    <value>Schakel de functie Vergaderingen hieronder in om gastlinks voor vergaderingen toe te staan.</value>
-
-  </data>
   <data name="End the meeting automatically {0} minutes after everyone leaves." xml:space="preserve">
 
     <value>De vergadering automatisch {0} minuten nadat iedereen is vertrokken beëindigen.</value>
@@ -10798,11 +10283,6 @@
     <value>Jaren</value>
 
   </data>
-  <data name="Allows creating and revoking your own guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Hiermee kunt u uw eigen gastuitnodigingslinks voor toegankelijke spraakkanalen aanmaken en intrekken.</value>
-
-  </data>
   <data name="Allows creating temporary standalone meetings and managing meetings you host." xml:space="preserve">
 
     <value>Hiermee kunt u tijdelijke zelfstandige vergaderingen aanmaken en vergaderingen beheren die u host.</value>
@@ -10811,16 +10291,6 @@
   <data name="Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}." xml:space="preserve">
 
     <value>Hiermee kunt u elke zelfstandige vergadering binnen {0} beheren, vergrendelen en beëindigen, en links hiervoor intrekken.</value>
-
-  </data>
-  <data name="Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links)." xml:space="preserve">
-
-    <value>Hiermee kunt u chatkanalen modereren (bijv. gerapporteerde berichten verwijderen en uitnodigingslinks voor spraakkanalen beheren).</value>
-
-  </data>
-  <data name="Allows viewing and copying active guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Hiermee kunt u actieve gastuitnodigingslinks op toegankelijke spraakkanalen bekijken en kopiëren.</value>
 
   </data>
   <data name="Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links." xml:space="preserve">

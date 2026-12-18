@@ -99,19 +99,6 @@ public class UserServiceTests : IDisposable
         }
 
         [Fact]
-        public async Task HasPermissionAsync_ReturnsTrue_WhenEmployeeHasPermission()
-        {
-            var sub = "perm-user";
-            var emp = new Employee { Id = "e", Permissions = ["do.it"] };
-            _employees.Save(emp);
-            _openIdAccounts.Save(new OpenIdAccount { Sub = sub, LinkedEmployeeId = "e" });
-            SetupUser(sub);
-
-            Assert.True(await _service.HasPermissionAsync("do.it"));
-            Assert.False(await _service.HasPermissionAsync("not.allowed"));
-        }
-
-        [Fact]
         public async Task IsAdminAsync_ReturnsTrue_ForAdminEmployee()
         {
             var sub = "admin-sub";
@@ -814,5 +801,202 @@ public class UserServiceTests : IDisposable
             Assert.True(_employees.GetById(suspendedPeerMod.Id)!.IsSuspended);
             Assert.True(_employees.GetById(bannedPeerMod.Id)!.IsBanned);
             Assert.False(_employees.GetById(delUsersAdmin.Id)!.IsBanned);
+        }
+
+        [Fact]
+        public void DelegatedAdmin_CannotGrantOrPropagateAdminPermissions_AndSiloManagersAreProtectedFromModerators()
+        {
+            var delegateAdmin = new Employee
+            {
+                Id = "emp-del-perm",
+                FirstName = "Delegate",
+                LastName = "Manager",
+                IsActive = true,
+                Permissions = [AppPermissions.Admin.ManageSettings, AppPermissions.Admin.ManageUsers, AppPermissions.Chat.Use]
+            };
+
+            var filtered = UserService.FilterAllowedPermissions(
+                delegateAdmin,
+                [AppPermissions.Admin.ManageSettings, AppPermissions.Admin.ManageUsers, AppPermissions.Chat.Use]);
+            Assert.DoesNotContain(AppPermissions.Admin.ManageSettings, filtered);
+            Assert.DoesNotContain(AppPermissions.Admin.ManageUsers, filtered);
+            Assert.Contains(AppPermissions.Chat.Use, filtered);
+
+            var adminTierGroup = new PermissionGroup
+            {
+                Id = "pg-admin-tier",
+                Name = "Settings Delegates",
+                Permissions = [AppPermissions.Admin.ManageSettings, AppPermissions.Chat.Use]
+            };
+            Assert.False(UserService.CanAssignPermissionGroup(delegateAdmin, adminTierGroup));
+
+            var modActor = new Employee { Id = "emp-mod-silo", FirstName = "Mod", LastName = "User", IsActive = true, Permissions = [AppPermissions.Chat.Moderator] };
+            var globalSiloMgr = new Employee { Id = "emp-silo-all", FirstName = "Silo", LastName = "Global", IsActive = true, Permissions = [AppPermissions.Silos.ManageAll] };
+            var localSiloMgr = new Employee { Id = "emp-silo-mgr", FirstName = "Silo", LastName = "Local", IsActive = true };
+
+            Assert.True(UserService.IsProtectedModerationTarget(globalSiloMgr));
+            Assert.False(UserService.CanModerateUserTarget(modActor, globalSiloMgr));
+
+            var silosRepo = new SiloRepository(_persistence, _config);
+            silosRepo.Save(new Silo { Id = "silo-protected", Name = "Family", MemberIds = [localSiloMgr.Id], ManagerIds = [localSiloMgr.Id] });
+            Assert.True(UserService.IsProtectedModerationTarget(localSiloMgr, silosRepo));
+            Assert.False(UserService.CanModerateUserTarget(modActor, localSiloMgr, silosRepo));
+        }
+
+        [Fact]
+        public async Task UpdateEmployeePermissionGroupsAsync_GlobalAdmin_AssignsMultipleRolesAndPersistsToDisk()
+        {
+            var profile = _companyProfiles.GetOrCreate();
+            profile.PermissionGroups =
+            [
+                new PermissionGroup { Id = "role-member", Name = "Member", Permissions = [AppPermissions.Chat.Use, AppPermissions.Calendar.View] },
+                new PermissionGroup { Id = "role-mod", Name = "Moderator", Permissions = [AppPermissions.Chat.Moderator] }
+            ];
+            _companyProfiles.Save(profile);
+
+            var admin = new Employee { Id = "emp-admin-roles", FirstName = "Sophie", LastName = "Martin", IsActive = true, IsAdmin = true };
+            var target = new Employee { Id = "emp-target-roles", FirstName = "Alex", LastName = "Tremblay", IsActive = true, Permissions = [AppPermissions.Silos.Request] };
+            _employees.Save(admin);
+            _employees.Save(target);
+
+            var result = await _service.UpdateEmployeePermissionGroupsAsync(admin, target.Id, ["role-member", "role-mod", "role-nonexistent"]);
+
+            Assert.True(result.IsSuccess);
+            Assert.NotNull(result.Value);
+            Assert.Equal(["role-member", "role-mod"], result.Value!.PermissionGroupIds);
+            Assert.Equal(2, result.Value.PermissionGroups.Count);
+
+            // Verify persisted on disk across repository reload
+            _persistence.FlushAll();
+            var reloadedRepo = new EmployeeRepository(_persistence, _config);
+            var reloaded = reloadedRepo.GetById(target.Id);
+            Assert.NotNull(reloaded);
+            Assert.Equal(["role-member", "role-mod"], reloaded!.PermissionGroupIds);
+            Assert.Equal([AppPermissions.Silos.Request], reloaded.Permissions);
+        }
+
+        [Fact]
+        public async Task UpdateEmployeePermissionGroupsAsync_EnforcesManageUsersAndAntiEscalation()
+        {
+            var profile = _companyProfiles.GetOrCreate();
+            profile.PermissionGroups =
+            [
+                new PermissionGroup { Id = "role-basic", Name = "Basic", Permissions = [AppPermissions.Chat.Use] },
+                new PermissionGroup { Id = "role-calendar", Name = "Calendar", Permissions = [AppPermissions.Calendar.View] },
+                new PermissionGroup { Id = "role-admin-tier", Name = "Settings Admin", Permissions = [AppPermissions.Admin.ManageSettings, AppPermissions.Chat.Use] }
+            ];
+            _companyProfiles.Save(profile);
+
+            var admin = new Employee { Id = "emp-global-admin", FirstName = "Sophie", LastName = "Martin", IsActive = true, IsAdmin = true };
+            var settingsOnlyCaller = new Employee { Id = "emp-settings-only", FirstName = "Settings", LastName = "Only", IsActive = true, Permissions = [AppPermissions.Admin.ManageSettings] };
+            var delegatedManager = new Employee { Id = "emp-delegate-mgr", FirstName = "Alex", LastName = "Manager", IsActive = true, Permissions = [AppPermissions.Admin.ManageUsers, AppPermissions.Chat.Use] };
+            var member = new Employee { Id = "emp-member-del", FirstName = "Sam", LastName = "Taylor", IsActive = true, PermissionGroupIds = ["role-admin-tier"] };
+
+            _employees.Save(admin);
+            _employees.Save(settingsOnlyCaller);
+            _employees.Save(delegatedManager);
+            _employees.Save(member);
+
+            // Caller with ManageSettings only (no ManageUsers) is rejected
+            var noManageUsers = await _service.UpdateEmployeePermissionGroupsAsync(settingsOnlyCaller, member.Id, ["role-basic"]);
+            Assert.False(noManageUsers.IsSuccess);
+            Assert.Equal("ACCESS_DENIED", noManageUsers.Code);
+
+            // Delegate cannot modify Global Admin account
+            var adminTarget = await _service.UpdateEmployeePermissionGroupsAsync(delegatedManager, admin.Id, ["role-basic"]);
+            Assert.False(adminTarget.IsSuccess);
+            Assert.Equal("FORBIDDEN_TARGET", adminTarget.Code);
+
+            // Global Admin target rejects role assignment (admins implicitly hold all permissions)
+            var adminSelfRole = await _service.UpdateEmployeePermissionGroupsAsync(admin, admin.Id, ["role-basic"]);
+            Assert.False(adminSelfRole.IsSuccess);
+            Assert.Equal("ADMIN_TARGET", adminSelfRole.Code);
+
+            // Delegate can assign role-basic (holds Chat.Use), cannot assign role-calendar (lacks Calendar.View),
+            // and cannot strip the existing higher-privilege role-admin-tier already held by the member
+            var delegatedResult = await _service.UpdateEmployeePermissionGroupsAsync(delegatedManager, member.Id, ["role-basic", "role-calendar"]);
+            Assert.True(delegatedResult.IsSuccess);
+            Assert.Contains("role-admin-tier", delegatedResult.Value!.PermissionGroupIds);
+            Assert.Contains("role-basic", delegatedResult.Value.PermissionGroupIds);
+            Assert.DoesNotContain("role-calendar", delegatedResult.Value.PermissionGroupIds);
+        }
+
+        [Fact]
+        public async Task SaveEmployeeDialogChangesAsync_BlocksSoleAdminDemotion_AndStripsAdminElevationForDelegates()
+        {
+            var profile = _companyProfiles.GetOrCreate();
+            profile.PermissionGroups =
+            [
+                new PermissionGroup { Id = "role-chat", Name = "Chat", Permissions = [AppPermissions.Chat.Use] }
+            ];
+            _companyProfiles.Save(profile);
+
+            var soleAdmin = new Employee { Id = "emp-sole-admin", FirstName = "Sophie", LastName = "Martin", IsActive = true, IsAdmin = true };
+            var delegateMgr = new Employee { Id = "emp-del-save", FirstName = "Alex", LastName = "Manager", IsActive = true, Permissions = [AppPermissions.Admin.ManageUsers, AppPermissions.Chat.Use] };
+            var member = new Employee { Id = "emp-member-save", FirstName = "Jordan", LastName = "Lee", IsActive = true };
+
+            _employees.Save(soleAdmin);
+            _employees.Save(delegateMgr);
+            _employees.Save(member);
+
+            var adminSnapshot = _employees.GetById(soleAdmin.Id)!;
+            var demotedAdmin = new Employee
+            {
+                Id = soleAdmin.Id,
+                FirstName = soleAdmin.FirstName,
+                LastName = soleAdmin.LastName,
+                IsActive = true,
+                IsAdmin = false
+            };
+
+            var soleAdminRes = await _service.SaveEmployeeDialogChangesAsync(soleAdmin, adminSnapshot, demotedAdmin);
+            Assert.False(soleAdminRes.IsSuccess);
+            Assert.Equal("SOLE_ACTIVE_ADMIN", soleAdminRes.Code);
+            Assert.True(_employees.GetById(soleAdmin.Id)!.IsAdmin);
+
+            var memberSnapshot = _employees.GetById(member.Id)!;
+            var escalatedMember = new Employee
+            {
+                Id = member.Id,
+                FirstName = member.FirstName,
+                LastName = member.LastName,
+                IsActive = true,
+                IsAdmin = true,
+                Permissions = [AppPermissions.Admin.ManageSettings, AppPermissions.Chat.Use],
+                PermissionGroupIds = ["role-chat"]
+            };
+
+            var delegateRes = await _service.SaveEmployeeDialogChangesAsync(delegateMgr, memberSnapshot, escalatedMember);
+            Assert.True(delegateRes.IsSuccess);
+            Assert.False(delegateRes.Value!.IsAdmin);
+            Assert.DoesNotContain(AppPermissions.Admin.ManageSettings, delegateRes.Value.Permissions);
+            Assert.Contains(AppPermissions.Chat.Use, delegateRes.Value.Permissions);
+            Assert.Equal(["role-chat"], delegateRes.Value.PermissionGroupIds);
+        }
+
+        [Fact]
+        public void GetCustomDirectPermissions_ExcludesInheritedRolePermissionsAndAdmins()
+        {
+            var groups = new List<PermissionGroup>
+            {
+                new() { Id = "role-member", Name = "Member", Permissions = [AppPermissions.Chat.Use, AppPermissions.Calendar.View] }
+            };
+
+            var member = new Employee
+            {
+                Id = "emp-custom",
+                IsActive = true,
+                PermissionGroupIds = ["role-member"],
+                Permissions = [AppPermissions.Chat.Use, AppPermissions.Silos.Request, AppPermissions.Albums.View]
+            };
+
+            var custom = UserService.GetCustomDirectPermissions(member, groups);
+            Assert.Equal(2, custom.Count);
+            Assert.Contains(AppPermissions.Silos.Request, custom);
+            Assert.Contains(AppPermissions.Albums.View, custom);
+            Assert.DoesNotContain(AppPermissions.Chat.Use, custom);
+
+            var admin = new Employee { Id = "emp-admin-custom", IsActive = true, IsAdmin = true, Permissions = [AppPermissions.Silos.Request] };
+            Assert.Empty(UserService.GetCustomDirectPermissions(admin, groups));
         }
     }

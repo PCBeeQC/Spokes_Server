@@ -7,6 +7,8 @@
                 const keysToClear = [
                     'spokes_refresh::' + origin,
                     'chat_vault_key::' + origin,
+                    'debug_logs::' + origin,
+                    'debug_logs',
                     'spokes_refresh_' + window.location.hostname,
                     'chat_vault_key_' + window.location.hostname,
                     'spokes_refresh',
@@ -15,10 +17,30 @@
                 for (const key of keysToClear) {
                     await window.Capacitor.Plugins.Preferences.remove({ key: key });
                 }
-                console.log('[SSO] Cleared origin-scoped and legacy auth/vault keys from Preferences.');
+                console.log('[SSO] Cleared origin-scoped and legacy auth/vault/log keys from Preferences.');
             }
         } catch (e) {
             console.error('[SSO] Error clearing Preferences:', e);
+        }
+
+        try {
+            if (window.SpokesBridge && typeof window.SpokesBridge.clearAccountStateOnLogout === 'function') {
+                await window.SpokesBridge.clearAccountStateOnLogout({ markExplicitLogout: true });
+            } else {
+                const preserveTheme = localStorage.getItem('spokes_is_dark_mode');
+                try { sessionStorage.clear(); } catch (e) {}
+                try {
+                    localStorage.clear();
+                    if (preserveTheme !== null && preserveTheme !== undefined) {
+                        localStorage.setItem('spokes_is_dark_mode', preserveTheme);
+                    }
+                } catch (e) {}
+                if (window.Capacitor?.Plugins?.BridgeManager?.clearOriginAccountState) {
+                    await window.Capacitor.Plugins.BridgeManager.clearOriginAccountState({ origin: window.location.origin.toLowerCase() });
+                }
+            }
+        } catch (e) {
+            console.error('[SSO] Error clearing account state on logout:', e);
         }
 
         try {

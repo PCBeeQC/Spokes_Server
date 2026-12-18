@@ -5,35 +5,21 @@ namespace Spokes_Server.Tests.Core.Helpers;
 
 public class DataUriHelperTests
 {
-    [Fact]
-    public void TryParse_WithValidPngDataUri_ExtractsBytesAndMime()
+    [Theory]
+    [InlineData("image/png", "Hello World")]
+    [InlineData("image/jpeg", "JpegPayload")]
+    public void TryParse_WithValidDataUri_ExtractsBytesAndMime(string expectedMime, string payload)
     {
-        var rawText = "Hello World";
-        var rawBytes = Encoding.UTF8.GetBytes(rawText);
+        var rawBytes = Encoding.UTF8.GetBytes(payload);
         var base64 = Convert.ToBase64String(rawBytes);
-        var dataUri = $"data:image/png;base64,{base64}";
+        var dataUri = $"data:{expectedMime};base64,{base64}";
 
         var success = DataUriHelper.TryParse(dataUri, out var bytes, out var mime);
 
         Assert.True(success);
         Assert.NotNull(bytes);
         Assert.Equal(rawBytes, bytes);
-        Assert.Equal("image/png", mime);
-    }
-
-    [Fact]
-    public void TryParse_WithValidJpegDataUri_ExtractsJpegMime()
-    {
-        var rawBytes = new byte[] { 0xFF, 0xD8, 0xFF };
-        var base64 = Convert.ToBase64String(rawBytes);
-        var dataUri = $"data:image/jpeg;base64,{base64}";
-
-        var success = DataUriHelper.TryParse(dataUri, out var bytes, out var mime);
-
-        Assert.True(success);
-        Assert.NotNull(bytes);
-        Assert.Equal(rawBytes, bytes);
-        Assert.Equal("image/jpeg", mime);
+        Assert.Equal(expectedMime, mime);
     }
 
     [Fact]
@@ -92,19 +78,5 @@ public class DataUriHelperTests
         Assert.False(success);
         Assert.Null(bytes);
         Assert.Null(mime);
-    }
-
-    [Theory]
-    [InlineData("image/png", ".png")]
-    [InlineData("image/jpeg", ".jpg")]
-    [InlineData("image/jpg", ".jpg")]
-    [InlineData("image/webp", ".webp")]
-    [InlineData("application/pdf", ".pdf")]
-    [InlineData("text/plain", ".txt")]
-    [InlineData("unknown/type", ".bin")]
-    [InlineData(null, ".bin")]
-    public void GetExtensionForMimeType_ReturnsExpectedExtensions(string? mime, string expectedExt)
-    {
-        Assert.Equal(expectedExt, DataUriHelper.GetExtensionForMimeType(mime));
     }
 }

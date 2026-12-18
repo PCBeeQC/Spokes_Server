@@ -60,8 +60,16 @@ public static class VoiceJsTestModuleLoader
                 return {
                     name: type,
                     autoGainEnabled: options?.autoGainEnabled !== false,
+                    transmitGateOpen: options?.initialTransmitGateOpen !== false,
+                    muted: Boolean(options?.initialMuted),
                     setAutoGainEnabled(enabled) {
                         this.autoGainEnabled = Boolean(enabled);
+                    },
+                    setTransmitGate(open) {
+                        this.transmitGateOpen = Boolean(open);
+                    },
+                    setMuted(muted) {
+                        this.muted = Boolean(muted);
                     },
                     flushCaptureFifo() {
                         return true;
@@ -78,6 +86,15 @@ public static class VoiceJsTestModuleLoader
         export async function ensureVoiceLevelerWorkletLoaded() { return false; }
         export function createReceiverVoiceLevelerNode() { return null; }
         export function createMasterSoftLimiterNode() { return null; }
+        export function createClickFreeTransmitGate() {
+            let open = true;
+            return {
+                node: { connect() {}, disconnect() {} },
+                isOpen: () => open,
+                setOpen(next) { open = Boolean(next); },
+                disconnect() {}
+            };
+        }
         """;
 
     private const string MediaZoomGestureStub = """

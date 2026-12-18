@@ -1,11 +1,45 @@
+@using Spokes_Server.Components.UI
+@using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Silos
 @inject IChatService ChatService
+@inject ISiloService SiloService
+@inject Database Db
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject ScopedKeystoreService ScopedKeystore
+@inject AppLabelService AppLabels
+@inject IEnumerable<IChatProjectAccessProvider> ProjectAccessProviders
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IServiceProvider Services
 
 <MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center flex-wrap gap-2">
+            <MudText Typo="Typo.h6">@Loc["Manage Categories"]</MudText>
+            @if (IsSiloLocked && _lockedSilo != null)
+            {
+                <SiloChip Silo="@_lockedSilo" Style="margin-left: 0;" />
+            }
+        </div>
+    </TitleContent>
     <DialogContent>
+        @if (!IsSiloLocked && _managedSilos.Count > 1)
+        {
+            <MudSelect T="string"
+                       Label="@Loc["Silo"]"
+                       Value="_selectedSiloId"
+                       ValueChanged="OnSiloChanged"
+                       Variant="Variant.Outlined"
+                       Margin="Margin.Dense"
+                       Class="mb-3">
+                @foreach (var silo in _managedSilos)
+                {
+                    <MudSelectItem T="string" Value="@silo.Id">@silo.Name</MudSelectItem>
+                }
+            </MudSelect>
+        }
+
         <div class="d-flex gap-2 align-center mb-4">
             <MudTextField @bind-Value="_newCategoryName" Immediate="true" Label="@Loc["New Category Name"]" Variant="Variant.Outlined" Margin="Margin.Dense" />
             <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="AddCategory" Disabled="@string.IsNullOrWhiteSpace(_newCategoryName)">@Loc["Add"]</MudButton>
@@ -19,13 +53,20 @@
                 var isLast = i == Categories.Count - 1;
                 var canMoveUp = !isFirst && cat.Id != "sys_archive";
                 var canMoveDown = !isLast && cat.Id != "sys_archive" && Categories[i + 1].Id != "sys_archive";
+                var catSilo = !IsSiloLocked && !string.IsNullOrWhiteSpace(cat.SiloId) ? SiloService.GetSilo(cat.SiloId) : null;
                 <MudListItem T="string">
-                    <div class="d-flex align-center justify-space-between w-100">
-                        <MudText>@cat.Name</MudText>
-                        <div class="d-flex gap-1">
+                    <div class="d-flex align-center justify-space-between w-100 gap-2">
+                        <div class="d-flex align-center gap-2" style="min-width: 0;">
+                            <MudText Class="text-truncate">@GetCategoryDisplayName(cat)</MudText>
+                            @if (!IsSiloLocked && _managedSilos.Count > 1 && catSilo != null)
+                            {
+                                <SiloChip Silo="@catSilo" Style="margin-left: 0;" />
+                            }
+                        </div>
+                        <div class="d-flex gap-1 flex-shrink-0">
                             <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowUp" Size="Size.Small" OnClick="@(() => MoveUp(cat))" Disabled="@(!canMoveUp)" />
                             <MudIconButton Icon="@Icons.Material.Filled.KeyboardArrowDown" Size="Size.Small" OnClick="@(() => MoveDown(cat))" Disabled="@(!canMoveDown)" />
-                            @if (!cat.IsSystem)
+                            @if (!cat.IsSystem && !cat.IsSiloDefault)
                             {
                                 <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteCategory(cat))" />
                             }
@@ -47,22 +88,105 @@
 @code {
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
     [Parameter] public string? CurrentUserId { get; set; }
+    [Parameter] public string? InitialSiloId { get; set; }
+    [Parameter] public bool LockSiloScope { get; set; }
 
     private List<ChatCategory> Categories = [];
+    private List<Silo> _managedSilos = [];
+    private string? _selectedSiloId;
+    private Silo? _lockedSilo;
     private string _newCategoryName = "";
 
-    protected override void OnInitialized() => LoadCategories();
+    private bool IsSiloLocked => LockSiloScope && !string.IsNullOrWhiteSpace(_selectedSiloId);
+
+    private IChatProjectAccessProvider? ActiveProjectAccess =>
+        ProjectAccessProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
+
+    private string GetCategoryDisplayName(ChatCategory cat) => cat.Id switch
+    {
+        "sys_public" => Loc["PUBLIC"].Value,
+        "sys_projects" => ActiveProjectAccess?.GetProjectsCategoryLabel() ?? cat.Name,
+        "sys_teams" => AppLabels.Teams,
+        "sys_groups" => Loc["GROUP CHATS"].Value,
+        "sys_direct" => Loc["DIRECT MESSAGES"].Value,
+        "sys_archive" => Loc["Archived"].Value,
+        _ when cat.IsSiloDefault => Loc["PUBLIC"].Value,
+        _ => cat.Name
+    };
+
+    private bool _hasGlobalAuthority;
+
+    protected override void OnInitialized()
+    {
+        var emp = !string.IsNullOrWhiteSpace(CurrentUserId) ? Db.Employees.GetById(CurrentUserId) : null;
+        _hasGlobalAuthority = emp != null && SiloService.CanManageAllSilos(emp);
+
+        _managedSilos = emp == null
+            ? []
+            : (_hasGlobalAuthority ? SiloService.GetUserSilos(emp.Id) : SiloService.GetManagedSilos(emp));
+
+        if (!string.IsNullOrWhiteSpace(InitialSiloId) &&
+            (LockSiloScope || _managedSilos.Any(s => string.Equals(s.Id, InitialSiloId, StringComparison.Ordinal))))
+        {
+            _selectedSiloId = SiloConstants.NormalizeSiloId(InitialSiloId);
+        }
+        else
+        {
+            _selectedSiloId = _managedSilos.FirstOrDefault()?.Id ?? SiloConstants.DefaultSiloId;
+        }
+
+        _lockedSilo = IsSiloLocked ? SiloService.GetSilo(_selectedSiloId!) : null;
+        LoadCategories();
+    }
+
+    private void OnSiloChanged(string? siloId)
+    {
+        if (IsSiloLocked) return;
+        _selectedSiloId = siloId;
+        LoadCategories();
+    }
 
     private void LoadCategories()
     {
-        Categories = ChatService.GetCategories();
+        var all = ChatService.GetCategories()
+            .Where(c =>
+                (ActiveProjectAccess != null || !string.Equals(c.Id, "sys_projects", StringComparison.Ordinal)) &&
+                (AppLabels.SupportsTeams || !string.Equals(c.Id, "sys_teams", StringComparison.Ordinal)))
+            .ToList();
+
+        if (IsSiloLocked)
+        {
+            var defaultCatId = _lockedSilo?.DefaultCategoryId;
+            Categories = all.Where(c =>
+                (!string.IsNullOrWhiteSpace(c.SiloId) &&
+                 string.Equals(SiloConstants.NormalizeSiloId(c.SiloId), _selectedSiloId, StringComparison.Ordinal)) ||
+                (!string.IsNullOrWhiteSpace(defaultCatId) &&
+                 string.Equals(c.Id, defaultCatId, StringComparison.Ordinal))).ToList();
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_selectedSiloId) && _managedSilos.Count > 1)
+        {
+            Categories = all.Where(c =>
+                string.Equals(c.SiloId, _selectedSiloId, StringComparison.Ordinal) ||
+                (_hasGlobalAuthority && string.IsNullOrWhiteSpace(c.SiloId))).ToList();
+        }
+        else if (!_hasGlobalAuthority)
+        {
+            var managedIds = _managedSilos.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            Categories = all.Where(c => !string.IsNullOrWhiteSpace(c.SiloId) && managedIds.Contains(c.SiloId)).ToList();
+        }
+        else
+        {
+            Categories = all;
+        }
     }
 
     private void AddCategory()
     {
         if (string.IsNullOrWhiteSpace(_newCategoryName)) return;
 
-        var result = ChatService.CreateCategory(_newCategoryName, CurrentUserId ?? string.Empty);
+        var result = ChatService.CreateCategory(_newCategoryName, CurrentUserId ?? string.Empty, _selectedSiloId);
         if (!result.IsSuccess)
         {
             Snackbar.Add(result.ErrorMessage ?? Loc["Failed to create category."].Value, Severity.Error);
@@ -99,11 +223,7 @@
 
     private void SaveCategoryOrders(List<ChatCategory> reordered)
     {
-        var orders = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (int i = 0; i < reordered.Count; i++)
-        {
-            orders[reordered[i].Id] = reordered[i].Id == "sys_archive" ? 10000 : i;
-        }
+        var orders = ChatSidebarCategoryResolver.BuildSlotPreservingCategoryOrders(Categories, reordered);
 
         var result = ChatService.UpdateCategoryOrders(orders, CurrentUserId ?? string.Empty);
         if (!result.IsSuccess)
@@ -117,7 +237,7 @@
 
     private async Task DeleteCategory(ChatCategory cat)
     {
-        if (cat.IsSystem) return;
+        if (cat.IsSystem || cat.IsSiloDefault) return;
 
         int channelCount = ChatService.GetCategoryChannelCount(cat.Id, CurrentUserId ?? string.Empty);
 

@@ -1,0 +1,244 @@
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@inherits SpokesComponentBase
+@inject ExternalShareService ShareService
+@inject ISnackbar Snackbar
+
+@if (!_isEditing)
+{
+    @if (Compact)
+    {
+        <MudButton Variant="Variant.Text"
+                   Color="Color.Primary"
+                   Size="Size.Small"
+                   StartIcon="@(Link.HasPasscode ? Icons.Material.Filled.LockReset : Icons.Material.Filled.EnhancedEncryption)"
+                   OnClick="BeginEdit"
+                   Class="px-2">
+            @(Link.HasPasscode ? Loc["Change Passcode"] : Loc["Add Passcode"])
+        </MudButton>
+    }
+    else
+    {
+        <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+            <div class="d-flex align-center gap-2" style="min-width: 0;">
+                <MudIcon Icon="@(Link.HasPasscode ? Icons.Material.Filled.Lock : Icons.Material.Filled.LockOpen)"
+                         Size="Size.Small"
+                         Color="@(Link.HasPasscode ? Color.Info : Color.Default)"
+                         Class="flex-shrink-0" />
+                <div style="min-width: 0;">
+                    <MudText Typo="Typo.body2" Style="font-weight: 600;">@Loc["Passcode Protection"]</MudText>
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); display: block;">
+                        @(Link.HasPasscode
+                            ? Loc["Guests must enter a passcode before opening this link."]
+                            : Loc["Anyone with the link can open it without a passcode."])
+                    </MudText>
+                </div>
+            </div>
+            <MudButton Variant="Variant.Outlined"
+                       Color="Color.Primary"
+                       Size="Size.Small"
+                       StartIcon="@(Link.HasPasscode ? Icons.Material.Filled.LockReset : Icons.Material.Filled.Lock)"
+                       OnClick="BeginEdit"
+                       Class="rounded-lg flex-shrink-0">
+                @(Link.HasPasscode ? Loc["Change Passcode"] : Loc["Add Passcode"])
+            </MudButton>
+        </div>
+    }
+}
+else
+{
+    <MudPaper Elevation="0"
+              Outlined="true"
+              Class="pa-3 rounded-lg d-flex flex-column gap-2"
+              Style="background: var(--mud-palette-background-grey);">
+        @if (!string.IsNullOrWhiteSpace(_errorMessage))
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Class="rounded-lg">@_errorMessage</MudAlert>
+        }
+
+        <MudTextField T="string"
+                      @bind-Value="_newPasscode"
+                      Label="@(Link.HasPasscode ? Loc["New Passcode"].Value : Loc["Passcode"].Value)"
+                      Placeholder="@Loc["4–64 characters"]"
+                      Variant="Variant.Outlined"
+                      Margin="Margin.Dense"
+                      MaxLength="64"
+                      Immediate="true"
+                      InputType="@(_showPasscode ? InputType.Text : InputType.Password)"
+                      Adornment="Adornment.End"
+                      AdornmentIcon="@(_showPasscode ? Icons.Material.Filled.VisibilityOff : Icons.Material.Filled.Visibility)"
+                      AdornmentAriaLabel="@(_showPasscode ? Loc["Hide passcode"].Value : Loc["Show passcode"].Value)"
+                      OnAdornmentClick="@(() => _showPasscode = !_showPasscode)" />
+
+        <div>
+            <MudCheckBox T="bool"
+                         @bind-Value="_revokeExistingSessions"
+                         Dense="true"
+                         Color="Color.Primary"
+                         Label="@Loc["Also require existing guests to re-enter the passcode"]" />
+            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); display: block;" Class="pl-7">
+                @Loc["Signs out current guests immediately so everyone must unlock with the new passcode."]
+            </MudText>
+        </div>
+
+        <div class="d-flex align-center justify-space-between flex-wrap gap-2 pt-1">
+            <div>
+                @if (Link.HasPasscode)
+                {
+                    if (CanRemovePasscode)
+                    {
+                        <MudButton Variant="Variant.Text"
+                                   Color="Color.Error"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.LockOpen"
+                                   Disabled="@_isSaving"
+                                   OnClick="RemovePasscodeAsync">
+                            @Loc["Remove Passcode"]
+                        </MudButton>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                            @Loc["Short code links require a passcode."]
+                        </MudText>
+                    }
+                }
+            </div>
+
+            <div class="d-flex align-center gap-2">
+                <MudButton Variant="Variant.Text"
+                           Size="Size.Small"
+                           Disabled="@_isSaving"
+                           OnClick="CancelEdit">
+                    @Loc["Cancel"]
+                </MudButton>
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           Disabled="@(_isSaving || string.IsNullOrWhiteSpace(_newPasscode))"
+                           OnClick="SavePasscodeAsync"
+                           Class="rounded-lg">
+                    @Loc["Save Passcode"]
+                </MudButton>
+            </div>
+        </div>
+    </MudPaper>
+}
+
+@code {
+    [Parameter, EditorRequired] public ExternalShareLink Link { get; set; } = default!;
+    [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = default!;
+    [Parameter] public bool Compact { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private string? _lastLinkId;
+    private bool _isEditing;
+    private bool _showPasscode;
+    private bool _revokeExistingSessions;
+    private bool _isSaving;
+    private string _newPasscode = string.Empty;
+    private string? _errorMessage;
+
+    private bool CanRemovePasscode => ShareService.CanRemovePasscode(Link);
+
+    protected override void OnParametersSet()
+    {
+        if (!string.Equals(_lastLinkId, Link?.Id, StringComparison.Ordinal))
+        {
+            _lastLinkId = Link?.Id;
+            ResetEditor();
+        }
+    }
+
+    private void BeginEdit()
+    {
+        _errorMessage = null;
+        _newPasscode = string.Empty;
+        _showPasscode = false;
+        _revokeExistingSessions = false;
+        _isEditing = true;
+    }
+
+    private void CancelEdit() => ResetEditor();
+
+    private void ResetEditor()
+    {
+        _isEditing = false;
+        _showPasscode = false;
+        _revokeExistingSessions = false;
+        _newPasscode = string.Empty;
+        _errorMessage = null;
+    }
+
+    private async Task SavePasscodeAsync()
+    {
+        if (_isSaving || Link == null) return;
+        _errorMessage = null;
+
+        var trimmed = _newPasscode.Trim();
+        if (trimmed.Length < 4 || trimmed.Length > 64)
+        {
+            _errorMessage = Loc["Passcode must be between 4 and 64 characters."].Value;
+            return;
+        }
+
+        _isSaving = true;
+        try
+        {
+            bool hadPasscode = Link.HasPasscode;
+            var res = await ShareService.UpdateGrantPasscodeAsync(
+                Link.Id,
+                CurrentUser,
+                trimmed,
+                revokeExistingSessions: _revokeExistingSessions);
+
+            if (!res.IsSuccess)
+            {
+                _errorMessage = res.ErrorMessage ?? Loc["Unable to update passcode."].Value;
+                return;
+            }
+
+            ResetEditor();
+            Snackbar.Add(
+                hadPasscode
+                    ? Loc["Passcode updated."].Value
+                    : Loc["Passcode added to link."].Value,
+                Severity.Success);
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private async Task RemovePasscodeAsync()
+    {
+        if (_isSaving || Link == null) return;
+        _errorMessage = null;
+        _isSaving = true;
+        try
+        {
+            var res = await ShareService.UpdateGrantPasscodeAsync(
+                Link.Id,
+                CurrentUser,
+                newPasscode: null,
+                revokeExistingSessions: false);
+
+            if (!res.IsSuccess)
+            {
+                _errorMessage = res.ErrorMessage ?? Loc["Unable to remove passcode."].Value;
+                return;
+            }
+
+            ResetEditor();
+            Snackbar.Add(Loc["Passcode removed from link."].Value, Severity.Info);
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+}

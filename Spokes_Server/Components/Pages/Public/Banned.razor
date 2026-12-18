@@ -3,6 +3,7 @@
 @using Spokes_Server.Components.Layout
 @inject NavigationManager Nav
 @inject UserService UserService
+@inject IJSRuntime JS
 
 <PageTitle>@Loc["Account Banned"]</PageTitle>
 
@@ -28,6 +29,21 @@
         if (currentUser == null || !currentUser.IsBanned)
         {
             Nav.NavigateTo("/", replace: true);
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("SpokesBridge.clearAccountStateOnLogout");
+            }
+            catch
+            {
+                // Static SSR fallback is handled directly in spokes-boot.js
+            }
         }
     }
 }

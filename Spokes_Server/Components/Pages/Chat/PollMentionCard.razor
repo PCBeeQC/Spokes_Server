@@ -25,6 +25,7 @@ else
 {
     var now = TimeProvider.GetUtcNow().UtcDateTime;
     var isExpired = _poll.IsExpired(now);
+    var isArchived = IsPollChannelArchived();
     var totalVotes = _poll.TotalVotes;
     var maxVotes = _poll.Options.Any() ? _poll.Options.Max(o => o.VoteCount) : 0;
     var canModify = CanCurrentUserModifyPoll();
@@ -102,7 +103,7 @@ else
                 var percentage = totalVotes > 0 ? Math.Round((double)voteCount * 100.0 / totalVotes) : 0;
                 var hasVoted = _myVotedOptionIds.Contains(opt.Id);
                 var isWinner = isExpired && maxVotes > 0 && voteCount == maxVotes;
-                var canVote = !isExpired && !IsCurrentUserSuspended && !string.IsNullOrEmpty(CurrentUserId);
+                var canVote = !isExpired && !isArchived && !IsCurrentUserSuspended && !string.IsNullOrEmpty(CurrentUserId);
 
                 <MudPaper Outlined="true"
                           Class="@($"pa-2 poll-option-paper chat-poll-option-paper {(canVote ? "interactive cursor-pointer" : "")} {(hasVoted ? "selected" : "")} {(isWinner ? "winner" : "")}")"
@@ -169,7 +170,7 @@ else
         </MudStack>
 
         @* Participant Add Option Row *@
-        @if (_poll.AllowAddOptions && !isExpired && !IsCurrentUserSuspended && !string.IsNullOrEmpty(CurrentUserId))
+        @if (_poll.AllowAddOptions && !isExpired && !isArchived && !IsCurrentUserSuspended && !string.IsNullOrEmpty(CurrentUserId))
         {
             <div class="mb-3">
                 @if (!_isAddingOption)
@@ -434,6 +435,16 @@ else
     private bool CanCurrentUserModifyPoll()
     {
         return PollService.CanUserModifyPoll(_poll, CurrentEmployee);
+    }
+
+    private bool IsPollChannelArchived()
+    {
+        if (_poll == null) return false;
+        if (Db.ChatChannels.GetById(_poll.ChannelId)?.IsArchived == true)
+        {
+            return true;
+        }
+        return !string.IsNullOrEmpty(ChannelId) && Db.ChatChannels.GetById(ChannelId)?.IsArchived == true;
     }
 
     private bool CanCurrentUserEditPoll()

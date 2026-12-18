@@ -1,11 +1,8 @@
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Configuration;
-using Spokes_Server.Controllers;
 using Spokes_Server.Core.Data.Repositories.Core;
-using Spokes_Server.Core.Extensions;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Services.Identity;
 using Spokes_Server.Core.Services.Maintenance;
@@ -21,9 +18,6 @@ namespace Spokes_Server.Core.Filters;
 /// </summary>
 public sealed class UploadRequestGuardFilter : IAsyncResourceFilter, IOrderedFilter
 {
-    private const long MultipartFramingOverheadBytes = 4L * 1024 * 1024;
-    private const int MaxMultipartValueCount = 128;
-
     private readonly UserService _userService;
     private readonly IFileAuthorizationService _fileAuthService;
     private readonly CompanyProfileRepository _companyProfiles;
@@ -74,10 +68,10 @@ public sealed class UploadRequestGuardFilter : IAsyncResourceFilter, IOrderedFil
             }
         }
 
-        if (_storageHealth != null && !_storageHealth.IsUploadAllowed)
+        var storageError = UploadRequestLimitEnforcer.ValidateStorageHealth(_storageHealth);
+        if (storageError != null)
         {
-            context.Result = new BadRequestObjectResult(SpokesResult.Failure(
-                "Server storage is critically full (< 100 MB remaining). Uploads are temporarily paused to protect database integrity. Please free disk space on the server."));
+            context.Result = storageError;
             return;
         }
 
@@ -115,49 +109,15 @@ public sealed class UploadRequestGuardFilter : IAsyncResourceFilter, IOrderedFil
             return;
         }
 
-        long maxFileSize = Math.Max(1L, _companyProfiles.Get()?.MaxFileUploadSizeBytes ?? WebUiExtensions.DefaultMaxFileUploadSizeBytes);
-        long maxBatchBodyBytes = maxFileSize > (long.MaxValue - MultipartFramingOverheadBytes) / FileController.MaxFilesPerUploadBatch
-            ? long.MaxValue
-            : (maxFileSize * FileController.MaxFilesPerUploadBatch) + MultipartFramingOverheadBytes;
-
-        if (context.HttpContext.Request.ContentLength is long contentLength)
+        var limitError = UploadRequestLimitEnforcer.TryApplyBatchLimits(
+            context.HttpContext,
+            _companyProfiles.Get(),
+            _storageHealth);
+        if (limitError != null)
         {
-            if (_storageHealth is { IsUploadAllowed: true, TotalBytes: > 0, AvailableFreeBytes: > 0 })
-            {
-                long availableBudget = _storageHealth.AvailableFreeBytes - StorageHealthService.CriticalThresholdBytes;
-                if (contentLength > availableBudget)
-                {
-                    context.Result = new ObjectResult(SpokesResult.Failure("Insufficient server disk space to process this upload batch.", "INSUFFICIENT_STORAGE"))
-                    {
-                        StatusCode = StatusCodes.Status507InsufficientStorage
-                    };
-                    return;
-                }
-            }
-
-            if (contentLength > maxBatchBodyBytes)
-            {
-                context.Result = new ObjectResult(SpokesResult.Failure($"Upload request exceeds maximum batch limit of {maxBatchBodyBytes} bytes.", "PAYLOAD_TOO_LARGE"))
-                {
-                    StatusCode = StatusCodes.Status413PayloadTooLarge
-                };
-                return;
-            }
+            context.Result = limitError;
+            return;
         }
-
-        var bodySizeFeature = context.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
-        if (bodySizeFeature != null && !bodySizeFeature.IsReadOnly)
-        {
-            bodySizeFeature.MaxRequestBodySize = maxBatchBodyBytes;
-        }
-
-        context.HttpContext.Features.Set<IFormFeature>(new FormFeature(
-            context.HttpContext.Request,
-            new FormOptions
-            {
-                MultipartBodyLengthLimit = maxBatchBodyBytes,
-                ValueCountLimit = MaxMultipartValueCount
-            }));
 
         await next();
     }

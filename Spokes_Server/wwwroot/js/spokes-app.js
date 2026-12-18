@@ -1018,7 +1018,142 @@ window.unregisterActivityTracker = () => {
 // IMPORTANT: Never mutate Blazor-managed DOM (no innerHTML, no removeChild on
 // tracked nodes). Instead, hide the original paper and insert cloned pages as
 // a sibling. Call cleanupPagination on component dispose to remove the sibling.
-window.paginateSections = async (paperId, availableHeight) => {
+window.SpokesPagination = (() => {
+    const DEFAULT_BODY_HEIGHT_PX = 905; // US Letter (11in) - 12mm top - 28mm bottom reserve @ 96 DPI
+    const DEFAULT_SAFETY_BUFFER_PX = 24;
+    const NON_DESCEND_TOP_TAGS = /^(THEAD|TBODY|TFOOT|TR|TD|TH|COLGROUP|COL|IMG|SVG|HR|BR|TABLE)$/i;
+    const WRAPPER_TOP_TAGS = /^(DIV|SECTION|ARTICLE|MAIN|UL|OL|LI)$/i;
+
+    function computeEffectiveAvailableHeight(measuredBodyHeightPx, safetyBufferPx = DEFAULT_SAFETY_BUFFER_PX, maxHeightOverride = null) {
+        const bodyHeight = (typeof measuredBodyHeightPx === 'number' && Number.isFinite(measuredBodyHeightPx) && measuredBodyHeightPx > 0)
+            ? measuredBodyHeightPx
+            : DEFAULT_BODY_HEIGHT_PX;
+        const buffer = (typeof safetyBufferPx === 'number' && Number.isFinite(safetyBufferPx) && safetyBufferPx >= 0)
+            ? safetyBufferPx
+            : DEFAULT_SAFETY_BUFFER_PX;
+
+        const physicalBudget = Math.max(100, Math.floor(bodyHeight - buffer));
+        if (typeof maxHeightOverride === 'number' && Number.isFinite(maxHeightOverride) && maxHeightOverride > 0) {
+            return Math.min(physicalBudget, Math.floor(maxHeightOverride));
+        }
+        return physicalBudget;
+    }
+
+    function normalizeLeadingTopMargins(clonedBody) {
+        if (!clonedBody) return;
+        let current = clonedBody.firstElementChild;
+        while (current) {
+            if (current.classList) {
+                current.classList.add('pg-page-top');
+            }
+            const tag = current.tagName || '';
+            const isAtomic = current.classList && current.classList.contains('keep-together');
+            if (isAtomic || NON_DESCEND_TOP_TAGS.test(tag)) {
+                break;
+            }
+            const isContainer = (current.classList && current.classList.contains('allow-break')) || WRAPPER_TOP_TAGS.test(tag);
+            if (!isContainer) {
+                break;
+            }
+            current = current.firstElementChild;
+        }
+    }
+
+    function computeSpillCountForOverflow(pageBlockIndices, measurementsByIndex) {
+        if (!Array.isArray(pageBlockIndices) || pageBlockIndices.length < 2) {
+            return 0;
+        }
+        let splitIndex = pageBlockIndices.length - 1;
+        while (splitIndex > 0) {
+            const prevBlockId = pageBlockIndices[splitIndex - 1];
+            const prevMeas = measurementsByIndex ? measurementsByIndex[prevBlockId] : null;
+            if (prevMeas && (prevMeas.keepWithNext || prevMeas.isEmpty)) {
+                splitIndex--;
+            } else {
+                break;
+            }
+        }
+        if (splitIndex === 0) {
+            return 0;
+        }
+        return pageBlockIndices.length - splitIndex;
+    }
+
+    function updatePageNumbers(container) {
+        if (!container) return;
+        const pageEls = Array.from(container.querySelectorAll('.viewer-page'));
+        const totalPages = pageEls.length;
+        pageEls.forEach((pageEl, pi) => {
+            pageEl.querySelectorAll('[data-page-number]').forEach(el => {
+                let template = el.getAttribute('data-page-template');
+                if (!template) {
+                    template = el.textContent || '{page} / {pages}';
+                    el.setAttribute('data-page-template', template);
+                }
+                el.textContent = template
+                    .replace('{page}', String(pi + 1))
+                    .replace('{pages}', String(totalPages));
+                el.style.display = '';
+            });
+        });
+    }
+
+    function measurePageContentBudget(hasFooter, maxHeightOverride) {
+        if (typeof document === 'undefined' || !document.body) {
+            return computeEffectiveAvailableHeight(DEFAULT_BODY_HEIGHT_PX, DEFAULT_SAFETY_BUFFER_PX, maxHeightOverride);
+        }
+
+        const probeContainer = document.createElement('div');
+        probeContainer.className = 'viewer-page-container';
+        probeContainer.style.cssText = 'position:fixed; left:-99999px; top:0; visibility:hidden; pointer-events:none; margin:0; padding:0;';
+
+        const probePage = document.createElement('div');
+        probePage.className = 'viewer-page';
+
+        const probeBody = document.createElement('div');
+        probeBody.className = 'print-body';
+        probePage.appendChild(probeBody);
+
+        if (hasFooter) {
+            const probeFooter = document.createElement('div');
+            probeFooter.className = 'print-footer-custom';
+            probePage.appendChild(probeFooter);
+        }
+
+        probeContainer.appendChild(probePage);
+        document.body.appendChild(probeContainer);
+
+        let measuredBodyHeight = 0;
+        let safetyBufferPx = DEFAULT_SAFETY_BUFFER_PX;
+        try {
+            measuredBodyHeight = probeBody.getBoundingClientRect().height;
+            const computedPage = window.getComputedStyle(probePage);
+            const rawBuffer = computedPage ? computedPage.getPropertyValue('--print-safety-buffer') : '';
+            if (rawBuffer) {
+                const parsed = parseFloat(rawBuffer);
+                if (Number.isFinite(parsed) && parsed >= 0) {
+                    safetyBufferPx = parsed;
+                }
+            }
+        } finally {
+            probeContainer.remove();
+        }
+
+        return computeEffectiveAvailableHeight(measuredBodyHeight, safetyBufferPx, maxHeightOverride);
+    }
+
+    return {
+        DEFAULT_BODY_HEIGHT_PX,
+        DEFAULT_SAFETY_BUFFER_PX,
+        computeEffectiveAvailableHeight,
+        normalizeLeadingTopMargins,
+        computeSpillCountForOverflow,
+        updatePageNumbers,
+        measurePageContentBudget
+    };
+})();
+
+window.paginateSections = async (paperId, maxHeightOverride = null) => {
     const paper = document.getElementById(paperId);
     if (!paper) return;
 
@@ -1054,6 +1189,22 @@ window.paginateSections = async (paperId, availableHeight) => {
         paper.setAttribute('data-pagination-complete', 'true');
         return;
     }
+
+    // Reset any previously computed fill-remaining-space image caps before re-measuring
+    printBody.querySelectorAll('.fill-remaining-space img').forEach(img => {
+        img.style.maxHeight = '';
+    });
+
+    const footer = paper.querySelector('.print-footer-custom');
+    const availableHeight = window.SpokesPagination.measurePageContentBudget(Boolean(footer), maxHeightOverride);
+
+    // Measure blocks at exact canonical print page width even on narrow/mobile viewports
+    const savedWidth = paper.style.width;
+    const savedMinWidth = paper.style.minWidth;
+    const savedMaxWidth = paper.style.maxWidth;
+    paper.style.width = 'var(--print-page-width, 8.5in)';
+    paper.style.minWidth = 'var(--print-page-width, 8.5in)';
+    paper.style.maxWidth = 'var(--print-page-width, 8.5in)';
 
     // --- 1. Identify measurable blocks ---
     const blocks = [];
@@ -1095,17 +1246,21 @@ window.paginateSections = async (paperId, availableHeight) => {
     Array.from(printBody.children).forEach(child => collectBlocks(child));
 
     if (blocks.length === 0) {
+        paper.style.width = savedWidth;
+        paper.style.minWidth = savedMinWidth;
+        paper.style.maxWidth = savedMaxWidth;
         paper.setAttribute('data-pagination-complete', 'true');
         return;
     }
 
     // --- 2. Measure every block ---
     const measurements = [];
+    const measurementsByIndex = Object.create(null);
     for (let i = 0; i < blocks.length; i++) {
         const block = blocks[i];
         const rect = block.getBoundingClientRect();
         const style = window.getComputedStyle(block);
-        
+
         const boxHeight = rect.height;
         let actualHeight = rect.height;
         if (i < blocks.length - 1) {
@@ -1122,7 +1277,7 @@ window.paginateSections = async (paperId, availableHeight) => {
         const text = (block.textContent || '').trim().replace(/[\s\u00a0]+/g, '');
         const isEmpty = text.length === 0 && block.querySelectorAll('img, svg, table, hr').length === 0;
 
-        measurements.push({
+        const meas = {
             index: i,
             height: actualHeight,
             boxHeight: boxHeight,
@@ -1130,7 +1285,9 @@ window.paginateSections = async (paperId, availableHeight) => {
             keepWithNext: hasKeepWithNext,
             isEmpty: isEmpty,
             isHeading: isHeading
-        });
+        };
+        measurements.push(meas);
+        measurementsByIndex[i] = meas;
     }
 
     // --- 3. Group into pages ---
@@ -1143,7 +1300,7 @@ window.paginateSections = async (paperId, availableHeight) => {
         let m = measurements[i];
         const blockNode = blocks[m.index];
         const tableNode = blockNode.closest('table');
-        
+
         if (m.forceBreak && currentPage.length > 0) {
             pages.push(currentPage);
             currentPage = [];
@@ -1151,8 +1308,9 @@ window.paginateSections = async (paperId, availableHeight) => {
             currentRepeatingBlocks.clear();
         }
 
-        // Empty force-break markers only break the page and must never occupy a page on their own
-        if (m.forceBreak && m.isEmpty) {
+        // Empty force-break markers and leading blank spacer blocks (e.g. <p>&nbsp;</p>)
+        // must never sit at the very top of a new page or occupy a page on their own.
+        if (m.isEmpty && (m.forceBreak || currentPage.length === 0)) {
             continue;
         }
 
@@ -1161,9 +1319,9 @@ window.paginateSections = async (paperId, availableHeight) => {
         if (tableNode) {
             const repeating = tableNode.querySelectorAll('.repeat-on-break[data-pg-id]');
             repeating.forEach(r => {
-                const rId = parseInt(r.getAttribute('data-pg-id'));
+                const rId = parseInt(r.getAttribute('data-pg-id'), 10);
                 if (!currentRepeatingBlocks.has(rId) && m.index !== rId) {
-                    const rMeas = measurements.find(x => x.index === rId);
+                    const rMeas = measurementsByIndex[rId];
                     if (rMeas) {
                         repeatingHeightToAdd += rMeas.height;
                         repeatingBlocksToTrack.push(rId);
@@ -1171,9 +1329,9 @@ window.paginateSections = async (paperId, availableHeight) => {
                 }
             });
         }
-        
+
         const isFillRemaining = blockNode.classList.contains('fill-remaining-space');
-        
+
         if (isFillRemaining) {
             let remaining = availableHeight - currentHeight - repeatingHeightToAdd;
             // If less than 200px remains, just push to next page for a better look
@@ -1182,15 +1340,15 @@ window.paginateSections = async (paperId, availableHeight) => {
                 currentPage = [];
                 currentHeight = 0;
                 currentRepeatingBlocks.clear();
-                
+
                 repeatingHeightToAdd = 0;
                 repeatingBlocksToTrack = [];
                 if (tableNode) {
                     const repeating = tableNode.querySelectorAll('.repeat-on-break[data-pg-id]');
                     repeating.forEach(r => {
-                        const rId = parseInt(r.getAttribute('data-pg-id'));
+                        const rId = parseInt(r.getAttribute('data-pg-id'), 10);
                         if (m.index !== rId) {
-                            const rMeas = measurements.find(x => x.index === rId);
+                            const rMeas = measurementsByIndex[rId];
                             if (rMeas) {
                                 repeatingHeightToAdd += rMeas.height;
                                 repeatingBlocksToTrack.push(rId);
@@ -1200,13 +1358,13 @@ window.paginateSections = async (paperId, availableHeight) => {
                 }
                 remaining = availableHeight - repeatingHeightToAdd;
             }
-            
+
             const img = blockNode.querySelector('img');
             if (img) {
                 // Subtract bottom margin (mb-10 is roughly 40px)
                 img.style.maxHeight = Math.max(0, remaining - 40) + 'px';
             }
-            
+
             // Re-measure after applying max-height
             m.height = remaining;
             m.boxHeight = remaining;
@@ -1232,28 +1390,32 @@ window.paginateSections = async (paperId, availableHeight) => {
                 break;
             }
         }
-        
+
         // Orphan threshold: A heading with keep-with-next needs at least 100px of following content
         let effectiveRequiredHeight = groupHeight;
         if (m.keepWithNext) {
             effectiveRequiredHeight = Math.max(groupHeight, m.height + 100);
         }
-        
+
         // If the entire group cannot fit on the remaining page space, push to next page
         if (!isFillRemaining && currentHeight + repeatingHeightToAdd + effectiveRequiredHeight > availableHeight && currentPage.length > 0) {
             pages.push(currentPage);
             currentPage = [];
             currentHeight = 0;
             currentRepeatingBlocks.clear();
-            
+
+            if (m.isEmpty) {
+                continue;
+            }
+
             repeatingHeightToAdd = 0;
             repeatingBlocksToTrack = [];
             if (tableNode) {
                 const repeating = tableNode.querySelectorAll('.repeat-on-break[data-pg-id]');
                 repeating.forEach(r => {
-                    const rId = parseInt(r.getAttribute('data-pg-id'));
+                    const rId = parseInt(r.getAttribute('data-pg-id'), 10);
                     if (m.index !== rId) {
-                        const rMeas = measurements.find(x => x.index === rId);
+                        const rMeas = measurementsByIndex[rId];
                         if (rMeas) {
                             repeatingHeightToAdd += rMeas.height;
                             repeatingBlocksToTrack.push(rId);
@@ -1262,10 +1424,10 @@ window.paginateSections = async (paperId, availableHeight) => {
                 });
             }
         }
-        
+
         currentPage.push(m.index);
         currentHeight += m.height + repeatingHeightToAdd;
-        
+
         repeatingBlocksToTrack.forEach(id => currentRepeatingBlocks.add(id));
         if (blockNode.classList.contains('repeat-on-break')) {
             currentRepeatingBlocks.add(m.index);
@@ -1273,57 +1435,39 @@ window.paginateSections = async (paperId, availableHeight) => {
     }
     if (currentPage.length > 0) pages.push(currentPage);
 
-    // Always paginate to ensure consistent .viewer-page-container styling
+    // Restore original inline width overrides on source paper before cloning/hiding
+    paper.style.width = savedWidth;
+    paper.style.minWidth = savedMinWidth;
+    paper.style.maxWidth = savedMaxWidth;
 
-    // --- 4. Build sibling page container (using clone & prune) ---
-    const footer = paper.querySelector('.print-footer-custom');
-    const paperStyle = paper.getAttribute('style') || '';
+    // --- 4. Build sibling page container (flex-column WYSIWYG cards using clone & prune) ---
+    function buildPageCard(pageBlockIndices) {
+        const pageIndices = new Set(pageBlockIndices);
 
-    const container = document.createElement('div');
-    container.className = 'viewer-page-container';
-    container.setAttribute('data-paginated-for', paperId);
-
-    for (let pi = 0; pi < pages.length; pi++) {
-        const pageIndices = new Set(pages[pi]);
-        
-        // Inject repeating headers into pageIndices
-        pages[pi].forEach(index => {
+        // Inject repeating headers into pageIndices for tables spanning pages
+        pageBlockIndices.forEach(index => {
             const blockNode = blocks[index];
             const tableNode = blockNode.closest('table');
             if (tableNode) {
                 const repeating = tableNode.querySelectorAll('.repeat-on-break[data-pg-id]');
                 repeating.forEach(r => {
-                    pageIndices.add(parseInt(r.getAttribute('data-pg-id')));
+                    pageIndices.add(parseInt(r.getAttribute('data-pg-id'), 10));
                 });
             }
         });
 
         const pagePaper = document.createElement('div');
-        pagePaper.className = 'viewer-page mud-paper mud-elevation-3 mx-auto overflow-hidden';
-        pagePaper.style.cssText = paperStyle;
-        pagePaper.style.position = 'relative';
-        pagePaper.style.maxHeight = '1050px';
-
-        if (footer) {
-            const pageFooter = footer.cloneNode(true);
-            pageFooter.querySelectorAll('[data-page-number]').forEach(el => {
-                el.textContent = el.textContent
-                    .replace('{page}', pi + 1)
-                    .replace('{pages}', pages.length);
-                el.style.display = '';
-            });
-            pageFooter.querySelectorAll('[data-pg-id]').forEach(el => el.removeAttribute('data-pg-id'));
-            pagePaper.appendChild(pageFooter);
-        }
+        pagePaper.className = 'viewer-page mud-paper mud-elevation-3';
 
         const clonedBody = printBody.cloneNode(true);
-        
+
         clonedBody.querySelectorAll('[data-pg-id]').forEach(el => {
-            const id = parseInt(el.getAttribute('data-pg-id'));
+            const id = parseInt(el.getAttribute('data-pg-id'), 10);
             if (!pageIndices.has(id)) {
                 el.remove();
             } else {
                 el.removeAttribute('data-pg-id');
+                el.setAttribute('data-pg-rendered', 'true');
             }
         });
 
@@ -1335,16 +1479,99 @@ window.paginateSections = async (paperId, availableHeight) => {
             }
         }
 
+        window.SpokesPagination.normalizeLeadingTopMargins(clonedBody);
         pagePaper.appendChild(clonedBody);
-        container.appendChild(pagePaper);
+
+        if (footer) {
+            const pageFooter = footer.cloneNode(true);
+            pageFooter.querySelectorAll('[data-pg-id]').forEach(el => el.removeAttribute('data-pg-id'));
+            pagePaper.appendChild(pageFooter);
+        }
+
+        return { pagePaper, clonedBody };
     }
 
-    blocks.forEach(b => b.removeAttribute('data-pg-id'));
+    const container = document.createElement('div');
+    container.className = 'viewer-page-container';
+    container.setAttribute('data-paginated-for', paperId);
 
-    // --- 5. Hide original, insert sibling ---
-    paper.setAttribute('data-pagination-complete', 'true');
+    const renderedPages = [];
+    for (let pi = 0; pi < pages.length; pi++) {
+        const built = buildPageCard(pages[pi]);
+        renderedPages.push(built);
+        container.appendChild(built.pagePaper);
+    }
+
+    // --- 5. Hide original, insert sibling so live browser layout can be verified ---
     paper.style.display = 'none';
     paper.insertAdjacentElement('afterend', container);
+
+    // --- 6. Post-clone rendered overflow guard ---
+    // If any cloned page's rendered visible content still crosses the safe .print-body box bottom
+    // (e.g. nested margins, list wrappers, or repeated table headers), spill trailing blocks forward.
+    const maxOverflowSpills = Math.max(20, blocks.length * 2);
+    let spillIterations = 0;
+    for (let pi = 0; pi < pages.length && spillIterations < maxOverflowSpills; pi++) {
+        while (pages[pi].length > 1 && spillIterations < maxOverflowSpills) {
+            const { clonedBody } = renderedPages[pi];
+            const bodyRect = clonedBody.getBoundingClientRect();
+            if (bodyRect.height <= 0) break;
+
+            let maxContentBottom = bodyRect.top;
+            clonedBody.querySelectorAll('[data-pg-rendered="true"]').forEach(el => {
+                const r = el.getBoundingClientRect();
+                if (r.height > 0) {
+                    maxContentBottom = Math.max(maxContentBottom, r.bottom);
+                }
+            });
+
+            if (maxContentBottom <= bodyRect.bottom - 2) {
+                break;
+            }
+
+            const spillCount = window.SpokesPagination.computeSpillCountForOverflow(pages[pi], measurementsByIndex);
+            if (spillCount <= 0) break;
+
+            const spilled = pages[pi].splice(pages[pi].length - spillCount, spillCount);
+            while (spilled.length > 0 && measurementsByIndex[spilled[0]]?.isEmpty) {
+                spilled.shift();
+            }
+            if (spilled.length === 0) {
+                const rebuiltOnly = buildPageCard(pages[pi]);
+                renderedPages[pi].pagePaper.replaceWith(rebuiltOnly.pagePaper);
+                renderedPages[pi] = rebuiltOnly;
+                spillIterations++;
+                continue;
+            }
+            const nextStartsWithForceBreak = pi + 1 < pages.length
+                && pages[pi + 1].length > 0
+                && Boolean(measurementsByIndex[pages[pi + 1][0]]?.forceBreak);
+
+            if (pi + 1 >= pages.length || nextStartsWithForceBreak) {
+                pages.splice(pi + 1, 0, spilled);
+                const nextBuilt = buildPageCard(pages[pi + 1]);
+                renderedPages[pi].pagePaper.insertAdjacentElement('afterend', nextBuilt.pagePaper);
+                renderedPages.splice(pi + 1, 0, nextBuilt);
+            } else {
+                pages[pi + 1] = spilled.concat(pages[pi + 1]);
+                const nextBuilt = buildPageCard(pages[pi + 1]);
+                renderedPages[pi + 1].pagePaper.replaceWith(nextBuilt.pagePaper);
+                renderedPages[pi + 1] = nextBuilt;
+            }
+
+            const rebuilt = buildPageCard(pages[pi]);
+            renderedPages[pi].pagePaper.replaceWith(rebuilt.pagePaper);
+            renderedPages[pi] = rebuilt;
+
+            spillIterations++;
+        }
+    }
+
+    // Clean up temporary pagination markers and populate final {page} / {pages} footers
+    container.querySelectorAll('[data-pg-rendered]').forEach(el => el.removeAttribute('data-pg-rendered'));
+    blocks.forEach(b => b.removeAttribute('data-pg-id'));
+    window.SpokesPagination.updatePageNumbers(container);
+    paper.setAttribute('data-pagination-complete', 'true');
 };
 
 // Cleanup: removes the paginated sibling and restores the original paper.
@@ -2244,16 +2471,7 @@ window.spokesSlideshowVideo = {
             cancelledScrolls: stats.cancelledScrolls,
             abortedRipples: stats.abortedRipples,
             recent: stats.recent.slice()
-        }),
-        resetDiagnostics: () => {
-            stats.nativeClicks = 0;
-            stats.rescuedTaps = 0;
-            stats.suppressedDuplicates = 0;
-            stats.cancelledScrolls = 0;
-            stats.abortedRipples = 0;
-            stats.recent.length = 0;
-            lastRescued = null;
-        }
+        })
     };
 
     if (shouldAutoInstall()) {
@@ -2432,8 +2650,6 @@ window.spokesMainScroll = (() => {
         clearScrollPosition,
         restoreScrollPosition,
         scrollToTop,
-        observeStickyTitle,
-        disconnectStickyTitle,
         enterStickyView,
         exitStickyView
     };
@@ -2512,6 +2728,19 @@ window.spokesSwipePager = (() => {
         }
     };
 })();
+
+// Prevent MudAutocomplete clear button mousedown from transferring focus into the input control,
+// which triggers focusin -> OpenOnFocus -> MudOverlay before mouseup/click reaches the clear handler.
+if (!window.__spokesAutocompleteClearFixInstalled) {
+    window.__spokesAutocompleteClearFixInstalled = true;
+    document.addEventListener('mousedown', (e) => {
+        if (e.target && typeof e.target.closest === 'function' &&
+            e.target.closest('.mud-autocomplete .mud-input-clear-button')) {
+            e.preventDefault();
+        }
+    }, true);
+}
+
 
 
 

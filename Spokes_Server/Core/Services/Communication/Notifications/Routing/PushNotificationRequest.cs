@@ -32,6 +32,8 @@ public class PushNotificationRequest
     public string? SourceEmailFolderPath { get; set; }
     public string? SourceEmailMessageId { get; set; }
     public string? SourceReportId { get; set; }
+    public string? SourceJoinRequestId { get; set; }
+    public string? SourceSiloCreationRequestId { get; set; }
     public string? SourceEventId { get; set; }
 
     /// <summary>

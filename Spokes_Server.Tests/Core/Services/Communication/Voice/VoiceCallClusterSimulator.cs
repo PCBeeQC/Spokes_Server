@@ -4159,10 +4159,6 @@ public sealed class SimulatedVoiceClient : IAsyncDisposable
             _wasShowingInAppPip = inAppFloatingActive;
             await UiState.SetInAppPipActiveAsync(inAppFloatingActive);
         }
-        else if (inAppFloatingActive)
-        {
-            await JsInterop.RefreshInAppPipAsync();
-        }
     }
 
     public async Task<ClientVisualSnapshot> GetStageSnapshotAsync()

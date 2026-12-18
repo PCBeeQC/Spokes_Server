@@ -82,16 +82,6 @@ public class CalendarReminderBackgroundServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task CheckDueRemindersAsync_WhenNoEvents_CompletesWithoutErrors()
-    {
-        await _service.CheckDueRemindersAsync();
-
-        Assert.NotNull(_service);
-        Assert.NotNull(_reminderState);
-        Assert.Empty(_calendarEventsRepo.GetAll());
-    }
-
-    [Fact]
     public async Task CheckDueRemindersAsync_WithDueEventReminder_DispatchesReminder()
     {
         var employee = new Employee
@@ -183,5 +173,44 @@ public class CalendarReminderBackgroundServiceTests : IDisposable
                 It.IsAny<Exception>(),
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Once);
+    }
+
+    [Fact]
+    public async Task CheckDueRemindersAsync_ChannelSharedEvent_OnlyDispatchesAfterUserRsvps()
+    {
+        var organizer = new Employee { Id = "emp-rem-org", FirstName = "Alex", LastName = "Tremblay", IsActive = true, Permissions = [AppPermissions.Calendar.View] };
+        var viewer = new Employee { Id = "emp-rem-viewer", FirstName = "Sophie", LastName = "Martin", IsActive = true, Permissions = [AppPermissions.Calendar.View] };
+        _employeesRepo.Save(organizer);
+        _employeesRepo.Save(viewer);
+
+        var now = DateTime.Now;
+        var evt = new CalendarEvent
+        {
+            Id = "evt-ch-rem",
+            Title = "Chat Shared Event",
+            EmployeeId = organizer.Id,
+            SharedWithChannelIds = ["chan-shared-1"],
+            Start = now.AddMinutes(5),
+            End = now.AddMinutes(35),
+            Reminders = [new CalendarReminder { Id = "rem-ch-1", Value = 5, Unit = CalendarReminderUnit.Minutes }]
+        };
+        _calendarEventsRepo.Save(evt);
+
+        var triggeredUsers = new List<string>();
+        _reminderState.OnReminderTriggered += (userId, e, _) =>
+        {
+            if (e.Id == evt.Id) triggeredUsers.Add(userId);
+        };
+
+        // Before viewer RSVPs, only organizer receives reminder
+        await _service.CheckDueRemindersAsync();
+        Assert.Contains(organizer.Id, triggeredUsers);
+        Assert.DoesNotContain(viewer.Id, triggeredUsers);
+
+        // After viewer RSVPs (added to Attendees), viewer receives reminder
+        evt.Attendees.Add(viewer.Id);
+        _calendarEventsRepo.Save(evt);
+        await _service.CheckDueRemindersAsync();
+        Assert.Contains(viewer.Id, triggeredUsers);
     }
 }

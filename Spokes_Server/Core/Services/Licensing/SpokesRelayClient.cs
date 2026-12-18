@@ -143,6 +143,21 @@ public class SpokesRelayClient
     public string ResolveCastIssueTicketUrl() =>
         ResolveEndpointUrl("/api/relay-cast/issue-ticket", "Spokes:CastRelayIssueTicketUrl");
 
+    public string ResolveSocialAuthProvidersUrl() =>
+        ResolveEndpointUrl("/api/relay-auth/providers", "Spokes:SocialAuthProvidersUrl");
+
+    public string ResolveSocialAuthStartUrl() =>
+        ResolveEndpointUrl("/api/relay-auth/start", "Spokes:SocialAuthStartUrl");
+
+    public string ResolveSocialAuthExchangeUrl() =>
+        ResolveEndpointUrl("/api/relay-auth/exchange", "Spokes:SocialAuthExchangeUrl");
+
+    public string ResolveRelayInviteCreateUrl() =>
+        ResolveEndpointUrl("/api/relay-invite", "Spokes:RelayInviteCreateUrl");
+
+    public string ResolveRelayInviteRevokeUrl(string code) =>
+        ResolveEndpointUrl($"/api/relay-invite/{Uri.EscapeDataString((code ?? string.Empty).Trim())}/revoke");
+
     public string ResolveRelayKey()
     {
         if (!string.IsNullOrWhiteSpace(_options.PushRelayKey))

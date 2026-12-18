@@ -203,11 +203,33 @@ public class PushControllerTests : TestDataTestBase
     // Subscribe Tests
     // ==========================================
 
-    [Fact]
-    public void Subscribe_ReturnsUnauthorized_WhenUserNotAuthenticated()
+    [Theory]
+    [InlineData("Subscribe")]
+    [InlineData("Unsubscribe")]
+    [InlineData("GetStatus")]
+    [InlineData("UpdateDevice")]
+    [InlineData("DeleteDevice")]
+    [InlineData("SendDeviceTestNotification")]
+    [InlineData("GetUnreadCount")]
+    public async Task PushEndpoints_ReturnUnauthorized_WhenNotAuthenticated(string endpoint)
     {
-        var req = new SubscribeRequest { Endpoint = "ep", P256dh = "dh", Auth = "auth" };
-        var result = _controller.Subscribe(req);
+        var controller = endpoint == "GetUnreadCount"
+            ? CreateControllerWithServices(routingService: CreateNotificationRoutingService())
+            : _controller;
+        controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
+
+        IActionResult result = endpoint switch
+        {
+            "Subscribe" => controller.Subscribe(new SubscribeRequest { Endpoint = "ep", P256dh = "dh", Auth = "auth" }),
+            "Unsubscribe" => controller.Unsubscribe(new UnsubscribeRequest { Endpoint = "https://ep" }),
+            "GetStatus" => controller.GetStatus(),
+            "UpdateDevice" => controller.UpdateDevice("any", new UpdateDeviceRequest()),
+            "DeleteDevice" => controller.DeleteDevice("any"),
+            "SendDeviceTestNotification" => await controller.SendDeviceTestNotification("d1"),
+            "GetUnreadCount" => controller.GetUnreadCount(),
+            _ => throw new ArgumentOutOfRangeException(nameof(endpoint))
+        };
+
         var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
         var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
         Assert.False(payload.IsSuccess);
@@ -459,16 +481,6 @@ public class PushControllerTests : TestDataTestBase
     }
 
     [Fact]
-    public void Unsubscribe_ReturnsUnauthorized_WhenNotAuthenticated()
-    {
-        _controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-        var result = _controller.Unsubscribe(new UnsubscribeRequest { Endpoint = "https://ep" });
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
     public void Unsubscribe_ReturnsOk_WhenNoSubscriptionFound()
     {
         _empRepo.Save(new Employee { Id = "emp1" });
@@ -523,16 +535,6 @@ public class PushControllerTests : TestDataTestBase
     // ==========================================
 
     [Fact]
-    public void GetStatus_ReturnsUnauthorized_WhenNotAuthenticated()
-    {
-        _controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-        var result = _controller.GetStatus();
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
     public void GetStatus_ReturnsStatus()
     {
         _empRepo.Save(new Employee { Id = "emp1", PushNotificationsEnabled = true });
@@ -547,45 +549,45 @@ public class PushControllerTests : TestDataTestBase
     }
 
     // ==========================================
-    // UpdateDevice Tests
+    // UpdateDevice & DeleteDevice Tests
     // ==========================================
 
-    [Fact]
-    public void UpdateDevice_ReturnsUnauthorized_WhenNotAuthenticated()
-    {
-        _controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-        var result = _controller.UpdateDevice("any", new UpdateDeviceRequest());
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public void UpdateDevice_ReturnsNotFound_WhenDeviceNotFound()
+    [Theory]
+    [InlineData("UpdateDevice")]
+    [InlineData("DeleteDevice")]
+    public void DeviceEndpoints_ReturnNotFound_WhenDeviceNotFound(string action)
     {
         _empRepo.Save(new Employee { Id = "emp1" });
         _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
         SetUser("sub1");
 
-        var result = _controller.UpdateDevice("nonexistent_id", new UpdateDeviceRequest());
+        IActionResult result = action == "UpdateDevice"
+            ? _controller.UpdateDevice("nonexistent_id", new UpdateDeviceRequest())
+            : _controller.DeleteDevice("nonexistent_id");
+
         var notFound = Assert.IsType<NotFoundObjectResult>(result);
         Assert.Contains("Device not found", notFound.Value?.ToString());
     }
 
-    [Fact]
-    public void UpdateDevice_ReturnsNotFound_WhenDeviceBelongsToAnotherUser()
+    [Theory]
+    [InlineData("UpdateDevice")]
+    [InlineData("DeleteDevice")]
+    public void DeviceEndpoints_ReturnNotFound_WhenDeviceBelongsToAnotherUser(string action)
     {
         _empRepo.Save(new Employee { Id = "emp1" });
         _empRepo.Save(new Employee { Id = "emp2" });
         _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
-        _sessionRepo.Save(new DeviceSession { Id = "sess_emp2", EmployeeId = "emp2" });
+        _sessionRepo.Save(new DeviceSession { Id = "sess_other", EmployeeId = "emp2", DeviceName = "OriginalName", PushEndpoint = "ep", PushEnabled = true });
         SetUser("sub1");
 
-        var result = _controller.UpdateDevice("sess_emp2", new UpdateDeviceRequest { DeviceName = "Hacked" });
-        Assert.IsType<NotFoundObjectResult>(result);
+        IActionResult result = action == "UpdateDevice"
+            ? _controller.UpdateDevice("sess_other", new UpdateDeviceRequest { DeviceName = "Hacked" })
+            : _controller.DeleteDevice("sess_other");
 
-        var reloaded = _sessionRepo.GetById("sess_emp2");
-        Assert.NotEqual("Hacked", reloaded?.DeviceName);
+        Assert.IsType<NotFoundObjectResult>(result);
+        var reloaded = _sessionRepo.GetById("sess_other");
+        Assert.Equal("OriginalName", reloaded?.DeviceName);
+        Assert.Equal("ep", reloaded?.PushEndpoint);
     }
 
     [Fact]
@@ -612,47 +614,6 @@ public class PushControllerTests : TestDataTestBase
         Assert.True(updated?.PushEnabled);
     }
 
-    // ==========================================
-    // DeleteDevice Tests
-    // ==========================================
-
-    [Fact]
-    public void DeleteDevice_ReturnsUnauthorized_WhenNotAuthenticated()
-    {
-        _controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-        var result = _controller.DeleteDevice("any");
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public void DeleteDevice_ReturnsNotFound_WhenDeviceNotFound()
-    {
-        _empRepo.Save(new Employee { Id = "emp1" });
-        _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
-        SetUser("sub1");
-
-        var result = _controller.DeleteDevice("nonexistent");
-        Assert.IsType<NotFoundObjectResult>(result);
-    }
-
-    [Fact]
-    public void DeleteDevice_ReturnsNotFound_WhenDeviceBelongsToAnotherUser()
-    {
-        _empRepo.Save(new Employee { Id = "emp1" });
-        _empRepo.Save(new Employee { Id = "emp2" });
-        _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
-        _sessionRepo.Save(new DeviceSession { Id = "sess_other", EmployeeId = "emp2", PushEndpoint = "ep", PushEnabled = true });
-        SetUser("sub1");
-
-        var result = _controller.DeleteDevice("sess_other");
-        Assert.IsType<NotFoundObjectResult>(result);
-
-        var reloaded = _sessionRepo.GetById("sess_other");
-        Assert.Equal("ep", reloaded?.PushEndpoint);
-    }
-
     [Fact]
     public void DeleteDevice_ClearsPushFieldsAndKeepsSession()
     {
@@ -674,16 +635,6 @@ public class PushControllerTests : TestDataTestBase
     // ==========================================
     // SendDeviceTestNotification Tests
     // ==========================================
-
-    [Fact]
-    public async Task SendDeviceTestNotification_ReturnsUnauthorized_WhenNotAuthenticated()
-    {
-        _controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-        var result = await _controller.SendDeviceTestNotification("d1");
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
 
     [Fact]
     public async Task SendDeviceTestNotification_ReturnsUnauthorized_WhenSenderNotFound()
@@ -714,8 +665,10 @@ public class PushControllerTests : TestDataTestBase
         Assert.False(payload.IsSuccess);
     }
 
-    [Fact]
-    public async Task SendDeviceTestNotification_ReturnsOk_WhenEncrypted()
+    [Theory]
+    [InlineData(true, "Test notification sent (Encrypted)")]
+    [InlineData(false, "Test notification sent (Content-Free Wakeup - Re-enable Push to Encrypt)")]
+    public async Task SendDeviceTestNotification_ReturnsOk_WithExpectedEncryptionStatusMessage(bool isPayloadEncrypted, string expectedMessage)
     {
         _empRepo.Save(new Employee { Id = "emp1", FirstName = "Alex" });
         _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
@@ -723,121 +676,51 @@ public class PushControllerTests : TestDataTestBase
 
         var mockPush = new Mock<IWebPushService>();
         mockPush.Setup(p => p.SendDeviceTestNotificationAsync(It.Is<DeviceTestNotificationRequest>(r => r.SubscriptionId == "dev1" && r.UserId == "emp1" && r.Body.Contains("Alex") && r.Category == "chat"), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(TestNotificationResult.Success(isPayloadEncrypted: true));
+            .ReturnsAsync(TestNotificationResult.Success(isPayloadEncrypted: isPayloadEncrypted));
         var controller = CreateControllerWithWebPush(mockPush.Object);
 
         var result = await controller.SendDeviceTestNotification("dev1");
         var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.Contains("Test notification sent (Encrypted)", ok.Value?.ToString());
+        Assert.Contains(expectedMessage, ok.Value?.ToString());
     }
 
-    [Fact]
-    public async Task SendDeviceTestNotification_ReturnsOk_WhenEncryptedText()
+    [Theory]
+    [InlineData("license", "LICENSE_EXPIRED", "LICENSE_EXPIRED: License expired")]
+    [InlineData("relay", "TRIAL_EXPIRED", null)]
+    [InlineData("webpush", "WebPush Error: Push rejected (Status: BadRequest)", "WebPush Error")]
+    [InlineData("general", "Something broke", "Something broke")]
+    public async Task SendDeviceTestNotification_ReturnsBadRequest_AndLogsOnException(string exceptionKind, string expectedBodySubstring, string? expectedLogSubstring)
     {
         _empRepo.Save(new Employee { Id = "emp1", FirstName = "Alex" });
         _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
         SetUser("sub1");
 
-        var mockPush = new Mock<IWebPushService>();
-        mockPush.Setup(p => p.SendDeviceTestNotificationAsync(It.Is<DeviceTestNotificationRequest>(r => r.SubscriptionId == "dev1" && r.UserId == "emp1" && r.Category == "chat"), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(TestNotificationResult.Success(isPayloadEncrypted: false));
-        var controller = CreateControllerWithWebPush(mockPush.Object);
-
-        var result = await controller.SendDeviceTestNotification("dev1");
-        var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.Contains("Test notification sent (Content-Free Wakeup - Re-enable Push to Encrypt)", ok.Value?.ToString());
-    }
-
-    [Fact]
-    public async Task SendDeviceTestNotification_ReturnsBadRequest_WhenLicenseExpired()
-    {
-        _empRepo.Save(new Employee { Id = "emp1", FirstName = "Alex" });
-        _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
-        SetUser("sub1");
+        Exception exception = exceptionKind switch
+        {
+            "license" => new LicenseExpiredException("License expired"),
+            "relay" => new RelayRejectedException("License Expired: trial over.", "TRIAL_EXPIRED"),
+            "webpush" => new Lib.Net.Http.WebPush.PushServiceClientException("Push rejected", HttpStatusCode.BadRequest),
+            _ => new InvalidOperationException("Something broke")
+        };
 
         var mockPush = new Mock<IWebPushService>();
         mockPush.Setup(p => p.SendDeviceTestNotificationAsync(It.IsAny<DeviceTestNotificationRequest>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new LicenseExpiredException("License expired"));
+            .ThrowsAsync(exception);
         var mockLog = new Mock<ISystemLogService>();
         var controller = CreateControllerWithWebPush(mockPush.Object, mockLog.Object);
 
         var result = await controller.SendDeviceTestNotification("dev1");
         var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        Assert.Contains("LICENSE_EXPIRED", badRequest.Value?.ToString());
-        mockLog.Verify(l => l.LogError("Notifications", It.Is<string>(s => s.Contains("dev1")), "LICENSE_EXPIRED: License expired"), Times.Once);
-    }
-
-    [Fact]
-    public async Task SendDeviceTestNotification_ReturnsRelayProblemCode_WhenRelayRejects()
-    {
-        _empRepo.Save(new Employee { Id = "emp1", FirstName = "Alex" });
-        _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
-        SetUser("sub1");
-
-        var mockPush = new Mock<IWebPushService>();
-        mockPush.Setup(p => p.SendDeviceTestNotificationAsync(It.IsAny<DeviceTestNotificationRequest>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new RelayRejectedException("License Expired: trial over.", "TRIAL_EXPIRED"));
-        var controller = CreateControllerWithWebPush(mockPush.Object, new Mock<ISystemLogService>().Object);
-
-        var result = await controller.SendDeviceTestNotification("dev1");
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        Assert.Contains("TRIAL_EXPIRED", badRequest.Value?.ToString());
-    }
-
-    [Fact]
-    public async Task SendDeviceTestNotification_ReturnsBadRequest_WhenWebPushException()
-    {
-        _empRepo.Save(new Employee { Id = "emp1", FirstName = "Alex" });
-        _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
-        SetUser("sub1");
-
-        var mockPush = new Mock<IWebPushService>();
-        var wpe = new Lib.Net.Http.WebPush.PushServiceClientException("Push rejected", HttpStatusCode.BadRequest);
-        mockPush.Setup(p => p.SendDeviceTestNotificationAsync(It.IsAny<DeviceTestNotificationRequest>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(wpe);
-        var mockLog = new Mock<ISystemLogService>();
-        var controller = CreateControllerWithWebPush(mockPush.Object, mockLog.Object);
-
-        var result = await controller.SendDeviceTestNotification("dev1");
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        Assert.Contains("WebPush Error: Push rejected (Status: BadRequest)", badRequest.Value?.ToString());
-        mockLog.Verify(l => l.LogError("Notifications", It.Is<string>(s => s.Contains("dev1")), It.Is<string>(s => s.Contains("WebPush Error"))), Times.Once);
-    }
-
-    [Fact]
-    public async Task SendDeviceTestNotification_ReturnsBadRequest_WhenGeneralException()
-    {
-        _empRepo.Save(new Employee { Id = "emp1", FirstName = "Alex" });
-        _openIdRepo.Save(new OpenIdAccount { Sub = "sub1", LinkedEmployeeId = "emp1" });
-        SetUser("sub1");
-
-        var mockPush = new Mock<IWebPushService>();
-        mockPush.Setup(p => p.SendDeviceTestNotificationAsync(It.IsAny<DeviceTestNotificationRequest>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new InvalidOperationException("Something broke"));
-        var mockLog = new Mock<ISystemLogService>();
-        var controller = CreateControllerWithWebPush(mockPush.Object, mockLog.Object);
-
-        var result = await controller.SendDeviceTestNotification("dev1");
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        Assert.Contains("Something broke", badRequest.Value?.ToString());
-        mockLog.Verify(l => l.LogError("Notifications", It.Is<string>(s => s.Contains("dev1")), "Something broke"), Times.Once);
+        Assert.Contains(expectedBodySubstring, badRequest.Value?.ToString());
+        if (expectedLogSubstring != null)
+        {
+            mockLog.Verify(l => l.LogError("Notifications", It.Is<string>(s => s.Contains("dev1")), It.Is<string>(s => s.Contains(expectedLogSubstring))), Times.Once);
+        }
     }
 
     // ==========================================
     // GetUnreadCount Tests
     // ==========================================
-
-    [Fact]
-    public void GetUnreadCount_ReturnsUnauthorized_WhenNotAuthenticated()
-    {
-        var routingService = CreateNotificationRoutingService();
-        var controller = CreateControllerWithServices(routingService: routingService);
-        controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity());
-        var result = controller.GetUnreadCount();
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
 
     [Fact]
     public void GetUnreadCount_ReturnsOkWithBreakdown_WhenAuthenticated()
@@ -1445,5 +1328,65 @@ public class PushControllerTests : TestDataTestBase
 
         var badReq = Assert.IsType<BadRequestObjectResult>(result);
         Assert.Contains("INVALID_SUBSCRIPTION_TYPE", badReq.Value?.ToString());
+    }
+
+    [Fact]
+    public void Subscribe_OnVaultUnlockedSession_RequiresValidVaultProofToChangeEndpoint()
+    {
+        var dp = Microsoft.AspNetCore.DataProtection.DataProtectionProvider.Create("PushVaultProofTest");
+        var crypto = new CryptoService();
+        const string empId = "emp_vault_push";
+        const string vaultPass = "VaultPass!2026";
+        var encPrivKey = crypto.EncryptAes("<RSAKeyValue><Modulus>vault-push-modulus</Modulus></RSAKeyValue>", crypto.DeriveKeyFromPassword(vaultPass, empId));
+
+        _empRepo.Save(new Employee { Id = empId, IsActive = true, EncryptedPrivateKey = encPrivKey });
+        _openIdRepo.Save(new OpenIdAccount { Sub = "sub_vault_push", LinkedEmployeeId = empId });
+        var session = new DeviceSession
+        {
+            Id = "sess_vault_push",
+            EmployeeId = empId,
+            HasVaultCookie = true,
+            VaultNonce = "vault-nonce-1",
+            PushEndpoint = "https://push.example.test/original",
+            PushP256dh = "orig_p256",
+            PushAuth = "orig_auth",
+            PushSubscriptionType = PushSubscriptionType.WebPush,
+            PushEnabled = true
+        };
+        _sessionRepo.Save(session);
+
+        var controller = new PushController(_sessionRepo, _empRepo, _webPushService, _userService, new PushLicenseEligibilityService(_companyRepo, _serverConfigRepo, _licenseValidation), dataProtection: dp);
+        var claims = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+        [
+            new System.Security.Claims.Claim("sub", "sub_vault_push"),
+            new System.Security.Claims.Claim("SessionId", session.Id)
+        ], "TestAuth"));
+        var ctx = new DefaultHttpContext { User = claims };
+        controller.ControllerContext = new ControllerContext { HttpContext = ctx };
+
+        // 1. Without vault cookie/header, changing endpoint is blocked with 403
+        var blocked = controller.Subscribe(new SubscribeRequest
+        {
+            Endpoint = "https://attacker.example.test/steal",
+            P256dh = "evil_p256",
+            Auth = "evil_auth",
+            SubscriptionType = PushSubscriptionType.WebPush
+        });
+        var forbidden = Assert.IsType<ObjectResult>(blocked);
+        Assert.Equal(StatusCodes.Status403Forbidden, forbidden.StatusCode);
+        Assert.Equal("https://push.example.test/original", _sessionRepo.GetById(session.Id)!.PushEndpoint);
+
+        // 2. With valid session-bound X-Chat-Vault-Key header, endpoint update succeeds
+        var validProof = Spokes_Server.Core.Security.VaultCookieProtector.Protect(dp, empId, session.Id, session.VaultNonce, vaultPass);
+        ctx.Request.Headers["X-Chat-Vault-Key"] = validProof;
+        var allowed = controller.Subscribe(new SubscribeRequest
+        {
+            Endpoint = "https://push.example.test/rotated",
+            P256dh = "new_p256",
+            Auth = "new_auth",
+            SubscriptionType = PushSubscriptionType.WebPush
+        });
+        Assert.IsType<OkObjectResult>(allowed);
+        Assert.Equal("https://push.example.test/rotated", _sessionRepo.GetById(session.Id)!.PushEndpoint);
     }
 }

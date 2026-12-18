@@ -1,0 +1,242 @@
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Services.UI
+@inherits SpokesComponentBase
+@inject Database Db
+@inject QrCodeService QrCodeService
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+@if (!string.IsNullOrEmpty(_svgDataUri))
+{
+    <div class="d-flex flex-column align-center gap-3 w-100" style="min-width: 0; max-width: 100%;">
+        @* Always render QR code on a crisp pure-white card with generous quiet zone so scanners work in Dark & Light mode *@
+        <div class="pa-3 rounded-xl d-inline-flex align-center justify-center"
+             style="max-width: 100%; box-sizing: border-box; background: #ffffff; border: 1px solid rgba(0,0,0,0.12); box-shadow: 0 4px 16px rgba(0,0,0,0.12);">
+            <img src="@_svgDataUri"
+                 alt="@Loc["QR Code"]"
+                 style="@($"width: {SizePx}px; max-width: 100%; height: auto; aspect-ratio: 1 / 1; display: block;")" />
+        </div>
+
+        <div class="d-flex align-center justify-center flex-wrap gap-2">
+            <MudButton Variant="Variant.Outlined"
+                       Color="Color.Primary"
+                       Size="Size.Small"
+                       StartIcon="@Icons.Material.Filled.ContentCopy"
+                       OnClick="CopyUrlAsync"
+                       Class="rounded-lg">
+                @Loc["Copy Link"]
+            </MudButton>
+            <MudButton Variant="Variant.Outlined"
+                       Color="Color.Default"
+                       Size="Size.Small"
+                       StartIcon="@(_isMobileShare ? Icons.Material.Filled.Share : Icons.Material.Filled.Download)"
+                       OnClick="DownloadQrAsync"
+                       Class="rounded-lg">
+                @(_isMobileShare ? Loc["Share QR Card"] : Loc["Download QR Card"])
+            </MudButton>
+            @if (ShowPrintCard)
+            {
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Default"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.Print"
+                           OnClick="PrintSignAsync"
+                           Class="rounded-lg">
+                    @Loc["Print Event Sign"]
+                </MudButton>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Url { get; set; } = string.Empty;
+    [Parameter] public string? DisplayUrl { get; set; }
+    [Parameter] public int SizePx { get; set; } = 196;
+    [Parameter] public bool ShowPrintCard { get; set; } = true;
+    [Parameter] public string? EventTitle { get; set; }
+    [Parameter] public string? EventSubtitle { get; set; }
+    [Parameter] public string? PrintCtaLabel { get; set; }
+    [Parameter] public string? PasscodeHint { get; set; }
+    [Parameter] public string? JoinCode { get; set; }
+    [Parameter] public bool ShareCardMode { get; set; } = true;
+    [Parameter] public CompanyProfile? ServerProfile { get; set; }
+
+    private string? _lastUrl;
+    private string _svgDataUri = string.Empty;
+    private IJSObjectReference? _qrModule;
+    private bool _isMobileShare;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        var mod = await EnsureModuleAsync();
+        if (mod == null) return;
+        try
+        {
+            var prefersShare = await mod.InvokeAsync<bool>("isMobileSharePreferred");
+            if (prefersShare != _isMobileShare)
+            {
+                _isMobileShare = prefersShare;
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (!string.Equals(_lastUrl, Url, StringComparison.Ordinal))
+        {
+            _lastUrl = Url;
+            _svgDataUri = QrCodeService.GenerateSvgDataUri(Url);
+        }
+    }
+
+    private async Task<IJSObjectReference?> EnsureModuleAsync()
+    {
+        if (_qrModule != null) return _qrModule;
+        try
+        {
+            _qrModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/qrPrint.js");
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+            return null;
+        }
+        return _qrModule;
+    }
+
+    private async Task CopyUrlAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Url)) return;
+        var copied = await JS.InvokeSafeAsync<bool>("SpokesBridge.copyText", false, Url);
+        if (copied)
+        {
+            Snackbar.Add(Loc["Link copied to clipboard."].Value, Severity.Success);
+        }
+        else
+        {
+            Snackbar.Add(Loc["Unable to copy link automatically."].Value, Severity.Warning);
+        }
+    }
+
+    private string BuildSafeFileStem()
+    {
+        var safeTitle = string.IsNullOrWhiteSpace(EventTitle)
+            ? "spokes-album-qr"
+            : string.Concat(EventTitle.Trim().Select(c => char.IsLetterOrDigit(c) || c == '-' ? c : '-')).Trim('-');
+        return string.IsNullOrWhiteSpace(safeTitle) ? "spokes-album-qr" : safeTitle;
+    }
+
+    private string? ResolveServerLogoUrl(CompanyProfile? profile)
+    {
+        if (profile?.HasCustomLogo == true)
+        {
+            return $"/spokesapi/Media/Logo?v={profile.LogoVersion}&h=120";
+        }
+        if (profile?.HasCustomIcon == true)
+        {
+            return $"/spokesapi/Media/Icon?v={profile.IconVersion}&h=120";
+        }
+        return null;
+    }
+
+    private async Task DownloadQrAsync()
+    {
+        var mod = await EnsureModuleAsync();
+        if (mod == null || string.IsNullOrEmpty(_svgDataUri)) return;
+
+        if (!ShareCardMode)
+        {
+            await mod.InvokeVoidSafeAsync("downloadQrPng", _svgDataUri, BuildSafeFileStem());
+            return;
+        }
+
+        var profile = ServerProfile ?? Db.CompanyProfile.Get();
+        var logoUrl = ResolveServerLogoUrl(profile);
+
+        await mod.InvokeVoidSafeAsync("downloadShareQrCardPng", new
+        {
+            svgDataUri = _svgDataUri,
+            title = EventTitle ?? string.Empty,
+            subtitle = EventSubtitle ?? string.Empty,
+            url = Url,
+            displayUrl = string.IsNullOrWhiteSpace(DisplayUrl) ? Url : DisplayUrl.Trim(),
+            fileName = BuildSafeFileStem(),
+            serverName = profile?.CompanyName?.Trim() ?? string.Empty,
+            logoUrl = logoUrl ?? string.Empty,
+            joinCode = JoinCode ?? string.Empty,
+            ctaLabel = string.IsNullOrWhiteSpace(PrintCtaLabel) ? Loc["Scan to join on Spokes"].Value : PrintCtaLabel
+        });
+    }
+
+    /// <summary>
+    /// Formats a server's canonical URL into a clean bare host (without scheme or trailing slash,
+    /// preserving non-default ports) for display on shareable QR invite cards.
+    /// </summary>
+    public static string FormatDisplayHost(string? configuredPublicUrl, string? fallbackBaseUri)
+    {
+        foreach (var candidate in new[] { configuredPublicUrl, fallbackBaseUri })
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            var trimmed = candidate.Trim();
+            var withScheme = trimmed.Contains("://", StringComparison.Ordinal) ? trimmed : $"https://{trimmed}";
+            if (Uri.TryCreate(withScheme, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host))
+            {
+                return uri.IsDefaultPort ? uri.Host : $"{uri.Host}:{uri.Port}";
+            }
+        }
+        return string.Empty;
+    }
+
+    private sealed record PrintEventCardResult(bool Ok, string? Mode);
+
+    private async Task PrintSignAsync()
+    {
+        var mod = await EnsureModuleAsync();
+        if (mod == null || string.IsNullOrEmpty(_svgDataUri)) return;
+
+        var profile = ServerProfile ?? Db.CompanyProfile.Get();
+        var logoUrl = ResolveServerLogoUrl(profile);
+
+        PrintEventCardResult? result = null;
+        try
+        {
+            result = await mod.InvokeAsync<PrintEventCardResult>("printEventCard", new
+            {
+                svgDataUri = _svgDataUri,
+                title = string.IsNullOrWhiteSpace(EventTitle) ? Loc["Event Photo Album"].Value : EventTitle,
+                subtitle = EventSubtitle ?? string.Empty,
+                url = Url,
+                fileName = BuildSafeFileStem(),
+                serverName = profile?.CompanyName?.Trim() ?? string.Empty,
+                logoUrl = logoUrl ?? string.Empty,
+                passcodeHint = PasscodeHint ?? string.Empty,
+                ctaLabel = string.IsNullOrWhiteSpace(PrintCtaLabel) ? Loc["Scan to add your photos & videos"].Value : PrintCtaLabel
+            });
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
+            return;
+        }
+
+        if (result?.Ok != true)
+        {
+            Snackbar.Add(Loc["Unable to prepare the event sign right now."].Value, Severity.Warning);
+        }
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_qrModule != null)
+        {
+            try { await _qrModule.DisposeAsync(); } catch { }
+            _qrModule = null;
+        }
+        await base.DisposeAsync();
+    }
+}

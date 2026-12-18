@@ -192,6 +192,23 @@ public class AccountDeletionService
             {
                 msg.SenderId = SystemDeletedUserId;
 
+                if (msg.IsModerationDeleted)
+                {
+                    msg.IsModerationDeleted = false;
+                    msg.ModeratedDeletedById = null;
+                    msg.ModeratedDeletedByRole = null;
+                    msg.ModeratedDeletedAtUtc = null;
+                    msg.Content = string.Empty;
+                    msg.Embeds?.Clear();
+                    msg.Reactions?.Clear();
+                    msg.MentionedUserIds?.Clear();
+                    msg.MentionedAlbumIds?.Clear();
+                    msg.MentionedPollIds?.Clear();
+                    msg.MentionedEventIds?.Clear();
+                    msg.MentionsTeam = false;
+                    msg.MentionsEveryone = false;
+                }
+
                 if (msg.Attachments != null && msg.Attachments.Any())
                 {
                     foreach (var attachment in msg.Attachments)
@@ -348,6 +365,10 @@ public class AccountDeletionService
                             modified = true;
                         }
                     }
+                    if (poll.EncryptedPollKeys != null && poll.EncryptedPollKeys.Remove(employeeId))
+                    {
+                        modified = true;
+                    }
                     if (modified)
                     {
                         _communication.ChatPolls.Save(poll);
@@ -440,6 +461,70 @@ public class AccountDeletionService
             _logger?.LogError(ex, "Error cleaning up calendar events for employee {EmployeeId}", employeeId);
         }
 
+        // 6b. Clean Arrival Check-Ins, Chat Read States, Silo Memberships & Silo Requests
+        void RunCleanupStep(string label, Action step)
+        {
+            try { step(); }
+            catch (Exception ex) { _logger?.LogError(ex, "Error cleaning up {Step} for employee {EmployeeId}", label, employeeId); }
+        }
+
+        RunCleanupStep("arrival check-ins", () =>
+        {
+            foreach (var c in (_communication.ArrivalCheckIns?.GetAll() ?? []).Where(c => string.Equals(c.SenderId, employeeId, StringComparison.Ordinal)).ToList())
+                _communication.ArrivalCheckIns!.Delete(c.Id);
+        });
+
+        RunCleanupStep("chat read states", () =>
+        {
+            foreach (var rs in (_communication.ChatReadStates?.GetAll() ?? []).Where(r => string.Equals(r.UserId, employeeId, StringComparison.Ordinal)).ToList())
+                _communication.ChatReadStates!.Delete(rs.Id);
+        });
+
+        RunCleanupStep("silo memberships", () =>
+        {
+            foreach (var silo in (_core.Silos?.GetAll() ?? []).ToList())
+            {
+                if (silo.MemberIds.RemoveAll(id => string.Equals(id, employeeId, StringComparison.Ordinal)) > 0 |
+                    silo.ManagerIds.RemoveAll(id => string.Equals(id, employeeId, StringComparison.Ordinal)) > 0)
+                {
+                    _core.Silos!.Save(silo);
+                }
+            }
+        });
+
+        RunCleanupStep("silo requests", () =>
+        {
+            var linkedOpenIdIds = _core.OpenIdAccounts.GetByEmployeeId(employeeId).Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var req in (_core.SiloJoinRequests?.GetAll() ?? []).ToList())
+            {
+                if (string.Equals(req.EmployeeId, employeeId, StringComparison.Ordinal) ||
+                    (!string.IsNullOrEmpty(req.OpenIdAccountId) && linkedOpenIdIds.Contains(req.OpenIdAccountId)))
+                {
+                    _core.SiloJoinRequests!.Delete(req.Id);
+                }
+                else if (string.Equals(req.ReviewedByEmployeeId, employeeId, StringComparison.Ordinal))
+                {
+                    req.ReviewedByEmployeeId = SystemDeletedUserId;
+                    req.ReviewedByName = "Deleted User";
+                    _core.SiloJoinRequests!.Save(req);
+                }
+            }
+
+            foreach (var req in (_core.SiloCreationRequests?.GetAll() ?? []).ToList())
+            {
+                if (string.Equals(req.RequesterEmployeeId, employeeId, StringComparison.Ordinal))
+                {
+                    _core.SiloCreationRequests!.Delete(req.Id);
+                }
+                else if (string.Equals(req.ReviewedByEmployeeId, employeeId, StringComparison.Ordinal))
+                {
+                    req.ReviewedByEmployeeId = SystemDeletedUserId;
+                    req.ReviewedByName = "Deleted User";
+                    _core.SiloCreationRequests!.Save(req);
+                }
+            }
+        });
+
         // 7. Delete User Records
         try
         {
@@ -489,28 +574,5 @@ public class AccountDeletionService
         }
 
         _logger?.LogInformation("Completed account deletion workflow for employee {EmployeeId}", employeeId);
-    }
-
-    private static void CleanupOwnedOrSharedResources<T>(
-        IEnumerable<T> items,
-        string employeeId,
-        Func<T, string?> getOwnerId,
-        Func<T, List<string>> getAllowedUsers,
-        Func<T, List<string>> getAllowedTeams,
-        Action<T> deleteItem,
-        Action<T> saveItem)
-    {
-        foreach (var item in items)
-        {
-            var allowedUsers = getAllowedUsers(item);
-            if (getOwnerId(item) == employeeId && allowedUsers.Count == 0 && getAllowedTeams(item).Count == 0)
-            {
-                deleteItem(item);
-            }
-            else if (allowedUsers.Remove(employeeId))
-            {
-                saveItem(item);
-            }
-        }
     }
 }

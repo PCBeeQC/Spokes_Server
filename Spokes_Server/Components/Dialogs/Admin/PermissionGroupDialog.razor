@@ -2,11 +2,11 @@
 @using Spokes_Server.Core.Models.HR
 @inject Database Db
 @inject UserService UserService
-@inject AppLabelService AppLabels
+@inject ISnackbar Snackbar
 
 <MudDialog>
     <DialogContent>
-        <MudForm @ref="form" @bind-IsValid="@success">
+        <MudForm @ref="form">
             <MudGrid>
                 <MudItem xs="12">
                     <MudTextField @bind-Value="Group.Name" Label="@Loc["Group Name"]" Required="true" Variant="Variant.Outlined" Margin="Margin.Dense" />
@@ -37,7 +37,6 @@
     [Parameter] public PermissionGroup Group { get; set; } = new();
 
     private MudForm form = default!;
-    private bool success;
     private bool IsFriendEdition = false;
     private Spokes_Server.Core.Models.Core.CompanyProfile? _companyProfile;
     private Employee? _currentEmployee;
@@ -52,6 +51,10 @@
         _currentEmployee = await UserService.GetEmployeeAsync();
         _currentUserIsAdmin = _currentEmployee?.IsEffectiveAdmin ?? false;
         _callerPermissions = UserService.GetCallerEffectivePermissions(_currentEmployee);
+        if (!_currentUserIsAdmin)
+        {
+            _callerPermissions.RemoveWhere(UserService.IsAdminDelegationRestrictedPermission);
+        }
         _initialPermissions = Group.Permissions?.ToList() ?? [];
     }
 
@@ -60,14 +63,26 @@
     private async Task Submit()
     {
         await form.ValidateAsync();
-        if (success)
+        if (!form.IsValid)
         {
-            if (!_currentUserIsAdmin)
-            {
-                Group.Permissions = UserService.FilterAllowedPermissions(_currentEmployee, Group.Permissions, _initialPermissions);
-            }
-            MudDialog.Close(DialogResult.Ok(Group));
+            Snackbar.Add(Loc["Please check the highlighted fields before saving."].Value, Severity.Warning);
+            return;
         }
+
+        _currentEmployee = await UserService.GetEmployeeAsync();
+        _currentUserIsAdmin = _currentEmployee?.IsEffectiveAdmin ?? false;
+        if (_currentEmployee is not { IsActiveUnsuspended: true } ||
+            (!_currentUserIsAdmin && !_currentEmployee.HasPermission(AppPermissions.Admin.ManageSettings)))
+        {
+            Snackbar.Add(Loc["You do not have permission to save settings."].Value, Severity.Error);
+            return;
+        }
+
+        if (!_currentUserIsAdmin)
+        {
+            Group.Permissions = UserService.FilterAllowedPermissions(_currentEmployee, Group.Permissions, _initialPermissions);
+        }
+        MudDialog.Close(DialogResult.Ok(Group));
     }
 
     private void HandlePermissionToggled((string Permission, bool Granted) change) =>
@@ -78,7 +93,7 @@
         if (!AppPermissions.IsPermissionFeatureEnabled(p, _companyProfile))
             return;
 
-        if (!_currentUserIsAdmin && !_callerPermissions.Contains(p))
+        if (!_currentUserIsAdmin && (UserService.IsAdminDelegationRestrictedPermission(p) || !_callerPermissions.Contains(p)))
             return;
 
         if (hasIt && !Group.Permissions.Contains(p))

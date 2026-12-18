@@ -782,6 +782,47 @@ public class AccountDeletionServiceTests : TestDataTestBase
         Assert.False(avatarProvider.CanAccess(_db.Employees.GetById(otherId)!, empId));
     }
 
+    [Fact]
+    public async Task DeleteAccountAsync_PurgesArrivalCheckInsReadStatesSiloRequestsPollKeysAndIndexSenderId()
+    {
+        var empId = "emp-wave4-del";
+        var otherId = "emp-wave4-stay";
+        _db.Employees.Save(new Employee { Id = empId, FirstName = "Delete", LastName = "Me", IsActive = true });
+        _db.Employees.Save(new Employee { Id = otherId, FirstName = "Keep", LastName = "Me", IsActive = true, IsAdmin = true });
+
+        var silo = new Silo { Id = "silo-del", Name = "TempSilo", MemberIds = [empId, otherId], ManagerIds = [empId] };
+        _db.CoreContext.Silos.Save(silo);
+        _db.CoreContext.SiloJoinRequests.Save(new SiloJoinRequest { Id = "sjr-1", EmployeeId = empId, SiloId = silo.Id });
+        _db.CoreContext.SiloCreationRequests.Save(new SiloCreationRequest { Id = "scr-1", RequesterEmployeeId = empId, RequestedName = "Req" });
+        _db.CommunicationContext.ArrivalCheckIns.Save(new ArrivalCheckIn { Id = "arr-1", SenderId = empId, ChannelId = "ch-1", PlaceLabel = "Home" });
+        _db.ChatReadStates.MarkAsRead(empId, "ch-1");
+
+        var poll = new ChatPoll
+        {
+            Id = "poll-del-1",
+            ChannelId = "ch-1",
+            CreatorId = otherId,
+            EncryptedPollKeys = new Dictionary<string, string> { [empId] = "secret-key", [otherId] = "keep-key" }
+        };
+        _db.CommunicationContext.ChatPolls.Save(poll);
+
+        _db.ChatMessages.Save(new ChatMessage { Id = "msg-idx-del", ChannelId = "ch-1", SenderId = empId, Content = "hello" });
+
+        await _service.DeleteAccountAsync(empId);
+
+        Assert.DoesNotContain(empId, _db.CoreContext.Silos.GetById(silo.Id)!.MemberIds);
+        Assert.DoesNotContain(empId, _db.CoreContext.Silos.GetById(silo.Id)!.ManagerIds);
+        Assert.Null(_db.CoreContext.SiloJoinRequests.GetById("sjr-1"));
+        Assert.Null(_db.CoreContext.SiloCreationRequests.GetById("scr-1"));
+        Assert.Null(_db.CommunicationContext.ArrivalCheckIns.GetById("arr-1"));
+        Assert.Null(_db.ChatReadStates.GetReadState(empId, "ch-1"));
+        Assert.False(_db.CommunicationContext.ChatPolls.GetById("poll-del-1")!.EncryptedPollKeys.ContainsKey(empId));
+
+        var indexEntries = _db.ChatMessages.GetIndexForChannel("ch-1");
+        var idxEntry = Assert.Single(indexEntries, e => e.Id == "msg-idx-del");
+        Assert.Equal(AccountDeletionService.SystemDeletedUserId, idxEntry.SenderId);
+    }
+
     #endregion
 }
 

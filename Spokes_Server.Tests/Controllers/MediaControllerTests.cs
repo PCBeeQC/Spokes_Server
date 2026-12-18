@@ -7,8 +7,10 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using Spokes_Server.Controllers;
 using Spokes_Server.Core.Data;
+using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
+using Spokes_Server.Core.Models.Communication.Integrations;
 using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Models.HR;
 using System.IO;
@@ -31,6 +33,8 @@ public class MediaControllerTests : TestDataTestBase
     private readonly CompanyProfileRepository _companyRepo;
     private readonly EmployeeRepository _employeeRepo;
     private readonly OpenIdAccountRepository _openIdAccountRepo;
+    private readonly BotIntegrationRepository _botRepo;
+    private readonly ChannelWebhookRepository _webhookRepo;
     private readonly Mock<IWebHostEnvironment> _mockEnv;
     private readonly IDataProtectionProvider _dataProtection;
     private readonly AvatarGeneratorService _avatarGenerator;
@@ -61,6 +65,8 @@ public class MediaControllerTests : TestDataTestBase
 
         _employeeRepo = new EmployeeRepository(writer, _mockConfig.Object);
         _openIdAccountRepo = new OpenIdAccountRepository(writer, _mockConfig.Object);
+        _botRepo = new BotIntegrationRepository(writer, _mockConfig.Object);
+        _webhookRepo = new ChannelWebhookRepository(writer, _mockConfig.Object);
 
         _employeeRepo.Save(new Employee { Id = "TestUser", IsActive = true, FirstName = "Test", LastName = "User" });
         _openIdAccountRepo.Save(new OpenIdAccount { Sub = "TestUser", LinkedEmployeeId = "TestUser" });
@@ -108,7 +114,9 @@ public class MediaControllerTests : TestDataTestBase
             _userService,
             fileService,
             fileAuth,
-            memoryCache: memoryCache);
+            memoryCache: memoryCache,
+            botRepo: _botRepo,
+            webhookRepo: _webhookRepo);
 
         var httpContext = new DefaultHttpContext();
         if (user != null)
@@ -353,37 +361,23 @@ public class MediaControllerTests : TestDataTestBase
         Assert.False(payload.IsSuccess);
     }
 
-    [Fact]
-    public void GetAvatar_AuthenticatedUserNotFoundInRepo_ReturnsUnauthorized()
+    [Theory]
+    [InlineData(false, false, false)] // Missing employee in repo
+    [InlineData(true, false, false)]  // Inactive user
+    [InlineData(true, true, true)]    // Banned user
+    public void GetAvatar_InvalidOrRestrictedAccountWithoutToken_ReturnsUnauthorized(bool seedEmployee, bool isActive, bool isBanned)
     {
-        // Arrange
-        var user = CreateClaimsPrincipal("GhostUser");
-        var controller = CreateController(user: user);
+        var empId = $"RestrictedUser_{Guid.NewGuid():N}";
+        if (seedEmployee)
+        {
+            _employeeRepo.Save(new Employee { Id = empId, IsActive = isActive, IsBanned = isBanned, FirstName = "Restricted", LastName = "User" });
+            _openIdAccountRepo.Save(new OpenIdAccount { Sub = empId, LinkedEmployeeId = empId });
+        }
 
-        // Act
+        var controller = CreateController(user: CreateClaimsPrincipal(empId));
+
         var result = controller.GetAvatar("TestUser", t: null);
 
-        // Assert
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public void GetAvatar_InactiveUserWithoutToken_ReturnsUnauthorized()
-    {
-        // Arrange
-        var empId = "InactiveUser_" + Guid.NewGuid().ToString("N");
-        _employeeRepo.Save(new Employee { Id = empId, IsActive = false, FirstName = "Inactive", LastName = "User" });
-        _openIdAccountRepo.Save(new OpenIdAccount { Sub = empId, LinkedEmployeeId = empId });
-
-        var user = CreateClaimsPrincipal(empId);
-        var controller = CreateController(user: user);
-
-        // Act
-        var result = controller.GetAvatar("TestUser", t: null);
-
-        // Assert
         var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
         var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
         Assert.False(payload.IsSuccess);
@@ -407,26 +401,6 @@ public class MediaControllerTests : TestDataTestBase
         var fileResult = Assert.IsType<FileContentResult>(result);
         Assert.Equal("image/png", fileResult.ContentType);
         Assert.NotEmpty(fileResult.FileContents);
-    }
-
-    [Fact]
-    public void GetAvatar_BannedUserWithoutToken_ReturnsUnauthorized()
-    {
-        // Arrange
-        var empId = "BannedUser_" + Guid.NewGuid().ToString("N");
-        _employeeRepo.Save(new Employee { Id = empId, IsActive = true, IsBanned = true, FirstName = "Banned", LastName = "User" });
-        _openIdAccountRepo.Save(new OpenIdAccount { Sub = empId, LinkedEmployeeId = empId });
-
-        var user = CreateClaimsPrincipal(empId);
-        var controller = CreateController(user: user);
-
-        // Act
-        var result = controller.GetAvatar("TestUser", t: null);
-
-        // Assert
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
     }
 
     [Fact]
@@ -767,6 +741,70 @@ public class MediaControllerTests : TestDataTestBase
         Assert.NotNull(method);
         var attr = method.GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AllowAnonymousAttribute), inherit: true);
         Assert.NotEmpty(attr);
+    }
+
+    [Fact]
+    public void GetAvatar_BotWithUploadedAvatar_ServesPhysicalFileWithPushToken()
+    {
+        var bot = new BotIntegration
+        {
+            Id = "bot-upload-1",
+            DisplayName = "Helper Bot",
+            Handle = "helper",
+            ProfileColor = "#1E88E5",
+            AvatarFile = "avatar.png",
+            AvatarVersion = 1
+        };
+        _botRepo.Save(bot);
+
+        var senderId = IntegrationIdentityHelper.ToBotSenderId(bot.Id);
+        var avatarDir = Path.Combine(_testDataPath, "Integrations", "Avatars", senderId);
+        Directory.CreateDirectory(avatarDir);
+        var avatarPath = Path.Combine(avatarDir, "avatar.png");
+        File.WriteAllBytes(avatarPath, CreateSyntheticPng(64, 64));
+
+        var protector = _dataProtection.CreateProtector("AvatarPushToken");
+        var token = protector.Protect($"{senderId}|{DateTime.UtcNow.AddMinutes(15).Ticks}");
+
+        var controller = CreateController(user: new ClaimsPrincipal(new ClaimsIdentity()));
+        var result = controller.GetAvatar(senderId, t: token);
+
+        var physical = Assert.IsType<PhysicalFileResult>(result);
+        Assert.Equal("image/png", physical.ContentType);
+        Assert.Equal(Path.GetFullPath(avatarPath), physical.FileName);
+    }
+
+    [Fact]
+    public void GetAvatar_BotOrWebhookWithoutUploadedAvatar_GeneratesUniformDefaultAvatarInsteadOfServerIcon()
+    {
+        var serverIconBytes = CreateSyntheticPng(64, 64);
+        _companyRepo.Save(new CompanyProfile
+        {
+            IconBase64 = "data:image/png;base64," + Convert.ToBase64String(serverIconBytes)
+        });
+
+        var webhook = new ChannelWebhook
+        {
+            Id = "wh-default-1",
+            ChannelId = "ch-1",
+            Name = "Grafana Alerts",
+            ProfileColor = "#E53935"
+        };
+        _webhookRepo.Save(webhook);
+
+        var senderId = IntegrationIdentityHelper.ToWebhookSenderId(webhook.Id);
+        var result = _controller.GetAvatar(senderId, t: null);
+
+        var fileResult = Assert.IsType<FileContentResult>(result);
+        Assert.Equal("image/png", fileResult.ContentType);
+        Assert.NotEqual(serverIconBytes, fileResult.FileContents);
+
+        using var bitmap = SKBitmap.Decode(fileResult.FileContents);
+        Assert.NotNull(bitmap);
+        var sample = bitmap.GetPixel(96, 20);
+        Assert.Equal(0xE5, sample.Red);
+        Assert.Equal(0x39, sample.Green);
+        Assert.Equal(0x35, sample.Blue);
     }
 }
 

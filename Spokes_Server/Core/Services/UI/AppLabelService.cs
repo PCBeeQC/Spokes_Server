@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Extensions.Localization;
-using Spokes_Server.Aggregate.Contexts;
-using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Modules;
 using Spokes_Server.Resources;
 
@@ -11,34 +9,21 @@ namespace Spokes_Server.Core.Services.UI;
 
 public class AppLabelService
 {
-    private readonly CompanyProfileRepository _companyProfiles;
     private readonly IStringLocalizer<AppResources>? _loc;
     private readonly IReadOnlyList<IEditionLabelProvider> _labelProviders;
     private readonly ISpokesModuleRegistry? _moduleRegistry;
     private readonly IServiceProvider? _services;
 
     public AppLabelService(
-        CompanyProfileRepository companyProfiles,
         IStringLocalizer<AppResources>? loc = null,
         IEnumerable<IEditionLabelProvider>? labelProviders = null,
         ISpokesModuleRegistry? moduleRegistry = null,
         IServiceProvider? services = null)
     {
-        _companyProfiles = companyProfiles;
         _loc = loc;
         _labelProviders = labelProviders?.ToList() ?? [];
         _moduleRegistry = moduleRegistry;
         _services = services;
-    }
-
-    public AppLabelService(
-        CoreContext coreContext,
-        IStringLocalizer<AppResources>? loc = null,
-        IEnumerable<IEditionLabelProvider>? labelProviders = null,
-        ISpokesModuleRegistry? moduleRegistry = null,
-        IServiceProvider? services = null)
-        : this(coreContext.CompanyProfile, loc, labelProviders, moduleRegistry, services)
-    {
     }
 
     private IEditionLabelProvider? ActiveOverride
@@ -57,6 +42,12 @@ public class AppLabelService
             return null;
         }
     }
+
+    /// <summary>
+    /// True when a Business/edition module is active (which uses organizational Teams).
+    /// Standalone Family Edition uses Silos instead of Team-based Groups.
+    /// </summary>
+    public bool SupportsTeams => ActiveOverride != null;
 
     public string Team => ActiveOverride?.Team ?? (_loc?["Group"].Value ?? "Group");
     public string Teams => ActiveOverride?.Teams ?? (_loc?["Groups"].Value ?? "Groups");

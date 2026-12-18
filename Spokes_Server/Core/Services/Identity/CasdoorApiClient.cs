@@ -1,9 +1,12 @@
 using System;
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Spokes_Server.Core.Security;
 
 namespace Spokes_Server.Core.Services.Identity;
 
@@ -42,6 +45,14 @@ public class CasdoorApiClient
 
         try
         {
+            var parsedPublicUrl = ServerUrlResolver.TryParseHttpAuthorityUri(request.ServerPublicUrl);
+            if (parsedPublicUrl == null || request.ServerPublicUrl.IndexOfAny(['\r', '\n']) >= 0)
+            {
+                _logger?.LogWarning("[CasdoorApiClient] Refusing branding sync with invalid ServerPublicUrl.");
+                return false;
+            }
+            var safePublicBaseUrl = parsedPublicUrl.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+
             using var http = _httpClientFactory != null
                 ? _httpClientFactory.CreateClient("Casdoor")
                 : new HttpClient();
@@ -50,8 +61,11 @@ public class CasdoorApiClient
 
             var clientId = request.Credentials.ClientId;
             var clientSecret = request.Credentials.ClientSecret;
+            var basicToken = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{clientId}:{clientSecret}"));
 
-            var getRes = await http.GetAsync($"/api/get-application?id=admin/spokes&clientId={clientId}&clientSecret={clientSecret}", cancellationToken);
+            using var getReq = new HttpRequestMessage(HttpMethod.Get, "/api/get-application?id=admin/spokes");
+            getReq.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicToken);
+            var getRes = await http.SendAsync(getReq, cancellationToken);
             if (!getRes.IsSuccessStatusCode)
             {
                 _logger?.LogWarning("[CasdoorApiClient] Failed to get application: HTTP {StatusCode}", getRes.StatusCode);
@@ -71,16 +85,20 @@ public class CasdoorApiClient
             data["logo"] = request.LogoUrl;
             data["favicon"] = request.FaviconUrl;
 
-            var signinRedirectUri = request.ServerPublicUrl.TrimEnd('/') + "/signin-oidc";
-            var signoutRedirectUri = request.ServerPublicUrl.TrimEnd('/') + "/signout-callback-oidc";
-            var mobileLogoutRedirectUri = request.ServerPublicUrl.TrimEnd('/') + "/sso/mobile-logout-complete";
+            var signinRedirectUri = safePublicBaseUrl + "/signin-oidc";
+            var signoutRedirectUri = safePublicBaseUrl + "/signout-callback-oidc";
+            var mobileLogoutRedirectUri = safePublicBaseUrl + "/sso/mobile-logout-complete";
             data["redirectUris"] = new JsonArray { signinRedirectUri, signoutRedirectUri, mobileLogoutRedirectUri, "spokes://auth-callback" };
 
             data["clientId"] = clientId;
             data["clientSecret"] = clientSecret;
 
-            var content = new StringContent(data.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
-            var postRes = await http.PostAsync($"/api/update-application?id=admin/spokes&clientId={clientId}&clientSecret={clientSecret}", content, cancellationToken);
+            using var postReq = new HttpRequestMessage(HttpMethod.Post, "/api/update-application?id=admin/spokes")
+            {
+                Content = new StringContent(data.ToJsonString(), Encoding.UTF8, "application/json")
+            };
+            postReq.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicToken);
+            var postRes = await http.SendAsync(postReq, cancellationToken);
             return postRes.IsSuccessStatusCode;
         }
         catch (Exception ex)

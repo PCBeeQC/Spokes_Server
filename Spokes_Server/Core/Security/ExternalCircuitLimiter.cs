@@ -202,22 +202,19 @@ public sealed class ExternalCircuitLimiter : CircuitHandler
 
             extraValidation?.Invoke(table.Values);
 
-            if (!string.Equals(_capturedRemoteIp, "unknown", StringComparison.Ordinal))
+            int ipCount = 0;
+            foreach (var entry in table.Values)
             {
-                int ipCount = 0;
-                foreach (var entry in table.Values)
+                if (string.Equals(ipSelector(entry), _capturedRemoteIp, StringComparison.Ordinal))
                 {
-                    if (string.Equals(ipSelector(entry), _capturedRemoteIp, StringComparison.Ordinal))
-                    {
-                        ipCount++;
-                    }
+                    ipCount++;
                 }
+            }
 
-                if (ipCount >= perIpLimit)
-                {
-                    _logger?.LogWarning(ipLimitLog, circuitId, perIpLimit);
-                    throw new InvalidOperationException(ipLimitError);
-                }
+            if (ipCount >= perIpLimit)
+            {
+                _logger?.LogWarning(ipLimitLog, circuitId, perIpLimit);
+                throw new InvalidOperationException(ipLimitError);
             }
 
             table[circuitId] = entryFactory();

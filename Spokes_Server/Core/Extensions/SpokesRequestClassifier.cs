@@ -46,6 +46,8 @@ public static class SpokesRequestClassifier
     [
         new("/spokesapi"),
         new("/api"),
+        new("/_matrix"),
+        new("/.well-known/matrix"),
         new("/internal"),
         new("/hubs"),
         new("/media"),
@@ -56,6 +58,8 @@ public static class SpokesRequestClassifier
     [
         new("/spokesapi"),
         new("/api"),
+        new("/_matrix"),
+        new("/.well-known/matrix"),
         new("/internal")
     ];
 
@@ -77,6 +81,7 @@ public static class SpokesRequestClassifier
     [
         new("/authentication/login"),
         new("/mobile-login"),
+        new("/session-expired"),
         new("/access-pending"),
         new("/banned")
     ];
@@ -163,8 +168,7 @@ public static class SpokesRequestClassifier
 
         var displayName = endpoint.DisplayName;
         return !string.IsNullOrEmpty(displayName)
-            && (displayName.Contains("App (InteractiveServer)", StringComparison.Ordinal)
-                || displayName.Contains("App", StringComparison.Ordinal)
+            && (displayName.Contains("App", StringComparison.Ordinal)
                 || displayName.Contains("RazorComponent", StringComparison.Ordinal));
     }
 
@@ -292,12 +296,21 @@ public static class SpokesRequestClassifier
     }
 
     /// <summary>
+    /// Returns <c>true</c> for Static SSR Silo invite landing and redemption routes (<c>/join/{token}</c>).
+    /// </summary>
+    public static bool IsSiloInviteRoute(PathString path)
+    {
+        return path.HasValue && path.StartsWithSegments("/join", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Returns <c>true</c> for any route rendered via Static SSR without starting a Blazor circuit.
     /// </summary>
     public static bool IsStaticSsrRoute(PathString path)
     {
         return IsStaticLoginRoute(path)
             || IsExternalShareLandingRoute(path)
+            || IsSiloInviteRoute(path)
             || (path.HasValue && path.StartsWithSegments("/access-denied", StringComparison.OrdinalIgnoreCase));
     }
 

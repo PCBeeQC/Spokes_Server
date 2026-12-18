@@ -531,6 +531,7 @@
     _denoisedBufferIndx = 0;
     _vadHoldFrames = 0;
     _vadGain = 1.0;
+    _isMuted = false;
     /**
      * C'tor.
      */
@@ -541,7 +542,11 @@
       this._circularBufferLength = leastCommonMultiple(this._procNodeSampleRate, this._denoiseSampleSize);
       this._circularBuffer = new Float32Array(this._circularBufferLength);
       this.port.onmessage = (event) => {
-        if (event.data && event.data.type === "FLUSH_BUFFER") {
+        if (!event.data) return;
+        if (event.data.type === "FLUSH_BUFFER" || event.data.type === "SET_MUTED") {
+          if (event.data.type === "SET_MUTED") {
+            this._isMuted = Boolean(event.data.value);
+          }
           this._inputBufferLength = 0;
           this._denoisedBufferLength = 0;
           this._denoisedBufferIndx = 0;
@@ -564,6 +569,14 @@
      * false will terminate it.
      */
     process(inputs, outputs) {
+      if (this._isMuted) {
+        if (outputs[0]) {
+          for (let ch = 0; ch < outputs[0].length; ch++) {
+            outputs[0][ch].fill(0);
+          }
+        }
+        return true;
+      }
       const inData = inputs[0][0];
       const outData = outputs[0][0];
       if (!inData) {

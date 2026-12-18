@@ -1,0 +1,194 @@
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Communication.Chat
+@inherits SpokesComponentBase
+@inject Database Db
+@inject AlbumService AlbumService
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.Tune" Color="Color.Primary" />
+            <MudText Typo="Typo.h6" Style="font-weight: 700;">@Loc["Album Quality Settings"]</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="d-flex flex-column gap-4 py-1" style="max-height: 72vh; overflow-y: auto;">
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                @Loc["Override server-wide photo and video compression settings for this album. Applies to both member uploads and external event link uploads."]
+            </MudText>
+
+            @* --- Desktop & Browser Uploads (including Guest Event Page) --- *@
+            <div>
+                <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">@Loc["Desktop & Browser Uploads"]</MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" sm="6">
+                        <MudSelect T="int?" ShrinkLabel="true" @bind-Value="_overrides.DesktopPhotoMaxDimension"
+                                   Label="@Loc["Photo Resolution Limit"]" Variant="Variant.Outlined" Margin="Margin.Dense">
+                            <MudSelectItem T="int?" Value="@((int?)null)">@FormatDefaultDimension(_serverDefaults.DesktopPhotoMaxDimension)</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)0)">@Loc["Original (No Resizing)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)3840)">@Loc["4K UHD (3840px)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)2560)">@Loc["2K QHD (2560px)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)1920)">@Loc["Full HD (1080px)"]</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        @{
+                            var effectiveDesktopDim = _overrides.DesktopPhotoMaxDimension ?? _serverDefaults.DesktopPhotoMaxDimension;
+                        }
+                        <MudSelect T="int?" ShrinkLabel="true" @bind-Value="_overrides.DesktopPhotoQuality"
+                                   Label="@Loc["Photo Compression Quality"]" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                   Disabled="@(effectiveDesktopDim == 0)"
+                                   HelperText="@(effectiveDesktopDim == 0 ? Loc["Disabled when keeping original resolution."].Value : null)">
+                            <MudSelectItem T="int?" Value="@((int?)null)">@FormatDefaultQuality(_serverDefaults.DesktopPhotoQuality)</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)100)">@Loc["Maximum Fidelity (100%)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)90)">@Loc["High Quality (90%)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)85)">@Loc["Standard Quality (85%)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)80)">@Loc["Balanced (80%)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)70)">@Loc["Compact (70%)"]</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                </MudGrid>
+            </div>
+
+            <MudDivider />
+
+            @* --- Mobile App Uploads --- *@
+            <div>
+                <MudText Typo="Typo.subtitle2" Class="mb-2" Style="font-weight: 600;">@Loc["Mobile Uploads"]</MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" sm="6">
+                        <MudSelect T="int?" ShrinkLabel="true" @bind-Value="_overrides.MobilePhotoMaxDimension"
+                                   Label="@Loc["Photo Resolution Limit"]" Variant="Variant.Outlined" Margin="Margin.Dense">
+                            <MudSelectItem T="int?" Value="@((int?)null)">@FormatDefaultDimension(_serverDefaults.MobilePhotoMaxDimension)</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)0)">@Loc["Original (No Resizing)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)3840)">@Loc["4K UHD (3840px)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)2560)">@Loc["2K QHD (2560px)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)1920)">@Loc["Full HD (1080px)"]</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        @{
+                            var effectiveMobileDim = _overrides.MobilePhotoMaxDimension ?? _serverDefaults.MobilePhotoMaxDimension;
+                        }
+                        <MudSelect T="int?" ShrinkLabel="true" @bind-Value="_overrides.MobilePhotoQuality"
+                                   Label="@Loc["Photo Compression Quality"]" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                   Disabled="@(effectiveMobileDim == 0)"
+                                   HelperText="@(effectiveMobileDim == 0 ? Loc["Disabled when keeping original resolution."].Value : null)">
+                            <MudSelectItem T="int?" Value="@((int?)null)">@FormatDefaultQuality(_serverDefaults.MobilePhotoQuality)</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)100)">@Loc["Maximum Fidelity (100%)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)90)">@Loc["High Quality (90%)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)85)">@Loc["Standard Quality (85%)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)80)">@Loc["Balanced (80%)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)70)">@Loc["Compact (70%)"]</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudSelect T="int?" ShrinkLabel="true" @bind-Value="_overrides.MobileVideoMaxDimension"
+                                   Label="@Loc["Video Transcoding"]" Variant="Variant.Outlined" Margin="Margin.Dense">
+                            <MudSelectItem T="int?" Value="@((int?)null)">@FormatDefaultVideoDim(_serverDefaults.MobileVideoMaxDimension)</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)0)">@Loc["Original (No Transcoding / Keep Raw)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)2160)">@Loc["4K UHD (2160p)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)1080)">@Loc["Full HD (1080p)"]</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        @{
+                            var effectiveVideoDim = _overrides.MobileVideoMaxDimension ?? _serverDefaults.MobileVideoMaxDimension;
+                        }
+                        <MudSelect T="int?" ShrinkLabel="true" @bind-Value="_overrides.MobileVideoBitrate"
+                                   Label="@Loc["Video Bitrate Target"]" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                   Disabled="@(effectiveVideoDim == 0)"
+                                   HelperText="@(effectiveVideoDim == 0 ? Loc["Disabled when keeping original video."].Value : null)">
+                            <MudSelectItem T="int?" Value="@((int?)null)">@FormatDefaultBitrate(_serverDefaults.MobileVideoBitrate)</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)0)">@Loc["Original Pass-through"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)15000000)">@Loc["High Bitrate (15 Mbps)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)10000000)">@Loc["Standard Bitrate (10 Mbps)"]</MudSelectItem>
+                            <MudSelectItem T="int?" Value="@((int?)5000000)">@Loc["Balanced (5 Mbps)"]</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                </MudGrid>
+            </div>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        @if (_overrides.HasAnyOverride)
+        {
+            <MudButton Variant="Variant.Text" Color="Color.Default" OnClick="ResetToDefaults" Class="mr-auto">
+                @Loc["Reset to Defaults"]
+            </MudButton>
+        }
+        <MudButton Variant="Variant.Text" OnClick="Cancel">@Loc["Cancel"]</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Save" Class="rounded-lg px-5">
+            @Loc["Save"]
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public Album Album { get; set; } = default!;
+    [Parameter, EditorRequired] public Employee CurrentUser { get; set; } = default!;
+
+    private AlbumConfig _serverDefaults = new();
+    private AlbumQualityOverrides _overrides = new();
+
+    protected override void OnInitialized()
+    {
+        _serverDefaults = Db.CompanyProfile.Get()?.Albums ?? new AlbumConfig();
+        _overrides = Album.QualityOverrides?.Clone() ?? new AlbumQualityOverrides();
+    }
+
+    private string FormatDefaultDimension(int val) => val switch
+    {
+        0 => $"{Loc["Server Default"].Value} ({Loc["Original"].Value})",
+        3840 => $"{Loc["Server Default"].Value} (4K)",
+        2560 => $"{Loc["Server Default"].Value} (2K)",
+        1920 => $"{Loc["Server Default"].Value} (1080p)",
+        _ => $"{Loc["Server Default"].Value} ({val}px)"
+    };
+
+    private string FormatDefaultQuality(int val) => $"{Loc["Server Default"].Value} ({val}%)";
+
+    private string FormatDefaultVideoDim(int val) => val switch
+    {
+        0 => $"{Loc["Server Default"].Value} ({Loc["Original"].Value})",
+        2160 => $"{Loc["Server Default"].Value} (4K)",
+        1080 => $"{Loc["Server Default"].Value} (1080p)",
+        _ => $"{Loc["Server Default"].Value} ({val}p)"
+    };
+
+    private string FormatDefaultBitrate(int val) => val switch
+    {
+        0 => $"{Loc["Server Default"].Value} ({Loc["Original"].Value})",
+        >= 1_000_000 => $"{Loc["Server Default"].Value} ({val / 1_000_000} Mbps)",
+        _ => $"{Loc["Server Default"].Value}"
+    };
+
+    private void ResetToDefaults()
+    {
+        _overrides = new AlbumQualityOverrides();
+    }
+
+    private void Save()
+    {
+        var result = AlbumService.UpdateAlbumQualityOverrides(
+            Album.Id,
+            CurrentUser.Id,
+            _overrides.HasAnyOverride ? _overrides : null);
+
+        if (!result.IsSuccess)
+        {
+            Snackbar.Add(result.ErrorMessage ?? Loc["Failed to save album quality settings."].Value, Severity.Error);
+            return;
+        }
+
+        Snackbar.Add(Loc["Album quality settings saved."].Value, Severity.Success);
+        MudDialog.Close(DialogResult.Ok(result.Value));
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

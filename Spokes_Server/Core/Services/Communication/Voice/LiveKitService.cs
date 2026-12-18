@@ -98,6 +98,27 @@ public class LiveKitService
         return UdpPortRangeValidationError.None;
     }
 
+    public static string? ValidateLocalizedPorts(
+        int fallbackPort,
+        int udpStartPort,
+        int udpEndPort,
+        Microsoft.Extensions.Localization.IStringLocalizer loc)
+    {
+        if (fallbackPort < MinValidPort || fallbackPort > MaxValidPort)
+        {
+            return loc["TCP Fallback Port must be between 1024 and 65535."].Value;
+        }
+
+        return ValidateUdpMuxRange(udpStartPort, udpEndPort) switch
+        {
+            UdpPortRangeValidationError.InvalidStartPort => loc["UDP Start Port must be between 1024 and 65535."].Value,
+            UdpPortRangeValidationError.InvalidEndPort => loc["UDP End Port must be between 1024 and 65535."].Value,
+            UdpPortRangeValidationError.EndBeforeStart => loc["UDP End Port must be greater than or equal to UDP Start Port."].Value,
+            UdpPortRangeValidationError.ExceedsMaxMuxPorts => string.Format(loc["UDP Mux supports between 1 and {0} ports."].Value, MaxUdpMuxPortCount),
+            _ => null
+        };
+    }
+
     /// <summary>
     /// Normalizes a configured UDP port range to a safe LiveKit UDP Mux range (1..64 ports).
     /// Preserves any valid custom start port; oversized legacy ranges (e.g. 500 ports from
@@ -712,5 +733,36 @@ keys:
 
         var wsScheme = string.Equals(baseUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
         return $"{wsScheme}://{baseUri.Authority}";
+    }
+
+    /// <summary>
+    /// Mints a signed LiveKit participant access token JWT with the provided identity, display name,
+    /// grants, optional metadata JSON, and optional TTL.
+    /// </summary>
+    public static string MintAccessTokenJwt(
+        string apiKey,
+        string apiSecret,
+        string identity,
+        string name,
+        VideoGrants grants,
+        string? metadataJson = null,
+        TimeSpan? ttl = null)
+    {
+        var token = new AccessToken(apiKey, apiSecret)
+            .WithIdentity(identity)
+            .WithName(name);
+
+        if (metadataJson != null)
+        {
+            token.WithMetadata(metadataJson);
+        }
+
+        if (ttl.HasValue)
+        {
+            token.WithTtl(ttl.Value);
+        }
+
+        token.WithGrants(grants);
+        return token.ToJwt();
     }
 }

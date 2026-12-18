@@ -101,4 +101,45 @@ public class ChatSidebarCategoryResolverTests
         Assert.Equal(Icons.Material.Filled.Groups, ChatUiHelper.GetChannelIcon(teamVoiceChannel, preferVoiceIcon: false));
         Assert.Equal(Icons.Material.Filled.Group, ChatUiHelper.GetChannelIcon(groupTextChannel, preferVoiceIcon: true, defaultIcon: Icons.Material.Filled.Group));
     }
+
+    [Fact]
+    public void BuildSlotPreservingCategoryOrders_PreservesExistingSlotsBreaksTiesAndPinsArchive()
+    {
+        var pub = new ChatCategory { Id = "cat-pub", Name = "Public", SiloId = "silo-1", IsSiloDefault = true, DisplayOrder = 1 };
+        var catA = new ChatCategory { Id = "cat-a", Name = "Hobbies", SiloId = "silo-1", DisplayOrder = 3 };
+        var catB = new ChatCategory { Id = "cat-b", Name = "Trips", SiloId = "silo-1", DisplayOrder = 3 }; // intentional tie
+        var archive = new ChatCategory { Id = ChatSidebarCategoryResolver.ArchiveCategoryId, Name = "Archived", IsSystem = true, DisplayOrder = 10000 };
+
+        var original = new[] { pub, catA, catB, archive };
+        var reordered = new[] { catB, pub, catA, archive };
+
+        var orders = ChatSidebarCategoryResolver.BuildSlotPreservingCategoryOrders(original, reordered);
+
+        // Must preserve lowest slot (1) without colliding with global order 0, break tie (3, 3) -> (3, 4), and keep archive at 10000
+        Assert.Equal(1, orders["cat-b"]);
+        Assert.Equal(3, orders["cat-pub"]);
+        Assert.Equal(4, orders["cat-a"]);
+        Assert.Equal(10000, orders[ChatSidebarCategoryResolver.ArchiveCategoryId]);
+        Assert.True(orders["cat-b"] < orders["cat-pub"] && orders["cat-pub"] < orders["cat-a"]);
+    }
+
+    [Fact]
+    public void GetSectionSpec_DirectAndGroupCategoriesAreEmphasized_OtherCategoriesAreNot()
+    {
+        var directSpec = ChatSidebarCategoryResolver.GetSectionSpec(SysCat(ChatSidebarCategoryResolver.DirectCategoryId));
+        var groupsSpec = ChatSidebarCategoryResolver.GetSectionSpec(SysCat(ChatSidebarCategoryResolver.GroupsCategoryId));
+        var publicSpec = ChatSidebarCategoryResolver.GetSectionSpec(SysCat(ChatSidebarCategoryResolver.PublicCategoryId));
+        var projectsSpec = ChatSidebarCategoryResolver.GetSectionSpec(SysCat(ChatSidebarCategoryResolver.ProjectsCategoryId));
+        var teamsSpec = ChatSidebarCategoryResolver.GetSectionSpec(SysCat(ChatSidebarCategoryResolver.TeamsCategoryId));
+        var archiveSpec = ChatSidebarCategoryResolver.GetSectionSpec(SysCat(ChatSidebarCategoryResolver.ArchiveCategoryId));
+        var customSpec = ChatSidebarCategoryResolver.GetSectionSpec(CustomCat("cat-custom"));
+
+        Assert.True(directSpec.EmphasizedHeader);
+        Assert.True(groupsSpec.EmphasizedHeader);
+        Assert.False(publicSpec.EmphasizedHeader);
+        Assert.False(projectsSpec.EmphasizedHeader);
+        Assert.False(teamsSpec.EmphasizedHeader);
+        Assert.False(archiveSpec.EmphasizedHeader);
+        Assert.False(customSpec.EmphasizedHeader);
+    }
 }

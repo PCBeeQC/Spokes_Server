@@ -23,8 +23,9 @@
     [Parameter] public string? SessionId { get; set; }
     [Parameter] public List<Employee> Employees { get; set; } = [];
     [Parameter] public bool IsEdited { get; set; }
-    [Parameter]
-    public string? ChannelKey { get; set; }
+    [Parameter] public string? ChannelKey { get; set; }
+    [Parameter] public bool AllowEveryoneMentionHighlight { get; set; } = true;
+    [Parameter] public IReadOnlyList<string>? MentionedBotHandles { get; set; }
 
     /// <summary>
     /// Maximum character length of truncated code block content inlined directly into the DOM's
@@ -41,6 +42,8 @@
     private string? _lastChannelKey;
     private string? _lastChannelId;
     private string? _lastSessionId;
+    private bool _lastAllowEveryoneHighlight = true;
+    private string _lastBotHandlesKey = "";
     private bool _shouldRender = true;
 
     protected override bool ShouldRender() => _shouldRender;
@@ -48,14 +51,19 @@
     protected override void OnParametersSet()
     {
         var fullContent = FullContentRef?.Value;
-        // Re-render markdown only if the content, edit status, or channel/session signing context changes
+        var botHandlesKey = MentionedBotHandles != null && MentionedBotHandles.Count > 0
+            ? string.Join(",", MentionedBotHandles)
+            : "";
+        // Re-render markdown only if the content, edit status, mention context, or channel/session signing context changes
         if (_lastContent != Content ||
             _lastFullContent != fullContent ||
             _lastMessageId != MessageId ||
             _lastIsEdited != IsEdited ||
             _lastChannelKey != ChannelKey ||
             _lastChannelId != ChannelId ||
-            _lastSessionId != SessionId)
+            _lastSessionId != SessionId ||
+            _lastAllowEveryoneHighlight != AllowEveryoneMentionHighlight ||
+            _lastBotHandlesKey != botHandlesKey)
         {
             _cachedHtml = RenderMarkdown(Content);
             _lastContent = Content;
@@ -65,6 +73,8 @@
             _lastChannelKey = ChannelKey;
             _lastChannelId = ChannelId;
             _lastSessionId = SessionId;
+            _lastAllowEveryoneHighlight = AllowEveryoneMentionHighlight;
+            _lastBotHandlesKey = botHandlesKey;
             _shouldRender = true;
         }
     }
@@ -233,11 +243,26 @@
                 });
             }
 
-            // Replace @everyone with highlighted span
-            if (processed.Contains("@everyone", StringComparison.Ordinal))
+            // Replace @everyone with highlighted span only when allowed (suppressed for bot/webhook messages)
+            if (AllowEveryoneMentionHighlight && processed.Contains("@everyone", StringComparison.Ordinal))
             {
                 processed = EveryoneMentionRegex.Replace(processed,
                     "<span class=\"mention mention-special\">@everyone</span>");
+            }
+
+            // Replace mentioned @botHandle tokens with styled mention pills
+            if (MentionedBotHandles != null && MentionedBotHandles.Count > 0 && processed.Contains('@'))
+            {
+                foreach (var handle in MentionedBotHandles)
+                {
+                    if (string.IsNullOrWhiteSpace(handle)) continue;
+                    var escapedHandle = Regex.Escape(handle);
+                    processed = Regex.Replace(
+                        processed,
+                        $@"(?<![\w])@({escapedHandle})(?![\w.-])",
+                        m => $"<span class=\"mention mention-bot\">@{System.Net.WebUtility.HtmlEncode(m.Groups[1].Value)}</span>",
+                        RegexOptions.IgnoreCase);
+                }
             }
 
             // Replace #[Title](type:Id) with styled pill
@@ -248,7 +273,7 @@
                     var title = System.Net.WebUtility.HtmlEncode(match.Groups[1].Value);
                     var type = match.Groups[2].Value.ToLowerInvariant();
                     
-                    if (type == "album" || type == "event" || type == "poll")
+                    if (type == "album" || type == "event" || type == "poll" || type == "eventalbum")
                     {
                         return string.Empty;
                     }

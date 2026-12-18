@@ -22,10 +22,12 @@
            data-quality="@EffectiveMobileQuality"
            data-video-max-dimension="@EffectiveMobileVideoMaxDim"
            data-video-bitrate="@EffectiveMobileVideoBitrate"
+           data-extract-exif="@(ExtractExif ? "true" : null)"
+           data-thumbnail-url-template="@ThumbnailUrlTemplate"
            style="position: absolute; width: 0; height: 0; opacity: 0; overflow: hidden; z-index: -1;" />
            
     <!-- Native inline onclick is REQUIRED because async Blazor JSInterop loses the browser's trusted user-gesture token, which silently blocks input.click() -->
-    @if (Config.GetValue<bool>("Spokes_DemoMode"))
+    @if (Config.GetValue<bool>("Spokes_DemoMode") && !SkipMemberVerification)
     {
         <div class="@(Class.Contains("w-100") ? "w-100" : "d-inline-block")" style="position: relative; cursor: pointer; margin: 0; @(Class.Contains("w-100") ? "width: 100%;" : "")" @onclick="HandleDemoClick">
             @CustomContent
@@ -83,6 +85,9 @@
     [Parameter] public int? VideoBitrate { get; set; }
     [Parameter] public RenderFragment? CustomContent { get; set; }
     [Parameter] public bool ShowProgress { get; set; } = false;
+    [Parameter] public bool ExtractExif { get; set; } = false;
+    [Parameter] public string? ThumbnailUrlTemplate { get; set; }
+    [Parameter] public bool SkipMemberVerification { get; set; } = false;
 
     // Events
     [Parameter] public EventCallback OnUploadStarted { get; set; }
@@ -300,18 +305,25 @@
 
             if (results != null && results.Any())
             {
-                var verifier = ServiceProvider.GetRequiredService<UploadCompletionVerifier>();
-                var verification = await verifier.VerifyAndNormalizeAsync(results, this.Category, this.ContextId, this.UploadUrl);
-                if (!verification.IsSuccess || verification.VerifiedResults.Count == 0)
+                if (SkipMemberVerification)
                 {
-                    Logger.LogWarning("Rejected upload completion callback for {InputId}: {Error}", _inputId, verification.ErrorMessage);
-                    await OnUploadError.InvokeAsync(verification.ErrorMessage ?? Loc["Upload verification failed."].Value);
-                    if (ShowProgress) StateHasChanged();
-                    return;
+                    await OnUploadCompleted.InvokeAsync(results);
                 }
+                else
+                {
+                    var verifier = ServiceProvider.GetRequiredService<UploadCompletionVerifier>();
+                    var verification = await verifier.VerifyAndNormalizeAsync(results, this.Category, this.ContextId);
+                    if (!verification.IsSuccess || verification.VerifiedResults.Count == 0)
+                    {
+                        Logger.LogWarning("Rejected upload completion callback for {InputId}: {Error}", _inputId, verification.ErrorMessage);
+                        await OnUploadError.InvokeAsync(verification.ErrorMessage ?? Loc["Upload verification failed."].Value);
+                        if (ShowProgress) StateHasChanged();
+                        return;
+                    }
 
-                Logger.LogDebug("Upload complete. Verified {Count} result(s).", verification.VerifiedResults.Count);
-                await OnUploadCompleted.InvokeAsync(verification.VerifiedResults);
+                    Logger.LogDebug("Upload complete. Verified {Count} result(s).", verification.VerifiedResults.Count);
+                    await OnUploadCompleted.InvokeAsync(verification.VerifiedResults);
+                }
             }
             else 
             {
@@ -458,6 +470,7 @@
 
     public class UploadResult
     {
+        public string? MediaId { get; set; }
         public string FilePath { get; set; } = "";
         public string FileName { get; set; } = "";
         public string ContentType { get; set; } = "";

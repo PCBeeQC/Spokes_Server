@@ -398,19 +398,9 @@
     <value>{0} / {1}</value>
 
   </data>
-  <data name="{0} people" xml:space="preserve">
-
-    <value>{0} kişi</value>
-
-  </data>
   <data name="{0} permission(s)" xml:space="preserve">
 
     <value>{0} izin</value>
-
-  </data>
-  <data name="{0} person" xml:space="preserve">
-
-    <value>{0} kişi</value>
 
   </data>
   <data name="{0} Profile" xml:space="preserve">
@@ -761,11 +751,6 @@
   <data name="Album deleted" xml:space="preserve">
 
     <value>Albüm silindi</value>
-
-  </data>
-  <data name="Album Shared With" xml:space="preserve">
-
-    <value>Albüm Şunlarla Paylaşıldı</value>
 
   </data>
   <data name="Albums shared with you by other members will appear here." xml:space="preserve">
@@ -1238,16 +1223,6 @@
     <value>Sağlayıcıyı Değiştir</value>
 
   </data>
-  <data name="Channel" xml:space="preserve">
-
-    <value>Kanal</value>
-
-  </data>
-  <data name="Channel access removed." xml:space="preserve">
-
-    <value>Kanal erişimi kaldırıldı.</value>
-
-  </data>
   <data name="Channel archived" xml:space="preserve">
 
     <value>Kanal arşivlendi</value>
@@ -1288,11 +1263,6 @@
     <value>Kanal artık tüm üyelere açık</value>
 
   </data>
-  <data name="Channel is now restricted. You can add specific teams and members." xml:space="preserve">
-
-    <value>Kanal artık kısıtlı. Belirli ekipleri ve üyeleri ekleyebilirsiniz.</value>
-
-  </data>
   <data name="Channel Name" xml:space="preserve">
 
     <value>Kanal Adı</value>
@@ -1316,11 +1286,6 @@
   <data name="Chat Reactions" xml:space="preserve">
 
     <value>Sohbet Tepkileri</value>
-
-  </data>
-  <data name="Chat Settings" xml:space="preserve">
-
-    <value>Sohbet Ayarları</value>
 
   </data>
   <data name="Checking for locally stored credentials" xml:space="preserve">
@@ -1466,11 +1431,6 @@
   <data name="Contributors updated" xml:space="preserve">
 
     <value>Katkıda bulunanlar güncellendi</value>
-
-  </data>
-  <data name="Control how {0} can discover and contact one another on this {1}." xml:space="preserve">
-
-    <value>Bu {1} üzerinde yer alan {0} için birbirini keşfetme ve iletişim kurma yöntemlerini denetleyin.</value>
 
   </data>
   <data name="Copied to clipboard" xml:space="preserve">
@@ -2238,11 +2198,6 @@
     <value>Anlık bildirimlere abone olunamadı.</value>
 
   </data>
-  <data name="Failed to unshare channel." xml:space="preserve">
-
-    <value>Kanal paylaşımı kaldırılamadı.</value>
-
-  </data>
   <data name="Failed to update calendar categories." xml:space="preserve">
 
     <value>Takvim kategorileri güncellenemedi.</value>
@@ -2426,11 +2381,6 @@
   <data name="Identity" xml:space="preserve">
 
     <value>Kimlik</value>
-
-  </data>
-  <data name="Identity Provider" xml:space="preserve">
-
-    <value>Kimlik Sağlayıcı</value>
 
   </data>
   <data name="Identity Provider settings saved. A server restart is required for changes to take effect." xml:space="preserve">
@@ -2683,11 +2633,6 @@
     <value>Günlük Tarihi</value>
 
   </data>
-  <data name="Log In" xml:space="preserve">
-
-    <value>Giriş Yap</value>
-
-  </data>
   <data name="Log Out" xml:space="preserve">
 
     <value>Çıkış Yap</value>
@@ -2788,11 +2733,6 @@
     <value>Medya kaldırıldı</value>
 
   </data>
-  <data name="Members with Access" xml:space="preserve">
-
-    <value>Erişimi Olan Üyeler</value>
-
-  </data>
   <data name="Memo" xml:space="preserve">
 
     <value>Sesli Not</value>
@@ -2806,11 +2746,6 @@
   <data name="Message" xml:space="preserve">
 
     <value>Mesaj Gönder</value>
-
-  </data>
-  <data name="Message deleted globally." xml:space="preserve">
-
-    <value>Mesaj genel olarak silindi.</value>
 
   </data>
   <data name="Message reported successfully." xml:space="preserve">
@@ -2853,11 +2788,6 @@
     <value>Mobil</value>
 
   </data>
-  <data name="Mobile Login" xml:space="preserve">
-
-    <value>Mobil Giriş</value>
-
-  </data>
   <data name="Mobile Notifications Paused" xml:space="preserve">
 
     <value>Mobil Bildirimler Duraklatıldı</value>
@@ -2881,11 +2811,6 @@
   <data name="Moderation Dashboard" xml:space="preserve">
 
     <value>Moderasyon Paneli</value>
-
-  </data>
-  <data name="Modify Default Order" xml:space="preserve">
-
-    <value>Varsayılan Sıralamayı Değiştir</value>
 
   </data>
   <data name="Mon" xml:space="preserve">
@@ -3243,11 +3168,6 @@
     <value>Daha eski yedeklemeler otomatik olarak silinir</value>
 
   </data>
-  <data name="Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes." xml:space="preserve">
-
-    <value>Bir yönetici OpenID hesabınızı {0} profilinize bağladığında Spokes'a tam erişim elde edeceksiniz.</value>
-
-  </data>
   <data name="Online" xml:space="preserve">
 
     <value>Çevrimiçi</value>
@@ -3286,11 +3206,6 @@
   <data name="Only when you're @mentioned" xml:space="preserve">
 
     <value>Yalnızca sizden @bahsedildiğinde</value>
-
-  </data>
-  <data name="Only you will see this event unless shared with {0} or other people." xml:space="preserve">
-
-    <value>Bu etkinliği, {0} veya diğer kişilerle paylaşılmadığı sürece yalnızca siz görürsünüz.</value>
 
   </data>
   <data name="Open" xml:space="preserve">
@@ -3378,11 +3293,6 @@
     <value>İzinler</value>
 
   </data>
-  <data name="Permissions Count" xml:space="preserve">
-
-    <value>İzin Sayısı</value>
-
-  </data>
   <data name="person" xml:space="preserve">
 
     <value>kişi</value>
@@ -3441,11 +3351,6 @@
   <data name="Please select a reason for reporting this message." xml:space="preserve">
 
     <value>Lütfen bu mesajı bildirmek için bir neden seçin.</value>
-
-  </data>
-  <data name="Please sign in to access the management portal." xml:space="preserve">
-
-    <value>Yönetim portalına erişmek için lütfen giriş yapın.</value>
 
   </data>
   <data name="Preview" xml:space="preserve">
@@ -3628,16 +3533,6 @@
     <value>Neden: {0}</value>
 
   </data>
-  <data name="Reattach to Default" xml:space="preserve">
-
-    <value>Varsayılan Sıraya Döndür</value>
-
-  </data>
-  <data name="Receive notifications when a user reports a message." xml:space="preserve">
-
-    <value>Bir kullanıcı bir mesajı bildirdiğinde bildirim alın.</value>
-
-  </data>
   <data name="Receive notifications when another user reacts to your messages." xml:space="preserve">
 
     <value>Başka bir kullanıcı mesajlarınıza tepki verdiğinde bildirim alın.</value>
@@ -3751,11 +3646,6 @@
   <data name="Rename" xml:space="preserve">
 
     <value>Yeniden Adlandır</value>
-
-  </data>
-  <data name="Reorder Channels" xml:space="preserve">
-
-    <value>Kanalları Yeniden Sırala</value>
 
   </data>
   <data name="Reply" xml:space="preserve">
@@ -3923,11 +3813,6 @@
     <value>Yapılandırmayı Kaydet</value>
 
   </data>
-  <data name="Save Order" xml:space="preserve">
-
-    <value>Sırayı Kaydet</value>
-
-  </data>
   <data name="Save Settings" xml:space="preserve">
 
     <value>Ayarları Kaydet</value>
@@ -4001,11 +3886,6 @@
   <data name="Search messages" xml:space="preserve">
 
     <value>Mesajlarda ara</value>
-
-  </data>
-  <data name="Search Reports..." xml:space="preserve">
-
-    <value>Raporları Ara...</value>
 
   </data>
   <data name="Search..." xml:space="preserve">
@@ -4181,11 +4061,6 @@
   <data name="Shared Calendar Alerts" xml:space="preserve">
 
     <value>Paylaşılan Takvim Uyarıları</value>
-
-  </data>
-  <data name="Shared Channels" xml:space="preserve">
-
-    <value>Paylaşılan Kanallar</value>
 
   </data>
   <data name="Shared event reminders updated" xml:space="preserve">
@@ -4506,11 +4381,6 @@
   <data name="This album is no longer available." xml:space="preserve">
 
     <value>Bu albüm artık kullanılamıyor.</value>
-
-  </data>
-  <data name="This album is not shared with any channels." xml:space="preserve">
-
-    <value>Bu albüm hiçbir kanalla paylaşılmamış.</value>
 
   </data>
   <data name="this category" xml:space="preserve">
@@ -4863,11 +4733,6 @@
     <value>Kullanıcı engellendi. Mesajları gizlendi.</value>
 
   </data>
-  <data name="User Privacy &amp; Discovery" xml:space="preserve">
-
-    <value>Kullanıcı Gizliliği ve Keşif</value>
-
-  </data>
   <data name="User suspended." xml:space="preserve">
 
     <value>Kullanıcı askıya alındı.</value>
@@ -5048,11 +4913,6 @@
     <value>Hafta önce</value>
 
   </data>
-  <data name="Welcome back. Please log in to continue." xml:space="preserve">
-
-    <value>Tekrar hoş geldiniz. Devam etmek için lütfen giriş yapın.</value>
-
-  </data>
   <data name="Welcome to Spokes! Before we begin, please review and accept our End User License Agreement." xml:space="preserve">
 
     <value>Spokes'a hoş geldiniz! Başlamadan önce lütfen Son Kullanıcı Lisans Sözleşmemizi inceleyin ve kabul edin.</value>
@@ -5218,11 +5078,6 @@
     <value>{0} Geneli</value>
 
   </data>
-  <data name="{0}-wide events are restricted to administrators by server privacy policy." xml:space="preserve">
-
-    <value>{0} geneli etkinlikler, sunucu gizlilik politikası gereği yalnızca yöneticilerle sınırlandırılmıştır.</value>
-
-  </data>
   <data name="A restricted channel must have at least one {0} or {1}. Switch access type to Public if you want everyone to access." xml:space="preserve">
 
     <value>Kısıtlı bir kanalda en az bir {0} veya {1} bulunmalıdır. Herkesin erişmesini istiyorsanız erişim türünü Herkese Açık olarak değiştirin.</value>
@@ -5236,21 +5091,6 @@
   <data name="Add Contact" xml:space="preserve">
 
     <value>Kişi Ekle</value>
-
-  </data>
-  <data name="Admin Visibility" xml:space="preserve">
-
-    <value>Yönetici Görünürlüğü</value>
-
-  </data>
-  <data name="All (Everyone visible)" xml:space="preserve">
-
-    <value>Tümü (Herkes görünür)</value>
-
-  </data>
-  <data name="All Admins Discoverable" xml:space="preserve">
-
-    <value>Tüm Yöneticiler Keşfedilebilir</value>
 
   </data>
   <data name="Are you sure you want to delete the {0} '{1}'? This action cannot be undone. Any OpenID accounts linked to this {0} will be unlinked." xml:space="preserve">
@@ -5268,11 +5108,6 @@
     <value>{0} kişisini kişilerinizden kaldırmak istediğinizden emin misiniz? Yeniden eklenmedikçe artık birbirinize mesaj gönderemez veya birbirinizi göremezsiniz.</value>
 
   </data>
-  <data name="Base Network Scope" xml:space="preserve">
-
-    <value>Temel Ağ Kapsamı</value>
-
-  </data>
   <data name="Contact added successfully!" xml:space="preserve">
 
     <value>Kişi başarıyla eklendi!</value>
@@ -5286,21 +5121,6 @@
   <data name="Contacts Only" xml:space="preserve">
 
     <value>Yalnızca Kişiler</value>
-
-  </data>
-  <data name="Custom Configuration" xml:space="preserve">
-
-    <value>Özel Yapılandırma</value>
-
-  </data>
-  <data name="Designated Admins Only" xml:space="preserve">
-
-    <value>Yalnızca Belirlenen Yöneticiler</value>
-
-  </data>
-  <data name="Designated Support Admins" xml:space="preserve">
-
-    <value>Belirlenen Destek Yöneticileri</value>
 
   </data>
   <data name="Disabled" xml:space="preserve">
@@ -5321,11 +5141,6 @@
   <data name="Exact Email Only" xml:space="preserve">
 
     <value>Yalnızca Tam E-posta</value>
-
-  </data>
-  <data name="Hidden (Follows base scope)" xml:space="preserve">
-
-    <value>Gizli (Temel kapsamı izler)</value>
 
   </data>
   <data name="Link to this {0}" xml:space="preserve">
@@ -5363,34 +5178,14 @@
     <value>Bu {0} hesabına bağlı OpenID hesabı yok.</value>
 
   </data>
-  <data name="None (Isolated)" xml:space="preserve">
-
-    <value>Hiçbiri (Yalıtılmış)</value>
-
-  </data>
   <data name="Open Partial Search" xml:space="preserve">
 
     <value>Açık Kısmi Arama</value>
 
   </data>
-  <data name="Out-of-Band Discovery Method" xml:space="preserve">
-
-    <value>Bant Dışı Keşif Yöntemi</value>
-
-  </data>
   <data name="Phone Number" xml:space="preserve">
 
     <value>Telefon Numarası</value>
-
-  </data>
-  <data name="Privacy Preset" xml:space="preserve">
-
-    <value>Gizlilik Ön Ayarı</value>
-
-  </data>
-  <data name="Private Contacts Only (No directory; connect via exact credentials)" xml:space="preserve">
-
-    <value>Yalnızca Özel Kişiler (Dizin yok; tam kimlik bilgileriyle bağlanın)</value>
 
   </data>
   <data name="Remove Contact" xml:space="preserve">
@@ -5403,19 +5198,9 @@
     <value>{0} kişilerden kaldırıldı.</value>
 
   </data>
-  <data name="Same {0} Only" xml:space="preserve">
-
-    <value>Yalnızca Aynı {0}</value>
-
-  </data>
   <data name="Search Contacts..." xml:space="preserve">
 
     <value>Kişilerde Ara...</value>
-
-  </data>
-  <data name="This event is marked &lt;strong&gt;{0}-Wide&lt;/strong&gt; and will appear on all {0} calendars. You can still tag specific attendees or {1} below." xml:space="preserve">
-
-    <value>Bu etkinlik &lt;strong&gt;{0} Geneli&lt;/strong&gt; olarak işaretlenmiştir ve tüm {0} takvimlerinde görünecektir. Aşağıdan yine de belirli katılımcıları veya {1} arasından etiketleme yapabilirsiniz.</value>
 
   </data>
   <data name="User is already in your contacts." xml:space="preserve">
@@ -5523,16 +5308,6 @@
     <value>Devre Dışı (Herkese açık kanal yok)</value>
 
   </data>
-  <data name="Public channels on this server are restricted to announcements only. Only authorized users or teams can post." xml:space="preserve">
-
-    <value>Bu sunucudaki genel kanallar yalnızca duyurularla sınırlandırılmıştır. Yalnızca yetkili kullanıcılar veya ekipler mesaj gönderebilir.</value>
-
-  </data>
-  <data name="Public Channels Policy" xml:space="preserve">
-
-    <value>Herkese Açık Kanallar Politikası</value>
-
-  </data>
   <data name="User identities are hidden in this channel." xml:space="preserve">
 
     <value>Bu kanalda kullanıcı kimlikleri gizlenmiştir.</value>
@@ -5543,139 +5318,9 @@
     <value>Sunucu politikası gereği herkese açık kanallar yalnızca duyuru amaçlı kalmalıdır.</value>
 
   </data>
-  <data name="Channel Audience" xml:space="preserve">
-
-    <value>Kanal Kitlesi</value>
-
-  </data>
   <data name="Public Audience" xml:space="preserve">
 
     <value>Genel Kitle</value>
-
-  </data>
-  <data name="Public Channel" xml:space="preserve">
-
-    <value>Genel Kanal</value>
-
-  </data>
-  <data name="This album is shared with an announcement or public channel and is accessible to all members with channel access." xml:space="preserve">
-
-    <value>Bu albüm bir duyuru veya genel kanalla paylaşılmıştır ve kanala erişimi olan tüm üyeler tarafından erişilebilir.</value>
-
-  </data>
-  <data name="Active Preset:" xml:space="preserve">
-
-    <value>Etkin Ön Ayar:</value>
-
-  </data>
-  <data name="Calendar &amp; Media Sharing" xml:space="preserve">
-
-    <value>Takvim ve Medya Paylaşımı</value>
-
-  </data>
-  <data name="Control event creation permissions and photo album audience visibility." xml:space="preserve">
-
-    <value>Etkinlik oluşturma izinlerini ve fotoğraf albümü kitle görünürlüğünü kontrol edin.</value>
-
-  </data>
-  <data name="Custom Configuration Active" xml:space="preserve">
-
-    <value>Özel Yapılandırma Etkin</value>
-
-  </data>
-  <data name="Customize Settings" xml:space="preserve">
-
-    <value>Ayarları Özelleştir</value>
-
-  </data>
-  <data name="Individual privacy, channel, and discovery policies can be customized below." xml:space="preserve">
-
-    <value>Bireysel gizlilik, kanal ve keşif politikaları aşağıda özelleştirilebilir.</value>
-
-  </data>
-  <data name="Manage public channel posting, member roster privacy, and broadcast announcement reactions." xml:space="preserve">
-
-    <value>Herkese açık kanallarda paylaşım yapmayı, üye listesi gizliliğini ve yayın duyurusu tepkilerini yönetin.</value>
-
-  </data>
-  <data name="Private Contacts Only" xml:space="preserve">
-
-    <value>Yalnızca Özel Kişiler</value>
-
-  </data>
-  <data name="Public Channels &amp; Chat" xml:space="preserve">
-
-    <value>Herkese Açık Kanallar ve Sohbet</value>
-
-  </data>
-  <data name="Select administrators who will appear in the directory as reachable support contacts." xml:space="preserve">
-
-    <value>Dizinde ulaşılabilir destek kişisi olarak görünecek yöneticileri seçin.</value>
-
-  </data>
-  <data name="Staff &amp; Support Access" xml:space="preserve">
-
-    <value>Personel ve Destek Erişimi</value>
-
-  </data>
-  <data name="Stealth / Support Only" xml:space="preserve">
-
-    <value>Gizli / Yalnızca Destek</value>
-
-  </data>
-  <data name="{0} + Exact Discovery" xml:space="preserve">
-
-    <value>{0} + Tam Keşif</value>
-
-  </data>
-  <data name="{0} + Exact Discovery ({1} silo with exact email or full name lookup)" xml:space="preserve">
-
-    <value>{0} + Tam Keşif (Tam e-posta veya ad soyad aramasıyla {1} silosu)</value>
-
-  </data>
-  <data name="{0} are isolated from each other and can only discover and contact designated administrators for support." xml:space="preserve">
-
-    <value>{0} birbirinden izole edilir; yalnızca belirlenen yöneticileri keşfedebilir ve destek için onlarla iletişime geçebilir.</value>
-
-  </data>
-  <data name="{0} are scoped to shared {1}, but can connect across {2} by searching exact emails or full names." xml:space="preserve">
-
-    <value>{0} paylaşılan {1} ile sınırlandırılır, ancak tam e-posta veya ad soyad arayarak farklı {2} arasında bağlantı kurabilir.</value>
-
-  </data>
-  <data name="{0} are strictly scoped to shared {1}. Directory browsing and out-of-band discovery are disabled." xml:space="preserve">
-
-    <value>{0} yalnızca paylaşılan {1} ile kesin olarak sınırlandırılır. Dizine göz atma ve kapsam dışı keşif devre dışıdır.</value>
-
-  </data>
-  <data name="{0} directory and public channels are disabled. {1} only see and reach explicit private contacts." xml:space="preserve">
-
-    <value>{0} dizini ve herkese açık kanallar devre dışıdır. {1} yalnızca açıkça eklenmiş özel kişileri görür ve onlara ulaşabilir.</value>
-
-  </data>
-  <data name="{0} Silo" xml:space="preserve">
-
-    <value>{0} Silosu</value>
-
-  </data>
-  <data name="{0} Silo (Isolated to members within shared {1})" xml:space="preserve">
-
-    <value>{0} Silosu (Paylaşılan {1} içindeki üyelerle sınırlı)</value>
-
-  </data>
-  <data name="All {0} are discoverable across the {1} with open search and directory browsing." xml:space="preserve">
-
-    <value>Tüm {0}, açık arama ve dizine göz atma ile {1} genelinde keşfedilebilir.</value>
-
-  </data>
-  <data name="Allow {0} Directory Browsing" xml:space="preserve">
-
-    <value>{0} Dizinine Göz Atmaya İzin Ver</value>
-
-  </data>
-  <data name="Allow Regular {0} to Create {1}-Wide Calendar Events" xml:space="preserve">
-
-    <value>Standart {0} İçin {1} Genelinde Takvim Etkinlikleri Oluşturmaya İzin Ver</value>
 
   </data>
   <data name="Allowed (All {0} can post &amp; chat)" xml:space="preserve">
@@ -5683,54 +5328,9 @@
     <value>İzin Verildi (Tüm {0} paylaşım yapabilir ve sohbet edebilir)</value>
 
   </data>
-  <data name="Allowed (Standard with {0} names)" xml:space="preserve">
-
-    <value>İzin Verildi ({0} adlarıyla standart)</value>
-
-  </data>
-  <data name="Announcement Only (Staff post, {0} read)" xml:space="preserve">
-
-    <value>Yalnızca Duyuru (Personel paylaşır, {0} okur)</value>
-
-  </data>
-  <data name="Configure default {0} visibility and how {1} find and connect with one another." xml:space="preserve">
-
-    <value>Varsayılan {0} görünürlüğünü ve {1} arasındaki bulma ve bağlantı kurma yöntemlerini yapılandırın.</value>
-
-  </data>
   <data name="Control whether announcement reactions display {0} names or anonymous counts." xml:space="preserve">
 
     <value>Duyuru tepkilerinin {0} adlarını mı yoksa anonim sayıları mı göstereceğini kontrol edin.</value>
-
-  </data>
-  <data name="Controls whether staff can be discovered even when {0} discovery is restricted." xml:space="preserve">
-
-    <value>{0} keşfi kısıtlandığında bile personelin keşfedilip keşfedilemeyeceğini kontrol eder.</value>
-
-  </data>
-  <data name="Default visibility boundary for {0}." xml:space="preserve">
-
-    <value>{0} için varsayılan görünürlük sınırı.</value>
-
-  </data>
-  <data name="Define who can participate in public {0} channels." xml:space="preserve">
-
-    <value>Herkese açık {0} kanallarına kimlerin katılabileceğini tanımlayın.</value>
-
-  </data>
-  <data name="Determine if {0} can find administrators and contact support when discovery is limited." xml:space="preserve">
-
-    <value>Keşif kısıtlandığında {0} tarafından yöneticilerin bulunup destekle iletişime geçilip geçilemeyeceğini belirleyin.</value>
-
-  </data>
-  <data name="Directory &amp; {0} Discovery" xml:space="preserve">
-
-    <value>Dizin ve {0} Keşfi</value>
-
-  </data>
-  <data name="Enable {0} to browse the {1} directory." xml:space="preserve">
-
-    <value>{0} için {1} dizinine göz atmayı etkinleştirin.</value>
 
   </data>
   <data name="Hide Public Channel {0} List" xml:space="preserve">
@@ -5738,39 +5338,9 @@
     <value>Herkese Açık Kanal {0} Listesini Gizle</value>
 
   </data>
-  <data name="Hides viewer and shared {0} lists on photo albums linked to public channels." xml:space="preserve">
-
-    <value>Herkese açık kanallara bağlı fotoğraf albümlerindeki görüntüleyen ve paylaşılan {0} listelerini gizler.</value>
-
-  </data>
-  <data name="How {0} find people outside their base network." xml:space="preserve">
-
-    <value>{0} tarafından temel ağları dışındaki kişilerin nasıl bulunacağı.</value>
-
-  </data>
-  <data name="Open (Standard {0} directory and search)" xml:space="preserve">
-
-    <value>Açık (Standart {0} dizini ve arama)</value>
-
-  </data>
-  <data name="Prevents non-admin {0} from viewing the complete roster in public channels." xml:space="preserve">
-
-    <value>Yönetici olmayan {0} için herkese açık kanallardaki tam listenin görüntülenmesini engeller.</value>
-
-  </data>
   <data name="Restrict Album {0} List on Public Channels" xml:space="preserve">
 
     <value>Herkese Açık Kanallarda Albüm {0} Listesini Kısıtla</value>
-
-  </data>
-  <data name="Stealth / Support Only ({0} can only see and reach staff)" xml:space="preserve">
-
-    <value>Gizli / Yalnızca Destek ({0} yalnızca personeli görebilir ve ona ulaşabilir)</value>
-
-  </data>
-  <data name="When enabled, standard {0} can schedule events visible on the {1} calendar." xml:space="preserve">
-
-    <value>Etkinleştirildiğinde standart {0}, {1} takviminde görünecek etkinlikler planlayabilir.</value>
 
   </data>
   <data name="Detecting device status..." xml:space="preserve">
@@ -5996,11 +5566,6 @@
   <data name="Configure real-time exception transmission and debugging options." xml:space="preserve">
 
     <value>Gerçek zamanlı özel durum iletimi ve hata ayıklama seçeneklerini yapılandırın.</value>
-
-  </data>
-  <data name="Configure the system's global identity provider (Built-in Casdoor or External OIDC)." xml:space="preserve">
-
-    <value>Sistemin genel kimlik sağlayıcısını yapılandırın (Yerleşik Casdoor veya Harici OIDC).</value>
 
   </data>
   <data name="File Storage &amp; Uploads" xml:space="preserve">
@@ -7158,11 +6723,6 @@
     <value>Güvenli İçerik</value>
 
   </data>
-  <data name="Some selected contributors have not yet set up their Secure Vault. They will be prompted to set up their vault before they can view or contribute media." xml:space="preserve">
-
-    <value>Seçilen bazı katkıda bulunanlar henüz Güvenli Kasa kurulumunu tamamlamamış. Medya görüntüleyebilmek veya katkıda bulunabilmek için önce kasalarını kurmaları istenecektir.</value>
-
-  </data>
   <data name="This album is end-to-end encrypted. Enter your vault password to unlock your vault and view photos." xml:space="preserve">
 
     <value>Bu albüm uçtan uca şifrelenmiştir. Kasanızın kilidini açmak ve fotoğrafları görüntülemek için kasa parolanızı girin.</value>
@@ -8238,11 +7798,6 @@
     <value>Tümü ({0})</value>
 
   </data>
-  <data name="Are you sure you want to permanently remove all resolved and dismissed reports?" xml:space="preserve">
-
-    <value>Çözülen ve yoksayılan tüm raporları kalıcı olarak kaldırmak istediğinizden emin misiniz?</value>
-
-  </data>
   <data name="Clear History" xml:space="preserve">
 
     <value>Geçmişi Temizle</value>
@@ -8283,11 +7838,6 @@
     <value>Kullanıcı durumu güncellenemedi.</value>
 
   </data>
-  <data name="History ({0})" xml:space="preserve">
-
-    <value>Geçmiş ({0})</value>
-
-  </data>
   <data name="Moderation history cleared." xml:space="preserve">
 
     <value>Moderasyon geçmişi temizlendi.</value>
@@ -8301,11 +7851,6 @@
   <data name="No Moderation History" xml:space="preserve">
 
     <value>Moderasyon Geçmişi Yok</value>
-
-  </data>
-  <data name="Open ({0})" xml:space="preserve">
-
-    <value>Açık ({0})</value>
 
   </data>
   <data name="Report removed from history." xml:space="preserve">
@@ -8928,11 +8473,6 @@
     <value>+{0} daha</value>
 
   </data>
-  <data name="No users to display." xml:space="preserve">
-
-    <value>Görüntülenecek kullanıcı yok.</value>
-
-  </data>
   <data name="People" xml:space="preserve">
 
     <value>Kişiler</value>
@@ -8956,11 +8496,6 @@
   <data name="Channel Configuration" xml:space="preserve">
 
     <value>Kanal Yapılandırması</value>
-
-  </data>
-  <data name="Channel Details" xml:space="preserve">
-
-    <value>Kanal Ayrıntıları</value>
 
   </data>
   <data name="Only affects you" xml:space="preserve">
@@ -9793,11 +9328,6 @@
     <value>Toplantı kilidi güncellenemedi.</value>
 
   </data>
-  <data name="Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room." xml:space="preserve">
-
-    <value>Kısa kod kullanın (örn. abcd-efgh) — Erişim Kodu veya Bekleme Odası gerektirir.</value>
-
-  </data>
   <data name="Waiting Room (Lobby)" xml:space="preserve">
 
     <value>Bekleme Odası (Lobi)</value>
@@ -9908,19 +9438,9 @@
     <value>Şifreli ses kanalları için kullanılamaz.</value>
 
   </data>
-  <data name="Apps &amp; Features" xml:space="preserve">
-
-    <value>Uygulamalar ve Özellikler</value>
-
-  </data>
   <data name="Collapse" xml:space="preserve">
 
     <value>Daralt</value>
-
-  </data>
-  <data name="Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests." xml:space="preserve">
-
-    <value>Üyelerin hesabı olmayan kişiler için herkese açık paylaşım bağlantıları (konuk toplantıları ve ses kanalı davetleri gibi) oluşturup oluşturamayacağını kontrol edin. Devre dışı bırakıldığında mevcut tüm paylaşım bağlantıları anında engellenir ve etkin konukların bağlantısı kesilir.</value>
 
   </data>
   <data name="Disabled in Features" xml:space="preserve">
@@ -9951,11 +9471,6 @@
   <data name="Meetings are currently disabled" xml:space="preserve">
 
     <value>Toplantılar şu anda devre dışı</value>
-
-  </data>
-  <data name="Server Administration" xml:space="preserve">
-
-    <value>Sunucu Yönetimi</value>
 
   </data>
   <data name="{0} - Shared by {1}" xml:space="preserve">
@@ -10063,16 +9578,6 @@
     <value>Takvime erişmeye izin verir.</value>
 
   </data>
-  <data name="Allows creating new chat channels." xml:space="preserve">
-
-    <value>Yeni sohbet kanalları oluşturmaya izin verir.</value>
-
-  </data>
-  <data name="Allows editing all public channels, even if not the creator." xml:space="preserve">
-
-    <value>Oluşturan kişi olmasa bile tüm herkese açık kanalları düzenlemeye izin verir.</value>
-
-  </data>
   <data name="Allows using the {0} chat." xml:space="preserve">
 
     <value>{0} sohbetini kullanmaya izin verir.</value>
@@ -10081,11 +9586,6 @@
   <data name="Allows viewing and interacting with albums." xml:space="preserve">
 
     <value>Albümleri görüntülemeye ve albümlerle etkileşim kurmaya izin verir.</value>
-
-  </data>
-  <data name="Allows viewing archived chat channels." xml:space="preserve">
-
-    <value>Arşivlenmiş sohbet kanallarını görüntülemeye izin verir.</value>
 
   </data>
   <data name="Auto-Login User Pool" xml:space="preserve">
@@ -10533,16 +10033,6 @@
     <value>Klasör Adı</value>
 
   </data>
-  <data name="Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}." xml:space="preserve">
-
-    <value>En son sürüme güncelleme yapmak sunucunuzu kilitleyecektir. Mevcut lisansınız {0} sürümünden sonraki güncellemelere izin vermiyor. Dilediğiniz kadar {0} sürümünde kalabilir veya {1} adresinden yeni bir lisans satın alabilirsiniz.</value>
-
-  </data>
-  <data name="Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}." xml:space="preserve">
-
-    <value>En son sürüme güncelleme yapmak sunucunuzu kilitleyecektir. Demo sunucunuz {0} sürümünden sonraki güncellemelere izin vermiyor. Dilediğiniz kadar {0} sürümünde kalabilir veya {1} adresinden bir lisans satın alabilirsiniz.</value>
-
-  </data>
   <data name="Change Landing Page" xml:space="preserve">
 
     <value>Açılış Sayfasını Değiştir</value>
@@ -10708,11 +10198,6 @@
     <value>Bağımsız görüntülü ve sesli toplantıları etkinleştirin. Devre dışı bırakıldığında ses kanalları etkilenmeden Toplantılar gezinme menüsünden gizlenir, aktif toplantılar sonlandırılır ve Toplantılar izinleri devre dışı bırakılır.</value>
 
   </data>
-  <data name="Enable the Meetings feature below to allow guest meeting links." xml:space="preserve">
-
-    <value>Konuk toplantı bağlantılarına izin vermek için aşağıdan Toplantılar özelliğini etkinleştirin.</value>
-
-  </data>
   <data name="End the meeting automatically {0} minutes after everyone leaves." xml:space="preserve">
 
     <value>Herkes ayrıldıktan {0} dakika sonra toplantıyı otomatik olarak sonlandır.</value>
@@ -10798,11 +10283,6 @@
     <value>Yıl</value>
 
   </data>
-  <data name="Allows creating and revoking your own guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Erişilebilir ses kanallarında kendi konuk davet bağlantılarınızı oluşturmaya ve iptal etmeye izin verir.</value>
-
-  </data>
   <data name="Allows creating temporary standalone meetings and managing meetings you host." xml:space="preserve">
 
     <value>Geçici bağımsız toplantılar oluşturmaya ve düzenlediğiniz toplantıları yönetmeye izin verir.</value>
@@ -10811,16 +10291,6 @@
   <data name="Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}." xml:space="preserve">
 
     <value>{0} genelindeki herhangi bir bağımsız toplantıyı yönetmeye, kilitlemeye, sonlandırmaya ve bağlantılarını iptal etmeye izin verir.</value>
-
-  </data>
-  <data name="Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links)." xml:space="preserve">
-
-    <value>Sohbet kanallarını modere etmeye (ör. bildirilen mesajları silme ve ses kanalı davet bağlantılarını yönetme) izin verir.</value>
-
-  </data>
-  <data name="Allows viewing and copying active guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Erişilebilir ses kanallarında etkin konuk davet bağlantılarını görüntülemeye ve kopyalamaya izin verir.</value>
 
   </data>
   <data name="Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links." xml:space="preserve">

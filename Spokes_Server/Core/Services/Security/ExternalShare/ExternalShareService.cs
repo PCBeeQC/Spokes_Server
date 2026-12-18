@@ -72,6 +72,7 @@ public class ExternalShareService
     private readonly object _rateLimitLock = new();
 
     public event Action<string>? OnGrantRevoked;
+    public event Action<string>? OnGrantUpdated;
     public event Action<string>? OnGuestSessionRevoked;
 
     [ActivatorUtilitiesConstructor]
@@ -102,41 +103,79 @@ public class ExternalShareService
         actor is { IsActiveUnsuspended: true } &&
         (actor.IsEffectiveAdmin || actor.HasEffectivePermission(AppPermissions.Admin.ManageSettings, allowSuspended: false));
 
-    public bool CanViewGrant(ExternalShareLink? link, Employee? actor)
+    /// <summary>
+    /// Returns true if the live actor can audit metadata and revoke this share grant (server admins /
+    /// Admin.ManageSettings delegates, the link creator, or an authorized resource moderator).
+    /// Does NOT authorize revealing secret URLs/short codes or mutating private resource share settings.
+    /// </summary>
+    public bool CanAuditOrRevokeGrant(ExternalShareLink? link, Employee? actor)
     {
-        if (link == null || actor is not { IsActiveUnsuspended: true })
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (link == null || liveActor is not { IsActiveUnsuspended: true })
         {
             return false;
         }
 
-        if (CanManageServerShares(actor))
+        if (CanManageServerShares(liveActor) ||
+            string.Equals(link.CreatedByEmployeeId, liveActor.Id, StringComparison.Ordinal))
         {
             return true;
+        }
+
+        return TryGetProvider(link.ResourceType, out var provider) && provider.CanRevokeGrant(link, liveActor);
+    }
+
+    /// <summary>
+    /// Returns true if the live actor is authorized by the owning resource provider to view the raw
+    /// share URL / short code. Never bypasses resource ownership for server-wide share auditors.
+    /// </summary>
+    public bool CanAccessGrantSecret(ExternalShareLink? link, Employee? actor)
+    {
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (link == null || liveActor is not { IsActiveUnsuspended: true })
+        {
+            return false;
         }
 
         if (TryGetProvider(link.ResourceType, out var provider))
         {
-            return provider.CanViewGrant(link, actor);
+            return provider.CanViewGrant(link, liveActor);
         }
 
-        return string.Equals(link.CreatedByEmployeeId, actor.Id, StringComparison.Ordinal);
+        return string.Equals(link.CreatedByEmployeeId, liveActor.Id, StringComparison.Ordinal);
     }
 
-    public bool CanRevokeGrant(ExternalShareLink? link, Employee? actor)
+    /// <summary>
+    /// Returns true if the live actor is authorized both by the owning resource provider to access
+    /// the share secret AND to mutate share settings/passcode (creator or resource-scoped manager/owner).
+    /// Never bypasses resource ownership for server-wide share auditors.
+    /// </summary>
+    public bool CanAccessGrantSecretOrMutate(ExternalShareLink? link, Employee? actor)
     {
-        if (link == null || actor is not { IsActiveUnsuspended: true })
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (link == null || liveActor is not { IsActiveUnsuspended: true })
         {
             return false;
         }
 
-        if (CanManageServerShares(actor) ||
-            string.Equals(link.CreatedByEmployeeId, actor.Id, StringComparison.Ordinal))
+        if (!CanAccessGrantSecret(link, liveActor))
+        {
+            return false;
+        }
+
+        if (string.Equals(link.CreatedByEmployeeId, liveActor.Id, StringComparison.Ordinal))
         {
             return true;
         }
 
-        return TryGetProvider(link.ResourceType, out var provider) && provider.CanRevokeGrant(link, actor);
+        return TryGetProvider(link.ResourceType, out var provider) && provider.CanRevokeGrant(link, liveActor);
     }
+
+    public bool CanViewGrant(ExternalShareLink? link, Employee? actor) =>
+        CanAccessGrantSecret(link, actor);
+
+    public bool CanRevokeGrant(ExternalShareLink? link, Employee? actor) =>
+        CanAuditOrRevokeGrant(link, actor);
 
     public bool TryGetProvider(string? resourceType, out IExternalShareResourceProvider provider)
     {
@@ -156,10 +195,12 @@ public class ExternalShareService
             return SpokesResult<ExternalShareCreateResult>.Failure("Request is required.", "INVALID_REQUEST");
         }
 
-        if (creator == null || !creator.IsActiveUnsuspended)
+        var liveCreator = DomainActorGuard.ResolveLiveActor(_employees, creator);
+        if (liveCreator == null || !liveCreator.IsActiveUnsuspended)
         {
             return SpokesResult<ExternalShareCreateResult>.Failure("Only active, unsuspended members can create external share links.", "FORBIDDEN");
         }
+        creator = liveCreator;
 
         var resourceType = request.ResourceType?.Trim().ToLowerInvariant() ?? string.Empty;
         var resourceId = request.ResourceId?.Trim() ?? string.Empty;
@@ -393,9 +434,15 @@ public class ExternalShareService
         }
 
         var now = DateTime.UtcNow;
-        var sessionExpiry = link.ExpiresAtUtc.HasValue && link.ExpiresAtUtc.Value < now.AddHours(24)
+        var providerDuration = provider.GetGuestSessionDuration(link);
+        if (providerDuration < TimeSpan.FromMinutes(5))
+        {
+            providerDuration = TimeSpan.FromHours(24);
+        }
+        var targetExpiry = now.Add(providerDuration);
+        var sessionExpiry = link.ExpiresAtUtc.HasValue && link.ExpiresAtUtc.Value < targetExpiry
             ? link.ExpiresAtUtc.Value
-            : now.AddHours(24);
+            : targetExpiry;
 
         var rawSessionToken = GenerateHighEntropyToken(SessionTokenByteLength);
         var session = new ExternalGuestSession
@@ -438,13 +485,237 @@ public class ExternalShareService
             return null;
         }
 
-        if (session.LastSeenAtUtc < DateTime.UtcNow.AddMinutes(-1))
+        var now = DateTime.UtcNow;
+        bool sessionChanged = false;
+        if (session.LastSeenAtUtc < now.AddMinutes(-1))
         {
-            session.LastSeenAtUtc = DateTime.UtcNow;
+            session.LastSeenAtUtc = now;
+            sessionChanged = true;
+        }
+
+        if (TryGetProvider(link.ResourceType, out var provider))
+        {
+            var providerDuration = provider.GetGuestSessionDuration(link);
+            if (providerDuration > TimeSpan.FromHours(1))
+            {
+                var halfWindow = TimeSpan.FromTicks(providerDuration.Ticks / 2);
+                if (session.ExpiresAtUtc - now < halfWindow)
+                {
+                    var renewed = now.Add(providerDuration);
+                    if (link.ExpiresAtUtc.HasValue && link.ExpiresAtUtc.Value < renewed)
+                    {
+                        renewed = link.ExpiresAtUtc.Value;
+                    }
+
+                    if (renewed > session.ExpiresAtUtc.AddMinutes(5))
+                    {
+                        session.ExpiresAtUtc = renewed;
+                        sessionChanged = true;
+                    }
+                }
+            }
+        }
+
+        if (sessionChanged)
+        {
             _sessions.Save(session);
         }
 
         return (link, session);
+    }
+
+    /// <summary>
+    /// Validates whether an existing browser cookie (<c>Spokes_Share_Session</c>) already represents
+    /// an active guest session bound to the exact <paramref name="link"/>. Used by the redemption gate
+    /// to preserve a guest's identity (e.g., their uploaded photos) when they reopen the same event link.
+    /// </summary>
+    public ExternalGuestSession? TryResumeGuestSessionForLink(string? rawSessionToken, ExternalShareLink? link)
+    {
+        if (link == null || string.IsNullOrWhiteSpace(rawSessionToken))
+        {
+            return null;
+        }
+
+        var validated = ValidateGuestSession(rawSessionToken);
+        if (validated == null)
+        {
+            return null;
+        }
+
+        return string.Equals(validated.Value.Link.Id, link.Id, StringComparison.Ordinal)
+            ? validated.Value.Session
+            : null;
+    }
+
+    /// <summary>
+    /// Updates the display name on an active guest session and persists it immediately.
+    /// </summary>
+    public SpokesResult<string> UpdateGuestDisplayName(string guestSessionId, string? displayName)
+    {
+        if (string.IsNullOrWhiteSpace(guestSessionId))
+        {
+            return SpokesResult<string>.Failure("Guest session ID is required.", "INVALID_REQUEST");
+        }
+
+        var session = _sessions.GetById(guestSessionId);
+        if (session == null || !session.IsActiveAt(DateTime.UtcNow))
+        {
+            return SpokesResult<string>.Failure("Guest session is not active.", "NOT_FOUND");
+        }
+
+        var sanitized = SanitizeDisplayName(displayName);
+        if (!string.Equals(session.DisplayName, sanitized, StringComparison.Ordinal))
+        {
+            session.DisplayName = sanitized;
+            _sessions.Save(session);
+        }
+
+        return SpokesResult<string>.Success(sanitized);
+    }
+
+    /// <summary>
+    /// Applies an authorized mutation to an active share link (such as publishing an event album
+    /// or toggling late guest uploads), persists it to disk, and notifies live subscribers.
+    /// </summary>
+    public SpokesResult<ExternalShareLink> UpdateGrantSettings(
+        string shareLinkId,
+        Employee? actor,
+        Action<ExternalShareLink> mutate)
+    {
+        if (string.IsNullOrWhiteSpace(shareLinkId) || mutate == null)
+        {
+            return SpokesResult<ExternalShareLink>.Failure("Share link ID and update action are required.", "INVALID_REQUEST");
+        }
+
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (liveActor is not { IsActiveUnsuspended: true })
+        {
+            return SpokesResult<ExternalShareLink>.Failure("Unauthorized.", "FORBIDDEN");
+        }
+
+        var link = _links.GetById(shareLinkId);
+        if (link == null || !IsGrantActiveAndCreatorEligible(link, _companyProfile.Get()))
+        {
+            return SpokesResult<ExternalShareLink>.Failure("Share link not found or is no longer active.", "NOT_FOUND");
+        }
+
+        if (!CanAccessGrantSecretOrMutate(link, liveActor))
+        {
+            return SpokesResult<ExternalShareLink>.Failure("You do not have permission to modify this share link.", "FORBIDDEN");
+        }
+
+        mutate(link);
+        _links.Save(link);
+        OnGrantUpdated?.Invoke(link.Id);
+        return SpokesResult<ExternalShareLink>.Success(link);
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> when removing the passcode from <paramref name="link"/> is permitted
+    /// by the owning resource provider's security invariants.
+    /// </summary>
+    public bool CanRemovePasscode(ExternalShareLink? link)
+    {
+        if (link == null) return false;
+        if (TryGetProvider(link.ResourceType, out var provider))
+        {
+            return provider.CanRemovePasscode(link);
+        }
+
+        return !link.IsShortCode;
+    }
+
+    /// <summary>
+    /// Adds, changes, or removes the passcode on an active external share link without changing
+    /// its URL token or printed QR code. Optionally revokes existing active guest sessions so
+    /// current visitors must re-authenticate with the new passcode.
+    /// </summary>
+    public async Task<SpokesResult<ExternalShareLink>> UpdateGrantPasscodeAsync(
+        string shareLinkId,
+        Employee? actor,
+        string? newPasscode,
+        bool revokeExistingSessions = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(shareLinkId))
+        {
+            return SpokesResult<ExternalShareLink>.Failure("Share link ID is required.", "INVALID_REQUEST");
+        }
+
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (liveActor is not { IsActiveUnsuspended: true })
+        {
+            return SpokesResult<ExternalShareLink>.Failure("Unauthorized.", "FORBIDDEN");
+        }
+
+        var link = _links.GetById(shareLinkId);
+        if (link == null || !IsGrantActiveAndCreatorEligible(link, _companyProfile.Get()))
+        {
+            return SpokesResult<ExternalShareLink>.Failure("Share link not found or is no longer active.", "NOT_FOUND");
+        }
+
+        if (!CanAccessGrantSecretOrMutate(link, liveActor))
+        {
+            return SpokesResult<ExternalShareLink>.Failure("You do not have permission to modify this share link.", "FORBIDDEN");
+        }
+
+        var trimmedPasscode = string.IsNullOrWhiteSpace(newPasscode) ? null : newPasscode.Trim();
+        if (trimmedPasscode != null)
+        {
+            if (trimmedPasscode.Length < 4 || trimmedPasscode.Length > 64)
+            {
+                return SpokesResult<ExternalShareLink>.Failure("Passcode must be between 4 and 64 characters.", "INVALID_PASSCODE");
+            }
+
+            link.PasscodeHash = HashPasscode(trimmedPasscode);
+        }
+        else
+        {
+            if (!CanRemovePasscode(link))
+            {
+                return SpokesResult<ExternalShareLink>.Failure(
+                    "Short code links require a passcode for security and cannot have their passcode removed.",
+                    "SHORT_CODE_REQUIRES_PASSCODE");
+            }
+
+            link.PasscodeHash = null;
+        }
+
+        _links.Save(link);
+        ClearPasscodeLockouts(link.Id);
+
+        if (revokeExistingSessions && trimmedPasscode != null)
+        {
+            var activeSessions = _sessions.GetActiveByShareLinkId(link.Id);
+            TryGetProvider(link.ResourceType, out var provider);
+            foreach (var session in activeSessions)
+            {
+                session.RevokedAtUtc = DateTime.UtcNow;
+                session.RevocationReason = Spokes_Server.Core.Security.ExternalShareRevocationReasons.PasscodeChanged;
+                _sessions.Save(session);
+
+                if (provider != null)
+                {
+                    try
+                    {
+                        await provider.OnGuestSessionRevokedAsync(link, session, cancellationToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogWarning(ex, "[ExternalShare] Provider OnGuestSessionRevokedAsync failed during passcode update for session {SessionId}", session.Id);
+                    }
+                }
+
+                OnGuestSessionRevoked?.Invoke(session.Id);
+            }
+        }
+
+        _logger?.LogInformation(
+            "[ExternalShare] Updated passcode on share link {ShareId} (hasPasscode={HasPasscode}, revokeExistingSessions={RevokeExisting}) by employee {ActorId}",
+            link.Id, link.HasPasscode, revokeExistingSessions && trimmedPasscode != null, liveActor.Id);
+
+        OnGrantUpdated?.Invoke(link.Id);
+        return SpokesResult<ExternalShareLink>.Success(link);
     }
 
     public (ExternalShareLink Link, ExternalGuestSession Session)? ValidateGuestPrincipal(ClaimsPrincipal? principal)
@@ -548,14 +819,16 @@ public class ExternalShareService
             return SpokesResult.Failure("Share link not found.", "NOT_FOUND");
         }
 
+        Employee? liveActor = null;
         if (!isSystemCleanup)
         {
-            if (actor == null || !actor.IsActiveUnsuspended)
+            liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+            if (liveActor == null || !liveActor.IsActiveUnsuspended)
             {
                 return SpokesResult.Failure("Unauthorized.", "FORBIDDEN");
             }
 
-            if (!CanRevokeGrant(link, actor))
+            if (!CanAuditOrRevokeGrant(link, liveActor))
             {
                 return SpokesResult.Failure("You do not have permission to revoke this share link.", "FORBIDDEN");
             }
@@ -564,32 +837,11 @@ public class ExternalShareService
         if (link.RevokedAtUtc == null)
         {
             link.RevokedAtUtc = DateTime.UtcNow;
-            link.RevokedByEmployeeId = actor?.Id;
+            link.RevokedByEmployeeId = liveActor?.Id ?? actor?.Id;
             _links.Save(link);
         }
 
-        var activeSessions = _sessions.GetActiveByShareLinkId(link.Id);
-        foreach (var session in activeSessions)
-        {
-            session.RevokedAtUtc = DateTime.UtcNow;
-            session.RevocationReason = "ShareLinkRevoked";
-            _sessions.Save(session);
-            OnGuestSessionRevoked?.Invoke(session.Id);
-        }
-
-        if (TryGetProvider(link.ResourceType, out var provider))
-        {
-            try
-            {
-                await provider.OnGrantRevokedAsync(link, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                _logger?.LogWarning(ex, "[ExternalShare] Provider OnGrantRevokedAsync failed for share {ShareId}", link.Id);
-            }
-        }
-
-        OnGrantRevoked?.Invoke(link.Id);
+        await RevokeGrantCascadeAsync(link, "ShareLinkRevoked", "for", DateTime.UtcNow, cancellationToken);
         return SpokesResult.Success();
     }
 
@@ -630,7 +882,8 @@ public class ExternalShareService
 
     public async Task<int> RevokeAllActiveGrantsAsync(Employee admin, CancellationToken cancellationToken = default)
     {
-        if (admin == null || !admin.IsActiveUnsuspended || !CanManageServerShares(admin))
+        var liveAdmin = DomainActorGuard.ResolveLiveActor(_employees, admin);
+        if (liveAdmin == null || !liveAdmin.IsActiveUnsuspended || !CanManageServerShares(liveAdmin))
         {
             throw new UnauthorizedAccessException("Admin or Admin.ManageSettings permission is required.");
         }
@@ -639,7 +892,7 @@ public class ExternalShareService
         int count = 0;
         foreach (var link in active)
         {
-            var res = await RevokeGrantAsync(link.Id, admin, isSystemCleanup: false, cancellationToken);
+            var res = await RevokeGrantAsync(link.Id, liveAdmin, isSystemCleanup: false, cancellationToken);
             if (res.IsSuccess) count++;
         }
 
@@ -713,41 +966,52 @@ public class ExternalShareService
                 _links.Save(link);
             }
 
-            foreach (var session in _sessions.GetActiveByShareLinkId(link.Id))
-            {
-                session.RevokedAtUtc = DateTime.UtcNow;
-                session.RevocationReason = reason;
-                _sessions.Save(session);
-                OnGuestSessionRevoked?.Invoke(session.Id);
-            }
-
-            if (TryGetProvider(link.ResourceType, out var provider))
-            {
-                try
-                {
-                    await provider.OnGrantRevokedAsync(link, cancellationToken);
-                }
-                catch (Exception ex)
-                {
-                    _logger?.LogWarning(ex, "[ExternalShare] Provider OnGrantRevokedAsync failed during cascade for share {ShareId}", link.Id);
-                }
-            }
-
-            OnGrantRevoked?.Invoke(link.Id);
+            await RevokeGrantCascadeAsync(link, reason, "during cascade for", DateTime.UtcNow, cancellationToken);
             count++;
         }
 
         return count;
     }
 
+    private async Task RevokeGrantCascadeAsync(
+        ExternalShareLink link,
+        string sessionRevocationReason,
+        string logContext,
+        DateTime revokedAtUtc,
+        CancellationToken cancellationToken)
+    {
+        foreach (var session in _sessions.GetActiveByShareLinkId(link.Id))
+        {
+            session.RevokedAtUtc = revokedAtUtc;
+            session.RevocationReason = sessionRevocationReason;
+            _sessions.Save(session);
+            OnGuestSessionRevoked?.Invoke(session.Id);
+        }
+
+        if (TryGetProvider(link.ResourceType, out var provider))
+        {
+            try
+            {
+                await provider.OnGrantRevokedAsync(link, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "[ExternalShare] Provider OnGrantRevokedAsync failed {LogContext} share {ShareId}", logContext, link.Id);
+            }
+        }
+
+        OnGrantRevoked?.Invoke(link.Id);
+    }
+
     public List<ExternalShareLink> GetActiveLinksForUser(Employee? user, bool includeAll)
     {
-        if (user is not { IsActiveUnsuspended: true }) return [];
+        var liveUser = DomainActorGuard.ResolveLiveActor(_employees, user);
+        if (liveUser is not { IsActiveUnsuspended: true }) return [];
 
         var profile = _companyProfile.Get();
-        var links = includeAll && CanManageServerShares(user)
+        var links = includeAll && CanManageServerShares(liveUser)
             ? _links.GetActiveAll()
-            : _links.GetActiveByCreator(user.Id);
+            : _links.GetActiveByCreator(liveUser.Id);
 
         return links.Where(l => IsGrantActiveAndCreatorEligible(l, profile)).ToList();
     }
@@ -758,20 +1022,21 @@ public class ExternalShareService
     /// </summary>
     public List<ExternalShareLink> GetActiveLinksForResource(string resourceType, string resourceId, Employee? actor)
     {
-        if (actor is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(resourceType) || string.IsNullOrWhiteSpace(resourceId))
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (liveActor is not { IsActiveUnsuspended: true } || string.IsNullOrWhiteSpace(resourceType) || string.IsNullOrWhiteSpace(resourceId))
         {
             return [];
         }
 
         var profile = _companyProfile.Get();
         return _links.GetActiveByResource(resourceType, resourceId)
-            .Where(l => IsGrantActiveAndCreatorEligible(l, profile) && CanViewGrant(l, actor))
+            .Where(l => IsGrantActiveAndCreatorEligible(l, profile) && CanAccessGrantSecret(l, liveActor))
             .ToList();
     }
 
     /// <summary>
     /// Decrypts and returns the relative share URL (<c>/s/{token}</c>) for an active share link
-    /// strictly when requested by an actor authorized via <see cref="CanViewGrant"/>.
+    /// strictly when requested by an actor authorized via <see cref="CanAccessGrantSecret"/>.
     /// </summary>
     public SpokesResult<string> RevealShareRelativeUrl(string shareLinkId, Employee? actor)
     {
@@ -780,7 +1045,8 @@ public class ExternalShareService
             return SpokesResult<string>.Failure("Share link ID is required.", "INVALID_REQUEST");
         }
 
-        if (actor is not { IsActiveUnsuspended: true })
+        var liveActor = DomainActorGuard.ResolveLiveActor(_employees, actor);
+        if (liveActor is not { IsActiveUnsuspended: true })
         {
             return SpokesResult<string>.Failure("Unauthorized.", "FORBIDDEN");
         }
@@ -791,7 +1057,7 @@ public class ExternalShareService
             return SpokesResult<string>.Failure("Share link not found or is no longer active.", "NOT_FOUND");
         }
 
-        if (!CanViewGrant(link, actor))
+        if (!CanAccessGrantSecret(link, liveActor))
         {
             return SpokesResult<string>.Failure("You do not have permission to view this share link.", "FORBIDDEN");
         }
@@ -820,6 +1086,35 @@ public class ExternalShareService
             _logger?.LogWarning(ex, "[ExternalShare] Failed to decrypt share link {ShareId}.", link.Id);
             return SpokesResult<string>.Failure("Unable to decrypt share link.", "DECRYPT_FAILED");
         }
+    }
+
+    /// <summary>
+    /// Sweeps expired share grants that have not yet been scrubbed, revoking any active guest sessions,
+    /// invoking provider revocation hooks (wiping wrapped album keys / disconnecting LiveKit guests),
+    /// and emitting <see cref="OnGrantRevoked"/> once per expired grant.
+    /// </summary>
+    public async Task<int> ScrubExpiredGrantsAsync(CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var expiredToScrub = _links.GetAll()
+            .Where(l =>
+                l.RevokedAtUtc == null &&
+                l.ExpiredScrubbedAtUtc == null &&
+                l.ExpiresAtUtc.HasValue &&
+                l.ExpiresAtUtc.Value <= now)
+            .ToList();
+
+        int scrubbed = 0;
+        foreach (var link in expiredToScrub)
+        {
+            link.ExpiredScrubbedAtUtc = now;
+            _links.Save(link);
+
+            await RevokeGrantCascadeAsync(link, "ShareLinkExpired", "during expiry scrub for", now, cancellationToken);
+            scrubbed++;
+        }
+
+        return scrubbed;
     }
 
     public int PurgeExpiredSessions(TimeSpan? gracePeriod = null)
@@ -977,72 +1272,67 @@ public class ExternalShareService
         }
     }
 
-    private bool IsIpRateLimited(string ipBucket)
+    private bool IsIpRateLimited(string ipBucket) =>
+        IsBucketRateLimited(_redeemAttemptsByIp, ipBucket, TimeSpan.FromMinutes(1), MaxRedeemAttemptsPerMinutePerIp);
+
+    private void RecordIpAttempt(string ipBucket) =>
+        RecordBucketAttempt(_redeemAttemptsByIp, ipBucket, TimeSpan.FromMinutes(1));
+
+    private bool IsPasscodeLockedOut(string key) =>
+        IsBucketRateLimited(_failedPasscodesByLinkAndIp, key, PasscodeLockoutWindow, MaxFailedPasscodeAttemptsPerWindow);
+
+    private void RecordFailedPasscodeAttempt(string key) =>
+        RecordBucketAttempt(_failedPasscodesByLinkAndIp, key, PasscodeLockoutWindow);
+
+    private bool IsLinkPasscodeLockedOut(string linkId) =>
+        IsBucketRateLimited(_failedPasscodesByLink, linkId, PasscodeLockoutWindow, MaxFailedPasscodeAttemptsPerLinkPerWindow);
+
+    private void RecordLinkFailedPasscodeAttempt(string linkId) =>
+        RecordBucketAttempt(_failedPasscodesByLink, linkId, PasscodeLockoutWindow);
+
+    private bool IsBucketRateLimited(
+        ConcurrentDictionary<string, List<DateTime>> buckets,
+        string key,
+        TimeSpan window,
+        int maxAttempts)
     {
-        var cutoff = DateTime.UtcNow.AddMinutes(-1);
+        var cutoff = DateTime.UtcNow - window;
         lock (_rateLimitLock)
         {
-            if (!_redeemAttemptsByIp.TryGetValue(ipBucket, out var list)) return false;
+            if (!buckets.TryGetValue(key, out var list)) return false;
             list.RemoveAll(t => t < cutoff);
-            return list.Count >= MaxRedeemAttemptsPerMinutePerIp;
+            return list.Count >= maxAttempts;
         }
     }
 
-    private void RecordIpAttempt(string ipBucket)
+    private void RecordBucketAttempt(
+        ConcurrentDictionary<string, List<DateTime>> buckets,
+        string key,
+        TimeSpan window)
     {
         var now = DateTime.UtcNow;
-        var cutoff = now.AddMinutes(-1);
+        var cutoff = now - window;
         lock (_rateLimitLock)
         {
-            var list = _redeemAttemptsByIp.GetOrAdd(ipBucket, _ => []);
+            var list = buckets.GetOrAdd(key, _ => []);
             list.RemoveAll(t => t < cutoff);
             list.Add(now);
         }
     }
 
-    private bool IsPasscodeLockedOut(string key)
+    private void ClearPasscodeLockouts(string linkId)
     {
-        var cutoff = DateTime.UtcNow - PasscodeLockoutWindow;
+        var prefix = $"{linkId}:";
         lock (_rateLimitLock)
         {
-            if (!_failedPasscodesByLinkAndIp.TryGetValue(key, out var list)) return false;
-            list.RemoveAll(t => t < cutoff);
-            return list.Count >= MaxFailedPasscodeAttemptsPerWindow;
-        }
-    }
-
-    private void RecordFailedPasscodeAttempt(string key)
-    {
-        var now = DateTime.UtcNow;
-        var cutoff = now - PasscodeLockoutWindow;
-        lock (_rateLimitLock)
-        {
-            var list = _failedPasscodesByLinkAndIp.GetOrAdd(key, _ => []);
-            list.RemoveAll(t => t < cutoff);
-            list.Add(now);
-        }
-    }
-
-    private bool IsLinkPasscodeLockedOut(string linkId)
-    {
-        var cutoff = DateTime.UtcNow - PasscodeLockoutWindow;
-        lock (_rateLimitLock)
-        {
-            if (!_failedPasscodesByLink.TryGetValue(linkId, out var list)) return false;
-            list.RemoveAll(t => t < cutoff);
-            return list.Count >= MaxFailedPasscodeAttemptsPerLinkPerWindow;
-        }
-    }
-
-    private void RecordLinkFailedPasscodeAttempt(string linkId)
-    {
-        var now = DateTime.UtcNow;
-        var cutoff = now - PasscodeLockoutWindow;
-        lock (_rateLimitLock)
-        {
-            var list = _failedPasscodesByLink.GetOrAdd(linkId, _ => []);
-            list.RemoveAll(t => t < cutoff);
-            list.Add(now);
+            _failedPasscodesByLink.TryRemove(linkId, out _);
+            foreach (var key in _failedPasscodesByLinkAndIp.Keys)
+            {
+                if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    _failedPasscodesByLinkAndIp.TryRemove(key, out _);
+                }
+            }
         }
     }
 }

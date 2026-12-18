@@ -128,7 +128,7 @@ public class UserPrivacyServiceTests
         Assert.True(_service.CanDiscoverUser(_bobTeam1, _supportAdminUser));
 
         // 2. DesignatedAdminsOnly
-        _profile.Privacy.BaseScope = NetworkScope.SameTeam;
+        _profile.Privacy.BaseScope = NetworkScope.SameSilo;
         _profile.Privacy.AdminVisibility = AdminVisibilityMode.DesignatedAdminsOnly;
         _profile.Privacy.DesignatedAdminIds = new List<string> { _supportAdminUser.Id };
         Assert.False(_service.CanDiscoverUser(_bobTeam1, _adminUser));
@@ -150,7 +150,7 @@ public class UserPrivacyServiceTests
     [Fact]
     public void CanDiscoverUser_TeamSiloPreset_TeammatesCanDiscoverEachOther_CrossTeamBlocked()
     {
-        _profile.Privacy.ApplyPreset(PrivacyPreset.TeamSilo);
+        _profile.Privacy.ApplyPreset(PrivacyPreset.SiloIsolated);
         // Bob and Alice are both in team-1
         Assert.True(_service.CanDiscoverUser(_bobTeam1, _aliceTeam1));
         Assert.True(_service.CanDiscoverUser(_aliceTeam1, _bobTeam1));
@@ -183,7 +183,7 @@ public class UserPrivacyServiceTests
     [Fact]
     public void FilterDiscoverableTeams_SameTeamScope_ReturnsOnlyCallerTeams()
     {
-        _profile.Privacy.BaseScope = NetworkScope.SameTeam;
+        _profile.Privacy.BaseScope = NetworkScope.SameSilo;
         var teams = new List<Team> { _team1, _team2 };
 
         var bobTeams = _service.FilterDiscoverableTeams(_bobTeam1, teams);
@@ -218,7 +218,7 @@ public class UserPrivacyServiceTests
     [Fact]
     public async Task AddContact_ByExactEmail_Success_EstablishesMutualContactAndPersists()
     {
-        _profile.Privacy.ApplyPreset(PrivacyPreset.TeamAndExactDiscovery);
+        _profile.Privacy.ApplyPreset(PrivacyPreset.SiloAndExactDiscovery);
 
         var result = await _service.AddContactByIdentifierAsync(_bobTeam1, "charlie@example.com");
 
@@ -261,7 +261,7 @@ public class UserPrivacyServiceTests
     [Fact]
     public async Task AddContact_SelfContact_ReturnsDisallowed()
     {
-        _profile.Privacy.ApplyPreset(PrivacyPreset.TeamAndExactDiscovery);
+        _profile.Privacy.ApplyPreset(PrivacyPreset.SiloAndExactDiscovery);
 
         var result = await _service.AddContactByIdentifierAsync(_bobTeam1, "bob@example.com");
 
@@ -271,7 +271,7 @@ public class UserPrivacyServiceTests
     [Fact]
     public async Task AddContact_NotFound_ReturnsNotFound()
     {
-        _profile.Privacy.ApplyPreset(PrivacyPreset.TeamAndExactDiscovery);
+        _profile.Privacy.ApplyPreset(PrivacyPreset.SiloAndExactDiscovery);
 
         var result = await _service.AddContactByIdentifierAsync(_bobTeam1, "nonexistent@example.com");
 
@@ -281,7 +281,7 @@ public class UserPrivacyServiceTests
     [Fact]
     public async Task AddContact_RateLimiting_EnforcesThreshold()
     {
-        _profile.Privacy.ApplyPreset(PrivacyPreset.TeamAndExactDiscovery);
+        _profile.Privacy.ApplyPreset(PrivacyPreset.SiloAndExactDiscovery);
 
         // Issue 10 attempts
         for (int i = 0; i < 10; i++)
@@ -346,17 +346,27 @@ public class UserPrivacyServiceTests
         Assert.False(config.HidePublicChannelMemberList);
         Assert.False(config.RestrictAlbumAudienceVisibility);
 
-        config.ApplyPreset(PrivacyPreset.TeamSilo);
-        Assert.Equal(PublicChannelPolicy.AnnouncementOnly, config.PublicChannels);
-        Assert.Equal(AnnouncementReactionMode.Disabled, config.AnnouncementReactions);
-        Assert.True(config.HidePublicChannelMemberList);
-        Assert.True(config.RestrictAlbumAudienceVisibility);
+        config.ApplyPreset(PrivacyPreset.SiloIsolated);
+        Assert.Equal(NetworkScope.SameSilo, config.BaseScope);
+        Assert.Equal(PublicChannelPolicy.Allowed, config.PublicChannels);
+        Assert.Equal(AnnouncementReactionMode.Allowed, config.AnnouncementReactions);
+        Assert.False(config.HidePublicChannelMemberList);
+        Assert.False(config.RestrictAlbumAudienceVisibility);
+        Assert.False(config.AllowCrossSiloCalendarAllMembers);
 
-        config.ApplyPreset(PrivacyPreset.TeamAndExactDiscovery);
-        Assert.Equal(PublicChannelPolicy.AnnouncementOnly, config.PublicChannels);
-        Assert.Equal(AnnouncementReactionMode.CountOnly, config.AnnouncementReactions);
-        Assert.True(config.HidePublicChannelMemberList);
-        Assert.True(config.RestrictAlbumAudienceVisibility);
+        config.ApplyPreset(PrivacyPreset.SiloWithCrossDm);
+        Assert.Equal(NetworkScope.All, config.BaseScope);
+        Assert.Equal(PublicChannelPolicy.Allowed, config.PublicChannels);
+        Assert.False(config.AllowCrossSiloCalendarAllMembers);
+
+        config.ApplyPreset(PrivacyPreset.SiloAndExactDiscovery);
+        Assert.Equal(NetworkScope.SameSilo, config.BaseScope);
+        Assert.Equal(UserDiscoveryMethod.ExactEmailOrUsername, config.DiscoveryMethod);
+        Assert.Equal(PublicChannelPolicy.Allowed, config.PublicChannels);
+        Assert.Equal(AnnouncementReactionMode.Allowed, config.AnnouncementReactions);
+        Assert.False(config.HidePublicChannelMemberList);
+        Assert.False(config.RestrictAlbumAudienceVisibility);
+        Assert.False(config.AllowCrossSiloSharedContent);
 
         config.ApplyPreset(PrivacyPreset.PrivateContactsOnly);
         Assert.Equal(PublicChannelPolicy.Disabled, config.PublicChannels);
@@ -564,13 +574,146 @@ public class UserPrivacyServiceTests
         _profile.Privacy.HidePublicChannelMemberList = true;
         Assert.True(_service.ShouldRestrictAlbumAudience(album, _bobTeam1));
 
-        // Via TeamSilo preset
-        _profile.Privacy.ApplyPreset(PrivacyPreset.TeamSilo);
-        Assert.True(_service.ShouldRestrictAlbumAudience(album, _bobTeam1));
+        // Pure SiloAndExactDiscovery preset does not restrict album audience by default
+        _profile.Privacy.ApplyPreset(PrivacyPreset.SiloAndExactDiscovery);
+        Assert.False(_service.ShouldRestrictAlbumAudience(album, _bobTeam1));
 
         // Via StealthSupportOnly preset
         _profile.Privacy.ApplyPreset(PrivacyPreset.StealthSupportOnly);
         Assert.True(_service.ShouldRestrictAlbumAudience(album, _bobTeam1));
+    }
+
+    [Fact]
+    public void PrivacyConfig_DefaultIsCrossSiloEverything_AndPresetsDetectCleanly()
+    {
+        var cfg = new PrivacyConfig();
+        Assert.Equal(PrivacyPreset.Open, cfg.Preset);
+        Assert.Equal(NetworkScope.All, cfg.BaseScope);
+        Assert.False(cfg.AllowCrossSiloCalendarAllMembers);
+        Assert.True(cfg.AllowCrossSiloSharedContent);
+        Assert.False(cfg.HasNonDefaultAdvancedSettings());
+        Assert.Equal(PrivacyPreset.Open, cfg.DetectMatchingPreset());
+
+        // Switching to SiloAndExactDiscovery stays pure (no hidden stealth/calendar side effects)
+        cfg.ApplyPreset(PrivacyPreset.SiloAndExactDiscovery);
+        Assert.Equal(NetworkScope.SameSilo, cfg.BaseScope);
+        Assert.Equal(UserDiscoveryMethod.ExactEmailOrUsername, cfg.DiscoveryMethod);
+        Assert.Equal(AdminVisibilityMode.AllAdmins, cfg.AdminVisibility);
+        Assert.True(cfg.AllowNonAdminsCompanyWideCalendar);
+        Assert.False(cfg.AllowCrossSiloCalendarAllMembers);
+        Assert.False(cfg.AllowCrossSiloSharedContent);
+        Assert.False(cfg.HasNonDefaultAdvancedSettings());
+        Assert.Equal(PrivacyPreset.SiloAndExactDiscovery, cfg.DetectMatchingPreset());
+
+        // Toggling a single field shifts to Custom; reverting snaps back automatically
+        cfg.AllowCrossSiloSharedContent = true;
+        cfg.SyncPresetFromCurrentSettings();
+        Assert.Equal(PrivacyPreset.Custom, cfg.Preset);
+
+        cfg.AllowCrossSiloSharedContent = false;
+        cfg.SyncPresetFromCurrentSettings();
+        Assert.Equal(PrivacyPreset.SiloAndExactDiscovery, cfg.Preset);
+
+        // Switching DiscoveryMethod to None snaps cleanly to SiloIsolated
+        cfg.DiscoveryMethod = UserDiscoveryMethod.None;
+        cfg.SyncPresetFromCurrentSettings();
+        Assert.Equal(PrivacyPreset.SiloIsolated, cfg.Preset);
+
+        // Any advanced channel/album restriction marks HasNonDefaultAdvancedSettings and Custom
+        cfg.HidePublicChannelMemberList = true;
+        cfg.SyncPresetFromCurrentSettings();
+        Assert.True(cfg.HasNonDefaultAdvancedSettings());
+        Assert.Equal(PrivacyPreset.Custom, cfg.Preset);
+    }
+
+    [Fact]
+    public async Task SearchDiscoverableEmployeesPageAsync_SupportsAccentInsensitiveMultiTokenRanking_AndAccurateTotalCount()
+    {
+        var rene = new Employee
+        {
+            Id = "emp-rene",
+            FirstName = "René",
+            LastName = "Bouchard",
+            Email = "rene.bouchard@acme.test",
+            IsActive = true
+        };
+        var extra = new Employee
+        {
+            Id = "emp-rene-extra",
+            FirstName = "Alex",
+            LastName = "René-Smith",
+            Email = "alex.rs@acme.test",
+            IsActive = true
+        };
+        var pool = new List<Employee> { _aliceTeam1, _bobTeam1, _charlieTeam2, rene, extra };
+
+        // Accent-insensitive prefix query ranks "René Bouchard" above substring match "Alex René-Smith"
+        var prefixPage = await _service.SearchDiscoverableEmployeesPageAsync(_adminUser, "rene", pool, maxResults: 10);
+        Assert.Equal(2, prefixPage.TotalCount);
+        Assert.Equal("emp-rene", prefixPage.Items[0].Id);
+
+        // Accent-insensitive multi-token query matching name + email
+        var matchPage = await _service.SearchDiscoverableEmployeesPageAsync(_adminUser, "rene acme.test", pool, maxResults: 10);
+        Assert.Equal(2, matchPage.TotalCount);
+        Assert.Contains(matchPage.Items, e => e.Id == "emp-rene");
+        Assert.Contains(matchPage.Items, e => e.Id == "emp-rene-extra");
+
+        // Bounded maxResults preserves accurate TotalCount across all matching items
+        var boundedPage = await _service.SearchDiscoverableEmployeesPageAsync(_adminUser, string.Empty, pool, maxResults: 2);
+        Assert.Equal(2, boundedPage.Items.Count);
+        Assert.Equal(5, boundedPage.TotalCount);
+    }
+
+    [Fact]
+    public async Task SearchDiscoverableEmployeesPageAsync_IncludeInactiveAndSuspended_GatedToAdminAndUserManager()
+    {
+        var inactiveEmp = new Employee { Id = "emp-inactive-1", FirstName = "Former", LastName = "Member", Email = "former@acme.test", IsActive = false };
+        var suspendedEmp = new Employee { Id = "emp-suspended-1", FirstName = "Paused", LastName = "Member", Email = "paused@acme.test", IsActive = true, IsSuspended = true };
+        var pool = new List<Employee> { _bobTeam1, inactiveEmp, suspendedEmp };
+
+        _profile.Privacy.BaseScope = NetworkScope.All;
+
+        // Regular user cannot bypass inactive/suspended filtering even if flags are requested
+        var regularPage = await _service.SearchDiscoverableEmployeesPageAsync(
+            _aliceTeam1, "Member", pool, maxResults: 10, includeInactive: true, includeSuspended: true);
+        Assert.Empty(regularPage.Items);
+
+        // Admin receives inactive & suspended when explicitly requested, and excludes them by default
+        var adminDefault = await _service.SearchDiscoverableEmployeesPageAsync(_adminUser, "Member", pool, maxResults: 10);
+        Assert.Empty(adminDefault.Items);
+
+        var adminIncluded = await _service.SearchDiscoverableEmployeesPageAsync(
+            _adminUser, "Member", pool, maxResults: 10, includeInactive: true, includeSuspended: true);
+        Assert.Equal(2, adminIncluded.TotalCount);
+        Assert.Contains(adminIncluded.Items, e => e.Id == "emp-inactive-1");
+        Assert.Contains(adminIncluded.Items, e => e.Id == "emp-suspended-1");
+    }
+
+    [Fact]
+    public async Task SearchDiscoverableEmployeesPageAsync_DoesNotMatchPrivateEmail_ForNonAdminInFamilyEdition()
+    {
+        _profile.Edition = "Family";
+        _profile.Privacy.BaseScope = NetworkScope.All;
+        _profile.Privacy.DiscoveryMethod = UserDiscoveryMethod.OpenSearch;
+
+        var privateUser = new Employee
+        {
+            Id = "emp-private-email",
+            FirstName = "Claire",
+            LastName = "Gagnon",
+            Email = "secret.handle@example.test",
+            IsActive = true,
+            IsEmailPublic = false
+        };
+        var pool = new List<Employee> { _aliceTeam1, privateUser };
+
+        // Non-admin searching by the private email must NOT match Claire
+        var nonAdminResult = await _service.SearchDiscoverableEmployeesPageAsync(_aliceTeam1, "secret.handle", pool, maxResults: 10);
+        Assert.DoesNotContain(nonAdminResult.Items, e => e.Id == privateUser.Id);
+
+        // Admin CAN match by email
+        var adminResult = await _service.SearchDiscoverableEmployeesPageAsync(_adminUser, "secret.handle", pool, maxResults: 10);
+        Assert.Contains(adminResult.Items, e => e.Id == privateUser.Id);
     }
 
     #endregion

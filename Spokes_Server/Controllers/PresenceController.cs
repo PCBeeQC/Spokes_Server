@@ -18,11 +18,12 @@ namespace Spokes_Server.Controllers;
 /// </summary>
 [ApiController]
 [Route("spokesapi/presence")]
-[Route("spokesapi/push")]
 [AllowAnonymous]
 public class PresenceController : SpokesControllerBase
 {
     public const string PresenceTokenPurpose = "SpokesPresenceBeacon";
+    public const int MaxSubscriptionIdLength = 128;
+    public const long MaxPresenceRequestBodyBytes = 16_384;
     private static readonly TimeSpan DefaultTokenLifetime = TimeSpan.FromDays(7);
 
     private readonly PresenceStateService _presence;
@@ -84,6 +85,7 @@ public class PresenceController : SpokesControllerBase
     /// requires hardened same-origin headers plus either an authenticated owner session or a signed presenceToken.
     /// </summary>
     [HttpPost("offline")]
+    [RequestSizeLimit(MaxPresenceRequestBodyBytes)]
     public IActionResult MarkOffline(
         [FromQuery] string? subscriptionId = null,
         [FromBody] PresenceUpdateRequest? body = null,
@@ -107,6 +109,7 @@ public class PresenceController : SpokesControllerBase
     /// Instantly mark a connection as unfocused. Used during app suspension to bypass SignalR TCP timeouts without terminating the circuit.
     /// </summary>
     [HttpPost("unfocus")]
+    [RequestSizeLimit(MaxPresenceRequestBodyBytes)]
     public IActionResult Unfocus(
         [FromQuery] string? subscriptionId = null,
         [FromBody] PresenceUpdateRequest? body = null,
@@ -136,6 +139,7 @@ public class PresenceController : SpokesControllerBase
     /// Used by Electron OS presence events, system tray status menu, and browser 5-minute idle timers.
     /// </summary>
     [HttpPost("state")]
+    [RequestSizeLimit(MaxPresenceRequestBodyBytes)]
     public IActionResult SetState(
         [FromQuery] string? subscriptionId = null,
         [FromQuery] string? state = null,
@@ -180,6 +184,11 @@ public class PresenceController : SpokesControllerBase
         bool requireSubscriptionAuthWhenStateProvided = true)
     {
         resolvedSubId = !string.IsNullOrWhiteSpace(body?.SubscriptionId) ? body.SubscriptionId : subscriptionId;
+        if (!string.IsNullOrEmpty(resolvedSubId) && resolvedSubId.Length > MaxSubscriptionIdLength)
+        {
+            failureResult = BadRequestError("Invalid subscription ID.", "INVALID_SUBSCRIPTION_ID");
+            return false;
+        }
         var resolvedToken = !string.IsNullOrWhiteSpace(body?.PresenceToken) ? body.PresenceToken : presenceToken;
         return TryAuthorizePresenceRequest(resolvedSubId, resolvedToken, out failureResult, requireSubscriptionAuthWhenStateProvided);
     }

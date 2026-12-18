@@ -204,21 +204,20 @@ public class VoiceChannelService
             Platform = platform?.Trim() ?? string.Empty
         }.ToJson();
 
-        var token = new AccessToken(apiKey, apiSecret)
-            .WithIdentity(userId)
-            .WithName(userName)
-            .WithMetadata(metadataJson);
-
-        token.WithGrants(new VideoGrants
-        {
-            RoomJoin = true,
-            Room = roomName,
-            CanPublish = true,
-            CanPublishData = true,
-            CanSubscribe = true
-        });
-
-        return token.ToJwt();
+        return LiveKitService.MintAccessTokenJwt(
+            apiKey,
+            apiSecret,
+            userId,
+            userName,
+            new VideoGrants
+            {
+                RoomJoin = true,
+                Room = roomName,
+                CanPublish = true,
+                CanPublishData = true,
+                CanSubscribe = true
+            },
+            metadataJson);
     }
 
     public virtual Task JoinVoiceAsync(string channelId, string userId, string? deviceId, string? deviceName, CancellationToken cancellationToken = default) =>
@@ -249,7 +248,10 @@ public class VoiceChannelService
     private bool IsAuthorizedForVoiceChannel(string channelId, string userId, string operationName) =>
         IsAuthorizedForVoiceChannel(channelId, userId, operationName, out _);
 
-    private bool IsAuthorizedForVoiceChannel(string channelId, string userId, string operationName, out Employee? authorizedEmp)
+    public virtual bool IsParticipantAuthorizedToRemain(string channelId, string userId) =>
+        IsAuthorizedForVoiceChannel(channelId, userId, "VoiceStateSync", out _, allowIfLocked: true);
+
+    private bool IsAuthorizedForVoiceChannel(string channelId, string userId, string operationName, out Employee? authorizedEmp, bool allowIfLocked = false)
     {
         authorizedEmp = null;
         if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
@@ -265,7 +267,7 @@ public class VoiceChannelService
         authorizedEmp = _employees.GetById(userId);
         if (LiveKitService.TryExtractMeetingIdFromRoomName(channelId, out _))
         {
-            if (!_meetingAuth.IsMemberAuthorizedForMeetingRoom(channelId, authorizedEmp, out _))
+            if (!_meetingAuth.IsMemberAuthorizedForMeetingRoom(channelId, authorizedEmp, out _, allowIfLocked))
             {
                 authorizedEmp = null;
                 return false;
@@ -276,6 +278,7 @@ public class VoiceChannelService
 
         var channel = _channels.GetById(channelId);
         if (channel == null ||
+            channel.IsArchived ||
             authorizedEmp is not { IsActiveUnsuspended: true } ||
             !_chatAuth.CanUserAccessChannel(channel, authorizedEmp))
         {
@@ -317,7 +320,7 @@ public class VoiceChannelService
                     .FirstOrDefault(m => m.MessageType == ChatMessageType.CallInvite && m.CallStatus == CallStatus.Active);
                 if (activeInvite != null)
                 {
-                    await ApplyCallInviteStatusCoreAsync(activeInvite, CallStatus.Joined, cancellationToken);
+                    await ApplyCallInviteStatusCoreAsync(activeInvite, CallStatus.Joined);
                 }
             }
         }
@@ -446,7 +449,7 @@ public class VoiceChannelService
                 .FirstOrDefault(m => m.MessageType == ChatMessageType.CallInvite && (m.CallStatus == CallStatus.Active || m.CallStatus == CallStatus.Joined));
             if (activeInvite != null)
             {
-                await ApplyCallInviteStatusCoreAsync(activeInvite, CallStatus.Ended, cancellationToken);
+                await ApplyCallInviteStatusCoreAsync(activeInvite, CallStatus.Ended);
             }
         }
 
@@ -535,6 +538,16 @@ public class VoiceChannelService
         }
 
         return Task.FromResult(true);
+    }
+
+    public virtual bool RecordHumanVoiceActivity(string channelId, string userId, string? expectedSessionId = null)
+    {
+        if (!IsAuthorizedForVoiceChannel(channelId, userId, nameof(RecordHumanVoiceActivity)))
+        {
+            return false;
+        }
+
+        return _voiceState.RecordVoiceHumanActivity(channelId, userId, expectedSessionId);
     }
 
     /// <summary>
@@ -675,6 +688,10 @@ public class VoiceChannelService
                     }
                     else
                     {
+                        if (_voiceState.IsVoiceSessionExplicitlyClosed(metadata.VoiceSessionId))
+                        {
+                            await EvictUserFromLiveKitAsync(channelId, snapshot.Identity, cancellationToken);
+                        }
                         return;
                     }
                 }
@@ -914,10 +931,10 @@ public class VoiceChannelService
             return;
         }
 
-        await ApplyCallInviteStatusCoreAsync(message, status, cancellationToken);
+        await ApplyCallInviteStatusCoreAsync(message, status);
     }
 
-    private async Task ApplyCallInviteStatusCoreAsync(ChatMessage message, string status, CancellationToken cancellationToken)
+    private async Task ApplyCallInviteStatusCoreAsync(ChatMessage message, string status)
     {
         message.CallStatus = status;
         _messages.Save(message);

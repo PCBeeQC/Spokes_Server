@@ -1,21 +1,26 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Core;
 
 namespace Spokes_Server.Core.Services.Identity;
 
 public class CasdoorProvisioningService
 {
+    private static readonly TimeSpan DefaultMigrationTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan DefaultOidcReadyTimeout = TimeSpan.FromSeconds(20);
+
     private readonly CompanyProfileRepository _companyProfiles;
     private readonly SystemConfigRepository _systemConfigs;
     private readonly string _dataPath;
@@ -23,6 +28,9 @@ public class CasdoorProvisioningService
     private readonly CasdoorConfigTemplateGenerator _templateGenerator;
     private readonly CasdoorApiClient _apiClient;
     private readonly CasdoorDatabaseMigrator _databaseMigrator;
+    private readonly ICasdoorProcessController _processController;
+    private readonly TimeSpan _migrationTimeout;
+    private readonly TimeSpan _oidcReadyTimeout;
     private readonly ILogger<CasdoorProvisioningService>? _logger;
 
     internal CasdoorProvisioningService(
@@ -33,7 +41,10 @@ public class CasdoorProvisioningService
         CasdoorApiClient? apiClient = null,
         CasdoorDatabaseMigrator? databaseMigrator = null,
         ILogger<CasdoorProvisioningService>? logger = null,
-        IHttpClientFactory? httpClientFactory = null)
+        IHttpClientFactory? httpClientFactory = null,
+        ICasdoorProcessController? processController = null,
+        TimeSpan? migrationTimeout = null,
+        TimeSpan? oidcReadyTimeout = null)
     {
         _companyProfiles = companyProfiles;
         _systemConfigs = systemConfigs;
@@ -42,6 +53,9 @@ public class CasdoorProvisioningService
         _templateGenerator = templateGenerator ?? new CasdoorConfigTemplateGenerator();
         _apiClient = apiClient ?? (httpClientFactory != null ? new CasdoorApiClient(httpClientFactory) : new CasdoorApiClient());
         _databaseMigrator = databaseMigrator ?? new CasdoorDatabaseMigrator();
+        _processController = processController ?? new SupervisorCasdoorProcessController(logger, httpClientFactory);
+        _migrationTimeout = migrationTimeout ?? DefaultMigrationTimeout;
+        _oidcReadyTimeout = oidcReadyTimeout ?? DefaultOidcReadyTimeout;
         _logger = logger;
     }
 
@@ -53,13 +67,19 @@ public class CasdoorProvisioningService
         CasdoorDatabaseMigrator? databaseMigrator = null,
         CasdoorConfigTemplateGenerator? templateGenerator = null,
         ILogger<CasdoorProvisioningService>? logger = null,
-        IHttpClientFactory? httpClientFactory = null)
-        : this(coreContext.CompanyProfile, coreContext.SystemConfigs, configuration, templateGenerator, apiClient, databaseMigrator, logger, httpClientFactory)
+        IHttpClientFactory? httpClientFactory = null,
+        ICasdoorProcessController? processController = null)
+        : this(coreContext.CompanyProfile, coreContext.SystemConfigs, configuration, templateGenerator, apiClient, databaseMigrator, logger, httpClientFactory, processController)
     {
     }
 
     public async Task<(string BuiltInPassword, string SpokesPassword, string ClientId, string ClientSecret)> ProvisionAsync(
-        string publicUrl, string builtInUsername, string builtInPassword, string spokesUsername, string spokesPassword)
+        string publicUrl,
+        string builtInUsername,
+        string builtInPassword,
+        string spokesUsername,
+        string spokesPassword,
+        CancellationToken cancellationToken = default)
     {
         if (_systemConfigs.Get().IsSetupComplete)
             throw new InvalidOperationException("Initial IDP provisioning is disabled after server setup is complete.");
@@ -74,6 +94,17 @@ public class CasdoorProvisioningService
 
         var persistentCasdoorDir = Path.Combine(_dataPath, "casdoor");
         var ephemeralCasdoorDir = "/app/casdoor";
+        var dbPath = Path.Combine(_dataPath, "casdoor.db");
+
+        // 0. In Supervisor-managed containers, ensure Casdoor is stopped and any stale pre-setup
+        // casdoor.db is archived before generating fresh init_data.json so initDataNewOnly=true
+        // never skips built-in/admin or app-built-in.
+        var supervisorManaged = _processController.IsAvailable;
+        if (supervisorManaged)
+        {
+            await _processController.StopAsync(cancellationToken);
+            ArchiveStalePreSetupDatabase(dbPath, persistentCasdoorDir);
+        }
 
         // 1. Generate app.conf
         await SyncAppConfOriginAsync(publicUrl);
@@ -102,56 +133,29 @@ public class CasdoorProvisioningService
             fixedFaviconUrl);
 
         var initJson = _templateGenerator.GenerateInitDataJson(initParams);
-        await File.WriteAllTextAsync(Path.Combine(persistentCasdoorDir, "init_data.json"), initJson);
-        await File.WriteAllTextAsync(Path.Combine(ephemeralCasdoorDir, "init_data.json"), initJson);
-
-        // 4. Update System Config
-        var config = _systemConfigs.Get();
-        config.ProviderType = IdpType.BuiltInCasdoor;
-        config.Authority = publicUrl.TrimEnd('/');
-        config.ClientId = clientId;
-        config.ClientSecret = clientSecret;
-        config.IsSetupComplete = true;
-        _systemConfigs.Save(config);
-
-        // 4.5 Create indicator file for entrypoint.sh
-        await File.WriteAllTextAsync(Path.Combine(_dataPath, "casdoor.enabled"), "true");
-
-        // 4.6 Ensure Casdoor frontend assets are patched for same-origin OIDC redirects
-        var casdoorAssetsPath = _configuration["CasdoorAssetsPath"] ?? "/app/casdoor/web/build/assets";
-        CasdoorAssetPatcher.PatchAssets(casdoorAssetsPath, _logger);
-
-        // 5. Start Casdoor via Supervisor
-        var supervisorStarted = false;
+        Directory.CreateDirectory(persistentCasdoorDir);
+        FileHelper.SetOwnerOnlyPermissions(persistentCasdoorDir, isDirectory: true);
+        var persistentInitDataPath = Path.Combine(persistentCasdoorDir, "init_data.json");
+        await File.WriteAllTextAsync(persistentInitDataPath, initJson, cancellationToken);
+        FileHelper.SetOwnerOnlyPermissions(persistentInitDataPath, isDirectory: false);
         try
         {
-            var psi = new ProcessStartInfo("supervisorctl", "start casdoor")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            };
-            var process = Process.Start(psi);
-            if (process != null)
-            {
-                await process.WaitForExitAsync();
-                var output = await process.StandardOutput.ReadToEndAsync();
-                var error = await process.StandardError.ReadToEndAsync();
-                _logger?.LogInformation("[Casdoor Provisioning] Supervisor start output: {Output}", output);
-                if (!string.IsNullOrWhiteSpace(error))
-                {
-                    _logger?.LogWarning("[Casdoor Provisioning] Supervisor start error: {Error}", error);
-                }
-                supervisorStarted = true;
-            }
+            Directory.CreateDirectory(ephemeralCasdoorDir);
+            var ephemeralInitDataPath = Path.Combine(ephemeralCasdoorDir, "init_data.json");
+            await File.WriteAllTextAsync(ephemeralInitDataPath, initJson, cancellationToken);
+            FileHelper.SetOwnerOnlyPermissions(ephemeralInitDataPath, isDirectory: false);
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "[Casdoor Provisioning] Failed to start supervisorctl");
+            _logger?.LogWarning(ex, "[Casdoor Provisioning] Could not write ephemeral init_data.json");
         }
 
-        // 6. Forcefully update the built-in admin password and branding via SQLite
-        var dbPath = Path.Combine(_dataPath, "casdoor.db");
+        // 4. Ensure Casdoor frontend assets are patched for same-origin OIDC redirects
+        var casdoorAssetsPath = _configuration["CasdoorAssetsPath"] ?? "/app/casdoor/web/build/assets";
+        CasdoorAssetPatcher.PatchAssets(casdoorAssetsPath, _logger);
+
+        // 5. Start/restart Casdoor via Supervisor and verify SQLite migration + OIDC readiness
+        // BEFORE marking setup complete or writing casdoor.enabled (fail-closed).
         var migrationOptions = new CasdoorBrandingMigrationOptions
         {
             DbPath = dbPath,
@@ -168,52 +172,145 @@ public class CasdoorProvisioningService
             ClientSecret = clientSecret
         };
 
-        // When Casdoor is started in Docker/production, poll until the database is ready
-        // and initialized with the required tables and rows.
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        var migrationCompleted = false;
-
-        while (stopwatch.Elapsed < TimeSpan.FromSeconds(15))
+        if (supervisorManaged)
         {
-            if (File.Exists(dbPath))
+            var casdoorStarted = await _processController.RestartAsync(cancellationToken);
+            if (!casdoorStarted)
             {
-                try
+                throw new InvalidOperationException("Failed to start the built-in Casdoor identity service via supervisord. Setup was not finalized; please retry.");
+            }
+
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var migrationCompleted = false;
+
+            while (stopwatch.Elapsed < _migrationTimeout && !cancellationToken.IsCancellationRequested)
+            {
+                if (File.Exists(dbPath))
                 {
-                    var rows = await _databaseMigrator.UpdateAdminCredentialsAndBrandingAsync(migrationOptions);
-                    if (rows > 0)
+                    try
                     {
-                        _logger?.LogInformation("[Casdoor Provisioning] SQLite migration applied {Rows} record updates after {Elapsed:0.0}s.", rows, stopwatch.Elapsed.TotalSeconds);
-                        migrationCompleted = true;
-                        break;
+                        var rows = await _databaseMigrator.UpdateAdminCredentialsAndBrandingAsync(migrationOptions, cancellationToken);
+                        if (rows > 0)
+                        {
+                            _logger?.LogInformation("[Casdoor Provisioning] SQLite migration applied {Rows} record updates after {Elapsed:0.0}s.", rows, stopwatch.Elapsed.TotalSeconds);
+                            migrationCompleted = true;
+                            break;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogWarning(ex, "[Casdoor Provisioning] Waiting for Casdoor database to initialize (elapsed: {Elapsed:0.0}s)...", stopwatch.Elapsed.TotalSeconds);
                     }
                 }
-                catch (Exception ex)
-                {
-                    _logger?.LogWarning(ex, "[Casdoor Provisioning] Waiting for Casdoor database to initialize (elapsed: {Elapsed:0.0}s)...", stopwatch.Elapsed.TotalSeconds);
-                }
+
+                await Task.Delay(250, cancellationToken);
             }
-            else if (!supervisorStarted)
+
+            if (!migrationCompleted)
             {
-                // In environments without Casdoor supervisor running, do not block waiting for db
-                break;
+                throw new InvalidOperationException($"Built-in Casdoor database initialization timed out after {_migrationTimeout.TotalSeconds:0}s. Setup was not finalized; please retry.");
             }
 
-            await Task.Delay(500);
+            var oidcReady = await _processController.WaitForOidcReadyAsync(_oidcReadyTimeout, cancellationToken);
+            if (!oidcReady)
+            {
+                throw new InvalidOperationException($"Built-in Casdoor OIDC discovery endpoint did not become ready within {_oidcReadyTimeout.TotalSeconds:0}s. Setup was not finalized; please retry.");
+            }
+
+            // Casdoor has ingested init_data.json and passed OIDC readiness — delete credential-bearing init files immediately.
+            DeleteInitDataFiles();
+        }
+        else if (File.Exists(dbPath))
+        {
+            // Non-container/unit-test environment without supervisord: apply migration directly if a DB exists
+            var rows = await _databaseMigrator.UpdateAdminCredentialsAndBrandingAsync(migrationOptions, cancellationToken);
+            if (rows > 0)
+            {
+                _logger?.LogInformation("[Casdoor Provisioning] SQLite migration applied {Rows} record updates (non-supervisor environment).", rows);
+            }
         }
 
-        if (!migrationCompleted && (supervisorStarted || File.Exists(dbPath)))
-        {
-            _logger?.LogWarning("[Casdoor Provisioning] SQLite migration did not update any records within {Elapsed:0.0}s.", stopwatch.Elapsed.TotalSeconds);
-        }
+        // 6. Persist System Config & casdoor.enabled ONLY after Casdoor is verified healthy and migrated
+        var config = _systemConfigs.Get();
+        config.ProviderType = IdpType.BuiltInCasdoor;
+        config.Authority = publicUrl.TrimEnd('/');
+        config.ClientId = clientId;
+        config.ClientSecret = clientSecret;
+        config.IsSetupComplete = true;
+        _systemConfigs.Save(config);
+
+        await File.WriteAllTextAsync(Path.Combine(_dataPath, "casdoor.enabled"), "true", cancellationToken);
 
         return (builtInPassword, spokesPassword, clientId, clientSecret);
+    }
+
+    private void ArchiveStalePreSetupDatabase(string dbPath, string persistentCasdoorDir)
+    {
+        if (!File.Exists(dbPath)) return;
+
+        try
+        {
+            SqliteConnection.ClearAllPools();
+            var backupDir = Path.Combine(persistentCasdoorDir, "pre-setup-backups", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
+            Directory.CreateDirectory(backupDir);
+
+            foreach (var suffix in new[] { string.Empty, "-wal", "-shm" })
+            {
+                var source = dbPath + suffix;
+                if (!File.Exists(source)) continue;
+
+                var dest = Path.Combine(backupDir, Path.GetFileName(source));
+                File.Move(source, dest, overwrite: true);
+            }
+
+            _logger?.LogWarning("[Casdoor Provisioning] Archived stale pre-setup casdoor.db to {BackupDir} before fresh initialization.", backupDir);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "[Casdoor Provisioning] Could not archive stale pre-setup casdoor.db cleanly.");
+        }
     }
 
     private static string GenerateRandomString(int length)
     {
         const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        return new string(Enumerable.Repeat(chars, length)
-            .Select(s => s[Random.Shared.Next(s.Length)]).ToArray());
+        var buffer = new char[length];
+        for (int i = 0; i < length; i++)
+        {
+            buffer[i] = chars[RandomNumberGenerator.GetInt32(chars.Length)];
+        }
+        return new string(buffer);
+    }
+
+    private void DeleteInitDataFiles()
+    {
+        var persistentInitData = Path.Combine(_dataPath, "casdoor", "init_data.json");
+        var ephemeralInitData = "/app/casdoor/init_data.json";
+        try
+        {
+            if (File.Exists(persistentInitData))
+            {
+                File.Delete(persistentInitData);
+                _logger?.LogInformation("[Casdoor] Removed persistent init_data.json after provisioning.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "[Casdoor] Failed to delete persistent init_data.json.");
+        }
+
+        try
+        {
+            if (File.Exists(ephemeralInitData))
+            {
+                File.Delete(ephemeralInitData);
+                _logger?.LogInformation("[Casdoor] Removed ephemeral init_data.json after provisioning.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "[Casdoor] Failed to delete ephemeral init_data.json.");
+        }
     }
 
     private static (string CompanyName, string LogoUrl, string FaviconUrl, string FixedLogoUrl, string FixedFaviconUrl) BuildBrandingUrls(
@@ -234,16 +331,21 @@ public class CasdoorProvisioningService
     {
         var persistentConfDir = Path.Combine(_dataPath, "casdoor", "conf");
         if (!Directory.Exists(persistentConfDir)) Directory.CreateDirectory(persistentConfDir);
+        FileHelper.SetOwnerOnlyPermissions(persistentConfDir, isDirectory: true);
 
         var ephemeralConfDir = "/app/casdoor/conf";
         if (!Directory.Exists(ephemeralConfDir)) Directory.CreateDirectory(ephemeralConfDir);
 
         var appConf = _templateGenerator.GenerateAppConf(newPublicUrl, _dataPath, "prod");
-        await File.WriteAllTextAsync(Path.Combine(persistentConfDir, "app.conf"), appConf);
+        var persistentAppConfPath = Path.Combine(persistentConfDir, "app.conf");
+        await File.WriteAllTextAsync(persistentAppConfPath, appConf);
+        FileHelper.SetOwnerOnlyPermissions(persistentAppConfPath, isDirectory: false);
 
         try
         {
-            await File.WriteAllTextAsync(Path.Combine(ephemeralConfDir, "app.conf"), appConf);
+            var ephemeralAppConfPath = Path.Combine(ephemeralConfDir, "app.conf");
+            await File.WriteAllTextAsync(ephemeralAppConfPath, appConf);
+            FileHelper.SetOwnerOnlyPermissions(ephemeralAppConfPath, isDirectory: false);
         }
         catch (Exception ex)
         {
@@ -294,19 +396,7 @@ public class CasdoorProvisioningService
             if (success)
             {
                 // Casdoor is healthy — remove init_data.json so it's never re-processed on restart.
-                // The data is already in casdoor.db; the JSON file is redundant after first boot.
-                var persistentInitData = Path.Combine(_dataPath, "casdoor", "init_data.json");
-                var ephemeralInitData = "/app/casdoor/init_data.json";
-                if (File.Exists(persistentInitData))
-                {
-                    File.Delete(persistentInitData);
-                    _logger?.LogInformation("[Casdoor Sync] Removed persistent init_data.json (no longer needed after first boot).");
-                }
-                if (File.Exists(ephemeralInitData))
-                {
-                    File.Delete(ephemeralInitData);
-                    _logger?.LogInformation("[Casdoor Sync] Removed ephemeral init_data.json.");
-                }
+                DeleteInitDataFiles();
             }
         }
         catch (Exception ex)

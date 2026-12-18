@@ -1,0 +1,173 @@
+@namespace Spokes_Server.Components.Shared
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Identity
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Components.Dialogs.Common
+@inject ISiloService SiloService
+@inject UserService UserService
+@inject IDialogService DialogService
+
+<MudStack Spacing="3">
+    <MudTextField T="string"
+                  Value="@Name"
+                  ValueChanged="OnNameChangedAsync"
+                  Label="@Loc["Silo Name"]"
+                  Placeholder="@Loc["e.g. Family, Friends, Gaming"]"
+                  Variant="Variant.Outlined"
+                  Margin="Margin.Dense"
+                  Required="true"
+                  Immediate="true"
+                  MaxLength="60"
+                  Disabled="@Disabled" />
+
+    <MudTextField T="string"
+                  Value="@Description"
+                  ValueChanged="OnDescriptionChangedAsync"
+                  Label="@Loc["Description (Optional)"]"
+                  Variant="Variant.Outlined"
+                  Margin="Margin.Dense"
+                  Lines="2"
+                  MaxLength="240"
+                  Disabled="@Disabled" />
+
+    <ColorPalettePicker Value="@ResolvedColor"
+                        ValueChanged="SelectColorAsync"
+                        Label="@Loc["Accent Color"].Value"
+                        TakenColors="@_takenColors"
+                        Disabled="@Disabled" />
+
+    <div>
+        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600;" Class="mb-2 d-block">
+            @Loc["Icon"]
+        </MudText>
+        <div class="d-flex align-center flex-wrap gap-3">
+            <div class="d-flex align-center gap-2">
+                <MudAvatar Size="Size.Medium" Style="@($"background-color: {ResolvedColor}; color: #FFFFFF;")">
+                    <MudIcon Icon="@ResolvedIcon" Size="Size.Small" />
+                </MudAvatar>
+                <span class="spokes-silo-chip" style="@($"--silo-accent: {ResolvedColor}; margin-left: 0;")">
+                    <MudIcon Icon="@ResolvedIcon" Class="spokes-silo-chip-icon" />
+                    <span class="text-truncate">@(string.IsNullOrWhiteSpace(Name) ? Loc["Preview"].Value : Name.Trim())</span>
+                </span>
+            </div>
+
+            <MudButton Variant="Variant.Outlined"
+                       Color="MudBlazor.Color.Primary"
+                       Size="Size.Small"
+                       StartIcon="@Icons.Material.Filled.GridView"
+                       Disabled="@Disabled"
+                       OnClick="OpenIconPickerAsync">
+                @Loc["Choose Icon"]
+            </MudButton>
+        </div>
+        @if (CurrentIconConflictOwner != null)
+        {
+            <MudText Typo="Typo.caption" Color="MudBlazor.Color.Warning" Class="mt-1 d-block">
+                @(string.IsNullOrEmpty(CurrentIconConflictOwner)
+                    ? Loc["Already in use"].Value
+                    : string.Format(Loc["Currently shares an icon with {0}. Pick an available icon to make it unique."].Value, CurrentIconConflictOwner))
+            </MudText>
+        }
+    </div>
+</MudStack>
+
+@code {
+    [Parameter] public string? ExcludeSiloId { get; set; }
+    [Parameter] public string Name { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> NameChanged { get; set; }
+    [Parameter] public string Description { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> DescriptionChanged { get; set; }
+    [Parameter] public string Color { get; set; } = SiloConstants.DefaultColor;
+    [Parameter] public EventCallback<string> ColorChanged { get; set; }
+    [Parameter] public string? Icon { get; set; }
+    [Parameter] public EventCallback<string?> IconChanged { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+
+    private Employee? _currentUser;
+    private Dictionary<string, string> _takenColors = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string> _takenIcons = new(StringComparer.Ordinal);
+
+    private string ResolvedColor => SiloConstants.ResolveColor(Color);
+    private string ResolvedIcon => SiloConstants.ResolveIcon(Icon);
+    private string? CurrentIconConflictOwner => _takenIcons.TryGetValue(ResolvedIcon, out var owner) ? owner : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _currentUser = await UserService.GetEmployeeAsync(allowSuspended: true);
+        RefreshTakenMaps();
+    }
+
+    protected override void OnParametersSet()
+    {
+        RefreshTakenMaps();
+    }
+
+    private void RefreshTakenMaps()
+    {
+        _takenColors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        _takenIcons = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        bool canSeeAllSiloNames = _currentUser != null &&
+            (_currentUser.IsEffectiveAdmin ||
+             _currentUser.HasPermission(AppPermissions.Admin.ManageSettings) ||
+             _currentUser.HasPermission(AppPermissions.Silos.ManageAll));
+
+        foreach (var silo in SiloService.GetAllSilos())
+        {
+            if (!string.IsNullOrWhiteSpace(ExcludeSiloId) &&
+                string.Equals(silo.Id, ExcludeSiloId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            bool canRevealName = canSeeAllSiloNames || (_currentUser != null && silo.IsMember(_currentUser.Id));
+            var displayOwner = canRevealName ? silo.Name : string.Empty;
+            _takenColors.TryAdd(SiloConstants.ResolveColor(silo.Color), displayOwner);
+            _takenIcons.TryAdd(SiloConstants.ResolveIcon(silo.Icon), displayOwner);
+        }
+    }
+
+    private Task OnNameChangedAsync(string val) => NameChanged.InvokeAsync(val);
+    private Task OnDescriptionChangedAsync(string val) => DescriptionChanged.InvokeAsync(val);
+
+    private Task SelectColorAsync(string swatch)
+    {
+        if (Disabled) return Task.CompletedTask;
+        return ColorChanged.InvokeAsync(swatch);
+    }
+
+    private async Task OpenIconPickerAsync()
+    {
+        if (Disabled) return;
+
+        RefreshTakenMaps();
+        var disabledIcons = _takenIcons.ToDictionary(
+            kvp => kvp.Key,
+            kvp => string.IsNullOrEmpty(kvp.Value)
+                ? Loc["Already in use"].Value
+                : string.Format(Loc["Used by {0}"].Value, kvp.Value),
+            StringComparer.Ordinal);
+
+        var parameters = new DialogParameters
+        {
+            [nameof(IconPicker.SelectedIcon)] = ResolvedIcon,
+            [nameof(IconPicker.AccentColor)] = ResolvedColor,
+            [nameof(IconPicker.DisabledIcons)] = disabledIcons
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseButton = true
+        };
+
+        var dialog = await DialogService.ShowAsync<IconPicker>(Loc["Select Silo Icon"].Value, parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: string picked } && !string.IsNullOrWhiteSpace(picked))
+        {
+            await IconChanged.InvokeAsync(picked);
+        }
+    }
+}

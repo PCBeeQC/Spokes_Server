@@ -1,0 +1,329 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Core.Models.Communication.Integrations
+@using Spokes_Server.Core.Services.Communication.Integrations
+@inject IntegrationManagementService Integrations
+@inject Database Db
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">
+            <MudIcon Icon="@Icons.Material.Filled.SmartToy" Class="mr-2" />
+            @(string.IsNullOrEmpty(_plaintextToken)
+                ? (ExistingBot == null ? Loc["Create Bot"].Value : Loc["Edit Bot"].Value)
+                : Loc["Bot Access Token & Setup"].Value)
+        </MudText>
+    </TitleContent>
+    <DialogContent>
+        <div style="max-height: 70vh; overflow-y: auto;" class="pr-1">
+            @if (!string.IsNullOrEmpty(_plaintextToken) && _savedBot != null)
+            {
+                var details = Integrations.GetBotConnectionDetails(_savedBot, Nav.BaseUri);
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                    @Loc["Copy this bot access token now. It will not be shown again — rotate the token later if lost."]
+                </MudAlert>
+                <MudStack Spacing="3">
+                    <MudTextField Value="@_plaintextToken" Label="@Loc["Access Token (Matrix & Native API)"]" ReadOnly="true"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                  OnAdornmentClick="@(() => CopyAsync(_plaintextToken, Loc["Bot token copied."].Value))" />
+                    <MudTextField Value="@details.BaseUrl" Label="@Loc["Matrix Homeserver URL"]" ReadOnly="true"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                  OnAdornmentClick="@(() => CopyAsync(details.BaseUrl, Loc["Homeserver URL copied."].Value))" />
+                    <MudTextField Value="@details.MatrixUserId" Label="@Loc["Matrix User ID (Username for Login)"]" ReadOnly="true"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                  OnAdornmentClick="@(() => CopyAsync(details.MatrixUserId, Loc["Matrix User ID copied."].Value))" />
+                    <MudAlert Severity="Severity.Info" Dense="true">
+                        @Loc["Matrix bots using password login (like Home Assistant, n8n, or Arr-Bot) can authenticate with the Matrix User ID as username and this Access Token as the password."]
+                    </MudAlert>
+                </MudStack>
+            }
+            else
+            {
+                <MudStack Spacing="3">
+                    <AvatarUploadEditor UploadContextId="@CurrentUserId"
+                                        @bind-CurrentImageSrc="_avatarSrc"
+                                        PreviewSizePx="80"
+                                        ButtonSize="Size.Small"
+                                        FallbackBackgroundColor="@HexColorHelper.NormalizeOrDefault(_profileColor, IntegrationIdentityHelper.DefaultBotColor)">
+                        <FallbackContent>
+                            <MudIcon Icon="@Icons.Material.Filled.SmartToy" Size="Size.Large" />
+                        </FallbackContent>
+                    </AvatarUploadEditor>
+                    <MudTextField @bind-Value="_displayName" Label="@Loc["Bot Display Name"]" Placeholder="@Loc["e.g. Arr-Bot, Home Assistant, Helper Bot"]"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" Required="true" MaxLength="64" Immediate="true"
+                                  OnBlur="SuggestHandleIfEmpty" />
+                    <MudTextField @bind-Value="_handle" Label="@Loc["Bot Handle (@mention & Matrix username)"]" Placeholder="arrbot"
+                                  Adornment="Adornment.Start" AdornmentText="@("@")"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" Required="true" MaxLength="32" Immediate="true"
+                                  HelperText="@Loc["Lowercase letters, numbers, dots, underscores, or hyphens (2-32 chars)."]" />
+                    <MudTextField @bind-Value="_description" Label="@Loc["Description (Optional)"]"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="240" />
+                    <ColorPalettePicker @bind-Value="_profileColor"
+                                        DefaultColor="@IntegrationIdentityHelper.DefaultBotColor"
+                                        Label="@Loc["Accent Color"].Value" />
+
+                    <MudDivider />
+
+                    <MudSwitch @bind-Value="_allowDirectMessages" Color="Color.Primary"
+                               Label="@Loc["Allow 1-on-1 Direct Messages with this bot"]" />
+                    <MudSwitch @bind-Value="_receiveOtherBotMessages" Color="Color.Primary"
+                               Label="@Loc["Deliver messages sent by other bots/webhooks to this bot"]" />
+                    <MudSwitch @bind-Value="_allowChannelManagerAssignment" Color="Color.Primary"
+                               Label="@Loc["Allow channel managers to assign this bot to their channels"]" />
+
+                    <MudDivider />
+
+                    <div>
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Assigned Unencrypted Channels"]</MudText>
+                        <MudText Typo="Typo.caption" Class="d-block mb-2" Style="color: var(--mud-palette-text-secondary);">
+                            @Loc["Only unencrypted non-DM channels can be assigned to external bots."]
+                        </MudText>
+                        <MudSelect T="string" MultiSelection="true" @bind-SelectedValues="_selectedChannelIds"
+                                   Variant="Variant.Outlined" Margin="Margin.Dense" Label="@Loc["Channels"]"
+                                   ToStringFunc="@(id => _availableChannels.FirstOrDefault(c => c.Id == id)?.Name ?? id)">
+                            @foreach (var ch in _availableChannels)
+                            {
+                                <MudSelectItem T="string" Value="@ch.Id"># @ch.Name</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+
+                    <MudDivider />
+
+                    <div>
+                        <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Default"
+                                   EndIcon="@(_showAdvanced ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                                   OnClick="@(() => _showAdvanced = !_showAdvanced)"
+                                   Class="px-0" Style="text-transform: none;">
+                            @Loc["Advanced (Scopes & Rate Limit)"]
+                        </MudButton>
+                        <MudCollapse Expanded="_showAdvanced">
+                            <MudStack Spacing="2" Class="pt-2">
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @Loc["Restrict what this bot token is allowed to do via Matrix and Native APIs."]
+                                </MudText>
+                                <div class="d-flex flex-wrap gap-x-4 gap-y-1">
+                                    @foreach (var scope in IntegrationScopes.All)
+                                    {
+                                        var s = scope;
+                                        <MudCheckBox T="bool" Value="@_selectedScopes.Contains(s)"
+                                                     ValueChanged="@(val => ToggleScope(s, val))"
+                                                     Label="@s" Dense="true" Size="Size.Small" Color="Color.Primary" />
+                                    }
+                                </div>
+                                <MudNumericField T="int?" @bind-Value="_rateLimitPerMinute"
+                                                 Label="@Loc["Custom Rate Limit (requests/min)"]"
+                                                 HelperText="@Loc["Leave blank to use server default."]"
+                                                 Min="1" Max="10000" Clearable="true"
+                                                 Variant="Variant.Outlined" Margin="Margin.Dense" />
+                            </MudStack>
+                        </MudCollapse>
+                    </div>
+                </MudStack>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        @if (!string.IsNullOrEmpty(_plaintextToken))
+        {
+            <MudSpacer />
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@(() => MudDialog.Close(DialogResult.Ok(_savedBot)))">@Loc["Done"]</MudButton>
+        }
+        else
+        {
+            <MudSpacer />
+            <MudButton OnClick="@(() => MudDialog.Cancel())">@Loc["Cancel"]</MudButton>
+            <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                       Disabled="@(string.IsNullOrWhiteSpace(_displayName) || string.IsNullOrWhiteSpace(_handle) || _selectedScopes.Count == 0)"
+                       OnClick="SaveAsync">
+                @(ExistingBot == null ? Loc["Create Bot"] : Loc["Save Changes"])
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public string CurrentUserId { get; set; } = string.Empty;
+    [Parameter] public BotIntegration? ExistingBot { get; set; }
+    [Parameter] public string? InitialPlaintextToken { get; set; }
+
+    private string _displayName = string.Empty;
+    private string _handle = string.Empty;
+    private string _description = string.Empty;
+    private string _profileColor = IntegrationIdentityHelper.DefaultBotColor;
+    private string? _avatarSrc;
+    private bool _hadInitialAvatar;
+    private bool _allowDirectMessages;
+    private bool _receiveOtherBotMessages;
+    private bool _allowChannelManagerAssignment;
+    private IReadOnlyCollection<string> _selectedChannelIds = [];
+    private IReadOnlyCollection<string> _selectedSiloIds = [];
+    private HashSet<string> _selectedScopes = new(IntegrationScopes.DefaultBotScopes, StringComparer.OrdinalIgnoreCase);
+    private int? _rateLimitPerMinute;
+    private bool _showAdvanced;
+    private List<ChatChannel> _availableChannels = [];
+    private string? _plaintextToken;
+    private BotIntegration? _savedBot;
+
+    protected override void OnInitialized()
+    {
+        _availableChannels = Db.ChatChannels.GetAll()
+            .Where(c => !c.IsArchived && !c.IsEncrypted && c.ChannelType != ChatChannelType.Direct && c.ChannelType != ChatChannelType.Group)
+            .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (ExistingBot != null)
+        {
+            _displayName = ExistingBot.DisplayName;
+            _handle = ExistingBot.Handle;
+            _description = ExistingBot.Description;
+            _profileColor = HexColorHelper.NormalizeOrDefault(ExistingBot.ProfileColor, IntegrationIdentityHelper.DefaultBotColor);
+            if (ExistingBot.HasCustomAvatar)
+            {
+                _avatarSrc = $"/spokesapi/Media/Avatar/{IntegrationIdentityHelper.ToBotSenderId(ExistingBot.Id)}?v={ExistingBot.AvatarVersion}";
+                _hadInitialAvatar = true;
+            }
+            else if (!string.IsNullOrWhiteSpace(ExistingBot.AvatarUrl))
+            {
+                _avatarSrc = ExistingBot.AvatarUrl;
+                _hadInitialAvatar = true;
+            }
+            _allowDirectMessages = ExistingBot.AllowDirectMessages;
+            _receiveOtherBotMessages = ExistingBot.ReceiveOtherBotMessages;
+            _allowChannelManagerAssignment = ExistingBot.AllowChannelManagerAssignment;
+            _selectedChannelIds = ExistingBot.AllowedChannelIds.ToList();
+            _selectedSiloIds = ExistingBot.AllowedSiloIds.ToList();
+            _selectedScopes = new HashSet<string>(
+                ExistingBot.Scopes != null && ExistingBot.Scopes.Count > 0 ? ExistingBot.Scopes : IntegrationScopes.DefaultBotScopes,
+                StringComparer.OrdinalIgnoreCase);
+            _rateLimitPerMinute = ExistingBot.RateLimitPerMinute;
+            _savedBot = ExistingBot;
+        }
+
+        if (!string.IsNullOrWhiteSpace(InitialPlaintextToken))
+        {
+            _plaintextToken = InitialPlaintextToken;
+        }
+    }
+
+    private void ToggleScope(string scope, bool enabled)
+    {
+        if (enabled)
+            _selectedScopes.Add(scope);
+        else
+            _selectedScopes.Remove(scope);
+    }
+
+    private void SuggestHandleIfEmpty()
+    {
+        if (string.IsNullOrWhiteSpace(_handle) && !string.IsNullOrWhiteSpace(_displayName))
+        {
+            _handle = IntegrationIdentityHelper.NormalizeHandle(_displayName);
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_selectedScopes.Count == 0)
+        {
+            Snackbar.Add(Loc["Select at least one bot scope."].Value, Severity.Warning);
+            return;
+        }
+
+        if (ExistingBot == null)
+        {
+            var res = Integrations.CreateBot(
+                _displayName,
+                _handle,
+                CurrentUserId,
+                _description,
+                avatarUrl: null,
+                profileColor: HexColorHelper.NormalizeOrDefault(_profileColor, IntegrationIdentityHelper.DefaultBotColor),
+                allowDirectMessages: _allowDirectMessages,
+                receiveOtherBotMessages: _receiveOtherBotMessages,
+                allowedChannelIds: _selectedChannelIds,
+                scopes: _selectedScopes,
+                rateLimitPerMinute: _rateLimitPerMinute,
+                allowedSiloIds: _selectedSiloIds,
+                allowChannelManagerAssignment: _allowChannelManagerAssignment);
+
+            if (!res.IsSuccess || res.Value == null)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to create bot."].Value, Severity.Error);
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(_avatarSrc) && _avatarSrc.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
+            {
+                var avatarRes = await Integrations.SaveBotAvatarAsync(res.Value.Bot.Id, _avatarSrc, CurrentUserId);
+                if (!avatarRes.IsSuccess)
+                {
+                    Snackbar.Add(avatarRes.ErrorMessage ?? Loc["Failed to save avatar."].Value, Severity.Warning);
+                }
+            }
+
+            _savedBot = res.Value.Bot;
+            _plaintextToken = res.Value.PlaintextToken;
+            await MudDialog.SetTitleAsync(Loc["Bot Access Token & Setup"].Value);
+            StateHasChanged();
+        }
+        else
+        {
+            ExistingBot.DisplayName = _displayName.Trim();
+            ExistingBot.Handle = _handle.Trim();
+            ExistingBot.Description = _description.Trim();
+            ExistingBot.ProfileColor = HexColorHelper.NormalizeOrDefault(_profileColor, IntegrationIdentityHelper.DefaultBotColor);
+            ExistingBot.AllowDirectMessages = _allowDirectMessages;
+            ExistingBot.ReceiveOtherBotMessages = _receiveOtherBotMessages;
+            ExistingBot.AllowChannelManagerAssignment = _allowChannelManagerAssignment;
+            ExistingBot.AllowedChannelIds = _selectedChannelIds.ToList();
+            ExistingBot.AllowedSiloIds = _selectedSiloIds.ToList();
+            ExistingBot.Scopes = _selectedScopes.ToList();
+            ExistingBot.RateLimitPerMinute = IntegrationManagementService.NormalizeRateLimit(_rateLimitPerMinute);
+
+            var res = Integrations.UpdateBot(ExistingBot, CurrentUserId);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update bot."].Value, Severity.Error);
+                return;
+            }
+
+            var finalBot = res.Value!;
+            if (!string.IsNullOrWhiteSpace(_avatarSrc) && _avatarSrc.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
+            {
+                var avatarRes = await Integrations.SaveBotAvatarAsync(finalBot.Id, _avatarSrc, CurrentUserId);
+                if (!avatarRes.IsSuccess)
+                {
+                    Snackbar.Add(avatarRes.ErrorMessage ?? Loc["Failed to save avatar."].Value, Severity.Error);
+                    return;
+                }
+                finalBot = avatarRes.Value ?? finalBot;
+            }
+            else if (_hadInitialAvatar && string.IsNullOrWhiteSpace(_avatarSrc))
+            {
+                var removeRes = await Integrations.RemoveBotAvatarAsync(finalBot.Id, CurrentUserId);
+                if (!removeRes.IsSuccess)
+                {
+                    Snackbar.Add(removeRes.ErrorMessage ?? Loc["Failed to remove avatar."].Value, Severity.Error);
+                    return;
+                }
+                finalBot = removeRes.Value ?? finalBot;
+            }
+
+            MudDialog.Close(DialogResult.Ok(finalBot));
+        }
+    }
+
+    private async Task CopyAsync(string text, string toast)
+    {
+        await JS.InvokeVoidSafeAsync("navigator.clipboard.writeText", text);
+        Snackbar.Add(toast, Severity.Success);
+    }
+}

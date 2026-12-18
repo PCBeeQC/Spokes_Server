@@ -1,10 +1,17 @@
 @using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Communication.Integrations
 @using Spokes_Server.Core.Services.Security
 @using Spokes_Server.Core.Services.Communication.Chat
+@using Spokes_Server.Core.Services.Silos
 @using Spokes_Server.Components.Dialogs
+@using Spokes_Server.Components.Dialogs.Common
+@using Spokes_Server.Components.Dialogs.Communication.Integrations
+@using Spokes_Server.Components.Dialogs.HR
 @inherits SpokesComponentBase
 @inject Database Db
 @inject ChatService ChatService
+@inject ISiloService SiloService
+@inject PresenceStateService PresenceState
 @inject IUserPrivacyService PrivacyService
 @inject ChatSecurityService ChatSecurityService
 @inject ScopedKeystoreService ScopedKeystore
@@ -22,22 +29,229 @@
 <MudPaper Elevation="0"
     Style="height: 100%; border-left: 1px solid var(--mud-palette-divider); display: flex; flex-direction: column; overflow: hidden;">
     @* Header *@
-    <div class="pa-3" style="border-bottom: 1px solid var(--mud-palette-divider); flex-shrink: 0;">
-        <div class="d-flex align-center justify-space-between">
-            <MudText Typo="Typo.h6"><b>@Loc["Channel Info"]</b></MudText>
-            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="OnClose" />
+    <div class="px-3 @(ShowMembersTab ? "pt-2 pb-1" : "py-2")" style="@(ShowMembersTab ? "flex-shrink: 0;" : "border-bottom: 1px solid var(--mud-palette-divider); flex-shrink: 0;")">
+        <div class="d-flex align-center justify-space-between gap-2">
+            <div class="d-flex align-center gap-2" style="min-width: 0; flex: 1;">
+                @if (Channel != null && Channel.IsBotDirectChannel)
+                {
+                    <IntegrationAvatar Bot="@_dmBot" Size="Size.Small" Style="width: 28px; height: 28px; flex-shrink: 0;" />
+                }
+                else if (Channel != null && IsOneOnOneDirect)
+                {
+                    var headerDm = ChatChannelFormatter.GetDirectMessageParticipant(Channel, CurrentUserId, Employees);
+                    if (headerDm != null)
+                    {
+                        <EmployeeAvatar Employee="@headerDm" Size="Size.Small" Style="width: 28px; height: 28px; flex-shrink: 0;" />
+                    }
+                    else
+                    {
+                        <MudIcon Icon="@GetChannelIcon()" Size="Size.Small" Class="flex-shrink-0" />
+                    }
+                }
+                else if (Channel != null)
+                {
+                    <div class="channel-info-header-icon flex-shrink-0">
+                        <MudIcon Icon="@GetChannelIcon()" Size="Size.Small" />
+                    </div>
+                }
+                <div style="min-width: 0; flex: 1;">
+                    <MudText Typo="Typo.subtitle1" Class="text-truncate" Style="font-weight: 700; line-height: 1.2;">
+                        @(Channel != null ? CurrentDisplayName : Loc["Channel Info"].Value)
+                    </MudText>
+                    @if (Channel != null)
+                    {
+                        <MudText Typo="Typo.caption" Class="text-truncate" Style="display: block; line-height: 1.15; color: var(--mud-palette-text-secondary);">
+                            @GetChannelHeaderSubtitle()
+                        </MudText>
+                    }
+                </div>
+            </div>
+            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="HandleCloseClickAsync" aria-label="@Loc["Close"].Value" />
         </div>
     </div>
 
     @if (Channel != null)
     {
-        <div class="px-2 py-3 d-flex flex-column gap-2" style="flex: 1; overflow-y: auto;">
-            @if (IsChannelLocked)
+        @if (ShowMembersTab)
+        {
+            <SpokesTabs HeaderOnly="true"
+                        ActivePanelIndex="_activeTabIndex"
+                        ActivePanelIndexChanged="OnActiveTabChanged"
+                        Class="flex-shrink-0">
+                <MudTabPanel Text="@string.Format(Loc["Members ({0})"].Value, _members.Count)" />
+                <MudTabPanel Text="@Loc["Settings"].Value" />
+            </SpokesTabs>
+        }
+
+        <div class="px-2 py-3 d-flex flex-column gap-2" style="flex: 1; overflow-y: auto; min-height: 0;">
+            @if (ShowMembersTab && _activeTabIndex == 0)
             {
-                <MudAlert Severity="Severity.Normal" Dense="true" Icon="@Icons.Material.Filled.Lock" Class="mb-1">
-                    @Loc["Unlock secure chat to modify this channel."]
-                </MudAlert>
+                @* ════════ TAB 1: MEMBERS (Discord-inspired Online/Offline list) ════════ *@
+                @if (IsTeamChannel)
+                {
+                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                        <div class="d-flex align-center justify-space-between my-1 ml-3 mr-1">
+                            <div class="d-flex align-center">
+                                <MudIcon Icon="@Icons.Material.Filled.Groups" Size="Size.Small" Class="mr-2" />
+                                <MudText Typo="Typo.subtitle2">@(AppLabels.Teams) (@_teams.Count)</MudText>
+                            </div>
+                            @if (IsOwner)
+                            {
+                                <MudIconButton Icon="@Icons.Material.Filled.GroupAdd" Size="Size.Small"
+                                    OnClick="@(() => _showAddTeam = !_showAddTeam)"
+                                    Color="@(_showAddTeam ? Color.Primary : Color.Default)" Class="pa-1" />
+                            }
+                        </div>
+                        <MudDivider />
+                        <div class="px-3 py-2">
+                            @if (_showAddTeam && IsOwner)
+                            {
+                                <TeamAutocomplete Label="@(string.Format(Loc["Add {0}..."].Value, AppLabels.Team.ToLower()))"
+                                    ExcludedIds="@Channel.AllowedTeamIds" ValueChanged="AddTeam"
+                                    ResetOnSelect="true" Margin="Margin.Dense" ShowProgressIndicator="true" Class="mb-2 ma-0" />
+                            }
+                            <div class="d-flex flex-column gap-1">
+                                @foreach (var team in _teams)
+                                {
+                                    <div class="d-flex align-center gap-2 py-1">
+                                        <TeamAvatar Team="@team" Size="Size.Small" UseIcon="true" Style="width: 24px; height: 24px; flex-shrink: 0;" />
+                                        <MudText Typo="Typo.body2" Style="flex: 1;" Class="text-truncate">@team.Name</MudText>
+                                        @if (IsOwner && _teams.Count > 1)
+                                        {
+                                            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
+                                                OnClick="@(() => RemoveTeam(team.Id))"
+                                                Style="opacity: 0.4;" Class="pa-0" />
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    </MudPaper>
+                }
+                else if (CanEditChannelInfo() && !IsPublicChannel && Channel.ChannelType != ChatChannelType.Project)
+                {
+                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                        <div role="button"
+                             tabindex="0"
+                             class="channel-member-action-row d-flex align-center justify-space-between px-3 py-2"
+                             @onclick="@(() => _showAddMember = !_showAddMember)"
+                             @onkeydown="@(e => { if (e.Key is "Enter" or " ") _showAddMember = !_showAddMember; })">
+                            <div class="d-flex align-center gap-2">
+                                <MudIcon Icon="@Icons.Material.Filled.PersonAdd" Size="Size.Small" Color="@(_showAddMember ? Color.Primary : Color.Default)" />
+                                <MudText Typo="Typo.body2" Style="font-weight: 600;">@Loc["Add Members"]</MudText>
+                            </div>
+                            <MudIcon Icon="@(_showAddMember ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ChevronRight)" Size="Size.Small" Style="color: var(--mud-palette-text-secondary);" />
+                        </div>
+                        @if (_showAddMember)
+                        {
+                            <MudDivider />
+                            <div class="px-3 py-2">
+                                <UserSelect Label="@Loc["Add people..."]" Employees="@Employees"
+                                            ExcludedIds="@(Channel?.ParticipantIds ?? [])" ValueChanged="AddMember"
+                                            ResetOnSelect="true" Margin="Margin.Dense" ShowProgressIndicator="true" Class="ma-0" />
+                            </div>
+                        }
+                    </MudPaper>
+                }
+
+                var (onlineMembers, offlineMembers) = GetGroupedMembers();
+
+                @if (_members.Count == 0)
+                {
+                    <div class="d-flex flex-column align-center justify-center pa-6 text-center">
+                        <MudIcon Icon="@Icons.Material.Filled.PeopleOutline" Size="Size.Large" Class="mb-2" Style="opacity: 0.5; color: var(--mud-palette-text-secondary);" />
+                        <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@Loc["No members to display."]</MudText>
+                    </div>
+                }
+                else
+                {
+                    @if (onlineMembers.Count > 0)
+                    {
+                        <div class="px-1 mt-1">
+                            <MudText Typo="Typo.overline" Class="channel-member-group-header">
+                                @string.Format(Loc["Online — {0}"].Value, onlineMembers.Count)
+                            </MudText>
+                            <div class="d-flex flex-column gap-1 mt-1">
+                                @foreach (var member in onlineMembers)
+                                {
+                                    @RenderMemberRow(member, isOffline: false)
+                                }
+                            </div>
+                        </div>
+                    }
+
+                    @if (offlineMembers.Count > 0)
+                    {
+                        <div class="px-1 mt-2">
+                            <MudText Typo="Typo.overline" Class="channel-member-group-header">
+                                @string.Format(Loc["Offline — {0}"].Value, offlineMembers.Count)
+                            </MudText>
+                            <div class="d-flex flex-column gap-1 mt-1">
+                                @foreach (var member in offlineMembers)
+                                {
+                                    @RenderMemberRow(member, isOffline: true)
+                                }
+                            </div>
+                        </div>
+                    }
+                }
+
+                @if (_assignedBots.Count > 0)
+                {
+                    <div class="px-1 mt-2">
+                        <MudText Typo="Typo.overline" Class="channel-member-group-header">
+                            @string.Format(Loc["Bots — {0}"].Value, _assignedBots.Count)
+                        </MudText>
+                        <div class="d-flex flex-column gap-1 mt-1">
+                            @foreach (var bot in _assignedBots)
+                            {
+                                var currentBot = bot;
+                                @if (CanEditBots)
+                                {
+                                    <div role="button"
+                                         tabindex="0"
+                                         class="channel-member-row d-flex align-center gap-2"
+                                         title="@Loc["Configure Bot"]"
+                                         @onclick="@(() => OpenBotConfigAsync(currentBot))"
+                                         @onkeydown="@(async e => { if (e.Key is "Enter" or " ") await OpenBotConfigAsync(currentBot); })">
+                                        <IntegrationAvatar Bot="@currentBot" Size="Size.Small" Style="width: 32px; height: 32px; flex-shrink: 0;" />
+                                        <div style="flex: 1; min-width: 0;">
+                                            <div class="d-flex align-center gap-1">
+                                                <MudText Typo="Typo.body2" Class="text-truncate" Style="font-weight: 500;">@currentBot.DisplayName</MudText>
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled" Class="ma-0" Style="height: 16px; font-size: 0.6rem; padding: 0 5px; text-transform: uppercase;">@Loc["Bot"]</MudChip>
+                                            </div>
+                                            <MudText Typo="Typo.caption" Class="text-truncate d-block" Style="color: var(--mud-palette-text-secondary); line-height: 1.15;">@@@currentBot.Handle</MudText>
+                                        </div>
+                                        <MudIcon Icon="@Icons.Material.Filled.Settings" Size="Size.Small" Style="opacity: 0.5; font-size: 16px;" />
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="channel-member-row is-static d-flex align-center gap-2">
+                                        <IntegrationAvatar Bot="@currentBot" Size="Size.Small" Style="width: 32px; height: 32px; flex-shrink: 0;" />
+                                        <div style="flex: 1; min-width: 0;">
+                                            <div class="d-flex align-center gap-1">
+                                                <MudText Typo="Typo.body2" Class="text-truncate" Style="font-weight: 500;">@currentBot.DisplayName</MudText>
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled" Class="ma-0" Style="height: 16px; font-size: 0.6rem; padding: 0 5px; text-transform: uppercase;">@Loc["Bot"]</MudChip>
+                                            </div>
+                                            <MudText Typo="Typo.caption" Class="text-truncate d-block" Style="color: var(--mud-palette-text-secondary); line-height: 1.15;">@@@currentBot.Handle</MudText>
+                                        </div>
+                                    </div>
+                                }
+                            }
+                        </div>
+                    </div>
+                }
             }
+            else
+            {
+                @* ════════ TAB 2: SETTINGS / INFO (or direct view for 1-on-1 DMs) ════════ *@
+                @if (IsChannelLocked)
+                {
+                    <MudAlert Severity="Severity.Normal" Dense="true" Icon="@Icons.Material.Filled.Lock" Class="mb-1">
+                        @Loc["Unlock secure chat to modify this channel."]
+                    </MudAlert>
+                }
             @* ──────── General Info Card ──────── *@
             <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
                 <div class="d-flex align-center my-1 ml-3">
@@ -103,6 +317,21 @@
                             </div>
                         </div>
                     }
+                    else if (Channel?.IsBotDirectChannel == true)
+                    {
+                        <div class="d-flex align-center gap-2">
+                            <IntegrationAvatar Bot="@_dmBot" Size="Size.Medium" Style="width: 40px; height: 40px; flex-shrink: 0;" />
+                            <div style="min-width: 0; flex: 1;">
+                                <div class="d-flex align-center gap-1">
+                                    <MudText Typo="Typo.subtitle2" Class="text-truncate"><b>@CurrentDisplayName</b></MudText>
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled" Class="ma-0" Style="height: 16px; font-size: 0.6rem; padding: 0 5px; text-transform: uppercase;">@Loc["Bot"]</MudChip>
+                                </div>
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @(_dmBot != null ? $"@{_dmBot.Handle} · {Loc["Bot Direct Message"].Value}" : Loc["Bot Direct Message"].Value)
+                                </MudText>
+                            </div>
+                        </div>
+                    }
                     else
                     {
                         var dmParticipant = ChatChannelFormatter.GetDirectMessageParticipant(Channel, CurrentUserId, Employees);
@@ -117,7 +346,7 @@
                             }
                             <div>
                                 <MudText Typo="Typo.subtitle2"><b>@CurrentDisplayName</b></MudText>
-                                <MudText Typo="Typo.caption" Color="Color.Secondary">@string.Format(Loc["{0} channel"].Value, Channel!.ChannelType)</MudText>
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@string.Format(Loc["{0} channel"].Value, Channel!.ChannelType)</MudText>
                             </div>
                         </div>
                     }
@@ -209,12 +438,28 @@
                 </div>
 
                 <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0 channel-info-notifications-card channel-info-personal-card">
-                    <div class="d-flex align-center my-1 ml-3">
-                        <MudIcon Icon="@ChatUiHelper.GetNotificationIcon(_currentNotificationLevel)"
-                                 Size="Size.Small"
-                                 Color="@ChatUiHelper.GetNotificationColor(_currentNotificationLevel)"
-                                 Class="mr-2" />
-                        <MudText Typo="Typo.subtitle2">@Loc["Notification settings"]</MudText>
+                    <div class="d-flex align-center justify-space-between my-1 ml-3 mr-2">
+                        <div class="d-flex align-center">
+                            <MudIcon Icon="@ChatUiHelper.GetNotificationIcon(_currentNotificationLevel)"
+                                     Size="Size.Small"
+                                     Color="@ChatUiHelper.GetNotificationColor(_currentNotificationLevel)"
+                                     Class="mr-2" />
+                            <MudText Typo="Typo.subtitle2">@Loc["Notification settings"]</MudText>
+                        </div>
+                        @if (!_isUsingDefaultNotificationLevel)
+                        {
+                            <MudButton Size="Size.Small"
+                                       Variant="Variant.Text"
+                                       Color="Color.Primary"
+                                       OnClick="ResetNotificationLevelToDefaultAsync"
+                                       Style="font-size: 0.72rem; text-transform: none; min-width: 0; padding: 2px 6px;">
+                                @Loc["Reset to default"]
+                            </MudButton>
+                        }
+                        else if (Channel.ChannelType != ChatChannelType.Direct)
+                        {
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@Loc["Channel default"]</MudText>
+                        }
                     </div>
                     <MudDivider />
                     <div class="pa-2 d-flex flex-column gap-1" role="radiogroup" aria-label="@Loc["Notification settings"]">
@@ -226,6 +471,8 @@
             }
 
             @* ════════ SECTION: CHANNEL SECURITY / ENCRYPTION ════════ *@
+            @if (!Channel.IsBotDirectChannel)
+            {
             <div class="channel-info-section-header d-flex align-center justify-space-between" data-section="channel-security">
                 <div class="d-flex align-center gap-1">
                     <MudIcon Icon="@(Channel.IsEncrypted ? Icons.Material.Filled.Lock : Icons.Material.Filled.LockOpen)"
@@ -332,182 +579,43 @@
                     }
                 </div>
             </MudPaper>
+            }
 
-            @* ════════ SECTION: CHANNEL DETAILS (Pinned Messages & Members) ════════ *@
-            @if (HasChannelDetails)
+            @* ════════ SECTION: PINNED MESSAGES ════════ *@
+            @if (_pinnedMessages.Any())
             {
-                <div class="channel-info-section-header d-flex align-center justify-space-between" data-section="channel-details">
-                    <div class="d-flex align-center gap-1">
-                        <MudIcon Icon="@Icons.Material.Filled.People" Size="Size.Small" Color="Color.Secondary" Class="channel-info-section-icon" />
-                        <MudText Typo="Typo.overline" Class="channel-info-section-title">@Loc["Channel Details"]</MudText>
+                <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                    <div class="d-flex align-center my-1 ml-3">
+                        <MudIcon Icon="@Icons.Material.Filled.PushPin" Size="Size.Small" Class="mr-2" />
+                        <MudText Typo="Typo.subtitle2">@Loc["Pinned Messages"] (@_pinnedMessages.Count)</MudText>
                     </div>
-                </div>
+                    <MudDivider />
+                    <div class="px-2 py-2 d-flex flex-column gap-1">
+                        @foreach (var msg in _pinnedMessages)
+                        {
+                            var sender = Employees.FirstOrDefault(e => e.Id == msg.SenderId);
+                            var senderName = sender?.FullName ?? msg.IntegrationSenderName ?? msg.GuestSenderName ?? Loc["Unknown"].Value;
+                            var timeStr = msg.SentAt.ToLocalTime().ToString("MMM d, yyyy");
+                            var content = string.IsNullOrEmpty(msg.Content)
+                            ? Loc["[Attachment]"].Value
+                            : (msg.IsEncrypted && DecryptedContents != null && DecryptedContents.TryGetValue(msg.Id, out var dec) ? dec : msg.Content);
+                            content = System.Text.RegularExpressions.Regex.Replace(content, @"!\[gif\]\([^)]+\)|\[gif\]", Loc["Sent a GIF"].Value, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                            content = content.Length > 100 ? content.Substring(0, 97) + "..." : content;
 
-                @* ──────── Pinned Messages ──────── *@
-                @if (_pinnedMessages.Any())
-                {
-                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
-                        <div class="d-flex align-center my-1 ml-3">
-                            <MudIcon Icon="@Icons.Material.Filled.PushPin" Size="Size.Small" Class="mr-2" />
-                            <MudText Typo="Typo.subtitle2">@Loc["Pinned Messages"] (@_pinnedMessages.Count)</MudText>
-                        </div>
-                        <MudDivider />
-                        <div class="px-2 py-2 d-flex flex-column gap-1">
-                            @foreach (var msg in _pinnedMessages)
-                            {
-                                var sender = Employees.FirstOrDefault(e => e.Id == msg.SenderId);
-                                var senderName = sender?.FullName ?? Loc["Unknown"].Value;
-                                var timeStr = msg.SentAt.ToLocalTime().ToString("MMM d, yyyy");
-                                var content = string.IsNullOrEmpty(msg.Content)
-                                ? Loc["[Attachment]"].Value
-                                : (msg.IsEncrypted && DecryptedContents != null && DecryptedContents.TryGetValue(msg.Id, out var dec) ? dec : msg.Content);
-                                content = System.Text.RegularExpressions.Regex.Replace(content, @"!\[gif\]\([^)]+\)|\[gif\]", Loc["Sent a GIF"].Value, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                                content = content.Length > 100 ? content.Substring(0, 97) + "..." : content;
-
-                                <MudPaper Elevation="0" Class="pa-2"
-                                    Style="background: var(--mud-palette-background-grey); border-radius: 6px; cursor: pointer;"
-                                @onclick="@(() => OnPinnedMessageClicked.InvokeAsync(msg.Id))">
-                                    <div class="d-flex align-center gap-1 mb-1">
-                                        <MudIcon Icon="@Icons.Material.Filled.PushPin" Size="Size.Small" Color="Color.Warning"
-                                            Style="font-size: 12px;" />
-                                        <MudText Typo="Typo.caption" Style="font-weight: 600;">@senderName</MudText>
-                                        <MudText Typo="Typo.caption" Color="Color.Secondary">@timeStr</MudText>
-                                    </div>
-                                    <MudText Typo="Typo.body2" Color="Color.Secondary" Style="line-height: 1.2;">@content</MudText>
-                                </MudPaper>
-                            }
-                        </div>
-                    </MudPaper>
-                }
-
-                @* ──────── Teams / Members ──────── *@
-                @if (IsTeamChannel)
-                {
-                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
-                        <div class="d-flex align-center justify-space-between my-1 ml-3 mr-1">
-                            <div class="d-flex align-center">
-                                <MudIcon Icon="@Icons.Material.Filled.Groups" Size="Size.Small" Class="mr-2" />
-                                <MudText Typo="Typo.subtitle2">@(AppLabels.Teams) (@_teams.Count)</MudText>
-                            </div>
-                            @if (IsOwner)
-                            {
-                                <MudIconButton Icon="@Icons.Material.Filled.GroupAdd" Size="Size.Small"
-                                    OnClick="@(() => _showAddTeam = !_showAddTeam)"
-                                    Color="@(_showAddTeam ? Color.Primary : Color.Default)" Class="pa-1" />
-                            }
-                        </div>
-                        <MudDivider />
-                        <div class="px-3 py-2">
-                            @if (_showAddTeam && IsOwner)
-                            {
-                                <TeamAutocomplete Label="@(string.Format(Loc["Add {0}..."].Value, AppLabels.Team.ToLower()))"
-                                    ExcludedIds="@Channel.AllowedTeamIds" ValueChanged="AddTeam"
-                                    ResetOnSelect="true" Margin="Margin.Dense" ShowProgressIndicator="true" Class="mb-2 ma-0" />
-                            }
-
-                            <div class="d-flex flex-column gap-1">
-                                @foreach (var team in _teams)
-                                {
-                                    <div class="d-flex align-center gap-2 py-1">
-                                        <TeamAvatar Team="@team" Size="Size.Small" UseIcon="true" Style="width: 24px; height: 24px; flex-shrink: 0;" />
-                                        <MudText Typo="Typo.body2" Style="flex: 1;" Class="text-truncate">@team.Name</MudText>
-                                        @if (IsOwner && _teams.Count > 1)
-                                        {
-                                            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
-                                                OnClick="@(() => RemoveTeam(team.Id))"
-                                                Style="opacity: 0.4;" Class="pa-0" />
-                                        }
-                                    </div>
-                                }
-                            </div>
-                            
-                            <div class="mt-2">
-                                <MudText Typo="Typo.overline" Color="Color.Secondary" Style="line-height: 1.2;">@AppLabels.Employees (@_members.Count)</MudText>
-                                <div class="d-flex flex-column mt-1">
-                                    @foreach (var member in _members)
-                                    {
-                                        var isLeader = IsMemberTeamLeader(member.Id);
-                                        <div class="d-flex align-center gap-2 py-1">
-                                            <EmployeeAvatar Employee="@member" Size="Size.Small" Style="width: 24px; height: 24px;" />
-                                            <div style="flex: 1; min-width: 0;">
-                                                <div class="d-flex align-center gap-1">
-                                                    <MudText Typo="Typo.body2" Class="text-truncate" Style="line-height: 1.2;">@member.FullName</MudText>
-                                                    @if (isLeader)
-                                                    {
-                                                        <MudIcon Icon="@Icons.Material.Filled.Star" Size="Size.Small"
-                                                            Style="font-size: 12px; color: #fbbf24;" Title="@string.Format(Loc["{0} Leader"].Value, AppLabels.Team)" />
-                                                    }
-                                                </div>
-                                                @{ var memberSubtitle = EmployeeDisplay.GetSubtitle(member); }
-                                                @if (!string.IsNullOrEmpty(memberSubtitle))
-                                                {
-                                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="line-height: 1; display: block;">@memberSubtitle</MudText>
-                                                }
-                                            </div>
-                                        </div>
-                                    }
+                            <MudPaper Elevation="0" Class="pa-2"
+                                Style="background: var(--mud-palette-background-grey); border-radius: 6px; cursor: pointer;"
+                            @onclick="@(() => OnPinnedMessageClicked.InvokeAsync(msg.Id))">
+                                <div class="d-flex align-center gap-1 mb-1">
+                                    <MudIcon Icon="@Icons.Material.Filled.PushPin" Size="Size.Small" Color="Color.Warning"
+                                        Style="font-size: 12px;" />
+                                    <MudText Typo="Typo.caption" Style="font-weight: 600;">@senderName</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">@timeStr</MudText>
                                 </div>
-                            </div>
-                        </div>
-                    </MudPaper>
-                }
-                else if (!PrivacyService.ShouldHideMemberList(Channel, _currentUserObj))
-                {
-                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
-                        <div class="d-flex align-center justify-space-between my-1 ml-3 mr-1">
-                            <div class="d-flex align-center">
-                                <MudIcon Icon="@Icons.Material.Filled.People" Size="Size.Small" Class="mr-2" />
-                                <MudText Typo="Typo.subtitle2">@Loc["Members"] (@_members.Count)</MudText>
-                            </div>
-                            @if (CanEditChannelInfo() && !IsPublicChannel && Channel.ChannelType != ChatChannelType.Project)
-                            {
-                                <MudIconButton Icon="@Icons.Material.Filled.PersonAdd" Size="Size.Small"
-                                    OnClick="@(() => _showAddMember = !_showAddMember)"
-                                    Color="@(_showAddMember ? Color.Primary : Color.Default)" Class="pa-1" />
-                            }
-                        </div>
-                        <MudDivider />
-                        <div class="px-3 py-2">
-                            @if (_showAddMember && CanEditChannelInfo() && !IsPublicChannel && Channel.ChannelType != ChatChannelType.Project)
-                            {
-                                <EmployeeAutocomplete Label="@Loc["Add people..."]" Employees="@Employees"
-                                    ExcludedIds="@(Channel?.ParticipantIds ?? [])" ValueChanged="AddMember"
-                                    ResetOnSelect="true" Margin="Margin.Dense" ShowProgressIndicator="true" Class="mb-2 ma-0" />
-                            }
-
-                            <div class="d-flex flex-column gap-1">
-                                @foreach (var member in _members)
-                                {
-                                    var isCreator = member.Id == Channel?.CreatedById;
-                                    <div class="d-flex align-center gap-2 py-1">
-                                        <EmployeeAvatar Employee="@member" Size="Size.Small" Style="width: 24px; height: 24px;" />
-                                        <div style="flex: 1; min-width: 0;">
-                                            <div class="d-flex align-center gap-1">
-                                                <MudText Typo="Typo.body2" Class="text-truncate" Style="line-height: 1.2;">@member.FullName</MudText>
-                                                @if (isCreator)
-                                                {
-                                                    <MudIcon Icon="@Icons.Material.Filled.Star" Size="Size.Small"
-                                                        Style="font-size: 12px; color: #fbbf24;" Title="@Loc["Group Owner"]" />
-                                                }
-                                            </div>
-                                            @{ var memberSubtitle = EmployeeDisplay.GetSubtitle(member); }
-                                            @if (!string.IsNullOrEmpty(memberSubtitle))
-                                            {
-                                                <MudText Typo="Typo.caption" Color="Color.Secondary" Style="line-height: 1; display: block;">@memberSubtitle</MudText>
-                                            }
-                                        </div>
-                                        @if (CanEditChannelInfo() && !IsPublicChannel && Channel?.ChannelType != ChatChannelType.Project && !isCreator && Channel?.ParticipantIds.Contains(member.Id) == true)
-                                        {
-                                            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
-                                                OnClick="@(() => RemoveMember(member.Id))"
-                                                Style="opacity: 0.4;" Class="pa-0" />
-                                        }
-                                    </div>
-                                }
-                            </div>
-                        </div>
-                    </MudPaper>
-                }
+                                <MudText Typo="Typo.body2" Color="Color.Secondary" Style="line-height: 1.2;">@content</MudText>
+                            </MudPaper>
+                        }
+                    </div>
+                </MudPaper>
             }
 
             @* ════════ SECTION: CHANNEL CONFIGURATION (Shared settings for all members) ════════ *@
@@ -521,6 +629,44 @@
                     </div>
                     <MudText Typo="Typo.caption" Color="Color.Secondary" Class="channel-info-section-scope">@Loc["Applies to everyone"]</MudText>
                 </div>
+
+                @* ──────── Default Notifications ──────── *@
+                @if (HasDefaultNotificationConfig)
+                {
+                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                        <div class="d-flex align-center my-1 ml-3">
+                            <MudIcon Icon="@Icons.Material.Filled.Notifications" Size="Size.Small" Class="mr-2" />
+                            <MudText Typo="Typo.subtitle2">@Loc["Default Notifications"]</MudText>
+                        </div>
+                        <MudDivider />
+                        <div class="px-3 py-2 d-flex flex-column gap-1">
+                            @if (CanEditChannelInfo())
+                            {
+                                <MudSelect Margin="Margin.Dense"
+                                           T="string"
+                                           Label="@Loc["Default notification level"]"
+                                           Value="@(Channel!.DefaultNotificationLevel ?? string.Empty)"
+                                           ValueChanged="UpdateDefaultNotificationLevelAsync"
+                                           AnchorOrigin="Origin.BottomLeft"
+                                           Variant="Variant.Outlined"
+                                           Class="ma-0">
+                                    <MudSelectItem T="string" Value="@(string.Empty)">@GetServerDefaultNotificationLabel()</MudSelectItem>
+                                    <MudSelectItem T="string" Value="@ChatNotificationLevel.All">@Loc["All Messages"]</MudSelectItem>
+                                    <MudSelectItem T="string" Value="@ChatNotificationLevel.Mentions">@Loc["Mentions Only"]</MudSelectItem>
+                                    <MudSelectItem T="string" Value="@ChatNotificationLevel.None">@Loc["Muted"]</MudSelectItem>
+                                </MudSelect>
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                    @Loc["Applies to members using the default setting. Members who customized their notifications won't be changed."]
+                                </MudText>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.overline" Style="color: var(--mud-palette-text-secondary); line-height: 1.2;">@Loc["Default notification level"]</MudText>
+                                <MudText Typo="Typo.body2">@FormatNotificationLevelLabel(GetEffectiveChannelDefaultNotificationLevel())</MudText>
+                            }
+                        </div>
+                    </MudPaper>
+                }
 
                 @* ──────── Announcement Channel Settings ──────── *@
                 @if (HasAnnouncementConfig)
@@ -549,31 +695,38 @@
                             <div class="px-3 py-2 d-flex flex-column gap-2">
                                 @if (CanEditChannelInfo())
                                 {
-                                    <MudText Color="Color.Info" Typo="Typo.caption" Class="mb-1">@string.Format(Loc["Only specific users/{0} can post."].Value, AppLabels.Teams.ToLower())</MudText>
-                                    
-                                    <div class="d-flex align-center justify-space-between mb-n1">
-                                        <MudText Typo="Typo.overline" Color="Color.Secondary" Style="line-height: 1.2;">@Loc["Allowed"] @(AppLabels.Teams)</MudText>
-                                        <MudIconButton Icon="@Icons.Material.Filled.GroupAdd" Size="Size.Small" OnClick="@(() => _showAddPostTeam = !_showAddPostTeam)" Color="@(_showAddPostTeam ? Color.Primary : Color.Default)" Class="pa-1" />
-                                    </div>
-                                    @if (_showAddPostTeam)
+                                    <MudText Color="Color.Info" Typo="Typo.caption" Class="mb-1">
+                                        @(AppLabels.SupportsTeams
+                                            ? string.Format(Loc["Only specific users/{0} can post."].Value, AppLabels.Teams.ToLower())
+                                            : string.Format(Loc["Only specific {0} can post."].Value, AppLabels.Employees.ToLower()))
+                                    </MudText>
+
+                                    @if (AppLabels.SupportsTeams)
                                     {
-                                        <TeamAutocomplete Margin="Margin.Dense" Label="@(string.Format(Loc["Add {0}..."].Value, AppLabels.Team.ToLower()))"
-                                            ExcludedIds="@Channel.AllowedPostTeamIds" ValueChanged="AddPostTeamAsync" ResetOnSelect="true" Class="ma-0" />
-                                    }
-                                    <div class="d-flex flex-wrap gap-1">
-                                        @{
-                                            var discoverablePostTeamIds = GetDiscoverableTeamIds();
-                                        }
-                                        @foreach(var teamId in Channel.AllowedPostTeamIds ?? new())
+                                        <div class="d-flex align-center justify-space-between mb-n1">
+                                            <MudText Typo="Typo.overline" Color="Color.Secondary" Style="line-height: 1.2;">@Loc["Allowed"] @(AppLabels.Teams)</MudText>
+                                            <MudIconButton Icon="@Icons.Material.Filled.GroupAdd" Size="Size.Small" OnClick="@(() => _showAddPostTeam = !_showAddPostTeam)" Color="@(_showAddPostTeam ? Color.Primary : Color.Default)" Class="pa-1" />
+                                        </div>
+                                        @if (_showAddPostTeam)
                                         {
-                                            if (!discoverablePostTeamIds.Contains(teamId)) continue;
-                                            var team = Db.Teams.GetById(teamId);
-                                            if (team != null)
-                                            {
-                                                <TeamChip Team="@team" OnClose="@(() => RemovePostTeamAsync(teamId))" Color="Color.Secondary" Size="Size.Small" />
-                                            }
+                                            <TeamAutocomplete Margin="Margin.Dense" Label="@(string.Format(Loc["Add {0}..."].Value, AppLabels.Team.ToLower()))"
+                                                ExcludedIds="@Channel.AllowedPostTeamIds" ValueChanged="AddPostTeamAsync" ResetOnSelect="true" Class="ma-0" />
                                         }
-                                    </div>
+                                        <div class="d-flex flex-wrap gap-1">
+                                            @{
+                                                var discoverablePostTeamIds = GetDiscoverableTeamIds();
+                                            }
+                                            @foreach(var teamId in Channel.AllowedPostTeamIds ?? new())
+                                            {
+                                                if (!discoverablePostTeamIds.Contains(teamId)) continue;
+                                                var team = Db.Teams.GetById(teamId);
+                                                if (team != null)
+                                                {
+                                                    <TeamChip Team="@team" OnClose="@(() => RemovePostTeamAsync(teamId))" Color="Color.Secondary" Size="Size.Small" />
+                                                }
+                                            }
+                                        </div>
+                                    }
 
                                     <div class="d-flex align-center justify-space-between mb-n1 mt-1">
                                         <MudText Typo="Typo.overline" Color="Color.Secondary" Style="line-height: 1.2;">@Loc["Allowed Users"]</MudText>
@@ -581,8 +734,8 @@
                                     </div>
                                     @if (_showAddPostUser)
                                     {
-                                        <EmployeeAutocomplete Margin="Margin.Dense" Label="@Loc["Add user..."]" Employees="@Employees"
-                                            ExcludedIds="@Channel.AllowedPostUserIds" ValueChanged="AddPostUserAsync" ResetOnSelect="true" Class="ma-0" />
+                                        <UserSelect Margin="Margin.Dense" Label="@Loc["Add user..."]" Employees="@Employees"
+                                                    ExcludedIds="@Channel.AllowedPostUserIds" ValueChanged="AddPostUserAsync" ResetOnSelect="true" Class="ma-0" />
                                     }
                                     <div class="d-flex flex-wrap gap-1">
                                         @foreach (var userId in Channel.AllowedPostUserIds ?? new())
@@ -675,68 +828,77 @@
                                 {
                                     <div class="d-flex align-center gap-2">
                                         <MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" Color="Color.Warning" />
-                                        <MudText Typo="Typo.body2">@string.Format(Loc["Restricted ({0} {1}, {2} members)"].Value, Channel.AllowedTeamIds.Count, AppLabels.Teams.ToLower(), Channel.ParticipantIds.Count)</MudText>
+                                        <MudText Typo="Typo.body2">
+                                            @(AppLabels.SupportsTeams
+                                                ? string.Format(Loc["Restricted ({0} {1}, {2} members)"].Value, Channel.AllowedTeamIds.Count, AppLabels.Teams.ToLower(), Channel.ParticipantIds.Count)
+                                                : string.Format(Loc["Restricted ({0} {1})"].Value, Channel.ParticipantIds.Count, AppLabels.Employees.ToLower()))
+                                        </MudText>
                                     </div>
                                 }
                             }
                             else
                             {
-                                <MudSelect Margin="Margin.Dense" T="string" Label="@Loc["Access Type"]" Value="@CurrentAccessType" ValueChanged="OnAccessTypeChanged"
+                                <MudSelect @key="_accessTypeSelectKey" Margin="Margin.Dense" T="string" Label="@Loc["Access Type"]" Value="@CurrentAccessType" ValueChanged="OnAccessTypeChanged"
                                            AnchorOrigin="Origin.BottomLeft" Variant="Variant.Outlined" Class="ma-0 mb-3">
                                     @if (IsPublicChannel || (Channel?.ChannelType == ChatChannelType.General && PrivacyService.CanCreatePublicChannels(_currentUserObj)))
                                     {
                                         <MudSelectItem Value="@("Public")">@Loc["Public (Everyone)"]</MudSelectItem>
                                     }
-                                    <MudSelectItem Value="@("Restricted")">@string.Format(Loc["Restricted (Specific {0}/People)"].Value, AppLabels.Teams)</MudSelectItem>
+                                    <MudSelectItem Value="@("Restricted")">
+                                        @(AppLabels.SupportsTeams
+                                            ? string.Format(Loc["Restricted (Specific {0}/People)"].Value, AppLabels.Teams)
+                                            : string.Format(Loc["Restricted (Specific {0})"].Value, AppLabels.Employees))
+                                    </MudSelectItem>
                                 </MudSelect>
 
                                 @if (!IsPublicChannel)
                                 {
-                                    @* Allowed Teams *@
-                                    <div class="mb-3">
-                                        <div class="d-flex align-center justify-space-between mb-1">
-                                            <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; text-transform: uppercase;">@Loc["Allowed"] @(AppLabels.Teams) (@Channel.AllowedTeamIds.Count)</MudText>
-                                        </div>
-                                        <TeamAutocomplete Label="@(string.Format(Loc["Add {0}..."].Value, AppLabels.Team.ToLower()))"
-                                                          ExcludedIds="@Channel.AllowedTeamIds" ValueChanged="AddTeam"
-                                                          ResetOnSelect="true" Margin="Margin.Dense" ShowProgressIndicator="true" Class="mb-2 ma-0" />
-                                        <div class="d-flex flex-wrap gap-1">
-                                            @{
-                                                var discoverableTeamIds = GetDiscoverableTeamIds();
-                                            }
-                                            @foreach (var teamId in Channel.AllowedTeamIds)
-                                            {
-                                                if (!discoverableTeamIds.Contains(teamId)) continue;
-                                                var team = Db.Teams.GetById(teamId);
-                                                if (team != null)
-                                                {
-                                                    <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined"
-                                                             OnClose="@(() => RemoveTeam(teamId))">
-                                                        @team.Name
-                                                    </MudChip>
+                                    @if (AppLabels.SupportsTeams)
+                                    {
+                                        @* Allowed Teams *@
+                                        <div class="mb-3">
+                                            <div class="d-flex align-center justify-space-between mb-1">
+                                                <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; text-transform: uppercase;">@Loc["Allowed"] @(AppLabels.Teams) (@Channel.AllowedTeamIds.Count)</MudText>
+                                            </div>
+                                            <TeamAutocomplete Label="@(string.Format(Loc["Add {0}..."].Value, AppLabels.Team.ToLower()))"
+                                                              ExcludedIds="@Channel.AllowedTeamIds" ValueChanged="AddTeam"
+                                                              ResetOnSelect="true" Margin="Margin.Dense" ShowProgressIndicator="true" Class="mb-2 ma-0" />
+                                            <div class="d-flex flex-wrap gap-1">
+                                                @{
+                                                    var discoverableTeamIds = GetDiscoverableTeamIds();
                                                 }
-                                            }
+                                                @foreach (var teamId in Channel.AllowedTeamIds)
+                                                {
+                                                    if (!discoverableTeamIds.Contains(teamId)) continue;
+                                                    var team = Db.Teams.GetById(teamId);
+                                                    if (team != null)
+                                                    {
+                                                        <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined"
+                                                                 OnClose="@(() => RemoveTeam(teamId))">
+                                                            @team.Name
+                                                        </MudChip>
+                                                    }
+                                                }
+                                            </div>
                                         </div>
-                                    </div>
+                                    }
 
                                     @* Allowed Members *@
                                     <div>
                                         <div class="d-flex align-center justify-space-between mb-1">
                                             <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600;">@Loc["ALLOWED MEMBERS"] (@Channel.ParticipantIds.Count)</MudText>
                                         </div>
-                                        <EmployeeAutocomplete Label="@Loc["Add member..."]" Employees="@Employees"
-                                                              ExcludedIds="@Channel.ParticipantIds" ValueChanged="AddMember"
-                                                              ResetOnSelect="true" Margin="Margin.Dense" ShowProgressIndicator="true" Class="mb-2 ma-0" />
+                                        <UserSelect Label="@Loc["Add member..."]" Employees="@Employees"
+                                                    ExcludedIds="@Channel.ParticipantIds" ValueChanged="AddMember"
+                                                    ResetOnSelect="true" Margin="Margin.Dense" ShowProgressIndicator="true" Class="mb-2 ma-0" />
                                         <div class="d-flex flex-wrap gap-1">
                                             @foreach (var memberId in Channel.ParticipantIds)
                                             {
                                                 var emp = Employees.FirstOrDefault(e => e.Id == memberId);
                                                 if (emp != null && PrivacyService.CanDiscoverUser(_currentUserObj, emp))
                                                 {
-                                                    <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined"
-                                                             OnClose="@(() => RemoveMember(memberId))">
-                                                        @emp.FullName
-                                                    </MudChip>
+                                                    <EmployeeChip Employee="@emp" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined"
+                                                                  OnClose="@(() => RemoveMember(memberId))" />
                                                 }
                                             }
                                         </div>
@@ -745,6 +907,12 @@
                             }
                         </div>
                     </MudPaper>
+                }
+
+                @* ──────── Bots & Webhooks Card ──────── *@
+                @if (CanManageChannelIntegrations)
+                {
+                    <ChannelIntegrationsCard Channel="@Channel" CurrentUserId="@CurrentUserId" RefreshVersion="@_integrationsRefreshVersion" OnBotsChanged="HandleIntegrationsChangedAsync" />
                 }
 
                 @* ──────── Shared Channel Admin Actions ──────── *@
@@ -801,6 +969,7 @@
                     </MudButton>
                 </div>
             }
+            }
         </div>
     }
 </MudPaper>
@@ -821,6 +990,9 @@
     [Parameter] public string? NotificationLevel { get; set; }
     [Parameter] public EventCallback<string> OnNotificationLevelChanged { get; set; }
 
+    private int _activeTabIndex;
+    private int _accessTypeSelectKey;
+    private string? _lastChannelId;
     private string _currentNotificationLevel = ChatNotificationLevel.All;
     private List<Employee> _members = [];
     private List<ChatMessage> _pinnedMessages = [];
@@ -859,23 +1031,33 @@
                                    (!Channel.AllowedTeamIds.Any()) && 
                                    (!Channel.ParticipantIds.Any());
     private string CurrentAccessType => IsPublicChannel ? "Public" : "Restricted";
-    private bool IsDirectOrGroupChannel => Channel?.ChannelType == ChatChannelType.Direct || 
-                                           Channel?.ChannelType == ChatChannelType.Group ||
-                                           Channel?.ChannelType == ChatChannelType.Team;
     private bool IsOwner => IsTeamChannel ? IsCurrentUserTeamLeader() : (!string.IsNullOrEmpty(CurrentUserId) && Channel?.CreatedById == CurrentUserId);
     private Employee? _currentUserObj => (!string.IsNullOrEmpty(CurrentUserId) ? Db.Employees.GetById(CurrentUserId) : null)
         ?? Employees.FirstOrDefault(e => e.Id == CurrentUserId);
-    private bool IsAdminOrCreator => !IsChannelLocked && ChatAuth.CanUserManageChannel(Channel, _currentUserObj, ScopedKeystore.IsUnlocked);
     private bool CanDeleteChannel => !IsChannelLocked && ChatAuth.CanUserDeleteChannel(Channel, _currentUserObj, ScopedKeystore.IsUnlocked);
-    private bool CanManageCategories => _currentUserObj is { IsActive: true, IsSuspended: false, IsBanned: false } u &&
-                                        u.HasPermission(AppPermissions.Chat.Use) &&
-                                        (u.HasPermission(AppPermissions.Chat.EditAllPublicChannels) || u.IsAdmin);
+    private bool CanManageCategories => ChatAuth.CanUserManageCategoriesInSilo(_currentUserObj, Channel?.SiloId);
 
     private bool CanEncryptChannel =>
+        Channel != null &&
+        !Channel.IsBotDirectChannel &&
         ChatAuth.CanUserManageChannelEncryption(Channel, _currentUserObj, ScopedKeystore.IsUnlocked);
 
-    private bool HasChannelDetails =>
-        _pinnedMessages.Any() || IsTeamChannel || !PrivacyService.ShouldHideMemberList(Channel, _currentUserObj);
+    private bool CanManageChannelIntegrations =>
+        Channel != null &&
+        Channel.ChannelType != ChatChannelType.Direct &&
+        Db.CompanyProfile.Get().IsBotsAndIntegrationsEnabled &&
+        ChatAuth.CanUserManageChannelIntegrations(Channel, _currentUserObj);
+
+    private bool IsOneOnOneDirect =>
+        Channel?.ChannelType == ChatChannelType.Direct && (Channel?.ParticipantIds.Count ?? 0) <= 2;
+
+    private bool ShowMembersTab =>
+        Channel != null &&
+        !IsOneOnOneDirect &&
+        (IsTeamChannel || !PrivacyService.ShouldHideMemberList(Channel, _currentUserObj));
+
+    private bool HasDefaultNotificationConfig =>
+        Channel != null && Channel.ChannelType != ChatChannelType.Direct;
 
     private bool HasAnnouncementConfig =>
         Channel != null && Channel.SupportsAnnouncements && (CanEditChannelInfo() || Channel.IsAnnouncementOnly);
@@ -892,7 +1074,7 @@
         CanDeleteChannel && Channel?.IsDefaultGeneral != true && Channel?.ChannelType != ChatChannelType.Direct && Channel?.IsArchived == false;
 
     private bool HasChannelConfiguration =>
-        HasAnnouncementConfig || HasVoiceConfig || HasAccessControlConfig || CanArchiveChannel || CanDeleteChannel;
+        HasDefaultNotificationConfig || HasAnnouncementConfig || HasVoiceConfig || HasAccessControlConfig || CanManageChannelIntegrations || CanArchiveChannel || CanDeleteChannel;
 
     private bool CanEditChannelInfo()
     {
@@ -907,6 +1089,66 @@
             .ToHashSet(StringComparer.Ordinal);
 
     private bool CanManageAnnouncements => CanEditChannelInfo() && (Channel?.SupportsAnnouncements ?? false);
+
+    private bool CanEditBots =>
+        Db.CompanyProfile.Get().IsBotsAndIntegrationsEnabled &&
+        _currentUserObj?.IsEffectiveAdmin == true;
+
+    private BotIntegration? _dmBot;
+    private List<BotIntegration> _assignedBots = [];
+    private int _integrationsRefreshVersion;
+
+    private async Task HandleIntegrationsChangedAsync()
+    {
+        LoadChannelBots();
+        await OnChannelUpdated.InvokeAsync();
+    }
+
+    private async Task OpenBotConfigAsync(BotIntegration bot)
+    {
+        if (!CanEditBots || string.IsNullOrEmpty(CurrentUserId)) return;
+        var parameters = new DialogParameters
+        {
+            ["CurrentUserId"] = CurrentUserId,
+            ["ExistingBot"] = bot
+        };
+        var dialog = await DialogService.ShowAsync<BotIntegrationDialog>(
+            Loc["Edit Bot"].Value,
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+        {
+            LoadChannelBots();
+            _integrationsRefreshVersion++;
+            await OnChannelUpdated.InvokeAsync();
+            StateHasChanged();
+        }
+    }
+
+    private void LoadChannelBots()
+    {
+        _dmBot = null;
+        _assignedBots = [];
+        if (Channel == null || Db.BotIntegrations == null) return;
+
+        if (Channel.IsBotDirectChannel)
+        {
+            var botId = Channel.GetBotDirectParticipantId();
+            if (!string.IsNullOrEmpty(botId))
+            {
+                _dmBot = Db.BotIntegrations.GetById(botId);
+            }
+            return;
+        }
+
+        if (Db.CompanyProfile.Get().IsBotsAndIntegrationsEnabled &&
+            !Channel.IsEncrypted &&
+            Channel.ChannelType != ChatChannelType.Direct)
+        {
+            _assignedBots = Db.BotIntegrations.GetForChannel(Channel.Id, enabledOnly: true);
+        }
+    }
 
     private bool IsCurrentUserTeamLeader()
     {
@@ -923,9 +1165,15 @@
     {
         ScopedKeystore.OnUnlocked += HandleKeystoreChanged;
         ScopedKeystore.OnLocked += HandleKeystoreChanged;
+        PresenceState.OnUserPresenceChanged += HandlePresenceChanged;
     }
 
     private void HandleKeystoreChanged()
+    {
+        _ = SafeInvokeAsync(() => { });
+    }
+
+    private void HandlePresenceChanged(string userId)
     {
         _ = SafeInvokeAsync(() => { });
     }
@@ -934,24 +1182,37 @@
     {
         ScopedKeystore.OnUnlocked -= HandleKeystoreChanged;
         ScopedKeystore.OnLocked -= HandleKeystoreChanged;
+        PresenceState.OnUserPresenceChanged -= HandlePresenceChanged;
         return base.DisposeAsync();
     }
 
     protected override void OnParametersSet()
     {
-        _allCategories = Db.ChatCategories.GetAll().Where(c => !c.IsSystem).OrderBy(c => c.DisplayOrder).ToList();
+        if (!string.Equals(_lastChannelId, Channel?.Id, StringComparison.Ordinal))
+        {
+            _lastChannelId = Channel?.Id;
+            _activeTabIndex = 0;
+            _showAddMember = false;
+            _showAddTeam = false;
+        }
+
+        LoadChannelCategories();
         LoadTeams();
         LoadMembers();
+        LoadChannelBots();
         LoadPinnedMessages();
 
-        if (!string.IsNullOrEmpty(NotificationLevel))
+        if (Channel != null && !string.IsNullOrEmpty(CurrentUserId))
+        {
+            _isUsingDefaultNotificationLevel = Db.ChatReadStates.IsUsingDefaultNotificationLevel(CurrentUserId, Channel);
+            _currentNotificationLevel = !string.IsNullOrEmpty(NotificationLevel)
+                ? NotificationLevel
+                : Db.ChatReadStates.GetNotificationLevel(CurrentUserId, Channel);
+        }
+        else if (!string.IsNullOrEmpty(NotificationLevel))
         {
             _currentNotificationLevel = NotificationLevel;
-        }
-        else if (Channel != null && !string.IsNullOrEmpty(CurrentUserId))
-        {
-            _currentNotificationLevel = Db.ChatReadStates.GetNotificationLevel(
-                CurrentUserId, Channel.Id, Channel.ChannelType.ToString(), Channel.IsVoiceChannel);
+            _isUsingDefaultNotificationLevel = false;
         }
         
         if (Channel != null && Channel.AllowedPostTeamIds == null) Channel.AllowedPostTeamIds = new();
@@ -960,10 +1221,60 @@
         if (Channel != null && Channel.ParticipantIds == null) Channel.ParticipantIds = new();
     }
 
+    private bool _isUsingDefaultNotificationLevel = true;
+
+    private string GetEffectiveChannelDefaultNotificationLevel()
+    {
+        if (Channel == null) return ChatNotificationLevel.All;
+        var publicSub = Db.CompanyProfile.Get().DefaultPublicChannelSubscription;
+        return Channel.ResolveDefaultNotificationLevel(publicSub);
+    }
+
+    private string FormatNotificationLevelLabel(string level) => level switch
+    {
+        ChatNotificationLevel.All => Loc["All Messages"].Value,
+        ChatNotificationLevel.None => Loc["Muted"].Value,
+        _ => Loc["Mentions Only"].Value
+    };
+
+    private string GetServerDefaultNotificationLabel()
+    {
+        if (Channel == null) return Loc["Server Default"].Value;
+        var publicSub = Db.CompanyProfile.Get().DefaultPublicChannelSubscription;
+        var serverDefault = ChatReadState.DefaultNotificationLevel(Channel.ChannelType, Channel.IsVoiceChannel, publicSub);
+        return string.Format(Loc["Server Default ({0})"].Value, FormatNotificationLevelLabel(serverDefault));
+    }
+
+    private async Task UpdateDefaultNotificationLevelAsync(string value)
+    {
+        if (Channel == null || !CanEditChannelInfo()) return;
+        var normalized = string.IsNullOrWhiteSpace(value) ? null : ChatNotificationLevel.Normalize(value);
+        if (string.Equals(Channel.DefaultNotificationLevel, normalized, StringComparison.OrdinalIgnoreCase)) return;
+
+        var working = Channel.Clone();
+        working.DefaultNotificationLevel = normalized;
+        var updateResult = ChatService.UpdateChannel(working, CurrentUserId ?? string.Empty, ScopedKeystore.IsUnlocked);
+        if (!updateResult.IsSuccess)
+        {
+            Snackbar.Add(updateResult.ErrorMessage ?? Loc["Failed to update channel"].Value, Severity.Error);
+            return;
+        }
+        SyncChannelFromStore(working);
+        if (!string.IsNullOrEmpty(CurrentUserId))
+        {
+            _isUsingDefaultNotificationLevel = Db.ChatReadStates.IsUsingDefaultNotificationLevel(CurrentUserId, Channel);
+            _currentNotificationLevel = Db.ChatReadStates.GetNotificationLevel(CurrentUserId, Channel);
+        }
+        await OnChannelUpdated.InvokeAsync();
+        Snackbar.Add(Loc["Default channel notifications updated."].Value, Severity.Success);
+        StateHasChanged();
+    }
+
     private async Task SetNotificationLevelAsync(string level)
     {
         if (Channel == null || string.IsNullOrEmpty(CurrentUserId)) return;
         _currentNotificationLevel = level;
+        _isUsingDefaultNotificationLevel = false;
         if (OnNotificationLevelChanged.HasDelegate)
         {
             await OnNotificationLevelChanged.InvokeAsync(level);
@@ -974,9 +1285,27 @@
         }
     }
 
+    private async Task ResetNotificationLevelToDefaultAsync()
+    {
+        if (Channel == null || string.IsNullOrEmpty(CurrentUserId)) return;
+        _isUsingDefaultNotificationLevel = true;
+        _currentNotificationLevel = GetEffectiveChannelDefaultNotificationLevel();
+        if (OnNotificationLevelChanged.HasDelegate)
+        {
+            await OnNotificationLevelChanged.InvokeAsync(string.Empty);
+        }
+        else
+        {
+            Db.ChatReadStates.ResetNotificationLevelToDefault(CurrentUserId, Channel.Id);
+        }
+        StateHasChanged();
+    }
+
     private RenderFragment RenderNotificationOption(string level, string icon, Color activeColor, string title, string subtitle) => __builder =>
     {
         bool isSelected = string.Equals(_currentNotificationLevel, level, StringComparison.OrdinalIgnoreCase);
+        bool isChannelDefault = Channel?.ChannelType != ChatChannelType.Direct &&
+            string.Equals(GetEffectiveChannelDefaultNotificationLevel(), level, StringComparison.OrdinalIgnoreCase);
         <div role="radio"
              tabindex="0"
              aria-checked="@(isSelected ? "true" : "false")"
@@ -986,8 +1315,14 @@
              @onkeydown="@(async e => { if (e.Key is "Enter" or " ") await SetNotificationLevelAsync(level); })">
             <MudIcon Icon="@icon" Size="Size.Small" Color="@(isSelected ? activeColor : Color.Default)" Class="flex-shrink-0" />
             <div class="flex-grow-1" style="min-width: 0;">
-                <MudText Typo="Typo.body2" Style="@(isSelected ? "font-weight: 600;" : "")">@title</MudText>
-                <MudText Typo="Typo.caption" Color="Color.Secondary" Style="display: block;">@subtitle</MudText>
+                <div class="d-flex align-center gap-1 flex-wrap">
+                    <MudText Typo="Typo.body2" Style="@(isSelected ? "font-weight: 600;" : "")">@title</MudText>
+                    @if (isChannelDefault)
+                    {
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">(@Loc["Default"])</MudText>
+                    }
+                </div>
+                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); display: block;">@subtitle</MudText>
             </div>
             @if (isSelected)
             {
@@ -1000,62 +1335,75 @@
 
     private async Task OnAccessTypeChanged(string newType)
     {
-        if (Channel == null || !CanEditAccessControl || Channel.IsDefaultGeneral) return;
-
-        if (newType == "Public")
+        try
         {
-            if (IsPublicChannel) return;
+            if (Channel == null || !CanEditAccessControl || Channel.IsDefaultGeneral) return;
 
-            var result = await DialogService.ShowMessageBoxAsync(
-                Loc["Make Channel Public"].Value,
-                string.Format(Loc["Are you sure you want to make this channel public? All {0} in the {1} will be able to view and participate."].Value, AppLabels.Employees.ToLowerInvariant(), AppLabels.Company.ToLowerInvariant()),
-                yesText: Loc["Make Public"].Value, cancelText: Loc["Cancel"].Value);
-
-            if (result != true) return;
-
-            var working = Channel.Clone();
-            working.AllowedTeamIds.Clear();
-            working.ParticipantIds.Clear();
-            var updateResult = ChatService.UpdateChannel(working, CurrentUserId ?? string.Empty, ScopedKeystore.IsUnlocked);
-            if (!updateResult.IsSuccess)
+            if (newType == "Public")
             {
-                Snackbar.Add(updateResult.ErrorMessage ?? Loc["Failed to update channel"].Value, Severity.Error);
-                return;
+                if (IsPublicChannel) return;
+
+                var result = await DialogService.ShowMessageBoxAsync(
+                    Loc["Make Channel Public"].Value,
+                    string.Format(Loc["Are you sure you want to make this channel public? All {0} in the {1} will be able to view and participate."].Value, AppLabels.Employees.ToLowerInvariant(), AppLabels.Company.ToLowerInvariant()),
+                    yesText: Loc["Make Public"].Value, cancelText: Loc["Cancel"].Value);
+
+                if (result != true) return;
+
+                var working = Channel.Clone();
+                working.AllowedTeamIds.Clear();
+                working.ParticipantIds.Clear();
+                var updateResult = ChatService.UpdateChannel(working, CurrentUserId ?? string.Empty, ScopedKeystore.IsUnlocked);
+                if (!updateResult.IsSuccess)
+                {
+                    Snackbar.Add(updateResult.ErrorMessage ?? Loc["Failed to update channel"].Value, Severity.Error);
+                    return;
+                }
+                SyncChannelFromStore(working);
+                await OnChannelUpdated.InvokeAsync();
+                LoadMembers();
+                LoadTeams();
+                Snackbar.Add(Loc["Channel is now public to all members"].Value, Severity.Success);
+                StateHasChanged();
             }
-            SyncChannelFromStore(working);
-            await OnChannelUpdated.InvokeAsync();
-            LoadMembers();
-            LoadTeams();
-            Snackbar.Add(Loc["Channel is now public to all members"].Value, Severity.Success);
-            StateHasChanged();
+            else if (newType == "Restricted")
+            {
+                if (!IsPublicChannel) return;
+
+                var working = Channel.Clone();
+                // When switching to restricted, initialize with current user and/or creator so it's not empty (which would mean public)
+                if (!string.IsNullOrEmpty(CurrentUserId) && !working.ParticipantIds.Contains(CurrentUserId))
+                {
+                    working.ParticipantIds.Add(CurrentUserId);
+                }
+                if (!string.IsNullOrEmpty(working.CreatedById) && !working.ParticipantIds.Contains(working.CreatedById))
+                {
+                    working.ParticipantIds.Add(working.CreatedById);
+                }
+
+                var updateResult = ChatService.UpdateChannel(working, CurrentUserId ?? string.Empty, ScopedKeystore.IsUnlocked);
+                if (!updateResult.IsSuccess)
+                {
+                    Snackbar.Add(updateResult.ErrorMessage ?? Loc["Failed to update channel"].Value, Severity.Error);
+                    return;
+                }
+                SyncChannelFromStore(working);
+                await OnChannelUpdated.InvokeAsync();
+                LoadMembers();
+                LoadTeams();
+                var restrictedMessage = AppLabels.SupportsTeams
+                    ? string.Format(Loc["Channel is now restricted. You can add specific {0} and {1}."].Value, AppLabels.Teams.ToLowerInvariant(), AppLabels.Employees.ToLowerInvariant())
+                    : string.Format(Loc["Channel is now restricted. You can add specific {0}."].Value, AppLabels.Employees.ToLowerInvariant());
+                Snackbar.Add(restrictedMessage, Severity.Info);
+                StateHasChanged();
+            }
         }
-        else if (newType == "Restricted")
+        finally
         {
-            if (!IsPublicChannel) return;
-
-            var working = Channel.Clone();
-            // When switching to restricted, initialize with current user and/or creator so it's not empty (which would mean public)
-            if (!string.IsNullOrEmpty(CurrentUserId) && !working.ParticipantIds.Contains(CurrentUserId))
+            if (!string.Equals(CurrentAccessType, newType, StringComparison.Ordinal))
             {
-                working.ParticipantIds.Add(CurrentUserId);
+                _accessTypeSelectKey++;
             }
-            if (!string.IsNullOrEmpty(working.CreatedById) && !working.ParticipantIds.Contains(working.CreatedById))
-            {
-                working.ParticipantIds.Add(working.CreatedById);
-            }
-
-            var updateResult = ChatService.UpdateChannel(working, CurrentUserId ?? string.Empty, ScopedKeystore.IsUnlocked);
-            if (!updateResult.IsSuccess)
-            {
-                Snackbar.Add(updateResult.ErrorMessage ?? Loc["Failed to update channel"].Value, Severity.Error);
-                return;
-            }
-            SyncChannelFromStore(working);
-            await OnChannelUpdated.InvokeAsync();
-            LoadMembers();
-            LoadTeams();
-            Snackbar.Add(Loc["Channel is now restricted. You can add specific teams and members."].Value, Severity.Info);
-            StateHasChanged();
         }
     }
 
@@ -1080,13 +1428,29 @@
 
     // ──────── Category Management ────────
 
+    private void LoadChannelCategories()
+    {
+        var channelSiloId = Spokes_Server.Core.Models.Core.SiloConstants.NormalizeSiloId(Channel?.SiloId);
+        _allCategories = Db.ChatCategories.GetAll()
+            .Where(c => !c.IsSystem &&
+                string.Equals(Spokes_Server.Core.Models.Core.SiloConstants.NormalizeSiloId(c.SiloId), channelSiloId, StringComparison.Ordinal))
+            .OrderBy(c => c.DisplayOrder)
+            .ToList();
+    }
+
     private async Task OpenManageCategories()
     {
         if (!CanManageCategories || IsChannelLocked || string.IsNullOrEmpty(CurrentUserId)) return;
-        var parameters = new DialogParameters { ["CurrentUserId"] = CurrentUserId };
+        var channelSiloId = Spokes_Server.Core.Models.Core.SiloConstants.NormalizeSiloId(Channel?.SiloId);
+        var parameters = new DialogParameters
+        {
+            [nameof(ManageCategoriesDialog.CurrentUserId)] = CurrentUserId,
+            [nameof(ManageCategoriesDialog.InitialSiloId)] = channelSiloId,
+            [nameof(ManageCategoriesDialog.LockSiloScope)] = true
+        };
         var dialog = await DialogService.ShowAsync<ManageCategoriesDialog>(Loc["Manage Categories"].Value, parameters);
         await dialog.Result;
-        _allCategories = Db.ChatCategories.GetAll().Where(c => !c.IsSystem).OrderBy(c => c.DisplayOrder).ToList();
+        LoadChannelCategories();
         StateHasChanged();
     }
 
@@ -1221,11 +1585,22 @@
     {
         if (!CanEditChannelInfo() || IsChannelLocked) return;
 
-        var dialog = await DialogService.ShowAsync<IconPicker>(Loc["Select Icon"].Value);
+        var parameters = new DialogParameters
+        {
+            [nameof(IconPicker.SelectedIcon)] = Channel?.Icon,
+            [nameof(IconPicker.AllowClear)] = true
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseButton = true
+        };
+        var dialog = await DialogService.ShowAsync<IconPicker>(Loc["Select Icon"].Value, parameters, options);
         var result = await dialog.Result;
         if (result != null && !result.Canceled && result.Data is string icon)
         {
-            Channel!.Icon = icon;
+            Channel!.Icon = string.IsNullOrWhiteSpace(icon) ? null : icon;
             ChatService.UpdateChannel(Channel, CurrentUserId ?? string.Empty, ScopedKeystore.IsUnlocked);
             await OnChannelUpdated.InvokeAsync();
             StateHasChanged();
@@ -1249,20 +1624,7 @@
                 return;
             }
             SyncChannelFromStore(working);
-
-            if (Channel.IsEncrypted && ScopedKeystore.IsUnlocked && !string.IsNullOrEmpty(CurrentUserId))
-            {
-                var privKey = ScopedKeystore.GetPrivateKey();
-                if (privKey != null && Channel.TryGetEncryptedKeyForEpoch(Channel.CurrentKeyEpoch, CurrentUserId, out var cipherKey))
-                {
-                    try
-                    {
-                        var chKey = Crypto.DecryptRsa(cipherKey, privKey);
-                        _ = ChatSecurityService.ShareKeyOpportunisticallyAsync(Channel.Id, chKey, Channel.CurrentKeyEpoch, CurrentUserId);
-                    }
-                    catch { }
-                }
-            }
+            TryShareChannelKeyOpportunistically();
 
             await OnChannelUpdated.InvokeAsync();
             LoadMembers();
@@ -1283,6 +1645,21 @@
             return;
         }
 
+        var emp = Employees.FirstOrDefault(e => e.Id == memberId) ?? Db.Employees.GetById(memberId);
+        var memberName = emp?.FullName ?? AppLabels.Employee;
+        var confirmParams = new DialogParameters<ConfirmDialog>
+        {
+            { x => x.ContentText, string.Format(Loc["Remove {0} from {1}?"].Value, memberName, CurrentDisplayName) },
+            { x => x.ButtonText, Loc["Remove"].Value },
+            { x => x.Color, Color.Error }
+        };
+        var confirmDialog = await DialogService.ShowAsync<ConfirmDialog>(
+            Loc["Remove member"].Value,
+            confirmParams,
+            new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        var confirmResult = await confirmDialog.Result;
+        if (confirmResult is not { Canceled: false }) return;
+
         var working = Channel.Clone();
         working.ParticipantIds.Remove(memberId);
 
@@ -1299,8 +1676,7 @@
         await OnRemoveMember.InvokeAsync(memberId);
         LoadMembers();
         
-        var emp = Employees.FirstOrDefault(e => e.Id == memberId);
-        Snackbar.Add(string.Format(Loc["Removed {0} from the channel"].Value, emp?.FullName ?? AppLabels.Employee), Severity.Info);
+        Snackbar.Add(string.Format(Loc["Removed {0} from the channel"].Value, memberName), Severity.Info);
         StateHasChanged();
     }
 
@@ -1369,20 +1745,7 @@
                 return;
             }
             SyncChannelFromStore(working);
-
-            if (Channel.IsEncrypted && ScopedKeystore.IsUnlocked && !string.IsNullOrEmpty(CurrentUserId))
-            {
-                var privKey = ScopedKeystore.GetPrivateKey();
-                if (privKey != null && Channel.TryGetEncryptedKeyForEpoch(Channel.CurrentKeyEpoch, CurrentUserId, out var cipherKey))
-                {
-                    try
-                    {
-                        var chKey = Crypto.DecryptRsa(cipherKey, privKey);
-                        _ = ChatSecurityService.ShareKeyOpportunisticallyAsync(Channel.Id, chKey, Channel.CurrentKeyEpoch, CurrentUserId);
-                    }
-                    catch { }
-                }
-            }
+            TryShareChannelKeyOpportunistically();
 
             await OnChannelUpdated.InvokeAsync();
             LoadTeams();
@@ -1404,6 +1767,21 @@
             return;
         }
 
+        var team = Db.Teams.GetById(teamId);
+        var teamName = team?.Name ?? AppLabels.Team;
+        var confirmParams = new DialogParameters<ConfirmDialog>
+        {
+            { x => x.ContentText, string.Format(Loc["Remove {0} from {1}?"].Value, teamName, CurrentDisplayName) },
+            { x => x.ButtonText, Loc["Remove"].Value },
+            { x => x.Color, Color.Error }
+        };
+        var confirmDialog = await DialogService.ShowAsync<ConfirmDialog>(
+            string.Format(Loc["Remove {0}"].Value, AppLabels.Team),
+            confirmParams,
+            new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        var confirmResult = await confirmDialog.Result;
+        if (confirmResult is not { Canceled: false }) return;
+
         var working = Channel.Clone();
         working.AllowedTeamIds.Remove(teamId);
         var updateResult = ChatService.UpdateChannel(working, CurrentUserId ?? string.Empty, ScopedKeystore.IsUnlocked);
@@ -1418,8 +1796,7 @@
         LoadTeams();
         LoadMembers();
 
-        var team = Db.Teams.GetById(teamId);
-        Snackbar.Add(string.Format(Loc["Removed {0} from the channel"].Value, team?.Name ?? AppLabels.Team.ToLowerInvariant()), Severity.Info);
+        Snackbar.Add(string.Format(Loc["Removed {0} from the channel"].Value, teamName), Severity.Info);
         StateHasChanged();
     }
 
@@ -1498,7 +1875,20 @@
         await ConvertChannelToEncryptedAsync();
     }
 
-    private async Task ConvertChannelToEncryptedAsync()
+    private void TryShareChannelKeyOpportunistically()
+    {
+        if (Channel is not { IsEncrypted: true } || !ScopedKeystore.IsUnlocked || string.IsNullOrEmpty(CurrentUserId)) return;
+        var privKey = ScopedKeystore.GetPrivateKey();
+        if (privKey == null || !Channel.TryGetEncryptedKeyForEpoch(Channel.CurrentKeyEpoch, CurrentUserId, out var cipherKey)) return;
+        try
+        {
+            var chKey = Crypto.DecryptRsa(cipherKey, privKey);
+            _ = ChatSecurityService.ShareKeyOpportunisticallyAsync(Channel.Id, chKey, Channel.CurrentKeyEpoch, CurrentUserId);
+        }
+        catch { }
+    }
+
+    private async Task RunChannelEncryptionToggleAsync(string successMessage, string errorTemplate, bool syncStore)
     {
         if (Channel == null || string.IsNullOrEmpty(CurrentUserId) || !CanEncryptChannel || _isEncrypting) return;
 
@@ -1507,14 +1897,14 @@
         try
         {
             await ChatSecurityService.ToggleChannelEncryptionAsync(Channel.Id, true, CurrentUserId, ScopedKeystore.GetPrivateKey());
-            SyncChannelFromStore(Channel);
-            Snackbar.Add(Loc["Channel converted to Encrypted successfully."].Value, Severity.Success);
+            if (syncStore) SyncChannelFromStore(Channel);
+            Snackbar.Add(successMessage, Severity.Success);
             await OnChannelUpdated.InvokeAsync();
         }
         catch (Exception ex)
         {
-            SyncChannelFromStore(Channel);
-            Snackbar.Add(string.Format(Loc["Failed to enable encryption: {0}"].Value, ex.Message), Severity.Error);
+            if (syncStore) SyncChannelFromStore(Channel);
+            Snackbar.Add(string.Format(errorTemplate, ex.Message), Severity.Error);
         }
         finally
         {
@@ -1522,6 +1912,12 @@
             StateHasChanged();
         }
     }
+
+    private Task ConvertChannelToEncryptedAsync() =>
+        RunChannelEncryptionToggleAsync(
+            Loc["Channel converted to Encrypted successfully."].Value,
+            Loc["Failed to enable encryption: {0}"].Value,
+            syncStore: true);
 
     private async Task SyncMediaEncryptionAsync()
     {
@@ -1545,23 +1941,24 @@
             }
         }
 
-        _isEncrypting = true;
-        StateHasChanged();
-        try
-        {
-            await ChatSecurityService.ToggleChannelEncryptionAsync(Channel.Id, true, CurrentUserId, ScopedKeystore.GetPrivateKey());
-            Snackbar.Add(Loc["Media encryption sync completed."].Value, Severity.Success);
-            await OnChannelUpdated.InvokeAsync();
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add(string.Format(Loc["Failed to sync media encryption: {0}"].Value, ex.Message), Severity.Error);
-        }
-        finally
-        {
-            _isEncrypting = false;
-            StateHasChanged();
-        }
+        await RunChannelEncryptionToggleAsync(
+            Loc["Media encryption sync completed."].Value,
+            Loc["Failed to sync media encryption: {0}"].Value,
+            syncStore: false);
+    }
+
+    private List<Employee> ResolveExplicitAndTeamMembers()
+    {
+        if (Channel == null) return [];
+        var explicitMembers = Channel.ParticipantIds.Any()
+            ? Employees.Where(e => Channel.ParticipantIds.Contains(e.Id))
+            : Enumerable.Empty<Employee>();
+        var teamMembers = Channel.AllowedTeamIds.Any()
+            ? Employees.Where(e =>
+                (e.TeamId != null && Channel.AllowedTeamIds.Contains(e.TeamId)) ||
+                Db.Teams.GetAll().Any(t => Channel.AllowedTeamIds.Contains(t.Id) && t.LeaderId == e.Id))
+            : Enumerable.Empty<Employee>();
+        return explicitMembers.Union(teamMembers).Distinct().ToList();
     }
 
     // ──────── Data Loading ────────
@@ -1579,15 +1976,8 @@
                 break;
 
             case ChatChannelType.Team:
-            {
-                var explicitMembers = Employees.Where(e => Channel.ParticipantIds.Contains(e.Id));
-                var teamMembers = Employees.Where(e =>
-                    (e.TeamId != null && Channel.AllowedTeamIds.Contains(e.TeamId)) ||
-                    Db.Teams.GetAll().Any(t => Channel.AllowedTeamIds.Contains(t.Id) && t.LeaderId == e.Id)
-                );
-                _members = explicitMembers.Union(teamMembers).Distinct().ToList();
+                _members = ResolveExplicitAndTeamMembers();
                 break;
-            }
 
             case ChatChannelType.Project:
             {
@@ -1611,22 +2001,17 @@
             {
                 if (Channel.ParticipantIds.Any() || Channel.AllowedTeamIds.Any())
                 {
-                    var explicitMembers = Channel.ParticipantIds.Any()
-                        ? Employees.Where(e => Channel.ParticipantIds.Contains(e.Id))
-                        : Enumerable.Empty<Employee>();
-
-                    var teamMembers = Channel.AllowedTeamIds.Any()
-                        ? Employees.Where(e =>
-                            (e.TeamId != null && Channel.AllowedTeamIds.Contains(e.TeamId)) ||
-                            Db.Teams.GetAll().Any(t => Channel.AllowedTeamIds.Contains(t.Id) && t.LeaderId == e.Id))
-                        : Enumerable.Empty<Employee>();
-
-                    _members = explicitMembers.Union(teamMembers).Distinct().ToList();
+                    _members = ResolveExplicitAndTeamMembers();
                 }
                 else
                 {
-                    // Public channel: all active employees
-                    _members = Employees.Where(e => e.IsActive).ToList();
+                    // Public channel: all active employees in this channel's silo (if scoped to a silo)
+                    var query = Employees.Where(e => e.IsActive);
+                    if (!string.IsNullOrWhiteSpace(Channel.SiloId))
+                    {
+                        query = query.Where(e => SiloService.IsMember(Channel.SiloId, e.Id));
+                    }
+                    _members = query.ToList();
                 }
                 break;
             }
@@ -1650,6 +2035,117 @@
 
         _members = PrivacyService.FilterDiscoverableEmployees(_currentUserObj, _members);
     }
+
+    private Task HandleCloseClickAsync() => OnClose.InvokeAsync();
+
+    private void OnActiveTabChanged(int index)
+    {
+        _activeTabIndex = index;
+    }
+
+    private string GetChannelHeaderSubtitle()
+    {
+        if (Channel == null) return string.Empty;
+        if (Channel.IsBotDirectChannel) return Loc["Bot Direct Message"].Value;
+        if (IsOneOnOneDirect) return Loc["Direct Message"].Value;
+        if (Channel.IsVoiceChannel) return Loc["Voice Channel"].Value;
+        if (Channel.ChannelType == ChatChannelType.Team) return string.Format(Loc["{0} channel"].Value, AppLabels.Team);
+        if (IsGroupChannel) return Loc["Group Chat"].Value;
+        if (Channel.IsAnnouncementOnly) return Loc["Announcement Channel"].Value;
+        return Loc["Text Channel"].Value;
+    }
+
+    private (List<Employee> Online, List<Employee> Offline) GetGroupedMembers()
+    {
+        var online = new List<Employee>();
+        var offline = new List<Employee>();
+
+        foreach (var member in _members)
+        {
+            var badge = PresenceState.GetUserPresenceBadge(member.Id);
+            if (badge == UserPresenceBadge.Offline)
+            {
+                offline.Add(member);
+            }
+            else
+            {
+                online.Add(member);
+            }
+        }
+
+        online = online
+            .OrderBy(e => PresenceState.GetUserPresenceBadge(e.Id) == UserPresenceBadge.Away ? 1 : 0)
+            .ThenByDescending(e => IsTeamChannel ? IsMemberTeamLeader(e.Id) : e.Id == Channel?.CreatedById)
+            .ThenBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        offline = offline
+            .OrderByDescending(e => IsTeamChannel ? IsMemberTeamLeader(e.Id) : e.Id == Channel?.CreatedById)
+            .ThenBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return (online, offline);
+    }
+
+    private async Task OpenMemberProfileAsync(Employee member)
+    {
+        var parameters = new DialogParameters { ["Employee"] = member };
+        var options = new DialogOptions
+        {
+            CloseButton = true,
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseOnEscapeKey = true
+        };
+        await DialogService.ShowAsync<MemberProfileDialog>(null, parameters, options);
+    }
+
+    private RenderFragment RenderMemberRow(Employee member, bool isOffline) => __builder =>
+    {
+        var isStarred = IsTeamChannel ? IsMemberTeamLeader(member.Id) : member.Id == Channel?.CreatedById;
+        var starTitle = IsTeamChannel ? string.Format(Loc["{0} Leader"].Value, AppLabels.Team) : Loc["Group Owner"].Value;
+        var memberSubtitle = EmployeeDisplay.GetSubtitle(member);
+        var canRemove = !IsTeamChannel && CanEditChannelInfo() && !IsPublicChannel &&
+                        Channel?.ChannelType != ChatChannelType.Project &&
+                        member.Id != Channel?.CreatedById &&
+                        Channel?.ParticipantIds.Contains(member.Id) == true;
+
+        <div @key="member.Id"
+             role="button"
+             tabindex="0"
+             class="channel-member-row d-flex align-center gap-2 @(isOffline ? "is-offline" : "")"
+             @onclick="@(() => OpenMemberProfileAsync(member))"
+             @onkeydown="@(async e => { if (e.Key is "Enter" or " ") await OpenMemberProfileAsync(member); })">
+            <EmployeeAvatar Employee="@member" Size="Size.Small" ShowPresence="true" Style="width: 32px; height: 32px; flex-shrink: 0;" />
+            <div style="flex: 1; min-width: 0;">
+                <div class="d-flex align-center gap-1">
+                    <MudText Typo="Typo.body2" Class="text-truncate" Style="font-weight: 600; line-height: 1.2;">@member.FullName</MudText>
+                    @if (member.IsAdmin)
+                    {
+                        <MudIcon Icon="@Icons.Material.Filled.VerifiedUser" Color="Color.Info" Size="Size.Small"
+                            Style="font-size: 13px; flex-shrink: 0;" Title="@Loc["Admin"]" />
+                    }
+                    @if (isStarred)
+                    {
+                        <MudIcon Icon="@Icons.Material.Filled.Star" Size="Size.Small"
+                            Style="font-size: 13px; color: #fbbf24; flex-shrink: 0;" Title="@starTitle" />
+                    }
+                </div>
+                @if (!string.IsNullOrEmpty(memberSubtitle))
+                {
+                    <MudText Typo="Typo.caption" Class="text-truncate" Style="line-height: 1.1; display: block; color: var(--mud-palette-text-secondary);">@memberSubtitle</MudText>
+                }
+            </div>
+            @if (canRemove)
+            {
+                <div @onclick:stopPropagation="true">
+                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
+                        OnClick="@(() => RemoveMember(member.Id))"
+                        Style="opacity: 0.5;" Class="pa-1" aria-label="@Loc["Remove member"]" />
+                </div>
+            }
+        </div>
+    };
 
     private void LoadPinnedMessages()
     {

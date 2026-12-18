@@ -259,11 +259,10 @@ public class PushPayloadBuilder
         DeviceSession sub,
         PushRelayContext context)
     {
-        var effectiveServerName = GetEffectiveServerName(request, context.Profile);
         var effectiveThreadId = GetEffectiveThreadId(request);
         var effectiveSound = GetEffectiveSound(request);
 
-        var payload = CreateBaseRelayPayload(request, sub, context, effectiveServerName, effectiveThreadId, effectiveSound);
+        var payload = CreateBaseRelayPayload(request, sub, context, effectiveThreadId, effectiveSound);
         payload.TtlSeconds = GetEffectiveTtlSeconds(request);
 
         bool isClearNotification = IsClearNotificationCategory(request.Category);
@@ -272,11 +271,6 @@ public class PushPayloadBuilder
         {
             payload.Title = string.Empty;
             payload.Body = string.Empty;
-            payload.ServerName = null;
-            payload.ChannelName = null;
-            payload.OriginUrl = null;
-            payload.ServerIconUrl = null;
-            payload.SentAtUtc = null;
         }
         else if (TryValidateRsaPublicKey(sub.PushPublicKey, out var rsaKey, out _))
         {
@@ -291,13 +285,6 @@ public class PushPayloadBuilder
                 payload.Nonce = nonce;
                 payload.Ciphertext = ciphertext;
                 payload.Tag = tag;
-
-                // Clear sensitive metadata from outer envelope so relay and APNs/FCM cannot read them
-                payload.ServerName = null;
-                payload.ChannelName = null;
-                payload.OriginUrl = null;
-                payload.ServerIconUrl = null;
-                payload.SentAtUtc = null;
             }
         }
         else
@@ -312,11 +299,6 @@ public class PushPayloadBuilder
             payload.ImageUrl = null;
             payload.ThreadId = null;
             payload.IsGroupChat = false;
-            payload.ServerName = null;
-            payload.ChannelName = null;
-            payload.OriginUrl = null;
-            payload.ServerIconUrl = null;
-            payload.SentAtUtc = null;
         }
 
         return payload;
@@ -413,11 +395,12 @@ public class PushPayloadBuilder
         string? Sound,
         DateTime SentAtUtc);
 
+    // Outer envelope intentionally omits sensitive metadata (ServerName, ChannelName, OriginUrl, ServerIconUrl, SentAtUtc)
+    // so the push relay and APNs/FCM cannot read them.
     private static RelayPushPayload CreateBaseRelayPayload(
         PushNotificationRequest request,
         DeviceSession sub,
         PushRelayContext context,
-        string effectiveServerName,
         string? effectiveThreadId,
         string? effectiveSound)
     {
@@ -431,13 +414,9 @@ public class PushPayloadBuilder
             TrialTicket = RelayTrialTicketService.GetTicketForCurrentKey(context.ServerConfig),
             LicensePayload = context.Profile.LicensePayload,
             ThreadId = effectiveThreadId,
-            ServerName = effectiveServerName,
-            ChannelName = request.ChannelName,
             IsGroupChat = request.IsGroupChat,
-            ServerIconUrl = context.OriginUrl != null ? $"{context.OriginUrl}{context.DefaultIcon}" : context.DefaultIcon,
             Badge = request.Badge,
-            IsSilent = request.IsSilent,
-            OriginUrl = context.OriginUrl
+            IsSilent = request.IsSilent
         };
     }
 

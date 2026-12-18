@@ -168,6 +168,10 @@
                                                    OnClick="@(() => VoiceService.ToggleRemoteScreenAudioMuteAsync(pId))" />
                                 </span>
                             }
+                            @if (CanKickGuests && isGuest && !isSelf && OnKickGuest.HasDelegate)
+                            {
+                                @RenderKickGuestButton(pId)
+                            }
                         </div>
                     </div>
 
@@ -208,14 +212,7 @@
                         }
                         @if (CanKickGuests && isGuest && !isSelf && OnKickGuest.HasDelegate)
                         {
-                            <span @onclick:stopPropagation="true" class="ml-1">
-                                <MudIconButton Icon="@Icons.Material.Filled.PersonRemove"
-                                               Size="Size.Small"
-                                               Color="Color.Error"
-                                               Style="padding: 2px;"
-                                               OnClick="@(() => OnKickGuest.InvokeAsync(pId))"
-                                               title="@Loc["Remove Guest"].Value" />
-                            </span>
+                            @RenderKickGuestButton(pId)
                         }
                     </div>
 
@@ -255,6 +252,10 @@
                                                    Style="padding: 4px; color: white;"
                                                    title="@(isScreenAudioMuted ? Loc["Unmute Stream Audio"] : Loc["Mute Stream Audio"])"
                                                    OnClick="@(() => VoiceService.ToggleRemoteScreenAudioMuteAsync(pId))" />
+                                }
+                                @if (CanKickGuests && isGuest && !isSelf && OnKickGuest.HasDelegate)
+                                {
+                                    @RenderKickGuestButton(pId)
                                 }
                             </div>
 
@@ -318,7 +319,7 @@
     </div>
 
     <div class="d-flex align-center gap-2 voice-stage-fab-actions">
-        @if (ShowOsPipButton && VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, RoomKey, StringComparison.Ordinal) && !CircuitContext.IsCapacitorApp && !CircuitContext.IsMobile && !VoiceService.IsNativePlatform)
+        @if (VoiceService.IsInVoiceCall && string.Equals(VoiceService.CurrentChannelId, RoomKey, StringComparison.Ordinal) && !CircuitContext.IsCapacitorApp && !CircuitContext.IsMobile && !VoiceService.IsNativePlatform)
         {
             var pipLabel = VoiceUiState.IsOsPipActive ? Loc["Exit Picture in Picture"].Value : Loc["Picture in Picture"].Value;
             <MudFab Color="@(VoiceUiState.IsOsPipActive ? Color.Success : Color.Dark)"
@@ -349,7 +350,6 @@
     [Parameter] public bool ShowPhysicalRoomBadges { get; set; }
     [Parameter] public bool CanKickGuests { get; set; }
     [Parameter] public EventCallback<string> OnKickGuest { get; set; }
-    [Parameter] public bool ShowOsPipButton { get; set; } = true;
 
     [Parameter] public EventCallback<(string ParticipantId, bool IsFullscreen)> OnParticipantClicked { get; set; }
 
@@ -476,6 +476,19 @@
 
         return Db.Employees.GetById(participantId);
     }
+
+    private RenderFragment RenderKickGuestButton(string participantId) => __builder =>
+    {
+        <span @onclick:stopPropagation="true" class="ml-1" style="display: inline-flex; flex-shrink: 0;">
+            <MudIconButton Icon="@Icons.Material.Filled.PersonRemove"
+                           Size="Size.Small"
+                           Color="Color.Error"
+                           Style="padding: 2px;"
+                           OnClick="@(() => OnKickGuest.InvokeAsync(participantId))"
+                           title="@Loc["Remove Guest"].Value"
+                           aria-label="@Loc["Remove Guest"].Value" />
+        </span>
+    };
 
     private async Task HandleTileClickAsync(string participantId, bool isFullscreenStage)
     {

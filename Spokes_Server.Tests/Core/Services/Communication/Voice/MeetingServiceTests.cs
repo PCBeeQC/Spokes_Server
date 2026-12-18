@@ -73,6 +73,7 @@ public sealed class MeetingServiceTests : IDisposable
         _voiceState = new VoiceStateService();
 
         var profile = _companyProfile.GetOrCreate();
+        profile.Privacy.ApplyPreset(PrivacyPreset.Open);
         profile.Meetings.Enabled = true;
         profile.ExternalShare.Enabled = true;
         profile.ExternalShare.EnabledResourceTypes[ExternalShareCapabilities.ResourceTypeMeeting] = true;
@@ -588,7 +589,7 @@ console.log(JSON.stringify({ v2Snap, v1Snap, gains }));
     public async Task SecurityInvariants_MeetingDiscoveryLockScopedLobbyAndCreatorRevocation_Enforced()
     {
         var profile = _companyProfile.GetOrCreate();
-        profile.Privacy.BaseScope = NetworkScope.SameTeam;
+        profile.Privacy.BaseScope = NetworkScope.SameSilo;
         _companyProfile.Save(profile);
 
         _host.TeamId = "team-alpha";
@@ -812,6 +813,46 @@ console.log(JSON.stringify({ v2Snap, v1Snap, gains }));
         Assert.False(_shareService.IsLinkCurrentlyActive(link));
         Assert.Null(_shareService.ResolveActiveLinkByRawToken(created.Value.Share.RawToken));
         Assert.False((await _shareService.RedeemAsync(created.Value.Share.RawToken, null, "198.51.100.91")).IsSuccess);
+    }
+
+    [Fact]
+    public void LockedStandaloneMeeting_BlocksNonHostLobbyAdmit_AndPreservesAlreadyConnectedMembersOnly()
+    {
+        var peer = new Employee
+        {
+            Id = "emp-peer-lock",
+            FirstName = "Peer",
+            LastName = "Member",
+            IsActive = true,
+            Permissions = [AppPermissions.Meetings.View, AppPermissions.Chat.Use]
+        };
+        _employees.Save(peer);
+
+        var created = _meetingService.CreateStandaloneMeeting(_host, new CreateStandaloneMeetingRequest(
+            Title: "Lock Test",
+            RequireLobby: true,
+            AllowAnyMemberToAdmit: true));
+        Assert.True(created.IsSuccess);
+        var meeting = created.Value!.Meeting!;
+        var link = created.Value.Share!.Link;
+        var roomKey = MeetingService.GetRoomKey(MeetingTargetKind.StandaloneMeeting, meeting.Id);
+
+        _voiceState.NotifyVoiceMemberJoined(roomKey, peer.Id);
+        Assert.True(_meetingService.CanModerateLinkLobby(peer, roomKey, link));
+
+        // Locking meeting blocks non-host from admitting guests from lobby, while host can still admit
+        Assert.True(_meetingService.SetMeetingLocked(meeting.Id, true, _host).IsSuccess);
+        Assert.False(_meetingService.CanModerateLinkLobby(peer, roomKey, link));
+        Assert.True(_meetingService.CanModerateLinkLobby(_host, roomKey, link));
+
+        // New member joins are rejected when locked, but already-connected members remain authorized during sync
+        var authDb = new Database(
+            new HrContext(_employees, new TeamRepository(_disk, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["DataPath"] = _tempDir }).Build()), null!),
+            new CommunicationContext(_channels, null!, null!, null!, null!, null!, companyProfile: _companyProfile, meetingRooms: _meetings),
+            new CoreContext(_companyProfile, null!, null!, _systemConfigs, null!, null!, externalShareLinks: _links, externalGuestSessions: _sessions));
+        var meetingAuth = new MeetingAuthorizationService(authDb, _shareService, _voiceState, _defaultChatAuth, _defaultPrivacyService);
+        Assert.False(meetingAuth.IsMemberAuthorizedForMeetingRoom(roomKey, peer, out _, allowIfLocked: false));
+        Assert.True(meetingAuth.IsMemberAuthorizedForMeetingRoom(roomKey, peer, out _, allowIfLocked: true));
     }
 
     public void Dispose()

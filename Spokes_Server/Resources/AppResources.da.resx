@@ -398,19 +398,9 @@
     <value>{0} af {1}</value>
 
   </data>
-  <data name="{0} people" xml:space="preserve">
-
-    <value>{0} personer</value>
-
-  </data>
   <data name="{0} permission(s)" xml:space="preserve">
 
     <value>{0} tilladelse(r)</value>
-
-  </data>
-  <data name="{0} person" xml:space="preserve">
-
-    <value>{0} person</value>
 
   </data>
   <data name="{0} Profile" xml:space="preserve">
@@ -761,11 +751,6 @@
   <data name="Album deleted" xml:space="preserve">
 
     <value>Album slettet</value>
-
-  </data>
-  <data name="Album Shared With" xml:space="preserve">
-
-    <value>Album delt med</value>
 
   </data>
   <data name="Albums shared with you by other members will appear here." xml:space="preserve">
@@ -1238,16 +1223,6 @@
     <value>Skift udbyder</value>
 
   </data>
-  <data name="Channel" xml:space="preserve">
-
-    <value>Kanal</value>
-
-  </data>
-  <data name="Channel access removed." xml:space="preserve">
-
-    <value>Kanaladgang fjernet.</value>
-
-  </data>
   <data name="Channel archived" xml:space="preserve">
 
     <value>Kanal arkiveret</value>
@@ -1288,11 +1263,6 @@
     <value>Kanalen er nu offentlig for alle medlemmer</value>
 
   </data>
-  <data name="Channel is now restricted. You can add specific teams and members." xml:space="preserve">
-
-    <value>Kanalen er nu begrænset. Du kan tilføje bestemte teams og medlemmer.</value>
-
-  </data>
   <data name="Channel Name" xml:space="preserve">
 
     <value>Kanalnavn</value>
@@ -1316,11 +1286,6 @@
   <data name="Chat Reactions" xml:space="preserve">
 
     <value>Chatreaktioner</value>
-
-  </data>
-  <data name="Chat Settings" xml:space="preserve">
-
-    <value>Chatindstillinger</value>
 
   </data>
   <data name="Checking for locally stored credentials" xml:space="preserve">
@@ -1466,11 +1431,6 @@
   <data name="Contributors updated" xml:space="preserve">
 
     <value>Bidragydere opdateret</value>
-
-  </data>
-  <data name="Control how {0} can discover and contact one another on this {1}." xml:space="preserve">
-
-    <value>Styr, hvordan {0} kan finde og kontakte hinanden på denne {1}.</value>
 
   </data>
   <data name="Copied to clipboard" xml:space="preserve">
@@ -2238,11 +2198,6 @@
     <value>Kunne ikke abonnere på push-notifikationer.</value>
 
   </data>
-  <data name="Failed to unshare channel." xml:space="preserve">
-
-    <value>Kunne ikke fjerne deling med kanal.</value>
-
-  </data>
   <data name="Failed to update calendar categories." xml:space="preserve">
 
     <value>Kunne ikke opdatere kalenderkategorier.</value>
@@ -2426,11 +2381,6 @@
   <data name="Identity" xml:space="preserve">
 
     <value>Identitet</value>
-
-  </data>
-  <data name="Identity Provider" xml:space="preserve">
-
-    <value>Identitetsudbyder</value>
 
   </data>
   <data name="Identity Provider settings saved. A server restart is required for changes to take effect." xml:space="preserve">
@@ -2683,11 +2633,6 @@
     <value>Logdato</value>
 
   </data>
-  <data name="Log In" xml:space="preserve">
-
-    <value>Log ind</value>
-
-  </data>
   <data name="Log Out" xml:space="preserve">
 
     <value>Log ud</value>
@@ -2788,11 +2733,6 @@
     <value>Medie fjernet</value>
 
   </data>
-  <data name="Members with Access" xml:space="preserve">
-
-    <value>Medlemmer med adgang</value>
-
-  </data>
   <data name="Memo" xml:space="preserve">
 
     <value>Talebesked</value>
@@ -2806,11 +2746,6 @@
   <data name="Message" xml:space="preserve">
 
     <value>Send besked</value>
-
-  </data>
-  <data name="Message deleted globally." xml:space="preserve">
-
-    <value>Beskeden er slettet globalt.</value>
 
   </data>
   <data name="Message reported successfully." xml:space="preserve">
@@ -2853,11 +2788,6 @@
     <value>Mobil</value>
 
   </data>
-  <data name="Mobile Login" xml:space="preserve">
-
-    <value>Mobillogin</value>
-
-  </data>
   <data name="Mobile Notifications Paused" xml:space="preserve">
 
     <value>Mobilnotifikationer sat på pause</value>
@@ -2881,11 +2811,6 @@
   <data name="Moderation Dashboard" xml:space="preserve">
 
     <value>Moderationsoversigt</value>
-
-  </data>
-  <data name="Modify Default Order" xml:space="preserve">
-
-    <value>Rediger standardrækkefølge</value>
 
   </data>
   <data name="Mon" xml:space="preserve">
@@ -3243,11 +3168,6 @@
     <value>Ældre sikkerhedskopier slettes automatisk</value>
 
   </data>
-  <data name="Once an administrator links your OpenID account to your {0} profile, you will have full access to Spokes." xml:space="preserve">
-
-    <value>Når en administrator knytter din OpenID-konto til din profil som {0}, får du fuld adgang til Spokes.</value>
-
-  </data>
   <data name="Online" xml:space="preserve">
 
     <value>Online</value>
@@ -3286,11 +3206,6 @@
   <data name="Only when you're @mentioned" xml:space="preserve">
 
     <value>Kun når du bliver @nævnt</value>
-
-  </data>
-  <data name="Only you will see this event unless shared with {0} or other people." xml:space="preserve">
-
-    <value>Kun du kan se denne begivenhed, medmindre den deles med {0} eller andre personer.</value>
 
   </data>
   <data name="Open" xml:space="preserve">
@@ -3378,11 +3293,6 @@
     <value>Tilladelser</value>
 
   </data>
-  <data name="Permissions Count" xml:space="preserve">
-
-    <value>Antal tilladelser</value>
-
-  </data>
   <data name="person" xml:space="preserve">
 
     <value>person</value>
@@ -3441,11 +3351,6 @@
   <data name="Please select a reason for reporting this message." xml:space="preserve">
 
     <value>Vælg en årsag til at anmelde denne besked.</value>
-
-  </data>
-  <data name="Please sign in to access the management portal." xml:space="preserve">
-
-    <value>Log ind for at få adgang til administrationsportalen.</value>
 
   </data>
   <data name="Preview" xml:space="preserve">
@@ -3628,16 +3533,6 @@
     <value>Årsag: {0}</value>
 
   </data>
-  <data name="Reattach to Default" xml:space="preserve">
-
-    <value>Nulstil til standard</value>
-
-  </data>
-  <data name="Receive notifications when a user reports a message." xml:space="preserve">
-
-    <value>Modtag notifikationer, når en bruger rapporterer en besked.</value>
-
-  </data>
   <data name="Receive notifications when another user reacts to your messages." xml:space="preserve">
 
     <value>Modtag notifikationer, når en anden bruger reagerer på dine beskeder.</value>
@@ -3751,11 +3646,6 @@
   <data name="Rename" xml:space="preserve">
 
     <value>Omdøb</value>
-
-  </data>
-  <data name="Reorder Channels" xml:space="preserve">
-
-    <value>Omarranger kanaler</value>
 
   </data>
   <data name="Reply" xml:space="preserve">
@@ -3923,11 +3813,6 @@
     <value>Gem konfiguration</value>
 
   </data>
-  <data name="Save Order" xml:space="preserve">
-
-    <value>Gem rækkefølge</value>
-
-  </data>
   <data name="Save Settings" xml:space="preserve">
 
     <value>Gem indstillinger</value>
@@ -4001,11 +3886,6 @@
   <data name="Search messages" xml:space="preserve">
 
     <value>Søg i beskeder</value>
-
-  </data>
-  <data name="Search Reports..." xml:space="preserve">
-
-    <value>Søg i anmeldelser...</value>
 
   </data>
   <data name="Search..." xml:space="preserve">
@@ -4181,11 +4061,6 @@
   <data name="Shared Calendar Alerts" xml:space="preserve">
 
     <value>Advarsler for delte kalendere</value>
-
-  </data>
-  <data name="Shared Channels" xml:space="preserve">
-
-    <value>Delte kanaler</value>
 
   </data>
   <data name="Shared event reminders updated" xml:space="preserve">
@@ -4506,11 +4381,6 @@
   <data name="This album is no longer available." xml:space="preserve">
 
     <value>Dette album er ikke længere tilgængeligt.</value>
-
-  </data>
-  <data name="This album is not shared with any channels." xml:space="preserve">
-
-    <value>Dette album er ikke delt med nogen kanaler.</value>
 
   </data>
   <data name="this category" xml:space="preserve">
@@ -4863,11 +4733,6 @@
     <value>Bruger blokeret. Vedkommendes beskeder er blevet skjult.</value>
 
   </data>
-  <data name="User Privacy &amp; Discovery" xml:space="preserve">
-
-    <value>Brugerprivatliv og synlighed</value>
-
-  </data>
   <data name="User suspended." xml:space="preserve">
 
     <value>Bruger suspenderet.</value>
@@ -5048,11 +4913,6 @@
     <value>Uger før</value>
 
   </data>
-  <data name="Welcome back. Please log in to continue." xml:space="preserve">
-
-    <value>Velkommen tilbage. Log ind for at fortsætte.</value>
-
-  </data>
   <data name="Welcome to Spokes! Before we begin, please review and accept our End User License Agreement." xml:space="preserve">
 
     <value>Velkommen til Spokes! Før vi begynder, bedes du gennemgå og acceptere vores slutbrugerlicensaftale.</value>
@@ -5218,11 +5078,6 @@
     <value>Hele {0}</value>
 
   </data>
-  <data name="{0}-wide events are restricted to administrators by server privacy policy." xml:space="preserve">
-
-    <value>Begivenheder for hele {0} er begrænset til administratorer af serverens privatlivspolitik.</value>
-
-  </data>
   <data name="A restricted channel must have at least one {0} or {1}. Switch access type to Public if you want everyone to access." xml:space="preserve">
 
     <value>En begrænset kanal skal have mindst ét valg ({0} eller {1}). Skift adgangstype til Offentlig, hvis alle skal have adgang.</value>
@@ -5236,21 +5091,6 @@
   <data name="Add Contact" xml:space="preserve">
 
     <value>Tilføj kontakt</value>
-
-  </data>
-  <data name="Admin Visibility" xml:space="preserve">
-
-    <value>Administratorsynlighed</value>
-
-  </data>
-  <data name="All (Everyone visible)" xml:space="preserve">
-
-    <value>Alle (alle er synlige)</value>
-
-  </data>
-  <data name="All Admins Discoverable" xml:space="preserve">
-
-    <value>Alle administratorer kan findes</value>
 
   </data>
   <data name="Are you sure you want to delete the {0} '{1}'? This action cannot be undone. Any OpenID accounts linked to this {0} will be unlinked." xml:space="preserve">
@@ -5268,11 +5108,6 @@
     <value>Er du sikker på, at du vil fjerne {0} fra dine kontakter? I vil ikke længere kunne sende beskeder til eller se hinanden, medmindre I tilføjer hinanden igen.</value>
 
   </data>
-  <data name="Base Network Scope" xml:space="preserve">
-
-    <value>Grundlæggende netværksomfang</value>
-
-  </data>
   <data name="Contact added successfully!" xml:space="preserve">
 
     <value>Kontakten blev tilføjet!</value>
@@ -5286,21 +5121,6 @@
   <data name="Contacts Only" xml:space="preserve">
 
     <value>Kun kontakter</value>
-
-  </data>
-  <data name="Custom Configuration" xml:space="preserve">
-
-    <value>Brugerdefineret konfiguration</value>
-
-  </data>
-  <data name="Designated Admins Only" xml:space="preserve">
-
-    <value>Kun udpegede administratorer</value>
-
-  </data>
-  <data name="Designated Support Admins" xml:space="preserve">
-
-    <value>Udpegede supportadministratorer</value>
 
   </data>
   <data name="Disabled" xml:space="preserve">
@@ -5321,11 +5141,6 @@
   <data name="Exact Email Only" xml:space="preserve">
 
     <value>Kun nøjagtig e-mail</value>
-
-  </data>
-  <data name="Hidden (Follows base scope)" xml:space="preserve">
-
-    <value>Skjult (følger grundlæggende omfang)</value>
 
   </data>
   <data name="Link to this {0}" xml:space="preserve">
@@ -5363,34 +5178,14 @@
     <value>Der er ingen OpenID-konti knyttet til {0}.</value>
 
   </data>
-  <data name="None (Isolated)" xml:space="preserve">
-
-    <value>Ingen (isoleret)</value>
-
-  </data>
   <data name="Open Partial Search" xml:space="preserve">
 
     <value>Åben delvis søgning</value>
 
   </data>
-  <data name="Out-of-Band Discovery Method" xml:space="preserve">
-
-    <value>Ekstern søgemetode</value>
-
-  </data>
   <data name="Phone Number" xml:space="preserve">
 
     <value>Telefonnummer</value>
-
-  </data>
-  <data name="Privacy Preset" xml:space="preserve">
-
-    <value>Forudindstilling for privatliv</value>
-
-  </data>
-  <data name="Private Contacts Only (No directory; connect via exact credentials)" xml:space="preserve">
-
-    <value>Kun private kontakter (ingen oversigt; opret forbindelse via nøjagtige oplysninger)</value>
 
   </data>
   <data name="Remove Contact" xml:space="preserve">
@@ -5403,19 +5198,9 @@
     <value>Fjernede {0} fra kontakter.</value>
 
   </data>
-  <data name="Same {0} Only" xml:space="preserve">
-
-    <value>Kun samme {0}</value>
-
-  </data>
   <data name="Search Contacts..." xml:space="preserve">
 
     <value>Søg i kontakter...</value>
-
-  </data>
-  <data name="This event is marked &lt;strong&gt;{0}-Wide&lt;/strong&gt; and will appear on all {0} calendars. You can still tag specific attendees or {1} below." xml:space="preserve">
-
-    <value>Denne begivenhed er markeret som &lt;strong&gt;Hele {0}&lt;/strong&gt; og vil blive vist i alle {0}-kalendere. Du kan stadig tagge bestemte deltagere eller {1} nedenfor.</value>
 
   </data>
   <data name="User is already in your contacts." xml:space="preserve">
@@ -5523,16 +5308,6 @@
     <value>Deaktiveret (ingen offentlige kanaler)</value>
 
   </data>
-  <data name="Public channels on this server are restricted to announcements only. Only authorized users or teams can post." xml:space="preserve">
-
-    <value>Offentlige kanaler på denne server er begrænset til kun meddelelser. Kun autoriserede brugere eller teams kan sende beskeder.</value>
-
-  </data>
-  <data name="Public Channels Policy" xml:space="preserve">
-
-    <value>Politik for offentlige kanaler</value>
-
-  </data>
   <data name="User identities are hidden in this channel." xml:space="preserve">
 
     <value>Brugeridentiteter er skjult i denne kanal.</value>
@@ -5543,139 +5318,9 @@
     <value>Offentlige kanaler skal forblive kun til annoncering i henhold til serverpolitikken.</value>
 
   </data>
-  <data name="Channel Audience" xml:space="preserve">
-
-    <value>Kanalens målgruppe</value>
-
-  </data>
   <data name="Public Audience" xml:space="preserve">
 
     <value>Offentlig målgruppe</value>
-
-  </data>
-  <data name="Public Channel" xml:space="preserve">
-
-    <value>Offentlig kanal</value>
-
-  </data>
-  <data name="This album is shared with an announcement or public channel and is accessible to all members with channel access." xml:space="preserve">
-
-    <value>Dette album er delt med en meddelelses- eller offentlig kanal og er tilgængeligt for alle medlemmer med adgang til kanalen.</value>
-
-  </data>
-  <data name="Active Preset:" xml:space="preserve">
-
-    <value>Aktiv forudindstilling:</value>
-
-  </data>
-  <data name="Calendar &amp; Media Sharing" xml:space="preserve">
-
-    <value>Kalender- og mediedeling</value>
-
-  </data>
-  <data name="Control event creation permissions and photo album audience visibility." xml:space="preserve">
-
-    <value>Styr tilladelser til oprettelse af begivenheder og målgruppesynlighed for fotoalbum.</value>
-
-  </data>
-  <data name="Custom Configuration Active" xml:space="preserve">
-
-    <value>Brugerdefineret konfiguration aktiv</value>
-
-  </data>
-  <data name="Customize Settings" xml:space="preserve">
-
-    <value>Tilpas indstillinger</value>
-
-  </data>
-  <data name="Individual privacy, channel, and discovery policies can be customized below." xml:space="preserve">
-
-    <value>Individuelle politikker for privatliv, kanaler og søgbarhed kan tilpasses nedenfor.</value>
-
-  </data>
-  <data name="Manage public channel posting, member roster privacy, and broadcast announcement reactions." xml:space="preserve">
-
-    <value>Administrer opslag i offentlige kanaler, privatliv for medlemslister og reaktioner på meddelelser.</value>
-
-  </data>
-  <data name="Private Contacts Only" xml:space="preserve">
-
-    <value>Kun private kontakter</value>
-
-  </data>
-  <data name="Public Channels &amp; Chat" xml:space="preserve">
-
-    <value>Offentlige kanaler og chat</value>
-
-  </data>
-  <data name="Select administrators who will appear in the directory as reachable support contacts." xml:space="preserve">
-
-    <value>Vælg administratorer, der vises i oversigten som tilgængelige supportkontakter.</value>
-
-  </data>
-  <data name="Staff &amp; Support Access" xml:space="preserve">
-
-    <value>Adgang til personale og support</value>
-
-  </data>
-  <data name="Stealth / Support Only" xml:space="preserve">
-
-    <value>Skjult / kun support</value>
-
-  </data>
-  <data name="{0} + Exact Discovery" xml:space="preserve">
-
-    <value>{0} + præcis søgning</value>
-
-  </data>
-  <data name="{0} + Exact Discovery ({1} silo with exact email or full name lookup)" xml:space="preserve">
-
-    <value>{0} + præcis søgning (silo for {1} med opslag via præcis e-mail eller fulde navn)</value>
-
-  </data>
-  <data name="{0} are isolated from each other and can only discover and contact designated administrators for support." xml:space="preserve">
-
-    <value>{0} er isoleret fra hinanden og kan kun finde og kontakte udpegede administratorer for at få support.</value>
-
-  </data>
-  <data name="{0} are scoped to shared {1}, but can connect across {2} by searching exact emails or full names." xml:space="preserve">
-
-    <value>{0} er begrænset til delte {1}, men kan oprette forbindelse på tværs af {2} ved at søge på præcise e-mailadresser eller fulde navne.</value>
-
-  </data>
-  <data name="{0} are strictly scoped to shared {1}. Directory browsing and out-of-band discovery are disabled." xml:space="preserve">
-
-    <value>{0} er strengt begrænset til delte {1}. Gennemsyn af oversigten og ekstern søgning er deaktiveret.</value>
-
-  </data>
-  <data name="{0} directory and public channels are disabled. {1} only see and reach explicit private contacts." xml:space="preserve">
-
-    <value>Oversigt og offentlige kanaler for {0} er deaktiveret. {1} kan kun se og kontakte udtrykkelige private kontakter.</value>
-
-  </data>
-  <data name="{0} Silo" xml:space="preserve">
-
-    <value>Silo for {0}</value>
-
-  </data>
-  <data name="{0} Silo (Isolated to members within shared {1})" xml:space="preserve">
-
-    <value>Silo for {0} (isoleret til medlemmer i delte {1})</value>
-
-  </data>
-  <data name="All {0} are discoverable across the {1} with open search and directory browsing." xml:space="preserve">
-
-    <value>Alle {0} kan findes på tværs af {1} med åben søgning og gennemsyn af oversigten.</value>
-
-  </data>
-  <data name="Allow {0} Directory Browsing" xml:space="preserve">
-
-    <value>Tillad gennemsyn af oversigt for {0}</value>
-
-  </data>
-  <data name="Allow Regular {0} to Create {1}-Wide Calendar Events" xml:space="preserve">
-
-    <value>Tillad almindelige {0} at oprette kalenderbegivenheder for {1}</value>
 
   </data>
   <data name="Allowed (All {0} can post &amp; chat)" xml:space="preserve">
@@ -5683,54 +5328,9 @@
     <value>Tilladt (alle {0} kan skrive opslag og chatte)</value>
 
   </data>
-  <data name="Allowed (Standard with {0} names)" xml:space="preserve">
-
-    <value>Tilladt (standard med navne på {0})</value>
-
-  </data>
-  <data name="Announcement Only (Staff post, {0} read)" xml:space="preserve">
-
-    <value>Kun meddelelser (personale skriver, {0} læser)</value>
-
-  </data>
-  <data name="Configure default {0} visibility and how {1} find and connect with one another." xml:space="preserve">
-
-    <value>Konfigurer standardsynlighed for {0}, og hvordan {1} finder og opretter forbindelse til hinanden.</value>
-
-  </data>
   <data name="Control whether announcement reactions display {0} names or anonymous counts." xml:space="preserve">
 
     <value>Styr, om reaktioner på meddelelser viser navne på {0} eller anonyme optællinger.</value>
-
-  </data>
-  <data name="Controls whether staff can be discovered even when {0} discovery is restricted." xml:space="preserve">
-
-    <value>Styrer, om personale kan findes, selv når søgning efter {0} er begrænset.</value>
-
-  </data>
-  <data name="Default visibility boundary for {0}." xml:space="preserve">
-
-    <value>Standardgrænse for synlighed for {0}.</value>
-
-  </data>
-  <data name="Define who can participate in public {0} channels." xml:space="preserve">
-
-    <value>Definer, hvem der kan deltage i offentlige kanaler for {0}.</value>
-
-  </data>
-  <data name="Determine if {0} can find administrators and contact support when discovery is limited." xml:space="preserve">
-
-    <value>Afgør, om {0} kan finde administratorer og kontakte support, når søgbarheden er begrænset.</value>
-
-  </data>
-  <data name="Directory &amp; {0} Discovery" xml:space="preserve">
-
-    <value>Oversigt og søgning efter {0}</value>
-
-  </data>
-  <data name="Enable {0} to browse the {1} directory." xml:space="preserve">
-
-    <value>Giv {0} mulighed for at gennemse oversigten for {1}.</value>
 
   </data>
   <data name="Hide Public Channel {0} List" xml:space="preserve">
@@ -5738,39 +5338,9 @@
     <value>Skjul liste over {0} i offentlige kanaler</value>
 
   </data>
-  <data name="Hides viewer and shared {0} lists on photo albums linked to public channels." xml:space="preserve">
-
-    <value>Skjuler lister over seere og delte {0} på fotoalbum, der er knyttet til offentlige kanaler.</value>
-
-  </data>
-  <data name="How {0} find people outside their base network." xml:space="preserve">
-
-    <value>Hvordan {0} finder personer uden for deres basisnetværk.</value>
-
-  </data>
-  <data name="Open (Standard {0} directory and search)" xml:space="preserve">
-
-    <value>Åben (standardoversigt og søgning for {0})</value>
-
-  </data>
-  <data name="Prevents non-admin {0} from viewing the complete roster in public channels." xml:space="preserve">
-
-    <value>Forhindrer {0} uden administratorrettigheder i at se den fulde medlemsliste i offentlige kanaler.</value>
-
-  </data>
   <data name="Restrict Album {0} List on Public Channels" xml:space="preserve">
 
     <value>Begræns albumliste over {0} i offentlige kanaler</value>
-
-  </data>
-  <data name="Stealth / Support Only ({0} can only see and reach staff)" xml:space="preserve">
-
-    <value>Skjult / kun support ({0} kan kun se og kontakte personale)</value>
-
-  </data>
-  <data name="When enabled, standard {0} can schedule events visible on the {1} calendar." xml:space="preserve">
-
-    <value>Når dette er aktiveret, kan almindelige {0} planlægge begivenheder, der er synlige i kalenderen for {1}.</value>
 
   </data>
   <data name="Detecting device status..." xml:space="preserve">
@@ -5996,11 +5566,6 @@
   <data name="Configure real-time exception transmission and debugging options." xml:space="preserve">
 
     <value>Konfigurer realtidsoverførsel af undtagelser og fejlfindingsindstillinger.</value>
-
-  </data>
-  <data name="Configure the system's global identity provider (Built-in Casdoor or External OIDC)." xml:space="preserve">
-
-    <value>Konfigurer systemets globale identitetsudbyder (indbygget Casdoor eller ekstern OIDC).</value>
 
   </data>
   <data name="File Storage &amp; Uploads" xml:space="preserve">
@@ -7158,11 +6723,6 @@
     <value>Beskyttet indhold</value>
 
   </data>
-  <data name="Some selected contributors have not yet set up their Secure Vault. They will be prompted to set up their vault before they can view or contribute media." xml:space="preserve">
-
-    <value>Nogle valgte bidragydere har endnu ikke opsat deres sikre boks. De vil blive bedt om at opsætte deres boks, før de kan se eller bidrage med medier.</value>
-
-  </data>
   <data name="This album is end-to-end encrypted. Enter your vault password to unlock your vault and view photos." xml:space="preserve">
 
     <value>Dette album er ende-til-ende-krypteret. Indtast adgangskoden til din boks for at låse boksen op og se billeder.</value>
@@ -8238,11 +7798,6 @@
     <value>Alle ({0})</value>
 
   </data>
-  <data name="Are you sure you want to permanently remove all resolved and dismissed reports?" xml:space="preserve">
-
-    <value>Er du sikker på, at du vil fjerne alle løste og afviste anmeldelser permanent?</value>
-
-  </data>
   <data name="Clear History" xml:space="preserve">
 
     <value>Ryd historik</value>
@@ -8283,11 +7838,6 @@
     <value>Kunne ikke opdatere brugerstatus.</value>
 
   </data>
-  <data name="History ({0})" xml:space="preserve">
-
-    <value>Historik ({0})</value>
-
-  </data>
   <data name="Moderation history cleared." xml:space="preserve">
 
     <value>Moderationshistorikken er ryddet.</value>
@@ -8301,11 +7851,6 @@
   <data name="No Moderation History" xml:space="preserve">
 
     <value>Ingen moderationshistorik</value>
-
-  </data>
-  <data name="Open ({0})" xml:space="preserve">
-
-    <value>Åbne ({0})</value>
 
   </data>
   <data name="Report removed from history." xml:space="preserve">
@@ -8928,11 +8473,6 @@
     <value>+{0} flere</value>
 
   </data>
-  <data name="No users to display." xml:space="preserve">
-
-    <value>Ingen brugere at vise.</value>
-
-  </data>
   <data name="People" xml:space="preserve">
 
     <value>Personer</value>
@@ -8956,11 +8496,6 @@
   <data name="Channel Configuration" xml:space="preserve">
 
     <value>Kanalkonfiguration</value>
-
-  </data>
-  <data name="Channel Details" xml:space="preserve">
-
-    <value>Kanaloplysninger</value>
 
   </data>
   <data name="Only affects you" xml:space="preserve">
@@ -9793,11 +9328,6 @@
     <value>Kunne ikke opdatere mødelåsen.</value>
 
   </data>
-  <data name="Use a short code (e.g. abcd-efgh) — requires Passcode or Waiting Room." xml:space="preserve">
-
-    <value>Brug en kort kode (f.eks. abcd-efgh) — kræver adgangskode eller venterum.</value>
-
-  </data>
   <data name="Waiting Room (Lobby)" xml:space="preserve">
 
     <value>Venterum (lobby)</value>
@@ -9908,19 +9438,9 @@
     <value>Ikke tilgængelig for krypterede talekanaler.</value>
 
   </data>
-  <data name="Apps &amp; Features" xml:space="preserve">
-
-    <value>Apps og funktioner</value>
-
-  </data>
   <data name="Collapse" xml:space="preserve">
 
     <value>Fold sammen</value>
-
-  </data>
-  <data name="Control whether members can generate public share links (such as guest meetings and voice channel invites) for people without an account. Disabling immediately blocks all existing share links and disconnects active guests." xml:space="preserve">
-
-    <value>Styr, om medlemmer kan oprette offentlige delingslinks (f.eks. gæstemøder og invitationer til talekanaler) for personer uden en konto. Deaktivering blokerer øjeblikkeligt alle eksisterende delingslinks og afbryder aktive gæster.</value>
 
   </data>
   <data name="Disabled in Features" xml:space="preserve">
@@ -9951,11 +9471,6 @@
   <data name="Meetings are currently disabled" xml:space="preserve">
 
     <value>Møder er i øjeblikket deaktiveret</value>
-
-  </data>
-  <data name="Server Administration" xml:space="preserve">
-
-    <value>Serveradministration</value>
 
   </data>
   <data name="{0} - Shared by {1}" xml:space="preserve">
@@ -10063,16 +9578,6 @@
     <value>Giver adgang til kalenderen.</value>
 
   </data>
-  <data name="Allows creating new chat channels." xml:space="preserve">
-
-    <value>Giver tilladelse til at oprette nye chatkanaler.</value>
-
-  </data>
-  <data name="Allows editing all public channels, even if not the creator." xml:space="preserve">
-
-    <value>Giver tilladelse til at redigere alle offentlige kanaler, også selvom du ikke er opretteren.</value>
-
-  </data>
   <data name="Allows using the {0} chat." xml:space="preserve">
 
     <value>Giver tilladelse til at bruge chatten for {0}.</value>
@@ -10081,11 +9586,6 @@
   <data name="Allows viewing and interacting with albums." xml:space="preserve">
 
     <value>Giver tilladelse til at se og interagere med album.</value>
-
-  </data>
-  <data name="Allows viewing archived chat channels." xml:space="preserve">
-
-    <value>Giver tilladelse til at se arkiverede chatkanaler.</value>
 
   </data>
   <data name="Auto-Login User Pool" xml:space="preserve">
@@ -10533,16 +10033,6 @@
     <value>Mappenavn</value>
 
   </data>
-  <data name="Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}." xml:space="preserve">
-
-    <value>Opdatering til den nyeste version vil låse din server. Din nuværende licens tillader ikke opdateringer efter {0}. Du kan enten blive på {0}, så længe du vil, eller du kan købe en ny licens på {1}.</value>
-
-  </data>
-  <data name="Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}." xml:space="preserve">
-
-    <value>Opdatering til den nyeste version vil låse din server. Din demoserver tillader ikke opdateringer efter {0}. Du kan enten blive på {0}, så længe du vil, eller du kan købe en licens på {1}.</value>
-
-  </data>
   <data name="Change Landing Page" xml:space="preserve">
 
     <value>Skift startside</value>
@@ -10708,11 +10198,6 @@
     <value>Aktiver selvstændige video- og stemmemøder. Deaktivering skjuler Møder i navigationen, afslutter aktive møder og deaktiverer mødetilladelser uden at påvirke stemmekanaler.</value>
 
   </data>
-  <data name="Enable the Meetings feature below to allow guest meeting links." xml:space="preserve">
-
-    <value>Aktiver funktionen Møder nedenfor for at tillade gæstemødelinks.</value>
-
-  </data>
   <data name="End the meeting automatically {0} minutes after everyone leaves." xml:space="preserve">
 
     <value>Afslut mødet automatisk {0} minutter efter, at alle har forladt det.</value>
@@ -10798,11 +10283,6 @@
     <value>År</value>
 
   </data>
-  <data name="Allows creating and revoking your own guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Giver tilladelse til at oprette og tilbagekalde dine egne gæsteinvitationslinks på tilgængelige talekanaler.</value>
-
-  </data>
   <data name="Allows creating temporary standalone meetings and managing meetings you host." xml:space="preserve">
 
     <value>Giver tilladelse til at oprette midlertidige enkeltstående møder og administrere møder, du er vært for.</value>
@@ -10811,16 +10291,6 @@
   <data name="Allows managing, locking, ending, and revoking links for any standalone meeting on the {0}." xml:space="preserve">
 
     <value>Giver tilladelse til at administrere, låse, afslutte og tilbagekalde links til ethvert enkeltstående møde på {0}.</value>
-
-  </data>
-  <data name="Allows moderating chat channels (e.g. deleting reported messages and managing voice channel invite links)." xml:space="preserve">
-
-    <value>Giver tilladelse til at moderere chatkanaler (f.eks. slette rapporterede beskeder og administrere invitationslinks til talekanaler).</value>
-
-  </data>
-  <data name="Allows viewing and copying active guest invite links on accessible voice channels." xml:space="preserve">
-
-    <value>Giver tilladelse til at se og kopiere aktive gæsteinvitationslinks på tilgængelige talekanaler.</value>
 
   </data>
   <data name="Allows viewing Meetings in navigation, seeing and joining active meetings, and copying their guest invite links." xml:space="preserve">

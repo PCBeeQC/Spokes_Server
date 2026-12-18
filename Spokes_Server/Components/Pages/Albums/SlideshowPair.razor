@@ -6,6 +6,8 @@
 @using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Core.Services.Communication.Presence
 @using Spokes_Server.Components.Layout
+@using Spokes_Server.Aggregate
+@inject Database Db
 @inject ISlideshowSessionService SessionService
 @inject UserCircuitContext CircuitContext
 @inject IHttpContextAccessor HttpContextAccessor
@@ -447,6 +449,7 @@
         _creatorIp = HttpContextAccessor.HttpContext?.Connection.RemoteIpAddress?.ToString();
 
         SessionService.OnSessionStarted += HandleSessionStarted;
+        SessionService.OnPlaylistUpdated += HandlePlaylistUpdated;
         SessionService.OnSlideChanged += HandleSlideChanged;
         SessionService.OnZoomUpdated += HandleZoomUpdated;
         SessionService.OnVideoControlUpdated += HandleVideoControlUpdated;
@@ -562,6 +565,12 @@
         EndOwnedUnpairedSession();
         _pairingError = null;
 
+        if (!Db.CompanyProfile.Get().IsAlbumsEnabled)
+        {
+            _pairingError = Loc["Albums are disabled by the server administrator."].Value;
+            return;
+        }
+
         try
         {
             string connectionId = $"tv_blazor_{Guid.NewGuid():N}";
@@ -589,6 +598,26 @@
             _showCaptions = payload.ShowCaptions;
             ResetZoom();
             UpdateAmbientBackground(CurrentItem);
+            StateHasChanged();
+            await PreFetchAdjacentItems();
+        });
+    }
+
+    private void HandlePlaylistUpdated(string sessionId, SlideshowStagePayload payload)
+    {
+        if (_currentSession?.SessionId != sessionId) return;
+
+        _ = SafeInvokeAsync(async () =>
+        {
+            var previousId = CurrentItem?.Id;
+            _stagePayload = payload;
+            _currentIndex = payload.InitialIndex;
+            _showCaptions = payload.ShowCaptions;
+            if (!string.Equals(previousId, CurrentItem?.Id, StringComparison.Ordinal))
+            {
+                ResetZoom();
+                UpdateAmbientBackground(CurrentItem);
+            }
             StateHasChanged();
             await PreFetchAdjacentItems();
         });
@@ -827,6 +856,7 @@
         CircuitContext.OnCircuitClosed -= HandleCircuitClosed;
 
         SessionService.OnSessionStarted -= HandleSessionStarted;
+        SessionService.OnPlaylistUpdated -= HandlePlaylistUpdated;
         SessionService.OnSlideChanged -= HandleSlideChanged;
         SessionService.OnZoomUpdated -= HandleZoomUpdated;
         SessionService.OnVideoControlUpdated -= HandleVideoControlUpdated;

@@ -41,7 +41,11 @@ public class Database
     public virtual AlbumRepository Albums => CommunicationContext?.Albums!;
     public virtual PhysicalVoiceRoomRepository PhysicalVoiceRooms => CommunicationContext?.PhysicalVoiceRooms!;
     public virtual ChatPollRepository ChatPolls => CommunicationContext?.ChatPolls!;
+    public virtual ArrivalCheckInRepository ArrivalCheckIns => CommunicationContext?.ArrivalCheckIns!;
     public virtual MeetingRoomRepository MeetingRooms => CommunicationContext?.MeetingRooms!;
+    public virtual ChannelWebhookRepository ChannelWebhooks => CommunicationContext?.ChannelWebhooks!;
+    public virtual BotIntegrationRepository BotIntegrations => CommunicationContext?.BotIntegrations!;
+    public virtual OutgoingWebhookRepository OutgoingWebhooks => CommunicationContext?.OutgoingWebhooks!;
 
     // Core Bounded Context
     public virtual CompanyProfileRepository CompanyProfile => CoreContext?.CompanyProfile!;
@@ -52,6 +56,9 @@ public class Database
     public virtual DemoConfigRepository DemoConfigs => CoreContext?.DemoConfigs!;
     public virtual ExternalShareLinkRepository ExternalShareLinks => CoreContext?.ExternalShareLinks!;
     public virtual ExternalGuestSessionRepository ExternalGuestSessions => CoreContext?.ExternalGuestSessions!;
+    public virtual SiloRepository Silos => CoreContext?.Silos!;
+    public virtual SiloInviteLinkRepository SiloInviteLinks => CoreContext?.SiloInviteLinks!;
+    public virtual SiloJoinRequestRepository SiloJoinRequests => CoreContext?.SiloJoinRequests!;
 
     // Decomposed Module Configurations
     public virtual ChatConfig ChatConfig => CommunicationContext?.GetChatConfig() ?? new ChatConfig();
@@ -59,6 +66,7 @@ public class Database
     public virtual BrandingConfig Branding => CoreContext?.GetBranding() ?? new BrandingConfig();
     public virtual ContactConfig Contact => CoreContext?.GetContact() ?? new ContactConfig();
     public virtual ExternalShareConfig ExternalShare => CoreContext?.GetExternalShare() ?? new ExternalShareConfig();
+    public virtual IntegrationsConfig Integrations => CommunicationContext?.GetIntegrationsConfig() ?? new IntegrationsConfig();
 
     /// <summary>
     /// Protected parameterless constructor strictly reserved for mock proxy frameworks (e.g. Moq).

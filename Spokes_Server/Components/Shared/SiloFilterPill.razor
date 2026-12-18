@@ -1,0 +1,62 @@
+@namespace Spokes_Server.Components.Shared
+@using Spokes_Server.Core.Models.Core
+
+@{
+    var accent = Silo != null ? SiloConstants.ResolveColor(Silo.Color) : null;
+    var icon = Silo != null ? SiloConstants.ResolveIcon(Silo.Icon) : Icon;
+    var displayName = Silo?.Name ?? Label;
+    var inlineStyle = !IsMuted && !string.IsNullOrWhiteSpace(accent) ? $"--silo-accent: {accent};" : null;
+    var cssClass = $"spokes-silo-pill {(IsActive ? "is-active" : "")} {(IsStatic ? "is-static" : "")} {(IsMuted ? "is-muted" : "")} {Class}";
+}
+
+@if (IsStatic)
+{
+    <span class="@cssClass"
+          style="@inlineStyle"
+          title="@displayName"
+          aria-disabled="@(IsMuted ? "true" : null)">
+        @if (!string.IsNullOrWhiteSpace(icon))
+        {
+            <MudIcon Icon="@icon" Class="spokes-silo-pill-icon" />
+        }
+        <span class="spokes-silo-pill-label">@displayName</span>
+        @if (BadgeCount > 0)
+        {
+            <span class="spokes-silo-pill-unread">@(BadgeCount > 99 ? "99+" : BadgeCount.ToString())</span>
+        }
+    </span>
+}
+else
+{
+    <button type="button"
+            role="@Role"
+            aria-selected="@(Role == "tab" ? (IsActive ? "true" : "false") : null)"
+            aria-pressed="@(Role != "tab" ? (IsActive ? "true" : "false") : null)"
+            class="@cssClass"
+            style="@inlineStyle"
+            title="@displayName"
+            @onclick="OnClick">
+        @if (!string.IsNullOrWhiteSpace(icon))
+        {
+            <MudIcon Icon="@icon" Class="spokes-silo-pill-icon" />
+        }
+        <span class="spokes-silo-pill-label">@displayName</span>
+        @if (BadgeCount > 0)
+        {
+            <span class="spokes-silo-pill-unread">@(BadgeCount > 99 ? "99+" : BadgeCount.ToString())</span>
+        }
+    </button>
+}
+
+@code {
+    [Parameter] public Silo? Silo { get; set; }
+    [Parameter] public string Label { get; set; } = string.Empty;
+    [Parameter] public string? Icon { get; set; }
+    [Parameter] public bool IsActive { get; set; }
+    [Parameter] public bool IsStatic { get; set; }
+    [Parameter] public bool IsMuted { get; set; }
+    [Parameter] public int BadgeCount { get; set; }
+    [Parameter] public string Role { get; set; } = "tab";
+    [Parameter] public string Class { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnClick { get; set; }
+}

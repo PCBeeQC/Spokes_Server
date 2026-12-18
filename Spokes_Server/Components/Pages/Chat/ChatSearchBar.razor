@@ -260,27 +260,60 @@
         StateHasChanged();
     }
 
+    private CancellationTokenSource? _searchCts;
+    private const int MaxSearchQueryLength = 256;
+    private const int MaxHighlightTerms = 8;
+
     private async Task OnSearchChanged(string query)
     {
-        _searchQuery = query;
-        if (string.IsNullOrWhiteSpace(query) || string.IsNullOrEmpty(ChannelId) || string.IsNullOrEmpty(CurrentUserId))
+        _searchQuery = query != null && query.Length > MaxSearchQueryLength
+            ? query[..MaxSearchQueryLength]
+            : (query ?? string.Empty);
+
+        var prevCts = _searchCts;
+        _searchCts = null;
+        if (prevCts != null)
+        {
+            try { prevCts.Cancel(); } catch { }
+            prevCts.Dispose();
+        }
+
+        if (string.IsNullOrWhiteSpace(_searchQuery) || string.IsNullOrEmpty(ChannelId) || string.IsNullOrEmpty(CurrentUserId))
         {
             _searchResults = null;
             return;
         }
 
-        string? privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
-        _searchResults = await ChatSecurityService.SecureSearchMessagesAsync(ChannelId, query, CurrentUserId, privateKey);
-
-        // Hide autocomplete when search results arrive
-        if (_searchResults != null && _searchResults.Any())
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        try
         {
-            _showSuggestions = false;
+            string? privateKey = ScopedKeystore.IsUnlocked ? ScopedKeystore.GetPrivateKey() : null;
+            var results = await ChatSecurityService.SecureSearchMessagesAsync(ChannelId, _searchQuery, CurrentUserId, privateKey, cts.Token);
+            if (cts.IsCancellationRequested) return;
+            _searchResults = results;
+
+            // Hide autocomplete when search results arrive
+            if (_searchResults != null && _searchResults.Any())
+            {
+                _showSuggestions = false;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer keystroke
         }
     }
 
     private void ClearSearch()
     {
+        var prevCts = _searchCts;
+        _searchCts = null;
+        if (prevCts != null)
+        {
+            try { prevCts.Cancel(); } catch { }
+            prevCts.Dispose();
+        }
         _searchQuery = "";
         _searchResults = null;
         _showSuggestions = false;
@@ -295,32 +328,41 @@
 
     private MarkupString HighlightMatch(string text)
     {
-        if (string.IsNullOrWhiteSpace(_searchQuery))
+        if (string.IsNullOrEmpty(text))
+            return new MarkupString(string.Empty);
+
+        var boundedQuery = _searchQuery.Length > MaxSearchQueryLength ? _searchQuery[..MaxSearchQueryLength] : _searchQuery;
+        if (string.IsNullOrWhiteSpace(boundedQuery))
             return new MarkupString(System.Net.WebUtility.HtmlEncode(text));
 
-        var parsed = ChatSearchQueryParser.Parse(_searchQuery);
-        var terms = parsed.TextTerms;
+        var terms = ChatSearchQueryParser.Parse(boundedQuery).TextTerms
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(MaxHighlightTerms)
+            .ToList();
 
-        if (terms.Count == 0)
-        {
+        var spans = terms
+            .Select(t => (Start: text.IndexOf(t, StringComparison.OrdinalIgnoreCase), Len: t.Length))
+            .Where(s => s.Start >= 0)
+            .OrderBy(s => s.Start)
+            .ThenByDescending(s => s.Len)
+            .ToList();
+        if (spans.Count == 0)
             return new MarkupString(System.Net.WebUtility.HtmlEncode(text));
-        }
 
-        var escaped = System.Net.WebUtility.HtmlEncode(text);
-
-        foreach (var term in terms)
+        var sb = new System.Text.StringBuilder(text.Length + spans.Count * 96);
+        int cursor = 0;
+        foreach (var (start, len) in spans)
         {
-            var escapedTerm = System.Net.WebUtility.HtmlEncode(term);
-            var idx = escaped.IndexOf(escapedTerm, StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                var before = escaped[..idx];
-                var match = escaped.Substring(idx, escapedTerm.Length);
-                var after = escaped[(idx + escapedTerm.Length)..];
-                escaped = $"{before}<mark style=\"background: var(--mud-palette-warning-lighten); padding: 0 2px; border-radius: 2px;\">{match}</mark>{after}";
-            }
+            int s = Math.Max(start, cursor), e = start + len;
+            if (s >= e) continue;
+            if (s > cursor) sb.Append(System.Net.WebUtility.HtmlEncode(text[cursor..s]));
+            sb.Append("<mark style=\"background: var(--mud-palette-warning-lighten); padding: 0 2px; border-radius: 2px;\">")
+              .Append(System.Net.WebUtility.HtmlEncode(text[s..e]))
+              .Append("</mark>");
+            cursor = e;
         }
-
-        return new MarkupString(escaped);
+        if (cursor < text.Length) sb.Append(System.Net.WebUtility.HtmlEncode(text[cursor..]));
+        return new MarkupString(sb.ToString());
     }
 }

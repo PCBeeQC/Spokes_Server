@@ -28,4 +28,15 @@ public class ChatCategory : IDataEntity
     /// Determines if this is an undeletable system category.
     /// </summary>
     public bool IsSystem { get; set; }
+
+    /// <summary>
+    /// Owning Silo ID for silo-scoped channel categories (both each silo's default bucket and custom categories).
+    /// Null for server-wide system buckets (Projects, Teams, Group Chats, Direct Messages, Archived).
+    /// </summary>
+    public string? SiloId { get; set; }
+
+    /// <summary>
+    /// True when this category is the primary default channel bucket for its owning Silo.
+    /// </summary>
+    public bool IsSiloDefault { get; set; }
 }

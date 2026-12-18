@@ -3,7 +3,8 @@
 import {
     voiceState,
     invokeDotNetSafe,
-    isEffectiveLocalMicMuted
+    isEffectiveLocalMicMuted,
+    isLocalMicGateOpen
 } from './voiceState.js';
 
 let _callbacks = {
@@ -37,7 +38,7 @@ export function syncDirectCaptureSource(forceFlush = false) {
     const bridge = getDirectRoomAudioBridge();
     if (!bridge || typeof bridge.setCaptureSource !== 'function') return;
     try {
-        if (!voiceState.directSessionActive || isEffectiveLocalMicMuted()) {
+        if (!voiceState.directSessionActive) {
             bridge.setCaptureSource(null, null, false)?.catch?.(() => {});
             return;
         }
@@ -58,15 +59,12 @@ export function pushDirectRoomControlsUpdate(partial = {}) {
     if (!bridge || typeof bridge.updateControls !== 'function') return;
     try {
         const payload = Object.assign({
-            isMuted: isEffectiveLocalMicMuted(),
+            isMuted: !isLocalMicGateOpen(),
             masterVolume: voiceState.masterVolume,
             peerVolumes: buildDirectPeerVolumesPayload(),
             incomingVoiceNormalization: Boolean(voiceState.incomingVoiceNormalization)
         }, partial);
         bridge.updateControls(payload)?.catch?.(() => {});
-        if ('isMuted' in partial) {
-            syncDirectCaptureSource(false);
-        }
     } catch {}
 }
 
@@ -285,7 +283,7 @@ export async function syncDirectRoomSession(descriptor, isLocalMuted = false) {
     const outputDeviceLabel = await _callbacks.resolveSelectedSpeakerLabel();
 
     const nextFingerprint = buildDirectSessionFingerprint(descriptor, outputDeviceLabel);
-    const effectiveMuted = Boolean(isLocalMuted || isEffectiveLocalMicMuted());
+    const effectiveMuted = Boolean(isLocalMuted || !isLocalMicGateOpen());
     if (voiceState.directSessionActive && nextFingerprint === voiceState.lastDirectSessionFingerprint) {
         pushDirectRoomControlsUpdate({ isMuted: effectiveMuted });
         syncDirectCaptureSource(false);

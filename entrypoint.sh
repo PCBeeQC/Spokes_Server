@@ -19,9 +19,11 @@ if [ -f "$DATA_DIR/casdoor.enabled" ]; then
     echo "Restoring Casdoor configuration from persistent volume..."
     if [ -d "$DATA_DIR/casdoor/conf" ]; then
         cp -r $DATA_DIR/casdoor/conf/* /app/casdoor/conf/ 2>/dev/null || true
+        chmod 600 /app/casdoor/conf/app.conf 2>/dev/null || true
     fi
     if [ -f "$DATA_DIR/casdoor/init_data.json" ]; then
         cp $DATA_DIR/casdoor/init_data.json /app/casdoor/init_data.json 2>/dev/null || true
+        chmod 600 /app/casdoor/init_data.json 2>/dev/null || true
     fi
 fi
 

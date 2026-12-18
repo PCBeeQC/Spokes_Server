@@ -1,0 +1,174 @@
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Silos
+@inject ISiloService SiloService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+@if (TargetSilo == null)
+{
+    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">
+        @Loc["Select a specific silo above to edit its name, description, color, and icon."]
+    </MudAlert>
+}
+else
+{
+    <MudStack Spacing="4">
+        @if (ShowAppearance)
+        {
+            <SettingsCard Title="@Loc["Silo Settings"]"
+                          Icon="@SiloConstants.ResolveIcon(TargetSilo.Icon)"
+                          Description="@Loc["Customize how this silo appears in the sidebar, chips, and invite pages. Each silo uses a unique color and icon."]">
+                <SubtitleContent>
+                    @if (ShowSiloChip)
+                    {
+                        <SiloChip Silo="@TargetSilo" Style="margin-left: 0;" />
+                    }
+                </SubtitleContent>
+                <ChildContent>
+                <SiloAppearanceEditor ExcludeSiloId="@TargetSilo.Id"
+                                      @bind-Name="_name"
+                                      @bind-Description="_description"
+                                      @bind-Color="_color"
+                                      @bind-Icon="_icon"
+                                      Disabled="@_isSaving" />
+
+                <div class="d-flex align-center justify-end gap-2 mt-4">
+                    <MudButton Variant="Variant.Text"
+                               Size="Size.Small"
+                               Disabled="@(!HasChanges || _isSaving)"
+                               OnClick="ResetForm">
+                        @Loc["Reset"]
+                    </MudButton>
+                    <MudButton Variant="Variant.Filled"
+                               Color="Color.Primary"
+                               Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.Save"
+                               Disabled="@(!HasChanges || string.IsNullOrWhiteSpace(_name) || _isSaving)"
+                               OnClick="SaveAppearanceAsync">
+                        @if (_isSaving)
+                        {
+                            <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                        }
+                        @Loc["Save Changes"]
+                    </MudButton>
+                </div>
+                </ChildContent>
+            </SettingsCard>
+        }
+
+        @if (ShowDangerZone && SiloService.CanManageAllSilos(CurrentUser) && !TargetSilo.IsDefault && SiloService.GetAllSilos().Count > 1)
+        {
+            <SettingsCard Title="@Loc["Danger Zone"]"
+                          Icon="@Icons.Material.Filled.Warning"
+                          Description="@Loc["Deleting a silo permanently removes its channels, messages, and invite links."]">
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Error"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.Delete"
+                           Disabled="@_isSaving"
+                           OnClick="DeleteSiloAsync">
+                    @string.Format(Loc["Delete '{0}'"].Value, TargetSilo.Name)
+                </MudButton>
+            </SettingsCard>
+        }
+    </MudStack>
+}
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public Silo? TargetSilo { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public bool ShowSiloChip { get; set; } = true;
+    [Parameter] public bool ShowAppearance { get; set; } = true;
+    [Parameter] public bool ShowDangerZone { get; set; } = true;
+
+    private string? _loadedSiloId;
+    private string _name = string.Empty;
+    private string _description = string.Empty;
+    private string _color = SiloConstants.DefaultColor;
+    private string? _icon = SiloConstants.DefaultIcon;
+    private bool _isSaving;
+
+    private bool HasChanges =>
+        TargetSilo != null &&
+        (!string.Equals(_name.Trim(), TargetSilo.Name.Trim(), StringComparison.Ordinal) ||
+         !string.Equals((_description ?? string.Empty).Trim(), (TargetSilo.Description ?? string.Empty).Trim(), StringComparison.Ordinal) ||
+         !string.Equals(SiloConstants.ResolveColor(_color), SiloConstants.ResolveColor(TargetSilo.Color), StringComparison.OrdinalIgnoreCase) ||
+         !string.Equals(SiloConstants.ResolveIcon(_icon), SiloConstants.ResolveIcon(TargetSilo.Icon), StringComparison.Ordinal));
+
+    protected override void OnParametersSet()
+    {
+        if (TargetSilo == null)
+        {
+            _loadedSiloId = null;
+            return;
+        }
+
+        if (!string.Equals(_loadedSiloId, TargetSilo.Id, StringComparison.Ordinal))
+        {
+            _loadedSiloId = TargetSilo.Id;
+            ResetForm();
+        }
+    }
+
+    private void ResetForm()
+    {
+        if (TargetSilo == null) return;
+        _name = TargetSilo.Name;
+        _description = TargetSilo.Description ?? string.Empty;
+        _color = SiloConstants.ResolveColor(TargetSilo.Color);
+        _icon = SiloConstants.ResolveIcon(TargetSilo.Icon);
+    }
+
+    private async Task SaveAppearanceAsync()
+    {
+        if (CurrentUser == null || TargetSilo == null || string.IsNullOrWhiteSpace(_name)) return;
+
+        _isSaving = true;
+        try
+        {
+            var res = SiloService.UpdateSiloAppearance(
+                TargetSilo.Id,
+                new UpdateSiloAppearanceRequest(_name, _description, _icon, _color),
+                CurrentUser.Id);
+
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to update silo."].Value, Severity.Error);
+                return;
+            }
+
+            Snackbar.Add(string.Format(Loc["Updated silo '{0}'."].Value, res.Value!.Name), Severity.Success);
+            await OnChanged.InvokeAsync();
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+
+    private async Task DeleteSiloAsync()
+    {
+        if (CurrentUser == null || TargetSilo == null || TargetSilo.IsDefault) return;
+
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Delete Silo?"].Value,
+            string.Format(Loc["Permanently delete silo '{0}' and all of its channels and invite links? This cannot be undone."].Value, TargetSilo.Name),
+            yesText: Loc["Delete"].Value,
+            cancelText: Loc["Cancel"].Value);
+
+        if (confirmed == true)
+        {
+            var res = await SiloService.DeleteSiloAsync(TargetSilo.Id, CurrentUser.Id);
+            if (!res.IsSuccess)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete silo."].Value, Severity.Error);
+                return;
+            }
+
+            Snackbar.Add(string.Format(Loc["Deleted silo '{0}'."].Value, TargetSilo.Name), Severity.Success);
+            await OnChanged.InvokeAsync();
+        }
+    }
+}

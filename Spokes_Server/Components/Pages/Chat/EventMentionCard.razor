@@ -319,7 +319,41 @@ else
 
         var parameters = new DialogParameters { ["Event"] = authorized, ["IsNew"] = false };
         var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true };
-        await DialogService.ShowAsync<CalendarEventDialog>(Loc["Event Details"].Value, parameters, options);
+        var dialog = await DialogService.ShowAsync<CalendarEventDialog>(Loc["Event Details"].Value, parameters, options);
+        var result = await dialog.Result;
+
+        if (result != null && !result.Canceled)
+        {
+            var actionUser = ResolveLiveCurrentUser();
+            var persistedEvent = CalendarService.GetEventById(authorized.Id) ?? authorized;
+            if (actionUser == null || !CalendarService.CanUserEditEvent(persistedEvent, actionUser))
+            {
+                Snackbar.Add(Loc["You do not have permission to modify this calendar event."].Value, Severity.Warning);
+                return;
+            }
+
+            try
+            {
+                if (result.Data is CalendarEvent savedEvent)
+                {
+                    CalendarService.SaveEvent(savedEvent, actionUser.Id);
+                    _event = ResolveAuthorizedEvent(CalendarService.GetEventById(savedEvent.Id));
+                    Snackbar.Add(Loc["Event saved"].Value, Severity.Success);
+                }
+                else
+                {
+                    CalendarService.DeleteEvent(persistedEvent.Id, actionUser.Id);
+                    _event = null;
+                    Snackbar.Add(Loc["Event deleted"].Value, Severity.Success);
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Snackbar.Add(Loc["You do not have permission to modify this calendar event."].Value, Severity.Warning);
+            }
+
+            StateHasChanged();
+        }
     }
 
     public override ValueTask DisposeAsync()

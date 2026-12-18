@@ -37,7 +37,7 @@
 
     private async Task OnNotificationLevelChanged(string level)
     {
-        _notificationLevel = level;
+        _notificationLevel = string.IsNullOrWhiteSpace(level) ? null : level;
         await OnNotificationLevelChangedCallback.InvokeAsync(level);
     }
 

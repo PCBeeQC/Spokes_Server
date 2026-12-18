@@ -32,6 +32,14 @@ public class VoiceStateService
         int VideoHeight,
         int VideoFps);
 
+    public readonly record struct VoiceParticipantIdleSnapshot(
+        string UserId,
+        string? SessionId,
+        DateTime LastHumanActivityUtc,
+        bool IsActivelySpeaking,
+        bool HasActiveVideoOrScreen,
+        bool IdleWarningSent);
+
     private sealed class VoiceParticipantState
     {
         public string? SessionId;
@@ -51,6 +59,8 @@ public class VoiceStateService
         public int VideoHeight;
         public int VideoFps;
         public DateTime LastActivityUtc;
+        public DateTime LastHumanActivityUtc;
+        public bool IdleWarningSent;
     }
 
     private readonly record struct ClosedVoiceSessionEntry(
@@ -91,21 +101,26 @@ public class VoiceStateService
             GetGuestParticipantDisplayName(roomKey, participantId),
             fallbackName);
 
-    public void RemoveGuestParticipantDisplayName(string roomKey, string guestIdentity)
-    {
-        if (string.IsNullOrWhiteSpace(roomKey) || string.IsNullOrWhiteSpace(guestIdentity)) return;
-        lock (_voiceLock)
-        {
-            _guestDisplayNames.Remove((roomKey, guestIdentity));
-        }
-    }
-
     public event Action<string, string>? VoiceMemberJoined;
     public event Action<string, string>? VoiceMemberLeft;
     public event Action<string, string[]>? VoiceActiveSpeakersChanged;
     public event Action<string, string, bool>? VoiceUserMutedChanged;
     public event Action<string, string, VoiceParticipantMediaState>? VoiceUserMediaStateChanged;
+    public event Action<string, string, int>? VoiceMemberIdleWarning;
+    public event Action<string, string>? VoiceMemberIdleCleared;
+    public event Action<string, string>? VoiceMemberIdleDisconnected;
     public event Action? PhysicalRoomsChanged;
+
+    private static bool MarkHumanActivityLocked(VoiceParticipantState state, DateTime nowUtc)
+    {
+        state.LastHumanActivityUtc = nowUtc;
+        if (state.IdleWarningSent)
+        {
+            state.IdleWarningSent = false;
+            return true;
+        }
+        return false;
+    }
 
     public void NotifyPhysicalRoomsChanged() => PhysicalRoomsChanged?.Invoke();
 
@@ -142,8 +157,9 @@ public class VoiceStateService
         return true;
     }
 
-    public bool IsVoiceSessionClosed(string? voiceSessionId)
+    private bool TryGetClosedVoiceSession(string? voiceSessionId, out ClosedVoiceSessionEntry entry)
     {
+        entry = default;
         if (string.IsNullOrWhiteSpace(voiceSessionId))
         {
             return false;
@@ -154,41 +170,18 @@ public class VoiceStateService
         lock (_voiceLock)
         {
             PruneClosedVoiceSessionsLocked(nowUtc);
-            return _closedVoiceSessionIds.ContainsKey(trimmed);
+            return _closedVoiceSessionIds.TryGetValue(trimmed, out entry);
         }
     }
 
-    public DateTime? GetVoiceSessionClosedAtUtc(string? voiceSessionId)
-    {
-        if (string.IsNullOrWhiteSpace(voiceSessionId))
-        {
-            return null;
-        }
+    public bool IsVoiceSessionClosed(string? voiceSessionId) =>
+        TryGetClosedVoiceSession(voiceSessionId, out _);
 
-        string trimmed = voiceSessionId.Trim();
-        DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
-        lock (_voiceLock)
-        {
-            PruneClosedVoiceSessionsLocked(nowUtc);
-            return _closedVoiceSessionIds.TryGetValue(trimmed, out var entry) ? entry.ClosedAtUtc : null;
-        }
-    }
+    public DateTime? GetVoiceSessionClosedAtUtc(string? voiceSessionId) =>
+        TryGetClosedVoiceSession(voiceSessionId, out var entry) ? entry.ClosedAtUtc : null;
 
-    public bool IsVoiceSessionExplicitlyClosed(string? voiceSessionId)
-    {
-        if (string.IsNullOrWhiteSpace(voiceSessionId))
-        {
-            return false;
-        }
-
-        string trimmed = voiceSessionId.Trim();
-        DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
-        lock (_voiceLock)
-        {
-            PruneClosedVoiceSessionsLocked(nowUtc);
-            return _closedVoiceSessionIds.TryGetValue(trimmed, out var entry) && entry.ExplicitlyClosed;
-        }
-    }
+    public bool IsVoiceSessionExplicitlyClosed(string? voiceSessionId) =>
+        TryGetClosedVoiceSession(voiceSessionId, out var entry) && entry.ExplicitlyClosed;
 
     /// <summary>
     /// Returns true if the given session ID was closed solely by an SFU <c>participant_left</c> webhook
@@ -272,6 +265,10 @@ public class VoiceStateService
                 state.ParticipantSid = normalizedSid;
             }
             state.LastActivityUtc = nowUtc;
+            if (state.LastHumanActivityUtc == default)
+            {
+                state.LastHumanActivityUtc = nowUtc;
+            }
         }
     }
 
@@ -427,6 +424,8 @@ public class VoiceStateService
                     RecordClosedVoiceSessionLocked(state.SessionId, nowUtc);
                     state.JoinChimePlayedSessionId = null;
                     state.ParticipantSid = null;
+                    state.LastHumanActivityUtc = nowUtc;
+                    state.IdleWarningSent = false;
                 }
                 state.SessionId = normalizedSessionId;
             }
@@ -435,6 +434,11 @@ public class VoiceStateService
                 state.ParticipantSid = normalizedSid;
             }
             state.LastActivityUtc = nowUtc;
+            if (added || state.LastHumanActivityUtc == default)
+            {
+                state.LastHumanActivityUtc = nowUtc;
+                state.IdleWarningSent = false;
+            }
         }
         if (added)
         {
@@ -486,6 +490,184 @@ public class VoiceStateService
                 ? state.LastActivityUtc
                 : null;
         }
+    }
+
+    public DateTime? GetVoiceParticipantLastHumanActivityUtc(string channelId, string userId)
+    {
+        if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
+        {
+            return null;
+        }
+
+        lock (_voiceLock)
+        {
+            return _voiceStates.TryGetValue((channelId, userId), out var state) && state.LastHumanActivityUtc != default
+                ? state.LastHumanActivityUtc
+                : null;
+        }
+    }
+
+    /// <summary>
+    /// Records explicit human interaction in a voice call (e.g., clicking "Stay Connected"),
+    /// refreshing both reconnect grace and idle disconnect clocks and clearing any active idle warning.
+    /// </summary>
+    public bool RecordVoiceHumanActivity(string channelId, string userId, string? expectedSessionId = null)
+    {
+        if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
+        {
+            return false;
+        }
+
+        string? normalizedSessionId = string.IsNullOrWhiteSpace(expectedSessionId) ? null : expectedSessionId.Trim();
+        DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        bool warningCleared = false;
+        lock (_voiceLock)
+        {
+            if (!_voiceParticipants.TryGetValue(channelId, out var participants) || !participants.Contains(userId))
+            {
+                return false;
+            }
+            if (!ValidateSessionUnlockedLocked(channelId, userId, normalizedSessionId, nowUtc))
+            {
+                return false;
+            }
+
+            var state = GetOrCreateVoiceStateLocked(channelId, userId);
+            state.LastActivityUtc = nowUtc;
+            warningCleared = MarkHumanActivityLocked(state, nowUtc);
+        }
+
+        if (warningCleared)
+        {
+            VoiceMemberIdleCleared?.Invoke(channelId, userId);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Captures per-participant idle state for a voice channel. Participants who are actively speaking
+    /// or streaming camera/screen share automatically refresh their human activity timestamp so active
+    /// speakers and presenters are never marked idle.
+    /// </summary>
+    public List<VoiceParticipantIdleSnapshot> GetVoiceParticipantIdleSnapshots(string channelId)
+    {
+        if (string.IsNullOrWhiteSpace(channelId))
+        {
+            return [];
+        }
+
+        DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        var snapshots = new List<VoiceParticipantIdleSnapshot>();
+        List<string>? clearedWarningUsers = null;
+
+        lock (_voiceLock)
+        {
+            if (!_voiceParticipants.TryGetValue(channelId, out var participants) || participants.Count == 0)
+            {
+                return snapshots;
+            }
+
+            var activeSpeakers = BuildEffectiveActiveSpeakersLocked(channelId);
+            HashSet<string>? activeSpeakerSet = activeSpeakers.Length > 0
+                ? new HashSet<string>(activeSpeakers, StringComparer.Ordinal)
+                : null;
+
+            foreach (var userId in participants)
+            {
+                if (LiveKitService.IsSyntheticParticipantIdentity(userId))
+                {
+                    continue;
+                }
+
+                var state = GetOrCreateVoiceStateLocked(channelId, userId);
+                if (state.LastHumanActivityUtc == default)
+                {
+                    state.LastHumanActivityUtc = state.LastActivityUtc != default ? state.LastActivityUtc : nowUtc;
+                }
+
+                bool isSpeaking = activeSpeakerSet != null && activeSpeakerSet.Contains(userId);
+                bool hasVideoOrScreen = state.IsCameraOn || state.IsScreenSharing;
+                if (isSpeaking || hasVideoOrScreen)
+                {
+                    if (MarkHumanActivityLocked(state, nowUtc))
+                    {
+                        (clearedWarningUsers ??= []).Add(userId);
+                    }
+                }
+
+                snapshots.Add(new VoiceParticipantIdleSnapshot(
+                    UserId: userId,
+                    SessionId: state.SessionId,
+                    LastHumanActivityUtc: state.LastHumanActivityUtc,
+                    IsActivelySpeaking: isSpeaking,
+                    HasActiveVideoOrScreen: hasVideoOrScreen,
+                    IdleWarningSent: state.IdleWarningSent));
+            }
+        }
+
+        if (clearedWarningUsers != null)
+        {
+            foreach (var uid in clearedWarningUsers)
+            {
+                VoiceMemberIdleCleared?.Invoke(channelId, uid);
+            }
+        }
+
+        return snapshots;
+    }
+
+    /// <summary>
+    /// Atomically marks the one-shot idle warning as sent for the participant's current idle cycle
+    /// and notifies listeners once.
+    /// </summary>
+    public bool TryMarkIdleWarningSent(string channelId, string userId, string? expectedSessionId, int remainingSeconds)
+    {
+        if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
+        {
+            return false;
+        }
+
+        string? normalizedSessionId = string.IsNullOrWhiteSpace(expectedSessionId) ? null : expectedSessionId.Trim();
+        DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+        bool marked = false;
+
+        lock (_voiceLock)
+        {
+            if (!_voiceParticipants.TryGetValue(channelId, out var participants) || !participants.Contains(userId))
+            {
+                return false;
+            }
+            if (!ValidateSessionUnlockedLocked(channelId, userId, normalizedSessionId, nowUtc))
+            {
+                return false;
+            }
+
+            var state = GetOrCreateVoiceStateLocked(channelId, userId);
+            if (state.IdleWarningSent)
+            {
+                return false;
+            }
+
+            state.IdleWarningSent = true;
+            marked = true;
+        }
+
+        if (marked)
+        {
+            VoiceMemberIdleWarning?.Invoke(channelId, userId, Math.Max(1, remainingSeconds));
+        }
+
+        return marked;
+    }
+
+    public void NotifyVoiceMemberIdleDisconnected(string channelId, string userId)
+    {
+        if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
+        {
+            return;
+        }
+
+        VoiceMemberIdleDisconnected?.Invoke(channelId, userId);
     }
 
     public void TouchVoiceParticipantActivity(string channelId, string userId, string? voiceSessionId = null, string? participantSid = null)
@@ -697,6 +879,11 @@ public class VoiceStateService
                 state.SessionId = normalizedSessionId;
             }
             state.LastActivityUtc = nowUtc;
+            if (!isSameSession || state.LastHumanActivityUtc == default)
+            {
+                state.LastHumanActivityUtc = nowUtc;
+                state.IdleWarningSent = false;
+            }
 
             if (!string.IsNullOrWhiteSpace(deviceId))
             {
@@ -731,6 +918,10 @@ public class VoiceStateService
 
             muteChanged = state.IsMuted != isMuted;
             state.IsMuted = isMuted;
+            if (muteChanged)
+            {
+                MarkHumanActivityLocked(state, nowUtc);
+            }
         }
 
         if (muteChanged)
@@ -942,60 +1133,22 @@ public class VoiceStateService
         }
     }
 
-    public void SetUserSpeaking(string channelId, string userId, bool isSpeaking)
-    {
-        if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
-        {
-            return;
-        }
-
-        string[]? updatedSpeakers = null;
-        DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
-        lock (_voiceLock)
-        {
-            var before = BuildEffectiveActiveSpeakersLocked(channelId);
-
-            if (isSpeaking)
-            {
-                if (_voiceStates.TryGetValue((channelId, userId), out var state) && state.IsMuted)
-                {
-                    return;
-                }
-                GetOrCreateVoiceStateLocked(channelId, userId).LastActivityUtc = nowUtc;
-                if (!_activeSpeakersList.TryGetValue(channelId, out var set))
-                {
-                    set = new HashSet<string>(StringComparer.Ordinal);
-                    _activeSpeakersList[channelId] = set;
-                }
-                set.Add(userId);
-            }
-            else if (_activeSpeakersList.TryGetValue(channelId, out var set))
-            {
-                set.Remove(userId);
-                if (set.Count == 0)
-                {
-                    _activeSpeakersList.Remove(channelId);
-                }
-            }
-
-            var after = BuildEffectiveActiveSpeakersLocked(channelId);
-            if (!SpeakerSetsEqual(before, after))
-            {
-                updatedSpeakers = after;
-            }
-        }
-
-        if (updatedSpeakers != null)
-        {
-            VoiceActiveSpeakersChanged?.Invoke(channelId, updatedSpeakers);
-        }
-    }
+    public void SetUserSpeaking(string channelId, string userId, bool isSpeaking) =>
+        SetSpeakingStateCore(channelId, userId, isSpeaking, _activeSpeakersList, skipUnchanged: false);
 
     /// <summary>
     /// Updates authoritative post-isolation speaking state produced by the server-side
     /// <see cref="Spokes_Server.Core.Services.Communication.Voice.Pipeline.PhysicalRoomPipelineStage"/> DSP worker.
     /// </summary>
-    public void SetPhysicalRoomDspSpeaking(string channelId, string userId, bool isSpeaking)
+    public void SetPhysicalRoomDspSpeaking(string channelId, string userId, bool isSpeaking) =>
+        SetSpeakingStateCore(channelId, userId, isSpeaking, _physicalRoomDspSpeakers, skipUnchanged: true);
+
+    private void SetSpeakingStateCore(
+        string channelId,
+        string userId,
+        bool isSpeaking,
+        Dictionary<string, HashSet<string>> targetMap,
+        bool skipUnchanged)
     {
         if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
         {
@@ -1003,6 +1156,7 @@ public class VoiceStateService
         }
 
         string[]? updatedSpeakers = null;
+        bool warningCleared = false;
         DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
         lock (_voiceLock)
         {
@@ -1014,27 +1168,39 @@ public class VoiceStateService
                 {
                     return;
                 }
-                GetOrCreateVoiceStateLocked(channelId, userId).LastActivityUtc = nowUtc;
-                if (!_physicalRoomDspSpeakers.TryGetValue(channelId, out var set))
+                var activeState = GetOrCreateVoiceStateLocked(channelId, userId);
+                activeState.LastActivityUtc = nowUtc;
+                warningCleared = MarkHumanActivityLocked(activeState, nowUtc);
+                if (!targetMap.TryGetValue(channelId, out var set))
                 {
                     set = new HashSet<string>(StringComparer.Ordinal);
-                    _physicalRoomDspSpeakers[channelId] = set;
+                    targetMap[channelId] = set;
                 }
-                if (!set.Add(userId))
+                bool added = set.Add(userId);
+                if (skipUnchanged && !added)
                 {
                     return;
                 }
             }
-            else
+            else if (targetMap.TryGetValue(channelId, out var set))
             {
-                if (!_physicalRoomDspSpeakers.TryGetValue(channelId, out var set) || !set.Remove(userId))
+                bool removed = set.Remove(userId);
+                if (skipUnchanged && !removed)
                 {
                     return;
                 }
+                if (removed && _voiceStates.TryGetValue((channelId, userId), out var activeState))
+                {
+                    warningCleared = MarkHumanActivityLocked(activeState, nowUtc);
+                }
                 if (set.Count == 0)
                 {
-                    _physicalRoomDspSpeakers.Remove(channelId);
+                    targetMap.Remove(channelId);
                 }
+            }
+            else if (skipUnchanged)
+            {
+                return;
             }
 
             var after = BuildEffectiveActiveSpeakersLocked(channelId);
@@ -1044,6 +1210,10 @@ public class VoiceStateService
             }
         }
 
+        if (warningCleared)
+        {
+            VoiceMemberIdleCleared?.Invoke(channelId, userId);
+        }
         if (updatedSpeakers != null)
         {
             VoiceActiveSpeakersChanged?.Invoke(channelId, updatedSpeakers);
@@ -1099,6 +1269,18 @@ public class VoiceStateService
         }
     }
 
+    public List<string> GetUserVoiceChannelIds(string userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) return [];
+        lock (_voiceLock)
+        {
+            return _voiceParticipants
+                .Where(kvp => kvp.Value.Contains(userId))
+                .Select(kvp => kvp.Key)
+                .ToList();
+        }
+    }
+
     public string[] GetActiveSpeakers(string channelId)
     {
         lock (_voiceLock)
@@ -1113,6 +1295,7 @@ public class VoiceStateService
     public bool TrySetUserMuted(string channelId, string userId, bool isMuted, string? expectedSessionId)
     {
         bool changed = false;
+        bool warningCleared = false;
         string[]? updatedSpeakers = null;
         DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
         string? normalizedExpectedSessionId = string.IsNullOrWhiteSpace(expectedSessionId) ? null : expectedSessionId.Trim();
@@ -1128,6 +1311,10 @@ public class VoiceStateService
             state.LastActivityUtc = nowUtc;
             changed = state.IsMuted != isMuted;
             state.IsMuted = isMuted;
+            if (changed)
+            {
+                warningCleared = MarkHumanActivityLocked(state, nowUtc);
+            }
 
             if (isMuted)
             {
@@ -1147,6 +1334,10 @@ public class VoiceStateService
                     updatedSpeakers = afterSpeakers;
                 }
             }
+        }
+        if (warningCleared)
+        {
+            VoiceMemberIdleCleared?.Invoke(channelId, userId);
         }
         if (updatedSpeakers != null)
         {
@@ -1188,6 +1379,7 @@ public class VoiceStateService
         }
 
         bool changed = false;
+        bool warningCleared = false;
         VoiceParticipantMediaState snapshot;
         DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
         string? normalizedExpectedSessionId = string.IsNullOrWhiteSpace(expectedSessionId) ? null : expectedSessionId.Trim();
@@ -1239,6 +1431,11 @@ public class VoiceStateService
                 changed = true;
             }
 
+            if (changed || state.IsCameraOn || state.IsScreenSharing)
+            {
+                warningCleared = MarkHumanActivityLocked(state, nowUtc);
+            }
+
             snapshot = new VoiceParticipantMediaState(
                 state.IsCameraOn,
                 state.IsScreenSharing,
@@ -1247,6 +1444,10 @@ public class VoiceStateService
                 state.VideoFps);
         }
 
+        if (warningCleared)
+        {
+            VoiceMemberIdleCleared?.Invoke(channelId, userId);
+        }
         if (changed)
         {
             VoiceUserMediaStateChanged?.Invoke(channelId, userId, snapshot);

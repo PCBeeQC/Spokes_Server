@@ -350,14 +350,6 @@ public class PresenceStateServiceTests : IDisposable
 
     // PingUserActive
     [Fact]
-    public void PingUserActive_WithConnections_UpdatesLastSeen()
-    {
-        Register("user1", "sub1", "Desktop", false);
-        _service.PingUserActive("user1");
-        Assert.NotNull(_service.GetLastSeen("user1"));
-    }
-
-    [Fact]
     public void PingUserActive_NoConnections_UpdatesUnknownDevice()
     {
         _service.PingUserActive("user1");

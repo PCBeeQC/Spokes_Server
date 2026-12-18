@@ -15,6 +15,7 @@
                  Dense="@Dense"
                  Underline="@Underline"
                  Clearable="@Clearable"
+                 OnClearButtonClick="@HandleClearButtonClick"
                  Disabled="@Disabled"
                  ReadOnly="@ReadOnly"
                  Required="@Required"
@@ -143,6 +144,9 @@
     public Task ClearAsync() => _autocomplete != null ? _autocomplete.ClearAsync() : Task.CompletedTask;
 
     public ValueTask FocusAsync() => _autocomplete != null ? _autocomplete.FocusAsync() : ValueTask.CompletedTask;
+
+    private Task HandleClearButtonClick(MouseEventArgs _) =>
+        _autocomplete != null ? _autocomplete.CloseMenuAsync() : Task.CompletedTask;
 
     private async Task HandleValueChanged(TItem? value)
     {

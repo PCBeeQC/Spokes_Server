@@ -20,9 +20,16 @@ public class OpenIdAccount : IDataEntity
     public override int GetHashCode() => Id?.GetHashCode() ?? base.GetHashCode();
 
     /// <summary>
-    /// The OpenID Connect 'sub' (subject) claim - unique identifier from the IdP.
+    /// The OpenID Connect 'sub' (subject) claim - unique identifier from the IdP
+    /// (or namespaced <c>relay:{provider}:{providerSub}</c> for Spokes Pass relayed social accounts).
     /// </summary>
     public string Sub { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Identity provider identifier (e.g. "oidc", "google", "apple", "facebook", "discord", "microsoft").
+    /// Defaults to "oidc" for backward compatibility with existing accounts.
+    /// </summary>
+    public string Provider { get; set; } = "oidc";
 
     /// <summary>
     /// Display name from the identity provider.

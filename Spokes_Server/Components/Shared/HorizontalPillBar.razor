@@ -1,0 +1,65 @@
+@namespace Spokes_Server.Components.Shared
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div @ref="_barRef"
+     role="@Role"
+     aria-label="@AriaLabel"
+     class="spokes-pill-bar @Class"
+     style="@Style"
+     @attributes="AdditionalAttributes">
+    @ChildContent
+</div>
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public string Role { get; set; } = "tablist";
+    [Parameter] public string? AriaLabel { get; set; }
+    [Parameter] public string Class { get; set; } = string.Empty;
+    [Parameter] public string Style { get; set; } = string.Empty;
+    [Parameter(CaptureUnmatchedValues = true)] public Dictionary<string, object>? AdditionalAttributes { get; set; }
+
+    private ElementReference _barRef;
+    private IJSObjectReference? _module;
+    private bool _disposed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _disposed) return;
+
+        try
+        {
+            var module = await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Shared/HorizontalPillBar.razor.js");
+            if (_disposed)
+            {
+                await module.DisposeAsync();
+                return;
+            }
+            _module = module;
+            await _module.InvokeVoidAsync("initHorizontalPillBar", _barRef);
+        }
+        catch (JSDisconnectedException) { }
+        catch (ObjectDisposedException) { }
+        catch (TaskCanceledException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        var module = _module;
+        _module = null;
+        if (module != null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("disposeHorizontalPillBar", _barRef);
+            }
+            catch { }
+            try
+            {
+                await module.DisposeAsync();
+            }
+            catch { }
+        }
+    }
+}

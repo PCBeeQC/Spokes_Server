@@ -272,7 +272,7 @@ else
 
     private string? EffectiveSessionId => !string.IsNullOrWhiteSpace(SessionId) ? SessionId : CircuitContext?.SessionId;
 
-    private string GetTokenizedUrl(AlbumMedia media, bool isThumbnail = true, bool smallThumb = false)
+    private string GetTokenizedUrl(AlbumMedia media, bool smallThumb = false)
     {
         if (!_canViewAlbums || !_isAvailableInContext || _album == null ||
             string.IsNullOrWhiteSpace(CurrentUserId) || string.IsNullOrWhiteSpace(EffectiveSessionId))

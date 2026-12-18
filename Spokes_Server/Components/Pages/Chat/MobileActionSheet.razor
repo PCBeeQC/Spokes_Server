@@ -59,18 +59,13 @@
 
             if (_module != null && IsOpen)
             {
-                // Slight delay to allow DOM to render the element before querying it
-                await Task.Delay(50);
-                if (IsOpen)
+                try
                 {
-                    try
-                    {
-                        await _module.InvokeVoidAsync("initSwipeToDismiss", _sheetId, _objRef);
-                    }
-                    catch (JSDisconnectedException) { }
-                    catch (TaskCanceledException) { }
-                    catch (ObjectDisposedException) { }
+                    await _module.InvokeVoidAsync("initSwipeToDismiss", _sheetId, _objRef);
                 }
+                catch (JSDisconnectedException) { }
+                catch (TaskCanceledException) { }
+                catch (ObjectDisposedException) { }
             }
         }
         else if (!IsOpen && _wasOpen)
@@ -78,6 +73,11 @@
             _wasOpen = false;
             var popHistory = !_closedByBack;
             _closedByBack = false;
+            if (_module != null)
+            {
+                try { await _module.InvokeVoidAsync("disposeSwipeToDismiss", _sheetId); }
+                catch { }
+            }
             await UnregisterBackStackAsync(popHistory);
         }
     }
@@ -145,10 +145,12 @@
         {
             try
             {
+                await _module.InvokeVoidAsync("disposeSwipeToDismiss", _sheetId);
                 await _module.DisposeAsync();
             }
             catch (JSDisconnectedException) { /* Circuit already gone */ }
             catch (TaskCanceledException) { }
+            catch (ObjectDisposedException) { }
         }
     }
 }

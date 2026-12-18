@@ -1,0 +1,69 @@
+@namespace Spokes_Server.Components.Shared
+@using Spokes_Server.Core.Helpers
+@using Spokes_Server.Core.Models.Communication.Integrations
+
+@{
+    var resolvedSenderId = ResolveSenderId();
+    var resolvedColor = HexColorHelper.NormalizeOrDefault(
+        ProfileColor ?? Bot?.ProfileColor ?? Webhook?.ProfileColor,
+        IsWebhook || Webhook != null ? IntegrationIdentityHelper.DefaultWebhookColor : IntegrationIdentityHelper.DefaultBotColor);
+    var hasUploadedAvatar = HasCustomAvatar || Bot?.HasCustomAvatar == true || Webhook?.HasCustomAvatar == true;
+    var avatarVersion = AvatarVersion > 0 ? AvatarVersion : (Bot?.AvatarVersion ?? Webhook?.AvatarVersion ?? 0);
+    var externalUrl = !string.IsNullOrWhiteSpace(ExternalAvatarUrl)
+        ? ExternalAvatarUrl
+        : (!hasUploadedAvatar ? (Bot?.AvatarUrl ?? Webhook?.AvatarUrl) : null);
+    var hasImage = !string.IsNullOrWhiteSpace(externalUrl) || (hasUploadedAvatar && !string.IsNullOrWhiteSpace(resolvedSenderId));
+    var imageSrc = !string.IsNullOrWhiteSpace(externalUrl)
+        ? externalUrl
+        : $"/spokesapi/Media/Avatar/{resolvedSenderId}?v={avatarVersion}";
+    var avatarStyle = hasImage
+        ? Style
+        : (string.IsNullOrWhiteSpace(Style)
+            ? $"background-color: {resolvedColor}; color: #FFFFFF;"
+            : $"background-color: {resolvedColor}; color: #FFFFFF; {Style}");
+    var iconSize = Size switch
+    {
+        Size.Large => Size.Medium,
+        _ => Size.Small
+    };
+}
+
+<MudAvatar Size="@Size" Class="@Class" Style="@avatarStyle">
+    @if (hasImage)
+    {
+        <img src="@imageSrc"
+             alt="@(Alt ?? Bot?.DisplayName ?? Webhook?.Name ?? string.Empty)"
+             referrerpolicy="no-referrer"
+             loading="lazy"
+             decoding="async"
+             style="width: 100%; height: 100%; object-fit: cover;" />
+    }
+    else
+    {
+        <MudIcon Icon="@Icons.Material.Filled.SmartToy" Size="@iconSize" Style="@IconStyle" />
+    }
+</MudAvatar>
+
+@code {
+    [Parameter] public BotIntegration? Bot { get; set; }
+    [Parameter] public ChannelWebhook? Webhook { get; set; }
+    [Parameter] public string? SenderId { get; set; }
+    [Parameter] public string? ProfileColor { get; set; }
+    [Parameter] public bool HasCustomAvatar { get; set; }
+    [Parameter] public int AvatarVersion { get; set; }
+    [Parameter] public string? ExternalAvatarUrl { get; set; }
+    [Parameter] public bool IsWebhook { get; set; }
+    [Parameter] public Size Size { get; set; } = Size.Medium;
+    [Parameter] public string Class { get; set; } = string.Empty;
+    [Parameter] public string Style { get; set; } = string.Empty;
+    [Parameter] public string? Alt { get; set; }
+    [Parameter] public string IconStyle { get; set; } = string.Empty;
+
+    private string? ResolveSenderId()
+    {
+        if (!string.IsNullOrWhiteSpace(SenderId)) return SenderId;
+        if (Bot != null) return IntegrationIdentityHelper.ToBotSenderId(Bot.Id);
+        if (Webhook != null) return IntegrationIdentityHelper.ToWebhookSenderId(Webhook.Id);
+        return null;
+    }
+}

@@ -1,0 +1,303 @@
+@using Spokes_Server.Core.Models.Communication
+@inherits SpokesComponentBase
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.LocationOn" Color="Color.Primary" />
+            <MudText Typo="Typo.h6">@Loc["Pick Location on Map"]</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="2">
+            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                @Loc["Move the map to place the pin over your destination. Coordinates stay strictly on your phone."]
+            </MudText>
+
+            @* Client-side address/city search *@
+            <div class="d-flex align-center gap-2">
+                <MudTextField @bind-Value="_searchQuery"
+                              Placeholder="@Loc["Search address or city..."]"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              Immediate="true"
+                              OnKeyDown="HandleSearchKeyDownAsync"
+                              Adornment="Adornment.Start"
+                              AdornmentIcon="@Icons.Material.Filled.Search"
+                              FullWidth="true" />
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           Disabled="@(_searching || string.IsNullOrWhiteSpace(_searchQuery))"
+                           OnClick="SearchAddressAsync">
+                    @Loc["Find"]
+                </MudButton>
+            </div>
+
+            @if (_searchResults.Count > 0)
+            {
+                <MudPaper Outlined="true" Class="arrival-map-search-results">
+                    <MudList T="MapSearchResult" Dense="true" Class="pa-0">
+                        @foreach (var item in _searchResults)
+                        {
+                            <MudListItem T="MapSearchResult" OnClick="@(() => JumpToResultAsync(item))" Class="py-1">
+                                <div class="d-flex align-center gap-2">
+                                    <MudIcon Icon="@Icons.Material.Filled.Place" Size="Size.Small" Color="Color.Primary" />
+                                    <MudText Typo="Typo.body2" Style="line-height: 1.25;">@item.DisplayName</MudText>
+                                </div>
+                            </MudListItem>
+                        }
+                    </MudList>
+                </MudPaper>
+            }
+
+            @* Interactive Leaflet + OpenStreetMap Map with Fixed Center Pin + Live Geographic L.circle Zone *@
+            <div id="@_mapContainerId" class="arrival-map-viewport" role="application" aria-label="@Loc["Interactive destination map"]">
+                <div class="arrival-map-canvas"></div>
+
+                <div class="arrival-map-center-overlay" aria-hidden="true">
+                    <div class="arrival-map-pin-anchor">
+                        <div class="arrival-map-pin-head">
+                            <MudIcon Icon="@Icons.Material.Filled.Home" Size="Size.Small" Style="color: white;" />
+                        </div>
+                        <div class="arrival-map-pin-tip"></div>
+                        <div class="arrival-map-pin-shadow"></div>
+                    </div>
+                </div>
+
+                <div class="arrival-map-controls">
+                    <MudIconButton Icon="@Icons.Material.Filled.Add"
+                                   Size="Size.Small"
+                                   Variant="Variant.Filled"
+                                   Class="arrival-map-ctrl-btn"
+                                   title="@Loc["Zoom in"]"
+                                   aria-label="@Loc["Zoom in"]"
+                                   OnClick="@(() => ZoomAsync(1))" />
+                    <MudIconButton Icon="@Icons.Material.Filled.Remove"
+                                   Size="Size.Small"
+                                   Variant="Variant.Filled"
+                                   Class="arrival-map-ctrl-btn"
+                                   title="@Loc["Zoom out"]"
+                                   aria-label="@Loc["Zoom out"]"
+                                   OnClick="@(() => ZoomAsync(-1))" />
+                    <MudIconButton Icon="@Icons.Material.Filled.MyLocation"
+                                   Size="Size.Small"
+                                   Variant="Variant.Filled"
+                                   Class="arrival-map-ctrl-btn mt-1"
+                                   title="@Loc["Center on my location"]"
+                                   aria-label="@Loc["Center on my location"]"
+                                   Disabled="_locating"
+                                   OnClick="CenterOnMeAsync" />
+                </div>
+            </div>
+
+            <MudTextField @bind-Value="_placeName"
+                          Label="@Loc["Place Name"]"
+                          Placeholder="@Loc["e.g., Home, Mom's House, Cabin"]"
+                          Variant="Variant.Outlined"
+                          Margin="Margin.Dense"
+                          MaxLength="@ArrivalCheckIn.MaxPlaceLabelLength"
+                          Immediate="true" />
+
+            <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600;">
+                    @Loc["Arrival Zone Size"]
+                </MudText>
+                <div class="d-flex gap-1">
+                    @foreach (var r in _radiusOptions)
+                    {
+                        var isSelected = _radiusMeters == r;
+                        <MudChip T="int"
+                                 Size="Size.Small"
+                                 Color="@(isSelected ? Color.Primary : Color.Default)"
+                                 Variant="@(isSelected ? Variant.Filled : Variant.Outlined)"
+                                 OnClick="@(() => SelectRadiusAsync(r))">
+                            @($"{r}m")
+                        </MudChip>
+                    }
+                </div>
+            </div>
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" Disabled="_saving" OnClick="Cancel">@Loc["Cancel"]</MudButton>
+        <MudButton Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Check"
+                   Disabled="@(_saving || string.IsNullOrWhiteSpace(_placeName))"
+                   OnClick="SavePlaceAsync">
+            @Loc["Save Place"]
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public bool SetAsDefaultIfFirst { get; set; }
+    [Parameter] public string? InitialPlaceName { get; set; }
+
+    private sealed class MapSearchResult
+    {
+        public int Index { get; set; }
+        public string DisplayName { get; set; } = string.Empty;
+    }
+
+    private sealed class SavePinnedPlaceResult
+    {
+        public bool Saved { get; set; }
+        public string? PlaceId { get; set; }
+        public string? PlaceName { get; set; }
+        public string? Error { get; set; }
+    }
+
+    private readonly string _mapContainerId = $"arrival-map-{Guid.NewGuid():N}";
+    private readonly int[] _radiusOptions = [100, 150, 250];
+    private IJSObjectReference? _module;
+    private string _placeName = string.Empty;
+    private string _searchQuery = string.Empty;
+    private int _radiusMeters = 150;
+    private bool _searching;
+    private bool _locating;
+    private bool _saving;
+    private List<MapSearchResult> _searchResults = [];
+
+    protected override void OnInitialized()
+    {
+        _placeName = InitialPlaceName ?? string.Empty;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/arrivalMapPicker.js");
+            await _module.InvokeAsync<bool>("init", _mapContainerId, new
+            {
+                zoom = 15,
+                radiusMeters = _radiusMeters,
+                autoCenterOnDevice = true
+            });
+        }
+        catch
+        {
+            Snackbar.Add(Loc["Could not initialize the map picker."].Value, Severity.Error);
+        }
+    }
+
+    private async Task ZoomAsync(int delta)
+    {
+        if (_module == null) return;
+        try { await _module.InvokeVoidAsync("zoomBy", _mapContainerId, delta); } catch { }
+    }
+
+    private async Task SelectRadiusAsync(int meters)
+    {
+        _radiusMeters = meters;
+        if (_module == null) return;
+        try { await _module.InvokeVoidAsync("setRadiusMeters", _mapContainerId, meters); } catch { }
+    }
+
+    private async Task CenterOnMeAsync()
+    {
+        if (_module == null || _locating) return;
+        _locating = true;
+        try
+        {
+            var centered = await _module.InvokeAsync<bool>("centerOnDevice", _mapContainerId, true);
+            if (!centered)
+            {
+                Snackbar.Add(Loc["Could not determine your current location. You can still pan or search the map."].Value, Severity.Info);
+            }
+        }
+        finally
+        {
+            _locating = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task HandleSearchKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await SearchAddressAsync();
+        }
+    }
+
+    private async Task SearchAddressAsync()
+    {
+        if (_module == null || _searching || string.IsNullOrWhiteSpace(_searchQuery)) return;
+        _searching = true;
+        try
+        {
+            _searchResults = await _module.InvokeAsync<List<MapSearchResult>>("searchAddress", _mapContainerId, _searchQuery) ?? [];
+            if (_searchResults.Count == 0)
+            {
+                Snackbar.Add(Loc["No matching locations found."].Value, Severity.Info);
+            }
+        }
+        finally
+        {
+            _searching = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task JumpToResultAsync(MapSearchResult item)
+    {
+        _searchResults.Clear();
+        if (_module == null) return;
+        try
+        {
+            await _module.InvokeVoidAsync("jumpToSearchResult", _mapContainerId, item.Index);
+        }
+        catch { }
+    }
+
+    private async Task SavePlaceAsync()
+    {
+        if (_module == null || _saving || string.IsNullOrWhiteSpace(_placeName)) return;
+
+        _saving = true;
+        try
+        {
+            // Saves pinned lat/lng directly from browser/WebView to native on-device storage
+            // so GPS coordinates never leave the phone or cross SignalR.
+            var res = await _module.InvokeAsync<SavePinnedPlaceResult>("savePinnedPlaceOnDevice", _mapContainerId, new
+            {
+                name = _placeName.Trim(),
+                isDefault = SetAsDefaultIfFirst
+            });
+
+            if (res == null || !res.Saved)
+            {
+                Snackbar.Add(res?.Error ?? Loc["Failed to save place on this device."].Value, Severity.Warning);
+                return;
+            }
+
+            Snackbar.Add(string.Format(Loc["Saved \"{0}\" on this device."].Value, res.PlaceName ?? _placeName.Trim()), Severity.Success);
+            MudDialog.Close(DialogResult.Ok(res.PlaceId));
+        }
+        finally
+        {
+            _saving = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_module != null)
+        {
+            try { await _module.InvokeVoidAsync("dispose", _mapContainerId); } catch { }
+            try { await _module.DisposeAsync(); } catch { }
+        }
+        await base.DisposeAsync();
+    }
+}

@@ -151,8 +151,10 @@ public interface INavContributionProvider : IModuleContributor
 
 public enum SettingsTabGroup
 {
-    ServerAdministration,
-    AppsAndFeatures
+    Server,
+    AccessAndSecurity,
+    Features,
+    System
 }
 
 public sealed record SettingsTabContribution(
@@ -223,6 +225,10 @@ public interface IEmployeeUiContributionProvider : IModuleContributor
     Type? EmployeeDialogProfileFieldsComponent => null;
     Type? EmployeeDialogHrTabComponent => null;
     string? EmployeeDialogHrTabLabel => null;
+
+    Type? EmployeeDossierDialogComponent => null;
+    string? EmployeeDossierActionLabel => null;
+    bool CanViewEmployeeDossier(Employee? currentUser) => false;
 
     Type? EditProfileSignatureComponent => null;
     Type? EditProfileProfessionalFieldsComponent => null;
@@ -350,4 +356,65 @@ public sealed class ModuleNotificationDispatchRequest
     public string? SourceEmailFolderPath { get; init; }
     public string? SourceEmailMessageId { get; init; }
     public Func<Employee, bool>? RecipientFilter { get; init; }
+}
+
+/// <summary>
+/// Business-agnostic contract allowing optional add-on modules to publish domain events
+/// into the canonical Spokes IntegrationEventBus (consumed by bots and outgoing webhooks).
+/// </summary>
+public interface IIntegrationEventPublisher
+{
+    void PublishCustomEvent(string eventType, string channelId, object payload, string? actorId = null, string? actorDisplayName = null);
+}
+
+/// <summary>
+/// Generic action contributed by an optional module into Chat message context menus.
+/// </summary>
+public sealed record ChatMessageActionItem(
+    string Id,
+    string Label,
+    string Icon,
+    Type DialogComponentType,
+    string DialogTitle,
+    Dictionary<string, object> Parameters);
+
+/// <summary>
+/// Allows optional add-on modules to contribute contextual actions on Chat messages
+/// without Spokes_Server knowing about module-specific domains.
+/// </summary>
+public interface IChatMessageActionProvider : IModuleContributor
+{
+    IReadOnlyList<ChatMessageActionItem> GetMessageActions(
+        string channelId,
+        string channelName,
+        string? linkedProjectId,
+        string messageId,
+        string senderName,
+        string messageContent,
+        Employee currentUser);
+}
+
+/// <summary>
+/// Generic read-only overlay event rendered as an opt-in layer on Calendar.razor.
+/// </summary>
+public sealed record CalendarOverlayItem(
+    string Id,
+    string Title,
+    DateTime StartLocal,
+    DateTime EndLocal,
+    string ColorHex,
+    string TargetUrl,
+    string LayerKey,
+    string LayerLabel,
+    string? Subtitle = null);
+
+/// <summary>
+/// Allows optional add-on modules to provide opt-in date overlay layers on the unified Calendar.
+/// </summary>
+public interface ICalendarOverlayProvider : IModuleContributor
+{
+    string LayerKey { get; }
+    string LayerLabel { get; }
+    bool CanView(Employee? user);
+    IReadOnlyList<CalendarOverlayItem> GetOverlayItems(Employee user, DateTime rangeStartLocal, DateTime rangeEndLocal);
 }

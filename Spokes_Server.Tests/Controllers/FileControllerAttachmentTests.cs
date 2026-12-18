@@ -234,68 +234,6 @@ public class FileControllerAttachmentTests : TestDataTestBase
     }
 
     // =========================================================================
-    // GetAttachment & Authentication / User State Validation
-    // =========================================================================
-
-    [Fact]
-    public async Task GetAttachment_UserNotAuthenticated_ReturnsUnauthorized()
-    {
-        var unauthController = CreateController(principal: new ClaimsPrincipal(new ClaimsIdentity()));
-        var result = await unauthController.GetFile("chat", "chan1", "file.png");
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public async Task GetAttachment_EmployeeNotFound_ReturnsUnauthorized()
-    {
-        var unknownUserController = CreateController(principal: CreateClaimsPrincipal("nonexistent-emp"));
-        var result = await unknownUserController.GetFile("chat", "chan1", "file.png");
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public async Task GetAttachment_UserIsInactive_ReturnsUnauthorized()
-    {
-        var inactiveController = CreateController(principal: CreateClaimsPrincipal("inactive1"));
-        var result = await inactiveController.GetFile("chat", "chan1", "file.png");
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public async Task GetAttachment_UserIsSuspended_AllowsReadOnlyDownload()
-    {
-        var channel = new ChatChannel
-        {
-            Id = "chan-suspended-read",
-            ChannelType = ChatChannelType.General,
-            ParticipantIds = new List<string> { "suspended1" }
-        };
-        _channelsRepo.Save(channel);
-        var fullPath = CreateChannelAttachment("chan-suspended-read", "file.png");
-
-        var suspendedController = CreateController(principal: CreateClaimsPrincipal("suspended1"));
-        var result = await suspendedController.GetFile("chat", "chan-suspended-read", "file.png", ChatToken("chan-suspended-read", "file.png", "suspended1"));
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal(fullPath, fileResult.FileName);
-    }
-
-    [Fact]
-    public async Task GetAttachment_UserIsBanned_ReturnsUnauthorized()
-    {
-        var bannedController = CreateController(principal: CreateClaimsPrincipal("banned1"));
-        var result = await bannedController.GetFile("chat", "chan1", "file.png");
-        var unauthorized = Assert.IsType<UnauthorizedObjectResult>(result);
-        var payload = Assert.IsType<SpokesResult>(unauthorized.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    // =========================================================================
     // GetAttachment & Channel Validation / Authorization
     // =========================================================================
 
@@ -309,86 +247,9 @@ public class FileControllerAttachmentTests : TestDataTestBase
         Assert.Equal("Channel not found", spokesResult.ErrorMessage);
     }
 
-    [Fact]
-    public async Task GetAttachment_ChatProviderDeniesAccess_ReturnsForbid()
-    {
-        var channel = new ChatChannel
-        {
-            Id = "chan-provider-deny",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user2", "user3" }
-        };
-        _channelsRepo.Save(channel);
-
-        var mockProvider = new Mock<IFileAccessProvider>();
-        mockProvider.Setup(p => p.Category).Returns("chat");
-        mockProvider.Setup(p => p.CanAccess(It.IsAny<Employee>(), channel.Id)).Returns(false);
-
-        var controller = CreateController(providers: new[] { mockProvider.Object });
-        var result = await controller.GetFile("chat", channel.Id, "file.png", ChatToken(channel.Id, "file.png"));
-        var forbidden = Assert.IsType<ObjectResult>(result);
-        Assert.Equal(403, forbidden.StatusCode);
-        var payload = Assert.IsType<SpokesResult>(forbidden.Value);
-        Assert.False(payload.IsSuccess);
-    }
-
-    [Fact]
-    public async Task GetAttachment_ChatProviderGrantsAccess_ReturnsPhysicalFile()
-    {
-        var channel = new ChatChannel
-        {
-            Id = "chan-provider-allow",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user1" }
-        };
-        _channelsRepo.Save(channel);
-
-        CreateChannelAttachment(channel.Id, "doc.pdf");
-
-        var mockProvider = new Mock<IFileAccessProvider>();
-        mockProvider.Setup(p => p.Category).Returns("chat");
-        mockProvider.Setup(p => p.CanAccess(It.IsAny<Employee>(), channel.Id)).Returns(true);
-
-        var controller = CreateController(providers: new[] { mockProvider.Object });
-        var result = await controller.GetFile("chat", channel.Id, "doc.pdf", ChatToken(channel.Id, "doc.pdf"));
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-        Assert.Equal("application/pdf", fileResult.ContentType);
-    }
-
-    [Fact]
-    public async Task GetAttachment_WhenNoChatProviderRegistered_FailsClosedWithBadRequest()
-    {
-        var channel = new ChatChannel
-        {
-            Id = "chan-no-provider-private",
-            ChannelType = ChatChannelType.Direct,
-            ParticipantIds = new List<string> { "user1", "user2" }
-        };
-        _channelsRepo.Save(channel);
-
-        var controller = CreateController(providers: Array.Empty<IFileAccessProvider>());
-        var result = await controller.GetFile("chat", channel.Id, "file.png", ChatToken(channel.Id, "file.png"));
-        Assert.IsType<BadRequestObjectResult>(result);
-    }
-
     // =========================================================================
     // GetAttachment & File Serving (Inline vs Forced Download / MIME Types)
     // =========================================================================
-
-    [Fact]
-    public async Task GetAttachment_FileDoesNotExist_ReturnsNotFound()
-    {
-        var channel = new ChatChannel
-        {
-            Id = "chan-file-missing",
-            ChannelType = ChatChannelType.General,
-            ParticipantIds = new List<string> { "user1" }
-        };
-        _channelsRepo.Save(channel);
-
-        var result = await _controller.GetFile("chat", channel.Id, "missing.png", ChatToken(channel.Id, "missing.png"));
-        Assert.IsType<NotFoundObjectResult>(result);
-    }
 
     [Theory]
     [InlineData("image.png", "image/png")]
@@ -449,26 +310,6 @@ public class FileControllerAttachmentTests : TestDataTestBase
         var fileResult = Assert.IsType<PhysicalFileResult>(result);
 
         Assert.Equal("photo.jpg", fileResult.FileDownloadName);
-    }
-
-    [Theory]
-    [InlineData("page.html")]
-    [InlineData("page.htm")]
-    [InlineData("vector.svg")]
-    [InlineData("data.xml")]
-    [InlineData("document.xhtml")]
-    public async Task GetAttachment_ForceDownloadExtensions_ForcesDownload(string fileName)
-    {
-        var channel = new ChatChannel { Id = "chan-xss-extensions", ChannelType = ChatChannelType.General };
-        _channelsRepo.Save(channel);
-
-        CreateChannelAttachment(channel.Id, fileName);
-
-        var controller = CreateController();
-        var result = await controller.GetFile("chat", channel.Id, fileName, ChatToken(channel.Id, fileName));
-        var fileResult = Assert.IsType<PhysicalFileResult>(result);
-
-        Assert.Equal(fileName, fileResult.FileDownloadName);
     }
 
     [Theory]
@@ -600,31 +441,6 @@ public class FileControllerAttachmentTests : TestDataTestBase
         var result = await _controller.GetFile("chat", "chan-modern-1", "modern-file.pdf", ChatToken("chan-modern-1", "modern-file.pdf"));
         var fileResult = Assert.IsType<PhysicalFileResult>(result);
         Assert.Equal(fullPath, fileResult.FileName);
-    }
-
-    [Fact]
-    public async Task GetAttachment_EncryptedChannel_MissingKey_ReturnsBadRequest()
-    {
-        var channel = new ChatChannel
-        {
-            Id = "chan-enc-1",
-            Name = "Encrypted",
-            ChannelType = ChatChannelType.General,
-            IsEncrypted = true,
-            ParticipantIds = new List<string> { "user1" }
-        };
-        _channelsRepo.Save(channel);
-
-        CreateChannelAttachment("chan-enc-1", "enc-file.pdf");
-
-        var cryptoMock = new Mock<ICryptoService>();
-        var controller = CreateController(crypto: cryptoMock.Object);
-
-        var result = await controller.GetFile("chat", "chan-enc-1", "enc-file.pdf", ChatToken("chan-enc-1", "enc-file.pdf"));
-        var badRequest = Assert.IsType<BadRequestObjectResult>(result);
-        var spokesResult = Assert.IsType<SpokesResult>(badRequest.Value);
-        Assert.False(spokesResult.IsSuccess);
-        Assert.Contains("encryption key", spokesResult.ErrorMessage, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

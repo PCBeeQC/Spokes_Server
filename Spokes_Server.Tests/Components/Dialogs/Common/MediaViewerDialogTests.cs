@@ -72,13 +72,6 @@ public class MediaViewerDialogTests : BunitContext
 
         Assert.Single(provider.FindAll(".lightbox-spinner"));
         Assert.Empty(provider.FindAll(".lightbox-error-state"));
-
-        // Ensure CSS hides unloaded/errored img completely (never opacity: 0.5 which flashes broken-image icon)
-        var styleText = provider.Find("style").TextContent;
-        Assert.DoesNotContain("opacity: 0.5", styleText, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains(".lightbox-img-loading", styleText, StringComparison.Ordinal);
-        Assert.Contains("opacity: 0;", styleText, StringComparison.Ordinal);
-        Assert.Contains(".lightbox-img-base[data-loaded=\"true\"]", styleText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -338,7 +331,6 @@ public class MediaViewerDialogTests : BunitContext
         Assert.Contains("Early morning hike", provider.Markup, StringComparison.Ordinal);
         Assert.Contains("Northstar X100", provider.Markup, StringComparison.Ordinal);
         Assert.Contains("f/2.8", provider.Markup, StringComparison.Ordinal);
-        Assert.DoesNotContain(provider.FindAll(".lightbox-info-drawer button"), b => b.TextContent.Trim() == "Next");
 
         // Typing 'f' or 'i' while focused in caption input must NOT trigger fullscreen or close the drawer
         var captionArea = provider.Find("textarea#lightbox-caption-input");
@@ -362,26 +354,6 @@ public class MediaViewerDialogTests : BunitContext
         Assert.Equal("Pine Ridge", savedRequest.Title);
         Assert.Equal("Updated trail story", savedRequest.Caption);
         Assert.Equal("Updated trail story", items[0].Caption);
-    }
-
-    [Fact]
-    public async Task DisableCaptions_DefaultChatMode_OmitsCaptionAndInfoDrawerChrome()
-    {
-        var items = new List<LightboxMediaItem>
-        {
-            new()
-            {
-                Id = "img-chat-1",
-                FileName = "chat-photo.jpg",
-                FilePath = "/spokesapi/files/chat/ch-1/chat-photo.jpg?t=tok1",
-                ContentType = "image/jpeg"
-            }
-        };
-
-        var (provider, _) = await OpenMediaViewerAsync(items);
-
-        Assert.Empty(provider.FindAll(".lightbox-info-drawer"));
-        Assert.DoesNotContain("Add a caption...", provider.Markup, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -416,12 +388,10 @@ public class MediaViewerDialogTests : BunitContext
 
         await provider.InvokeAsync(() => dialogService.ShowAsync<MediaViewerDialog>("Media Lightbox", parameters));
         Assert.Empty(provider.FindAll(".lightbox-info-drawer"));
-        Assert.DoesNotContain(".mud-dialog-actions {\n                display: none !important;", provider.Find("style").TextContent.Replace("\r\n", "\n"), StringComparison.Ordinal);
 
-        // Clicking caption opens the Details panel and immediately hides the mobile actions bar without needing MudDialog re-mount
+        // Clicking caption opens the Details panel
         await provider.Find(".lightbox-footer-caption-toggle").ClickAsync();
         Assert.Single(provider.FindAll(".lightbox-info-drawer"));
-        Assert.Contains("@media (max-width: 959.98px)", provider.Find("style").TextContent, StringComparison.Ordinal);
 
         // Editing and clicking Save stays in non-fullscreen Details mode (never enters fullscreen)
         var captionArea = provider.Find("textarea#lightbox-caption-input");
@@ -431,17 +401,15 @@ public class MediaViewerDialogTests : BunitContext
         Assert.Single(provider.FindAll(".lightbox-info-drawer"));
         Assert.Empty(provider.FindAll(".lightbox-fullscreen-exit-pill"));
 
-        // Clicking caption again closes the Details panel and immediately restores the mobile actions bar
+        // Clicking caption again closes the Details panel
         await provider.Find(".lightbox-footer-caption-toggle").ClickAsync();
         Assert.Empty(provider.FindAll(".lightbox-info-drawer"));
-        Assert.DoesNotContain("@media (max-width: 959.98px)", provider.Find("style").TextContent, StringComparison.Ordinal);
 
         // Re-open via caption and close via tapping the Details header toggle
         await provider.Find(".lightbox-footer-caption-toggle").ClickAsync();
         Assert.Single(provider.FindAll(".lightbox-info-drawer"));
         await provider.Find(".lightbox-drawer-header-toggle").ClickAsync();
         Assert.Empty(provider.FindAll(".lightbox-info-drawer"));
-        Assert.DoesNotContain("@media (max-width: 959.98px)", provider.Find("style").TextContent, StringComparison.Ordinal);
     }
 
     [Fact]

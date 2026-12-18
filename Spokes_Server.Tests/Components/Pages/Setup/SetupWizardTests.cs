@@ -50,7 +50,7 @@ public class SetupWizardTests : BunitContext
         Services.AddSingleton(new VersionMetadata("2026.11.1"));
         Services.AddSingleton<LicenseValidationService>();
         Services.AddSingleton<CasdoorProvisioningService>();
-        Services.AddSingleton<AppLabelService>(sp => new AppLabelService(sp.GetRequiredService<Database>().CoreContext));
+        Services.AddSingleton<AppLabelService>(_ => new AppLabelService());
         Services.AddSingleton<IFileService>(Mock.Of<IFileService>());
         Services.AddSingleton<IHttpClientFactory>(Mock.Of<IHttpClientFactory>());
         Services.AddSingleton<IHostApplicationLifetime>(Mock.Of<IHostApplicationLifetime>());

@@ -8,6 +8,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data.Repositories.Communication;
+using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
@@ -20,6 +21,7 @@ using Spokes_Server.Core.Services.Communication.Notifications.WebPush;
 using Spokes_Server.Core.Services.Communication.Presence;
 using Spokes_Server.Core.Services.HR;
 using Spokes_Server.Core.Services.Logging;
+using Spokes_Server.Core.Services.Silos;
 using Spokes_Server.Core.Services.Storage;
 
 namespace Spokes_Server.Core.Services.Communication.Notifications.Routing;
@@ -182,6 +184,11 @@ public class NotificationQueueBackgroundService : BackgroundService
         ReportedMessageRepository? ReportedMessages,
         CalendarEventRepository? CalendarEvents,
         TeamRepository? Teams,
+        SiloRepository? Silos,
+        SiloJoinRequestRepository? SiloJoinRequests,
+        SiloCreationRequestRepository? SiloCreationRequests,
+        OpenIdAccountRepository? OpenIdAccounts,
+        CompanyProfileRepository? CompanyProfile,
         IReadOnlyList<IQueuedNotificationFilter> ModuleFilters)
     {
         public static LiveNotificationValidationContext Resolve(IServiceProvider sp) => new(
@@ -193,6 +200,11 @@ public class NotificationQueueBackgroundService : BackgroundService
             sp.GetService<ReportedMessageRepository>(),
             sp.GetService<CalendarEventRepository>(),
             sp.GetService<TeamRepository>(),
+            sp.GetService<SiloRepository>(),
+            sp.GetService<SiloJoinRequestRepository>(),
+            sp.GetService<SiloCreationRequestRepository>(),
+            sp.GetService<OpenIdAccountRepository>(),
+            sp.GetService<CompanyProfileRepository>(),
             sp.GetServices<IQueuedNotificationFilter>().ToList());
     }
 
@@ -212,8 +224,7 @@ public class NotificationQueueBackgroundService : BackgroundService
         Employee? employee,
         string? delayedType = null,
         string? delayedMessageId = null,
-        string? delayedChannelId = null,
-        string? delayedAccountId = null)
+        string? delayedChannelId = null)
     {
         if (ctx.Employees != null && (employee == null || !employee.IsActive || employee.IsBanned))
         {
@@ -240,6 +251,11 @@ public class NotificationQueueBackgroundService : BackgroundService
                 || !string.IsNullOrEmpty(req.SourceEventId));
         if (isCalendar)
         {
+            if (ctx.CompanyProfile?.Get()?.IsCalendarEnabled == false)
+            {
+                return true;
+            }
+
             if (employee != null && !CalendarService.HasCalendarViewAccess(employee) && !CalendarService.HasCalendarAdminOverride(employee))
             {
                 return true;
@@ -256,8 +272,11 @@ public class NotificationQueueBackgroundService : BackgroundService
 
                 if (employee != null)
                 {
-                    var teamIds = BuildEmployeeTeamIds(employee, ctx.Teams);
-                    if (!CalendarService.CanUserViewEventCore(evt, employee, teamIds))
+                    var teamIds = TeamRepository.GetUserTeamIds(ctx.Teams, employee.Id, employee);
+                    var siloIds = ctx.Silos != null && ctx.Silos.HasAnySilos()
+                        ? ctx.Silos.GetUserSiloIds(employee.Id)
+                        : null;
+                    if (!CalendarService.CanUserViewEventCore(evt, employee, teamIds, siloIds))
                     {
                         return true;
                     }
@@ -270,10 +289,62 @@ public class NotificationQueueBackgroundService : BackgroundService
         bool isModeration = hasDelayedType
             ? string.Equals(delayedType, "Moderation", StringComparison.OrdinalIgnoreCase)
             : (string.Equals(req.Category, "moderation", StringComparison.OrdinalIgnoreCase)
-                || !string.IsNullOrEmpty(req.SourceReportId));
+                || !string.IsNullOrEmpty(req.SourceReportId)
+                || !string.IsNullOrEmpty(req.SourceJoinRequestId)
+                || !string.IsNullOrEmpty(req.SourceSiloCreationRequestId));
         if (isModeration)
         {
-            if (employee != null && !ModerationAuthorizationHelper.CanModerateAny(employee))
+            if (employee != null &&
+                (!employee.ModerationNotificationsEnabled ||
+                 !ModerationAuthorizationHelper.CanReceiveModerationAlerts(employee, ctx.Silos)))
+            {
+                return true;
+            }
+
+            var joinRequestId = ExtractJoinRequestId(req, delayedMessageId);
+            if (!string.IsNullOrEmpty(joinRequestId))
+            {
+                if (ctx.SiloJoinRequests != null)
+                {
+                    var joinRequest = ctx.SiloJoinRequests.GetById(joinRequestId);
+                    if (joinRequest == null ||
+                        !string.Equals(joinRequest.Status, SiloJoinRequestStatus.Pending, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    if (employee != null &&
+                        !SiloAuthorizationHelper.CanReviewJoinRequest(employee, joinRequest, ctx.Silos, ctx.Employees, ctx.OpenIdAccounts))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            var siloCreationRequestId = ExtractSiloCreationRequestId(req, delayedMessageId);
+            if (!string.IsNullOrEmpty(siloCreationRequestId))
+            {
+                if (ctx.SiloCreationRequests != null)
+                {
+                    var creationRequest = ctx.SiloCreationRequests.GetById(siloCreationRequestId);
+                    if (creationRequest == null ||
+                        !string.Equals(creationRequest.Status, SiloCreationRequestStatus.Pending, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+
+                if (employee != null && !SiloAuthorizationHelper.CanManageAllSilos(employee))
+                {
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (employee != null && !ModerationAuthorizationHelper.CanModerateAny(employee, ctx.Silos))
             {
                 return true;
             }
@@ -290,7 +361,7 @@ public class NotificationQueueBackgroundService : BackgroundService
                 if (employee != null)
                 {
                     var channel = ModerationAuthorizationHelper.ResolveReportChannel(report, ctx.Channels, ctx.Messages);
-                    if (!ModerationAuthorizationHelper.CanViewReport(employee, report, channel, ctx.ChatAuth))
+                    if (!ModerationAuthorizationHelper.CanViewReport(employee, report, channel, ctx.ChatAuth, ctx.Silos, ctx.Employees))
                     {
                         return true;
                     }
@@ -402,38 +473,50 @@ public class NotificationQueueBackgroundService : BackgroundService
         return null;
     }
 
-    private static string? ExtractModerationReportId(PushNotificationRequest req, string? delayedMessageId)
+    private static string? ExtractJoinRequestId(PushNotificationRequest req, string? delayedMessageId)
     {
-        if (!string.IsNullOrEmpty(req.SourceReportId)) return req.SourceReportId;
-        if (!string.IsNullOrEmpty(delayedMessageId)) return delayedMessageId;
-
-        var tag = req.Tag ?? req.ThreadId;
-        if (!string.IsNullOrEmpty(tag) && tag.StartsWith("mod-", StringComparison.OrdinalIgnoreCase))
-        {
-            return tag.Substring("mod-".Length);
-        }
-
+        if (!string.IsNullOrEmpty(req.SourceJoinRequestId)) return req.SourceJoinRequestId;
+        if (ModerationNotificationTags.TryExtractJoinRequestId(req.SourceReportId, out var fromSourceReport)) return fromSourceReport;
+        if (ModerationNotificationTags.TryExtractJoinRequestId(delayedMessageId, out var fromDelayed)) return fromDelayed;
+        if (ModerationNotificationTags.TryExtractJoinRequestId(req.Tag, out var fromTag)) return fromTag;
+        if (ModerationNotificationTags.TryExtractJoinRequestId(req.ThreadId, out var fromThread)) return fromThread;
         return null;
     }
 
-    private static HashSet<string> BuildEmployeeTeamIds(Employee employee, TeamRepository? teams)
+    private static string? ExtractSiloCreationRequestId(PushNotificationRequest req, string? delayedMessageId)
     {
-        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrEmpty(employee.TeamId))
+        if (!string.IsNullOrEmpty(req.SourceSiloCreationRequestId)) return req.SourceSiloCreationRequestId;
+        if (ModerationNotificationTags.TryExtractSiloCreationRequestId(delayedMessageId, out var fromDelayed)) return fromDelayed;
+        if (ModerationNotificationTags.TryExtractSiloCreationRequestId(req.Tag, out var fromTag)) return fromTag;
+        if (ModerationNotificationTags.TryExtractSiloCreationRequestId(req.ThreadId, out var fromThread)) return fromThread;
+        return null;
+    }
+
+    private static string? ExtractModerationReportId(PushNotificationRequest req, string? delayedMessageId)
+    {
+        if (!string.IsNullOrEmpty(req.SourceReportId) &&
+            !ModerationNotificationTags.TryExtractJoinRequestId(req.SourceReportId, out _) &&
+            !ModerationNotificationTags.TryExtractSiloCreationRequestId(req.SourceReportId, out _))
         {
-            set.Add(employee.TeamId);
+            return req.SourceReportId;
         }
-        if (teams != null && !string.IsNullOrEmpty(employee.Id))
+
+        if (!string.IsNullOrEmpty(delayedMessageId) &&
+            !ModerationNotificationTags.TryExtractJoinRequestId(delayedMessageId, out _) &&
+            !ModerationNotificationTags.TryExtractSiloCreationRequestId(delayedMessageId, out _))
         {
-            foreach (var team in teams.GetAll().Where(t => string.Equals(t.LeaderId, employee.Id, StringComparison.OrdinalIgnoreCase)))
-            {
-                if (!string.IsNullOrEmpty(team.Id))
-                {
-                    set.Add(team.Id);
-                }
-            }
+            return ModerationNotificationTags.TryExtractReportId(delayedMessageId, out var extracted)
+                ? extracted
+                : delayedMessageId;
         }
-        return set;
+
+        var tag = req.Tag ?? req.ThreadId;
+        if (ModerationNotificationTags.TryExtractReportId(tag, out var fromTag))
+        {
+            return fromTag;
+        }
+
+        return null;
     }
 
     private async Task FlushDelayedMobileNotificationsAsync()
@@ -465,8 +548,7 @@ public class NotificationQueueBackgroundService : BackgroundService
                     employee,
                     item.Type,
                     item.MessageId,
-                    item.ChannelId,
-                    item.AccountId))
+                    item.ChannelId))
                 {
                     if (validation.Employees != null && (employee == null || !employee.IsActive || employee.IsBanned))
                     {

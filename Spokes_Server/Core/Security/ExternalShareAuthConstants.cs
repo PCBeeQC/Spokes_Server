@@ -27,4 +27,31 @@ public static class ExternalShareAuthConstants
     /// for the <c>meeting:join</c> capability on the route's <c>shareId</c>.
     /// </summary>
     public const string MeetingJoinPolicy = "ExternalShare.MeetingJoin";
+
+    /// <summary>
+    /// Requires a live authenticated <see cref="SchemeName"/> guest session bound to the
+    /// exact <c>album</c> share link identified by the route's <c>shareId</c>.
+    /// </summary>
+    public const string AlbumSharePolicy = "ExternalShare.AlbumShare";
+}
+
+/// <summary>
+/// Canonical revocation reason codes persisted on <see cref="Spokes_Server.Core.Models.Core.ExternalGuestSession.RevocationReason"/>.
+/// </summary>
+public static class ExternalShareRevocationReasons
+{
+    public const string LobbyDenied = "LobbyDenied";
+    public const string KickedByHost = "KickedByHost";
+    public const string GuestSignedOut = "GuestSignedOut";
+    public const string GrantRevoked = "GrantRevoked";
+    public const string PasscodeChanged = "PasscodeChanged";
+}
+
+public enum MeetingGuestEndedReason
+{
+    Disconnected,
+    AccessEnded,
+    Declined,
+    Kicked,
+    LinkRevoked
 }

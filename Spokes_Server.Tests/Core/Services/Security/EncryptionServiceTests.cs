@@ -317,5 +317,19 @@ public class EncryptionServiceTests : IDisposable
         }
     }
 
+    [Fact]
+    public void EncryptedFieldCipherCache_PlaintextStartingWithV2Prefix_IsStillEncryptedOnDisk()
+    {
+        var service = new EncryptionService(_config);
+        var cache = new Spokes_Server.Core.Data.EncryptedFieldCipherCache(service);
+
+        const string spoofedPlaintext = "v2:this-is-actually-plaintext-user-secret";
+        var persisted = cache.EncryptForDisk("field_secret", spoofedPlaintext);
+
+        Assert.NotEqual(spoofedPlaintext, persisted);
+        Assert.StartsWith("v2:", persisted, StringComparison.Ordinal);
+        Assert.Equal(spoofedPlaintext, service.Decrypt(persisted));
+    }
+
     private sealed record SampleSecretState(string UserId, string Title);
 }

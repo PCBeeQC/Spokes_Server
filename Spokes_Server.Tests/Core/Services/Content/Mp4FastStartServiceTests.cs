@@ -377,4 +377,45 @@ public class Mp4FastStartServiceTests
         Assert.False(success);
         Assert.False(result.Success);
     }
+
+    [Theory]
+    [InlineData(0x8000000000000001UL)]
+    [InlineData(0xFFFFFFFFFFFFFFFFUL)]
+    [InlineData(0x0000000000000008UL)] // extended size < 16 header bytes
+    public void TryProcessMp4_Malformed64BitOverflowBoxSize_AbortsImmediatelyWithoutInfiniteLoop(ulong maliciousSize)
+    {
+        var ftyp = CreateFtypBox();
+        var badBox = new byte[16];
+        BinaryPrimitives.WriteUInt32BigEndian(badBox.AsSpan(0, 4), 1); // 64-bit extended size indicator
+        Encoding.ASCII.GetBytes("free", badBox.AsSpan(4, 4));
+        BinaryPrimitives.WriteUInt64BigEndian(badBox.AsSpan(8, 8), maliciousSize);
+
+        using var ms = new MemoryStream(Combine(ftyp, badBox));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bool success = _service.TryProcessMp4(ms, out var result);
+        sw.Stop();
+
+        Assert.False(success);
+        Assert.False(result.Success);
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"Expected fast abort, took {sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public void TryProcessMp4_CorruptedStcoEntryCountExceedingBoxSize_TerminatesCleanly()
+    {
+        var ftyp = CreateFtypBox();
+        var mdat = CreateMdatBox(64);
+        var badStcoPayload = new byte[12];
+        BinaryPrimitives.WriteUInt32BigEndian(badStcoPayload.AsSpan(4, 4), 0x7FFFFFFFu); // Claims ~2 billion entries in a 12-byte box
+        var badStco = CreateBox("stco", badStcoPayload);
+        var moov = CreateMoovBox(CreateMvhdBox(1000, 2000), CreateTkhdBox(640, 480), badStco);
+
+        using var ms = new MemoryStream(Combine(ftyp, mdat, moov));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bool success = _service.TryProcessMp4(ms, out var result);
+        sw.Stop();
+
+        Assert.True(sw.ElapsedMilliseconds < 2000, $"Expected bounded linear scan, took {sw.ElapsedMilliseconds}ms");
+        result.ProcessedStream?.Dispose();
+    }
 }

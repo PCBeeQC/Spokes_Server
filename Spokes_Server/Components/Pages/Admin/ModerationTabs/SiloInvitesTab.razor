@@ -1,0 +1,178 @@
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Components.Shared
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject Database Db
+@inject ISiloJoinService SiloJoinService
+@inject ISnackbar Snackbar
+@inject IStringLocalizer<AppResources> Loc
+
+@if (TargetSilo == null)
+{
+    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined">
+        @Loc["Select a specific silo above to create and manage invite links."]
+    </MudAlert>
+}
+else
+{
+    <MudStack Spacing="4">
+        <SettingsCard Title="@Loc["Create Invite Link"]"
+                      Icon="@Icons.Material.Filled.Link"
+                      Description="@Loc["Share an invite link to let people request access to this silo."]">
+            <SubtitleContent>
+                @if (ShowSiloChip)
+                {
+                    <SiloChip Silo="@TargetSilo" Style="margin-left: 0;" />
+                }
+            </SubtitleContent>
+            <ChildContent>
+                <InviteLinkCreatorCard CurrentUser="@CurrentUser"
+                                       TargetSilo="@TargetSilo"
+                                       OnCreated="HandleInviteCreatedAsync" />
+            </ChildContent>
+        </SettingsCard>
+
+        <SettingsCard Title="@string.Format(Loc["Invite Links ({0})"].Value, _filteredLinks.Count)"
+                      Icon="@Icons.Material.Filled.Share"
+                      ShowDivider="false">
+            @if (_links.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                    @Loc["No invite links created for this silo yet."]
+                </MudText>
+            }
+            else if (_filteredLinks.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                    @Loc["No invite links match your search."]
+                </MudText>
+            }
+            else
+            {
+                <MudStack Spacing="2">
+                    @{
+                        var serverDisplayName = Db.CompanyProfile.Get().CompanyName?.Trim();
+                        var distinctSiloSubtitle = !string.IsNullOrWhiteSpace(TargetSilo.Name) &&
+                            !string.Equals(TargetSilo.Name.Trim(), serverDisplayName, StringComparison.OrdinalIgnoreCase)
+                                ? string.Format(Loc["Invited to {0}"].Value, TargetSilo.Name)
+                                : null;
+                    }
+                    @foreach (var link in _filteredLinks)
+                    {
+                        <InviteLinkListItem Link="@link"
+                                            QrTitle="@TargetSilo.Name"
+                                            QrSubtitle="@distinctSiloSubtitle"
+                                            ShowApprovalChip="true"
+                                            ShowQr="@(_expandedQrLinkId == link.Id)"
+                                            OnToggleQr="ToggleQr"
+                                            OnRevoke="RevokeLinkAsync"
+                                            OnDelete="DeleteLinkAsync" />
+                    }
+                </MudStack>
+            }
+        </SettingsCard>
+    </MudStack>
+}
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public Silo? TargetSilo { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    [Parameter] public bool ShowSiloChip { get; set; } = true;
+    [Parameter] public string SearchQuery { get; set; } = string.Empty;
+
+    private string? _expandedQrLinkId;
+    private List<SiloInviteLink> _links = [];
+    private List<SiloInviteLink> _filteredLinks = [];
+
+    protected override void OnParametersSet()
+    {
+        LoadLinks();
+    }
+
+    private void LoadLinks()
+    {
+        if (CurrentUser == null || TargetSilo == null)
+        {
+            _links = [];
+            _filteredLinks = [];
+            return;
+        }
+        _links = SiloJoinService.GetInviteLinksForSilo(TargetSilo.Id, CurrentUser.Id);
+        ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        if (string.IsNullOrWhiteSpace(SearchQuery))
+        {
+            _filteredLinks = _links;
+            return;
+        }
+
+        var q = SearchQuery.Trim();
+        var now = DateTime.UtcNow;
+        _filteredLinks = _links.Where(link =>
+        {
+            var label = string.IsNullOrWhiteSpace(link.Label) ? Loc["Silo Invite Link"].Value : link.Label;
+            if (label.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+
+            var status = link.IsRevoked
+                ? Loc["Revoked"].Value
+                : (link.IsUsableAt(now) ? Loc["Active"].Value : Loc["Expired"].Value);
+            if (status.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+
+            if (!string.IsNullOrWhiteSpace(link.RelayShortCode) &&
+                link.RelayShortCode.Contains(q, StringComparison.OrdinalIgnoreCase)) return true;
+
+            var rawCode = SiloJoinService.TryDecryptAccessCode(link);
+            return !string.IsNullOrWhiteSpace(rawCode) && rawCode.Contains(q, StringComparison.OrdinalIgnoreCase);
+        }).ToList();
+    }
+
+    private async Task HandleInviteCreatedAsync()
+    {
+        LoadLinks();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task RevokeLinkAsync(SiloInviteLink link)
+    {
+        if (CurrentUser == null) return;
+        var res = SiloJoinService.RevokeInviteLink(link.Id, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to revoke invite link."].Value, Severity.Error);
+            return;
+        }
+
+        if (_expandedQrLinkId == link.Id) _expandedQrLinkId = null;
+        Snackbar.Add(Loc["Invite link revoked."].Value, Severity.Info);
+        LoadLinks();
+        await OnChanged.InvokeAsync();
+    }
+
+    private async Task DeleteLinkAsync(SiloInviteLink link)
+    {
+        if (CurrentUser == null) return;
+        var res = SiloJoinService.DeleteInviteLink(link.Id, CurrentUser.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete invite link."].Value, Severity.Error);
+            return;
+        }
+
+        if (_expandedQrLinkId == link.Id) _expandedQrLinkId = null;
+        Snackbar.Add(Loc["Invite link permanently deleted."].Value, Severity.Info);
+        LoadLinks();
+        await OnChanged.InvokeAsync();
+    }
+
+    private void ToggleQr(string linkId)
+    {
+        _expandedQrLinkId = _expandedQrLinkId == linkId ? null : linkId;
+    }
+}

@@ -51,6 +51,16 @@
         }
     };
 
+    const deleteCapacitorCacheFile = async (cachePath) => {
+        if (!cachePath || !window.Capacitor?.Plugins?.Filesystem?.deleteFile) return;
+        try {
+            await window.Capacitor.Plugins.Filesystem.deleteFile({
+                path: cachePath,
+                directory: 'CACHE'
+            });
+        } catch (e) {}
+    };
+
     window.downloadFile = async (fileName, contentType, content) => {
     const TAG = '[Download:downloadFile]';
     const safeName = sanitizeDownloadFileName(fileName, 'download');
@@ -89,7 +99,7 @@
                 });
                 console.log(`${TAG} writeFile succeeded. uri=${redactUrlForLog(writeRes?.uri)}`);
 
-                await shareCapacitorFile(writeRes.uri, safeName, TAG);
+                await shareAndCleanupCapacitorFile(writeRes.uri, safeName, TAG);
                 return;
             } else {
                 console.warn(`${TAG} plugins missing — skipping native path.`);
@@ -105,13 +115,17 @@
     triggerBlobDownload(blob, safeName);
 };
 
-const shareCapacitorFile = async (uri, safeName, TAG) => {
-    console.log(`${TAG} calling Share.share.`);
-    await window.Capacitor.Plugins.Share.share({
-        title: safeName,
-        url: uri
-    });
-    console.log(`${TAG} Share.share completed successfully.`);
+const shareAndCleanupCapacitorFile = async (uri, safeName, TAG) => {
+    try {
+        console.log(`${TAG} calling Share.share.`);
+        await window.Capacitor.Plugins.Share.share({
+            title: safeName,
+            url: uri
+        });
+        console.log(`${TAG} Share.share completed successfully.`);
+    } finally {
+        await deleteCapacitorCacheFile(safeName);
+    }
 };
 
 const fetchChecked = async (url, TAG) => {
@@ -206,7 +220,7 @@ window.downloadFileFromStream = async (fileName, contentStreamReference) => {
                     'Cannot save or share an empty stream.',
                     TAG);
 
-                await shareCapacitorFile(uri, safeName, TAG);
+                await shareAndCleanupCapacitorFile(uri, safeName, TAG);
                 return;
             } else {
                 console.warn(`${TAG} plugins missing — skipping native path.`);
@@ -231,13 +245,12 @@ window.downloadFileFromUrl = async (fileName, url, forceShareMenu = false) => {
     const safeName = sanitizeDownloadFileName(fileName, 'download');
     console.log(`${TAG} called. fileName=${safeName}, url=${redactUrlForLog(url)}`);
     try {
-        const response = await fetchChecked(url, TAG);
-
         if (isNative()) {
             const platform = window.Capacitor.getPlatform();
             console.log(`${TAG} native platform detected. platform=${platform}`);
             
-            // On Android, use the native DownloadManager to put files in the public Downloads folder
+            // On Android, use the native DownloadManager directly without pre-fetching (avoids double GETs
+            // on rate-limited endpoints such as album ZIP downloads).
             if (platform === 'android' && window.Capacitor.Plugins.BridgeManager && !forceShareMenu) {
                 try {
                     const absoluteUrl = new URL(url, window.location.origin).href;
@@ -256,30 +269,32 @@ window.downloadFileFromUrl = async (fileName, url, forceShareMenu = false) => {
                 }
             }
 
-            // On iOS (or if BridgeManager fails), use the chunking + Share mechanism
-            if (window.Capacitor.Plugins.Filesystem && window.Capacitor.Plugins.Share) {
-                if (platform === 'ios' && !forceShareMenu) {
-                    console.log(`${TAG} iOS detected for download. Opening in Safari directly...`);
-                    window.open(url, '_blank');
-                    return;
-                }
+            // On iOS (when not forcing the share menu), open in Safari directly without pre-fetching.
+            if (window.Capacitor.Plugins.Filesystem && window.Capacitor.Plugins.Share && platform === 'ios' && !forceShareMenu) {
+                console.log(`${TAG} iOS detected for download. Opening in Safari directly...`);
+                window.open(url, '_blank');
+                return;
+            }
+        }
 
-                try {
-                    console.log(`${TAG} streaming network response in chunks...`);
-                    const uri = await saveStreamToCapacitorCache(
-                        response.body.getReader(),
-                        safeName,
-                        'Cannot save or share an empty file.',
-                        TAG);
+        const response = await fetchChecked(url, TAG);
 
-                    await shareCapacitorFile(uri, safeName, TAG);
-                    return;
-                } catch (e) {
-                    console.error(`${TAG} native share FAILED:`, e, e?.message, e?.stack);
-                    // Instead of failing completely, bubble up or let it hit fallback. 
-                    // But if stream is consumed, we can't fall back to blob easily.
-                    throw e; 
-                }
+        if (isNative() && window.Capacitor.Plugins.Filesystem && window.Capacitor.Plugins.Share) {
+            try {
+                console.log(`${TAG} streaming network response in chunks...`);
+                const uri = await saveStreamToCapacitorCache(
+                    response.body.getReader(),
+                    safeName,
+                    'Cannot save or share an empty file.',
+                    TAG);
+
+                await shareAndCleanupCapacitorFile(uri, safeName, TAG);
+                return;
+            } catch (e) {
+                console.error(`${TAG} native share FAILED:`, e, e?.message, e?.stack);
+                // Instead of failing completely, bubble up or let it hit fallback. 
+                // But if stream is consumed, we can't fall back to blob easily.
+                throw e; 
             }
         }
         
@@ -340,9 +355,13 @@ window.downloadMediaFromUrl = async (fileName, url) => {
                         TAG);
 
                     console.log(`${TAG} calling Media.savePhoto.`);
-                    await window.Capacitor.Plugins.Media.savePhoto({
-                        path: uri
-                    });
+                    try {
+                        await window.Capacitor.Plugins.Media.savePhoto({
+                            path: uri
+                        });
+                    } finally {
+                        await deleteCapacitorCacheFile(safeName);
+                    }
                     console.log(`${TAG} Media.savePhoto succeeded.`);
                     
                     if (window.Capacitor.Plugins.Toast) {
@@ -374,12 +393,12 @@ window.downloadMediaFromUrl = async (fileName, url) => {
     }
 };
 
-window.downloadOrOpenDocument = async (fileName, url) => {
+window.downloadOrOpenDocument = async (fileName, url, openInNewTab = true) => {
     const TAG = '[Download:downloadOrOpenDocument]';
     const safeName = sanitizeDownloadFileName(fileName, 'download');
     let downloadUrl = url;
     if (typeof downloadUrl === 'string' && safeName && !/[?&]fn=/.test(downloadUrl)) {
-        if (downloadUrl.startsWith('/spokesapi/') || downloadUrl.startsWith('/internal/attachments/')) {
+        if (downloadUrl.startsWith('/spokesapi/files/') || downloadUrl.startsWith('/internal/attachments/')) {
             const sep = downloadUrl.includes('?') ? '&' : '?';
             downloadUrl = `${downloadUrl}${sep}fn=${encodeURIComponent(safeName)}`;
         }
@@ -392,11 +411,21 @@ window.downloadOrOpenDocument = async (fileName, url) => {
         console.log(`${TAG} not native. Capacitor=${!!window.Capacitor}`);
     }
 
+    if (!openInNewTab) {
+        // Direct navigation to a Content-Disposition: attachment endpoint triggers a single native
+        // streaming browser download (zero RAM buffering, keeps the current page & Blazor circuit
+        // alive, and completely bypasses Blazor InteractiveServer/EnhancedNav anchor click handlers).
+        console.log(`${TAG} using direct attachment navigation (window.location.assign).`);
+        window.location.assign(downloadUrl);
+        return;
+    }
+
     console.log(`${TAG} using web fallback (anchor.click).`);
-    // Web fallback - direct download
+    // Web fallback - open/download in a new tab
     const anchor = document.createElement('a');
     anchor.href = downloadUrl;
     anchor.download = safeName;
+    anchor.setAttribute('data-enhance-nav', 'false');
     anchor.target = '_blank';
     document.body.appendChild(anchor);
     anchor.click();

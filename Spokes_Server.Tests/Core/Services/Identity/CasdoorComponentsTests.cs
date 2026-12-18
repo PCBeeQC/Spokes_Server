@@ -137,8 +137,31 @@ public class CasdoorComponentsTests : IDisposable
         mockHttpHandler.Protected().Verify(
             "SendAsync",
             Times.Once(),
-            ItExpr.Is<HttpRequestMessage>(req => req.Method == HttpMethod.Post && req.RequestUri!.ToString().Contains("update-application")),
+            ItExpr.Is<HttpRequestMessage>(req =>
+                req.Method == HttpMethod.Post &&
+                req.RequestUri!.ToString().Contains("update-application") &&
+                !req.RequestUri.Query.Contains("clientSecret", StringComparison.OrdinalIgnoreCase) &&
+                req.Headers.Authorization != null &&
+                req.Headers.Authorization.Scheme == "Basic"),
             ItExpr.IsAny<CancellationToken>());
+    }
+
+    [Fact]
+    public void CasdoorConfigTemplateGenerator_RejectsCrLfPublicUrl_AndRestrictsGrantTypesToAuthorizationCode()
+    {
+        var generator = new CasdoorConfigTemplateGenerator();
+        Assert.Throws<ArgumentException>(() => generator.GenerateAppConf("https://ok.test\"\nhttpaddr = 0.0.0.0", "/test/data"));
+
+        var jsonStr = generator.GenerateInitDataJson(new CasdoorInitDataParameters(
+            "https://test.spokes.sh", "admin", "h1", "spokesadmin", "h2",
+            "cid", "csec", "Acme Corp", "https://test.spokes.sh/l.png", "https://test.spokes.sh/i.png",
+            "https://test.spokes.sh/ol.png", "https://test.spokes.sh/oi.png"));
+        var apps = JsonNode.Parse(jsonStr)!["applications"]!.AsArray();
+        foreach (var app in apps)
+        {
+            var grants = app!["grantTypes"]!.AsArray().Select(g => g!.ToString()).ToArray();
+            Assert.Equal(["authorization_code"], grants);
+        }
     }
 
     [Fact]

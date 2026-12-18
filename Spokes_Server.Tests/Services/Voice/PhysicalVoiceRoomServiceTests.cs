@@ -223,7 +223,7 @@ public class PhysicalVoiceRoomServiceTests : IDisposable
         var room = (await _service.CreateRoomAsync("LAN Room", "emp-admin")).Value!;
         _voiceState.NotifyVoiceMemberJoined("chan-1", "emp-target", "dev-target-pc", "Target PC");
 
-        // Regular user without Moderator / EditAllPublicChannels / Admin cannot assign another user's device
+        // Regular user without Moderator / Admin cannot assign another user's device
         var forbiddenRes = await _service.AdminAssignParticipantDeviceToRoomAsync("emp-regular", "emp-target", "dev-target-pc", "Target PC", room.Id);
         Assert.False(forbiddenRes.IsSuccess);
         Assert.Equal("FORBIDDEN", forbiddenRes.Code);

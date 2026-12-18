@@ -1,4 +1,5 @@
 @using Spokes_Server.Components.Dialogs.Common
+@using Spokes_Server.Components.Dialogs.Communication.Chat
 @using Spokes_Server.Components.Dialogs.Communication.Voice
 @using Spokes_Server.Core.Constants
 @using Spokes_Server.Core.Models.Communication
@@ -45,7 +46,8 @@
     }
     else
     {
-        <MudTable Items="_links" Dense="true" Hover="true" Outlined="true" Elevation="0">
+        <div style="width: 100%; overflow-x: auto;">
+        <MudTable Items="_links" Dense="true" Hover="true" Outlined="true" Elevation="0" HorizontalScrollbar="true">
             <HeaderContent>
                 <MudTh>@Loc["Label"]</MudTh>
                 <MudTh>@Loc["Type"]</MudTh>
@@ -61,7 +63,11 @@
             <RowTemplate>
                 @{
                     var isMeeting = string.Equals(context.ResourceType, ExternalShareCapabilities.ResourceTypeMeeting, StringComparison.OrdinalIgnoreCase);
+                    var isAlbum = string.Equals(context.ResourceType, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase);
                     var meetingSettings = isMeeting ? context.GetSettings<MeetingShareSettings>() : null;
+                    var albumSettings = isAlbum ? context.GetSettings<AlbumShareSettings>() : null;
+                    var canAccessSecret = ShareService.CanAccessGrantSecret(context, CurrentUser);
+                    var canAccessSecretOrMutate = ShareService.CanAccessGrantSecretOrMutate(context, CurrentUser);
                 }
                 <MudTd DataLabel="@Loc["Label"]">
                     <MudText Typo="Typo.body2" Style="font-weight: 500;">
@@ -84,7 +90,7 @@
                         @if (context.IsShortCode)
                         {
                             <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Pin">
-                                @context.ShortCode
+                                @(canAccessSecret ? context.ShortCode : Loc["Short Code"].Value)
                             </MudChip>
                         }
                         else
@@ -105,6 +111,16 @@
                                 @Loc["Waiting Room"]
                             </MudChip>
                         }
+                        @if (albumSettings != null)
+                        {
+                            <MudChip T="string"
+                                     Size="Size.Small"
+                                     Color="@(albumSettings.IsPublished ? Color.Success : Color.Warning)"
+                                     Variant="Variant.Outlined"
+                                     Icon="@(albumSettings.IsPublished ? Icons.Material.Filled.Visibility : Icons.Material.Filled.PhotoCamera)">
+                                @(albumSettings.IsPublished ? Loc["Published"].Value : Loc["Event Upload"].Value)
+                            </MudChip>
+                        }
                     </div>
                 </MudTd>
                 <MudTd DataLabel="@Loc["Uses"]">@context.RedemptionCount</MudTd>
@@ -113,14 +129,17 @@
                 </MudTd>
                 <MudTd DataLabel="@Loc["Actions"]" Style="text-align: right;">
                     <div class="d-flex align-center justify-end gap-1">
-                        <MudButton Size="Size.Small"
-                                   Variant="Variant.Text"
-                                   Color="Color.Primary"
-                                   StartIcon="@Icons.Material.Filled.Link"
-                                   OnClick="@(() => ViewLinkAsync(context))">
-                            @Loc["View Link"]
-                        </MudButton>
-                        @if (ShareService.CanRevokeGrant(context, CurrentUser))
+                        @if (canAccessSecretOrMutate)
+                        {
+                            <MudButton Size="Size.Small"
+                                       Variant="Variant.Text"
+                                       Color="Color.Primary"
+                                       StartIcon="@Icons.Material.Filled.Link"
+                                       OnClick="@(() => ViewLinkAsync(context))">
+                                @Loc["View Link"]
+                            </MudButton>
+                        }
+                        @if (ShareService.CanAuditOrRevokeGrant(context, CurrentUser))
                         {
                             <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="@(() => RevokeSingleAsync(context))">
                                 @Loc["Revoke"]
@@ -130,6 +149,7 @@
                 </MudTd>
             </RowTemplate>
         </MudTable>
+        </div>
     }
 </MudStack>
 
@@ -168,6 +188,26 @@
 
     private async Task ViewLinkAsync(ExternalShareLink link)
     {
+        if (!ShareService.CanAccessGrantSecretOrMutate(link, CurrentUser))
+        {
+            Snackbar.Add(Loc["You do not have permission to view this share link."].Value, Severity.Warning);
+            return;
+        }
+
+        if (string.Equals(link.ResourceType, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase) && CurrentUser != null)
+        {
+            var albumParams = new DialogParameters<AlbumExternalShareDialog>
+            {
+                { x => x.ExistingShareLink, link },
+                { x => x.CurrentUser, CurrentUser }
+            };
+            var albumOptions = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true };
+            var albumDialog = await DialogService.ShowAsync<AlbumExternalShareDialog>(Loc["Event Album Link"].Value, albumParams, albumOptions);
+            await albumDialog.Result;
+            Refresh();
+            return;
+        }
+
         var reveal = ShareService.RevealShareRelativeUrl(link.Id, CurrentUser);
         if (!reveal.IsSuccess || string.IsNullOrWhiteSpace(reveal.Value))
         {

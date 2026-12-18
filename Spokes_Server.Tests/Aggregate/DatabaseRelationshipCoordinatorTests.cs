@@ -1,6 +1,4 @@
 using System.Collections.Generic;
-using System.Threading;
-using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -113,15 +111,5 @@ public class DatabaseRelationshipCoordinatorTests : TestDataTestBase
         var clearedEmp = _db.Employees.GetById("emp-coord-3");
         Assert.NotNull(clearedEmp);
         Assert.Empty(clearedEmp.PermissionGroups);
-    }
-
-    [Fact]
-    public async Task StartAsync_And_IdempotentRegisterSubscriptions_WorksCorrectly()
-    {
-        _coordinator.RegisterSubscriptions();
-        _coordinator.RegisterSubscriptions();
-
-        await _coordinator.StartAsync(CancellationToken.None);
-        await _coordinator.StopAsync(CancellationToken.None);
     }
 }

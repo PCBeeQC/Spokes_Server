@@ -75,8 +75,9 @@ public class SystemLogServiceTests : IDisposable
         var config = CreateConfig(_testDir);
         var service = new SystemLogService(config);
 
-        await service.LogInfoAsync("TestCategory", "Info message", "Info details");
-        await service.LogErrorAsync("ErrorCategory", "Error message", "Error details");
+        service.LogInfo("TestCategory", "Info message", "Info details");
+        service.LogError("ErrorCategory", "Error message", "Error details");
+        await service.FlushAsync();
 
         var entries = await service.GetLogsAsync(DateTime.UtcNow);
         Assert.Equal(2, entries.Count);
@@ -102,7 +103,8 @@ public class SystemLogServiceTests : IDisposable
         var config = CreateConfig(_testDir);
         var service = new SystemLogService(config);
 
-        await service.LogAsync("Security", "Warning", "Failed login attempt", "IP: 127.0.0.1");
+        service.Log("Security", "Warning", "Failed login attempt", "IP: 127.0.0.1");
+        await service.FlushAsync();
 
         var entries = await service.GetLogsAsync(DateTime.UtcNow);
         var warningEntry = Assert.Single(entries);

@@ -1,0 +1,123 @@
+@namespace Spokes_Server.Components.Shared
+@using Spokes_Server.Components.Dialogs.Common
+@using Spokes_Server.Core.Helpers
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Storage
+@inject IConfiguration Config
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject IFileService FileService
+@inject FileUrlSigner FileUrls
+
+<div class="d-flex flex-column align-center gap-3 @Class">
+    @if (!string.IsNullOrWhiteSpace(CurrentImageSrc))
+    {
+        <MudAvatar Style="@($"height: {PreviewSizePx}px; width: {PreviewSizePx}px;")">
+            <MudImage Src="@CurrentImageSrc" ObjectFit="ObjectFit.Cover" Style="width: 100%; height: 100%;" />
+        </MudAvatar>
+    }
+    else
+    {
+        <MudAvatar Style="@($"height: {PreviewSizePx}px; width: {PreviewSizePx}px; background-color: {HexColorHelper.NormalizeOrDefault(FallbackBackgroundColor, Colors.DeepPurple.Default)}; color: {Colors.Shades.White}; font-size: {Math.Max(18, PreviewSizePx / 3)}px;")">
+            @if (FallbackContent != null)
+            {
+                @FallbackContent
+            }
+            else
+            {
+                <MudIcon Icon="@Icons.Material.Filled.Person" Size="Size.Large" />
+            }
+        </MudAvatar>
+    }
+
+    <div class="d-flex justify-center align-center gap-2 flex-wrap">
+        <ApiFileUpload Category="avatars"
+                       ContextId="@UploadContextId"
+                       MaximumFileCount="1"
+                       Accept="image/*"
+                       OnUploadCompleted="HandleAvatarApiUploadedAsync"
+                       OnUploadError="@(e => Snackbar.Add(string.Format(Loc["Error: {0}"].Value, e), Severity.Error))">
+            <CustomContent>
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           Size="@ButtonSize"
+                           StartIcon="@Icons.Material.Filled.CloudUpload"
+                           Disabled="@EffectiveDisabled">
+                    @(string.IsNullOrWhiteSpace(UploadLabel) ? Loc["UploadAvatar"].Value : UploadLabel)
+                </MudButton>
+            </CustomContent>
+        </ApiFileUpload>
+
+        @if (!string.IsNullOrWhiteSpace(CurrentImageSrc))
+        {
+            <MudButton Variant="Variant.Outlined"
+                       Color="Color.Error"
+                       Size="@ButtonSize"
+                       OnClick="RemoveAvatarAsync"
+                       Disabled="@EffectiveDisabled">
+                @(string.IsNullOrWhiteSpace(RemoveLabel) ? Loc["Remove"].Value : RemoveLabel)
+            </MudButton>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string UploadContextId { get; set; } = string.Empty;
+    [Parameter] public string? CurrentImageSrc { get; set; }
+    [Parameter] public EventCallback<string?> CurrentImageSrcChanged { get; set; }
+    [Parameter] public int PreviewSizePx { get; set; } = 88;
+    [Parameter] public string FallbackBackgroundColor { get; set; } = Colors.DeepPurple.Default;
+    [Parameter] public RenderFragment? FallbackContent { get; set; }
+    [Parameter] public Size ButtonSize { get; set; } = Size.Medium;
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public string? UploadLabel { get; set; }
+    [Parameter] public string? RemoveLabel { get; set; }
+    [Parameter] public string Class { get; set; } = string.Empty;
+
+    private bool EffectiveDisabled => Disabled || Config.GetValue<bool>("Spokes_DemoMode");
+
+    private async Task HandleAvatarApiUploadedAsync(List<ApiFileUpload.UploadResult> results)
+    {
+        var result = results.FirstOrDefault();
+        if (result == null) return;
+
+        try
+        {
+            var parameters = new DialogParameters<ImageCropDialog>
+            {
+                { x => x.ImageBase64, FileUrls.SignUrl(result.FilePath) },
+                { x => x.TargetWidth, 400 }
+            };
+
+            var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Medium, FullWidth = true };
+            var dialog = await DialogService.ShowAsync<ImageCropDialog>(Loc["Crop Avatar"].Value, parameters, options);
+            var dialogResult = await dialog.Result;
+
+            if (dialogResult is { Canceled: false, Data: string croppedBase64 } && !string.IsNullOrWhiteSpace(croppedBase64))
+            {
+                await CurrentImageSrcChanged.InvokeAsync(croppedBase64);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.Format(Loc["Error processing image: {0}"].Value, ex.Message), Severity.Error);
+        }
+        finally
+        {
+            // Clean up the raw staged upload file so uncropped originals never accumulate on disk.
+            if (!string.IsNullOrWhiteSpace(result.FilePath))
+            {
+                try
+                {
+                    await FileService.DeleteAsync(result.FilePath);
+                }
+                catch
+                {
+                    // Best-effort cleanup
+                }
+            }
+        }
+    }
+
+    private Task RemoveAvatarAsync() => CurrentImageSrcChanged.InvokeAsync(null);
+}

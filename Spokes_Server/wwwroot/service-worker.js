@@ -142,11 +142,27 @@ self.addEventListener('push', function (event) {
                             let summaryUrl = '/chat';
                             if (unreadThreads.length === 1) {
                                 const onlyThread = unreadThreads[0];
-                                summaryUrl = onlyThread.startsWith('email-')
-                                    ? '/email'
-                                    : (onlyThread.startsWith('mod-') ? '/admin/moderation' : `/chat/${onlyThread}`);
-                            } else if (unreadThreads.length > 0 && unreadThreads.every(t => t.startsWith('email-'))) {
-                                summaryUrl = '/email';
+                                if (onlyThread.startsWith('email-')) {
+                                    summaryUrl = '/email';
+                                } else if (onlyThread.startsWith('mod-join-')) {
+                                    summaryUrl = '/admin/moderation?tab=requests';
+                                } else if (onlyThread.startsWith('mod-silo-')) {
+                                    summaryUrl = '/admin/moderation?tab=silos';
+                                } else if (onlyThread.startsWith('mod-')) {
+                                    summaryUrl = '/admin/moderation';
+                                } else {
+                                    summaryUrl = `/chat/${onlyThread}`;
+                                }
+                            } else if (unreadThreads.length > 0) {
+                                if (unreadThreads.every(t => t.startsWith('email-'))) {
+                                    summaryUrl = '/email';
+                                } else if (unreadThreads.every(t => t.startsWith('mod-join-'))) {
+                                    summaryUrl = '/admin/moderation?tab=requests';
+                                } else if (unreadThreads.every(t => t.startsWith('mod-silo-'))) {
+                                    summaryUrl = '/admin/moderation?tab=silos';
+                                } else if (unreadThreads.every(t => t.startsWith('mod-'))) {
+                                    summaryUrl = '/admin/moderation';
+                                }
                             }
 
                             titleToShow = (data.data && data.data.serverName) || 'Spokes';

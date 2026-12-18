@@ -186,6 +186,7 @@ public class ChatPickerControllerTests : TestDataTestBase
 
         var error = Assert.IsType<ObjectResult>(result);
         Assert.Equal(StatusCodes.Status502BadGateway, error.StatusCode);
+        Assert.True(string.IsNullOrEmpty(controller.Response.Headers.CacheControl.ToString()));
     }
 
     [Fact]
@@ -211,5 +212,6 @@ public class ChatPickerControllerTests : TestDataTestBase
         Assert.True(response.HasMore);
         Assert.Equal("cursor-3", response.NextCursor);
         Assert.Equal(40, response.NextOffset);
+        Assert.Equal("private, max-age=300", controller.Response.Headers.CacheControl.ToString());
     }
 }

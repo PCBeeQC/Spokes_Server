@@ -4,19 +4,17 @@
 @using Spokes_Server.Components.Dialogs
 @using Spokes_Server.Components.Shared
 @using Spokes_Server.Core.Services
-@using Spokes_Server.Core.Services.Communication.Voice
 @using Spokes_Server.Core.Services.Security
 @inherits SpokesComponentBase
 
 @inject Database Db
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
-@inject VoiceChannelService VoiceChannelService
 @inject AppLabelService AppLabels
 @inject PresenceStateService PresenceState
 @inject UserService UserService
+@inject AccountDeletionService AccountDeletionService
 @inject IUserPrivacyService PrivacyService
-@inject SessionService SessionService
 @inject ISpokesModuleRegistry ModuleRegistry
 @inject IEnumerable<IEmployeeUiContributionProvider> EmployeeUiProviders
 @inject IServiceProvider Services
@@ -38,7 +36,9 @@
                                CurrentUser="@_currentUser"
                                ShowManageMenu="@_isAdminOrManager"
                                OnEdit="@OpenEditDialog"
-                               OnDelete="@ConfirmDeleteEmployee" />
+                               OnDelete="@ConfirmDeleteEmployee"
+                               OnOpenDossier="@(_canOpenDossier ? EventCallback.Factory.Create<Employee>(this, OpenDossierDialog) : default)"
+                               DossierActionLabel="@ActiveEmployeeUi?.EmployeeDossierActionLabel" />
         </MudItem>
     }
 </MudGrid>
@@ -57,6 +57,10 @@
         (_currentUser.IsEffectiveAdmin
          || _currentUser.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Admin.ManageUsers)
          || ActiveEmployeeUi?.CanManageEmployeeDetails(_currentUser) == true);
+
+    private bool _canOpenDossier =>
+        ActiveEmployeeUi?.EmployeeDossierDialogComponent != null &&
+        ActiveEmployeeUi.CanViewEmployeeDossier(_currentUser);
 
     protected override async Task OnInitializedAsync()
     {
@@ -110,17 +114,41 @@
         EmployeeList = PrivacyService.FilterDiscoverableEmployees(_currentUser, rawList);
     }
 
+    private async Task OpenDossierDialog(Employee emp)
+    {
+        var dialogType = ActiveEmployeeUi?.EmployeeDossierDialogComponent;
+        if (dialogType == null || !_canOpenDossier) return;
+
+        var parameters = new DialogParameters
+        {
+            ["EmployeeId"] = emp.Id
+        };
+        var options = new DialogOptions
+        {
+            CloseButton = true,
+            CloseOnEscapeKey = true,
+            MaxWidth = MaxWidth.ExtraLarge,
+            FullWidth = true
+        };
+        var title = ActiveEmployeeUi?.EmployeeDossierActionLabel ?? emp.FullName;
+        var dialog = await DialogService.ShowAsync(dialogType, title, parameters, options);
+        await dialog.Result;
+        RefreshList();
+    }
+
     private async Task OpenEditDialog(Employee emp)
     {
         _currentUser = await UserService.GetEmployeeAsync();
         var latestBefore = Db.Employees.GetById(emp.Id) ?? emp;
-        if (!_isAdminOrManager || !UserService.CanManageEmployeeTarget(_currentUser, latestBefore))
+        var hasModuleAccess = ActiveEmployeeUi?.CanManageEmployeeDetails(_currentUser) == true;
+        if (!_isAdminOrManager || !UserService.CanManageEmployeeTarget(_currentUser, latestBefore, hasModuleAccess))
         {
             Snackbar.Add(Loc["You cannot modify or delete an Administrator account."].Value, Severity.Error);
             StateHasChanged();
             return;
         }
 
+        var baseSnapshot = latestBefore.DeepClone()!;
         var clone = latestBefore.DeepClone();
         var allOpenIdAccounts = _currentUser?.IsEffectiveAdmin == true ? Db.OpenIdAccounts.GetAll().ToList() : new List<OpenIdAccount>();
         var parameters = new DialogParameters
@@ -131,87 +159,32 @@
             ["AllOpenIdAccounts"] = allOpenIdAccounts
         };
 
-        var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Large };
+        var options = new DialogOptions { CloseButton = true, CloseOnEscapeKey = true, MaxWidth = MaxWidth.Large, FullWidth = true };
         var dialog = await DialogService.ShowAsync<EmployeeDialog>(string.Format(Loc["Edit {0}"].Value, AppLabels.Employee), parameters, options);
         var result = await dialog.Result;
 
         if (result is { Canceled: false, Data: Employee updatedEmp })
         {
             _currentUser = await UserService.GetEmployeeAsync();
-            var latestTarget = Db.Employees.GetById(emp.Id) ?? emp;
-            if (!_isAdminOrManager || !UserService.CanManageEmployeeTarget(_currentUser, latestTarget))
-            {
-                Snackbar.Add(Loc["You cannot modify or delete an Administrator account."].Value, Severity.Error);
-                StateHasChanged();
-                return;
-            }
+            var saveResult = await UserService.SaveEmployeeDialogChangesAsync(
+                _currentUser,
+                baseSnapshot,
+                updatedEmp,
+                hasModuleManageEmployeesAccess: ActiveEmployeeUi?.CanManageEmployeeDetails(_currentUser) == true,
+                updatedOpenIdAccounts: _currentUser?.IsEffectiveAdmin == true ? allOpenIdAccounts : null);
 
-            if (_currentUser?.IsEffectiveAdmin != true && _currentUser?.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Admin.ManageUsers) != true)
+            if (!saveResult.IsSuccess)
             {
-                updatedEmp.IsActive = latestTarget.IsActive;
-                updatedEmp.IsAdmin = latestTarget.IsAdmin;
-                updatedEmp.IsSuspended = latestTarget.IsSuspended;
-                updatedEmp.IsBanned = latestTarget.IsBanned;
-                updatedEmp.Permissions = latestTarget.Permissions;
-                updatedEmp.PermissionGroupIds = latestTarget.PermissionGroupIds;
-            }
-            else if (_currentUser?.IsEffectiveAdmin != true)
-            {
-                updatedEmp.IsAdmin = false;
-                var allowed = UserService.FilterAllowedPermissions(_currentUser, updatedEmp.Permissions);
-                foreach (var existing in latestTarget.Permissions)
+                var errorMessage = saveResult.Code switch
                 {
-                    if (updatedEmp.Permissions.Contains(existing) && !allowed.Contains(existing, StringComparer.OrdinalIgnoreCase))
-                    {
-                        allowed.Add(existing);
-                    }
-                }
-                updatedEmp.Permissions = allowed;
-
-                var allGroups = Db.CompanyProfile.Get()?.PermissionGroups ?? [];
-                updatedEmp.PermissionGroupIds = updatedEmp.PermissionGroupIds
-                    .Where(gid => latestTarget.PermissionGroupIds.Contains(gid) ||
-                                  (allGroups.FirstOrDefault(g => g.Id == gid) is { } grp &&
-                                   UserService.CanAssignPermissionGroup(_currentUser, grp)))
-                    .ToList();
-            }
-
-            if (updatedEmp.IsAdmin)
-            {
-                updatedEmp.IsSuspended = false;
-            }
-
-            if (UserService.IsSoleActiveAdmin(Db.Employees, emp.Id) && (!updatedEmp.IsActive || !updatedEmp.IsAdmin))
-            {
-                Snackbar.Add(Loc["Cannot deactivate or demote the sole active administrator account."].Value, Severity.Error);
+                    "FORBIDDEN_TARGET" => Loc["You cannot modify or delete an Administrator account."].Value,
+                    "SOLE_ACTIVE_ADMIN" => Loc["Cannot deactivate or demote the sole active administrator account."].Value,
+                    "NOT_FOUND" => string.Format(Loc["{0} was already deleted."].Value, AppLabels.Employee),
+                    _ => saveResult.ErrorMessage ?? Loc["Failed to update user."].Value
+                };
+                Snackbar.Add(errorMessage, saveResult.Code == "NOT_FOUND" ? Severity.Warning : Severity.Error);
+                RefreshList();
                 return;
-            }
-
-            bool suspensionChanged = latestTarget.IsSuspended != updatedEmp.IsSuspended;
-            Db.Employees.Save(updatedEmp);
-            if (!updatedEmp.IsActive)
-            {
-                SessionService.RevokeAllUserSessions(updatedEmp.Id);
-                await VoiceChannelService.EvictUserFromAllVoiceChannelsAsync(updatedEmp.Id);
-            }
-            else if (updatedEmp.IsBanned)
-            {
-                SessionService.QuarantineUserSessionsForBan(updatedEmp.Id);
-                await VoiceChannelService.EvictUserFromAllVoiceChannelsAsync(updatedEmp.Id);
-            }
-            else if (updatedEmp.IsSuspended)
-            {
-                await VoiceChannelService.EvictUserFromAllVoiceChannelsAsync(updatedEmp.Id);
-            }
-
-            if (suspensionChanged)
-            {
-                SessionService.NotifyUserSuspensionChanged(updatedEmp.Id, updatedEmp.IsSuspended);
-            }
-
-            if (_currentUser?.IsEffectiveAdmin == true)
-            {
-                foreach (var account in allOpenIdAccounts) Db.OpenIdAccounts.Save(account);
             }
 
             Snackbar.Add(string.Format(Loc["{0} updated"].Value, AppLabels.Employee), Severity.Success);
@@ -277,16 +250,16 @@
                 return;
             }
 
-            var linkedAccounts = Db.OpenIdAccounts.GetByEmployeeId(emp.Id);
-            foreach (var account in linkedAccounts)
+            try
             {
-                account.LinkedEmployeeId = string.Empty;
-                Db.OpenIdAccounts.Save(account);
+                await AccountDeletionService.DeleteAccountAsync(emp.Id);
+            }
+            catch (InvalidOperationException ex)
+            {
+                Snackbar.Add(ex.Message, Severity.Error);
+                return;
             }
 
-            await VoiceChannelService.EvictUserFromAllVoiceChannelsAsync(emp.Id);
-            SessionService.RevokeAllUserSessions(emp.Id);
-            Db.Employees.Delete(emp.Id);
             Snackbar.Add(string.Format(Loc["{0} '{1}' deleted"].Value, AppLabels.Employee, emp.FullName), Severity.Warning);
             RefreshList();
         }

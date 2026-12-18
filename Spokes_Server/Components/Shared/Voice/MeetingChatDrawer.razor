@@ -10,7 +10,7 @@
                 @(string.IsNullOrWhiteSpace(Subtitle) ? Loc["Temporary — disappears when meeting ends"].Value : Subtitle)
             </MudText>
         </div>
-        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="OnClose" />
+        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="@(() => OnClose.InvokeAsync())" />
     </div>
 
     <div @ref="_messagesContainer" class="flex-grow-1 pa-3" style="overflow-y: auto; min-height: 0;">

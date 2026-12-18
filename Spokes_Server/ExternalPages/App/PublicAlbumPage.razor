@@ -1,0 +1,44 @@
+@page "/s/app/album/{ShareId}"
+@using Spokes_Server.Components.Shared
+@using Spokes_Server.Components.Shared.Albums
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Services.Security.ExternalShare
+@inherits SpokesComponentBase
+@inject ExternalShareService ShareService
+@inject AuthenticationStateProvider AuthStateProvider
+
+@if (_isLoading)
+{
+    <div class="d-flex justify-center align-center" style="min-height: 100dvh; background: #13131f;">
+        <MudProgressCircular Color="Color.Primary" Indeterminate="true" />
+    </div>
+}
+else
+{
+    <EventAlbumWorkspace ShareId="@ShareId"
+                         GuestGrant="@_grant"
+                         GuestSession="@_session" />
+}
+
+@code {
+    [Parameter] public string ShareId { get; set; } = string.Empty;
+
+    private ExternalShareLink? _grant;
+    private ExternalGuestSession? _session;
+    private bool _isLoading = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var authState = await AuthStateProvider.GetAuthenticationStateAsync();
+        var validated = ShareService.ValidateGuestPrincipal(authState.User);
+        if (validated != null &&
+            string.Equals(validated.Value.Link.Id, ShareId, StringComparison.Ordinal) &&
+            string.Equals(validated.Value.Link.ResourceType, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase))
+        {
+            _grant = validated.Value.Link;
+            _session = validated.Value.Session;
+        }
+
+        _isLoading = false;
+    }
+}

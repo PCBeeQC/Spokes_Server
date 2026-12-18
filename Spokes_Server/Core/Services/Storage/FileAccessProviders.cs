@@ -5,7 +5,9 @@ using System.Collections.Generic;
 using System.Linq;
 using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data.Repositories.HR;
+using Spokes_Server.Core.Models.Communication.Integrations;
 using Spokes_Server.Core.Models.HR;
+using Spokes_Server.Core.Services.Communication.Chat;
 using Spokes_Server.Core.Services.Communication.Voice;
 using Spokes_Server.Core.Services.Security;
 
@@ -45,15 +47,18 @@ public class AvatarFileAccessProvider : IFileAccessProvider
     private readonly EmployeeRepository? _employees;
     private readonly IUserPrivacyService? _privacyService;
     private readonly VoiceStateService? _voiceState;
+    private readonly IChatAuthorizationService? _chatAuth;
 
     public AvatarFileAccessProvider(
         EmployeeRepository? employees = null,
         IUserPrivacyService? privacyService = null,
-        VoiceStateService? voiceState = null)
+        VoiceStateService? voiceState = null,
+        IChatAuthorizationService? chatAuth = null)
     {
         _employees = employees;
         _privacyService = privacyService;
         _voiceState = voiceState;
+        _chatAuth = chatAuth;
     }
 
     public string Category => "avatars";
@@ -62,13 +67,30 @@ public class AvatarFileAccessProvider : IFileAccessProvider
     {
         if (!FileAccessPermissionHelper.IsReadableUser(user)) return false;
 
+        if (IntegrationIdentityHelper.IsIntegrationIdentity(contextId))
+        {
+            return true;
+        }
+
         var target = _employees?.GetById(contextId);
         if (_employees != null && target == null) return false;
         if (user.IsEffectiveAdmin || string.Equals(user.Id, contextId, StringComparison.Ordinal)) return true;
         if (target == null || _privacyService == null) return true;
 
         if (target.IsSystem || _privacyService.CanDiscoverUser(user, target)) return true;
-        return _voiceState != null && _voiceState.IsUserInAnyVoiceChannel(target.Id);
+        if (_voiceState == null) return false;
+
+        var targetVoiceChannels = _voiceState.GetUserVoiceChannelIds(target.Id);
+        if (targetVoiceChannels.Count == 0) return false;
+
+        if (_chatAuth == null)
+        {
+            return true;
+        }
+
+        return targetVoiceChannels.Any(channelId =>
+            _chatAuth.CanUserAccessChannel(channelId, user.Id) ||
+            _voiceState.GetVoiceParticipants(channelId).Contains(user.Id));
     }
 
     public bool CanUpload(Employee user, string contextId)

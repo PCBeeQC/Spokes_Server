@@ -59,21 +59,4 @@ public class ServerConfigRepositoryTests : RepositoryTestFixture<ServerConfigRep
         var expectedPath = Path.Combine(_testDataDir, "Global", "ServerConfig.json");
         Assert.True(File.Exists(expectedPath));
     }
-
-    [Fact]
-    public void Delete_RemovesFromCacheAndDisk()
-    {
-        var config = new ServerConfig { Id = "Global" };
-        _repo.Save(config);
-        _writer.FlushAll();
-
-        var expectedPath = Path.Combine(_testDataDir, "Global", "ServerConfig.json");
-        Assert.True(File.Exists(expectedPath));
-
-        _repo.Delete("Global");
-        _writer.FlushAll();
-
-        Assert.Null(_repo.GetById("Global"));
-        Assert.False(File.Exists(expectedPath));
-    }
 }

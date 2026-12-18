@@ -1,10 +1,13 @@
 using Spokes_Server.Aggregate.Contexts;
 using Spokes_Server.Core.Data.Repositories.Communication;
+using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Communication;
+using Spokes_Server.Core.Models.Core;
 using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Communication;
 using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Silos;
 
 using Spokes_Server.Core.Models.Communication.Notifications;
 using Spokes_Server.Core.Services.Communication.Notifications;
@@ -40,8 +43,13 @@ public class ChatNotificationService : IAsyncDisposable
     private readonly ScopedKeystoreService? _scopedKeystore;
     private readonly IUserPrivacyService? _privacyService;
     private readonly TeamRepository? _teams;
+    private readonly SiloRepository? _silos;
+    private readonly SiloStateService? _siloState;
+    private readonly ISiloJoinService? _siloJoinService;
+    private readonly ISiloService? _siloService;
+    private readonly AppLabelService? _appLabels;
     private readonly IChatProjectAccessProvider? _projectAccess;
-    private readonly Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository? _companyProfiles;
+    private readonly CompanyProfileRepository? _companyProfiles;
     private readonly ILogger<ChatNotificationService>? _logger;
     private readonly object _stateLock = new();
     private string? _currentUserId;
@@ -101,7 +109,11 @@ public class ChatNotificationService : IAsyncDisposable
         ILogger<ChatNotificationService> logger,
         IUserPrivacyService privacyService,
         CoreContext coreContext,
-        IChatProjectAccessProvider? projectAccess = null)
+        IChatProjectAccessProvider? projectAccess = null,
+        SiloStateService? siloState = null,
+        ISiloJoinService? siloJoinService = null,
+        ISiloService? siloService = null,
+        AppLabelService? appLabels = null)
         : this(
             presenter ?? throw new ArgumentNullException(nameof(presenter)),
             chatState ?? throw new ArgumentNullException(nameof(chatState)),
@@ -122,7 +134,12 @@ public class ChatNotificationService : IAsyncDisposable
             privacyService ?? throw new ArgumentNullException(nameof(privacyService)),
             hrContext.Teams,
             (coreContext ?? throw new ArgumentNullException(nameof(coreContext))).CompanyProfile,
-            projectAccess)
+            projectAccess,
+            coreContext.Silos,
+            siloState,
+            siloJoinService,
+            siloService,
+            appLabels)
     {
     }
 
@@ -187,8 +204,13 @@ public class ChatNotificationService : IAsyncDisposable
         Func<Func<Task>, Task>? backgroundTaskRunner = null,
         IUserPrivacyService? privacyService = null,
         TeamRepository? teams = null,
-        Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository? companyProfiles = null,
-        IChatProjectAccessProvider? projectAccess = null)
+        CompanyProfileRepository? companyProfiles = null,
+        IChatProjectAccessProvider? projectAccess = null,
+        SiloRepository? silos = null,
+        SiloStateService? siloState = null,
+        ISiloJoinService? siloJoinService = null,
+        ISiloService? siloService = null,
+        AppLabelService? appLabels = null)
     {
         ArgumentNullException.ThrowIfNull(webPush);
         _presenter = presenter ?? NullUiNotificationPresenter.Instance;
@@ -207,6 +229,11 @@ public class ChatNotificationService : IAsyncDisposable
         _scopedKeystore = scopedKeystore;
         _privacyService = privacyService;
         _teams = teams;
+        _silos = silos;
+        _siloState = siloState;
+        _siloJoinService = siloJoinService;
+        _siloService = siloService;
+        _appLabels = appLabels;
         _companyProfiles = companyProfiles;
         _projectAccess = projectAccess;
         _logger = logger;
@@ -295,6 +322,16 @@ public class ChatNotificationService : IAsyncDisposable
                 {
                     _companyProfiles.OnSaved += OnCompanyProfileSaved;
                 }
+                if (_silos != null)
+                {
+                    _silos.OnSaved += OnSiloChanged;
+                    _silos.OnDeleted += OnSiloChanged;
+                }
+                if (_siloState != null)
+                {
+                    _siloState.JoinRequestCreated += OnSiloJoinRequestCreated;
+                    _siloState.SiloCreationRequestCreated += OnSiloCreationRequestCreated;
+                }
                 if (_inAppDispatcher != null)
                 {
                     _inAppDispatcher.OnNotificationDispatched += HandleInAppNotification;
@@ -353,6 +390,83 @@ public class ChatNotificationService : IAsyncDisposable
 
     private void OnCompanyProfileSaved(Spokes_Server.Core.Models.Core.CompanyProfile _) => RefreshSubscribedChannelsAfterTopologyChange();
 
+    private void OnSiloChanged(Silo _) => RefreshSubscribedChannelsAfterTopologyChange();
+
+    private void OnSiloJoinRequestCreated(SiloJoinRequest request)
+    {
+        string? activeUserId;
+        lock (_stateLock)
+        {
+            activeUserId = _currentUserId;
+        }
+        if (string.IsNullOrEmpty(activeUserId) || request == null) return;
+        if (string.Equals(request.EmployeeId, activeUserId, StringComparison.Ordinal)) return;
+
+        var viewer = _employees.GetById(activeUserId);
+        if (viewer is not { IsActive: true, IsSuspended: false, IsBanned: false } || !viewer.ModerationNotificationsEnabled)
+        {
+            return;
+        }
+
+        string targetName = ResolveServerTargetName();
+        if (!string.IsNullOrWhiteSpace(request.SiloId) && _silos != null)
+        {
+            var silo = _silos.GetById(request.SiloId);
+            if (silo != null && !string.IsNullOrWhiteSpace(silo.Name))
+            {
+                targetName = silo.Name;
+            }
+        }
+
+        bool canReview = _siloJoinService != null
+            ? _siloJoinService.CanReviewRequest(viewer, request)
+            : SiloAuthorizationHelper.CanReviewJoinRequest(viewer, request, _silos, _employees);
+
+        if (!canReview || !ShouldDisplayInAppNotification()) return;
+
+        var requester = string.IsNullOrWhiteSpace(request.DisplayName) ? "Someone" : request.DisplayName;
+        _presenter.ShowJoinRequestAlert(requester, targetName, request.SiloId);
+    }
+
+    private void OnSiloCreationRequestCreated(SiloCreationRequest request)
+    {
+        string? activeUserId;
+        lock (_stateLock)
+        {
+            activeUserId = _currentUserId;
+        }
+        if (string.IsNullOrEmpty(activeUserId) || request == null) return;
+        if (string.Equals(request.RequesterEmployeeId, activeUserId, StringComparison.Ordinal)) return;
+
+        var viewer = _employees.GetById(activeUserId);
+        if (viewer is not { IsActive: true, IsSuspended: false, IsBanned: false } || !viewer.ModerationNotificationsEnabled)
+        {
+            return;
+        }
+
+        bool canReview = _siloService != null
+            ? _siloService.CanManageAllSilos(viewer)
+            : SiloAuthorizationHelper.CanManageAllSilos(viewer);
+
+        if (!canReview || !ShouldDisplayInAppNotification()) return;
+
+        var requester = string.IsNullOrWhiteSpace(request.RequesterDisplayName) ? "Someone" : request.RequesterDisplayName;
+        var siloName = string.IsNullOrWhiteSpace(request.RequestedName) ? "New Silo" : request.RequestedName;
+        _presenter.ShowSiloCreationRequestAlert(requester, siloName);
+    }
+
+    private string ResolveServerTargetName()
+    {
+        var configuredName = _companyProfiles?.Get()?.CompanyName?.Trim();
+        if (!string.IsNullOrWhiteSpace(configuredName))
+        {
+            return configuredName;
+        }
+
+        var label = _appLabels?.Company?.Trim();
+        return !string.IsNullOrWhiteSpace(label) ? label : "Server";
+    }
+
     private void RefreshSubscribedChannelsAfterTopologyChange()
     {
         bool refreshed = false;
@@ -385,7 +499,8 @@ public class ChatNotificationService : IAsyncDisposable
 
     private bool HasAccessToSubscribedChannel(ChatChannel ch, Spokes_Server.Core.Models.HR.Employee employee, bool canViewArchive)
     {
-        if (ch.IsArchived && !canViewArchive)
+        if (ch.IsArchived && !canViewArchive &&
+            !(_chatAccess is IChatAuthorizationService chatAuth && chatAuth.CanUserViewArchivedChannel(ch, employee)))
         {
             return false;
         }
@@ -467,8 +582,9 @@ public class ChatNotificationService : IAsyncDisposable
 
                 // Evaluate notification tier efficiently
                 var channel = _channels.GetById(channelId);
-                var notifLevel = _readStates.GetNotificationLevel(
-                    _currentUserId, channelId, channel?.ChannelType.ToString(), channel?.IsVoiceChannel ?? false);
+                var notifLevel = channel != null
+                    ? _readStates.GetNotificationLevel(_currentUserId, channel)
+                    : _readStates.GetNotificationLevel(_currentUserId, channelId);
 
                 if (notifLevel == ChatNotificationLevel.None)
                 {
@@ -566,8 +682,9 @@ public class ChatNotificationService : IAsyncDisposable
         if (userId == null) return true;
 
         var channel = _channels.GetById(msg.ChannelId);
-        var notifLevel = _readStates.GetNotificationLevel(
-            userId, msg.ChannelId, channel?.ChannelType.ToString(), channel?.IsVoiceChannel ?? false);
+        var notifLevel = channel != null
+            ? _readStates.GetNotificationLevel(userId, channel)
+            : _readStates.GetNotificationLevel(userId, msg.ChannelId);
 
         if (notifLevel == ChatNotificationLevel.None)
             return false;
@@ -592,7 +709,7 @@ public class ChatNotificationService : IAsyncDisposable
 
         var employee = _employees.GetById(currentUserId);
         var channel = ModerationAuthorizationHelper.ResolveReportChannel(report, _channels, _messages);
-        if (ModerationAuthorizationHelper.CanViewReport(employee, report, channel, _chatAccess) &&
+        if (ModerationAuthorizationHelper.CanViewReport(employee, report, channel, _chatAccess, _silos, _employees) &&
             employee!.ModerationNotificationsEnabled)
         {
             // Only show snackbar if they didn't report it themselves
@@ -728,6 +845,16 @@ public class ChatNotificationService : IAsyncDisposable
                 if (_companyProfiles != null)
                 {
                     _companyProfiles.OnSaved -= OnCompanyProfileSaved;
+                }
+                if (_silos != null)
+                {
+                    _silos.OnSaved -= OnSiloChanged;
+                    _silos.OnDeleted -= OnSiloChanged;
+                }
+                if (_siloState != null)
+                {
+                    _siloState.JoinRequestCreated -= OnSiloJoinRequestCreated;
+                    _siloState.SiloCreationRequestCreated -= OnSiloCreationRequestCreated;
                 }
                 if (_inAppDispatcher != null)
                 {

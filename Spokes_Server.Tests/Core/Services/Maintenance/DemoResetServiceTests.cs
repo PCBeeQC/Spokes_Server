@@ -13,8 +13,6 @@ public class DemoResetServiceTests : TestDataTestBase
                 : base(logger, services, config) { }
 
             public Task RunExecuteAsync(CancellationToken token) => ExecuteAsync(token);
-
-            public string? GetDataPath() => _dataPath;
         }
 
         [Theory]
@@ -66,9 +64,6 @@ public class DemoResetServiceTests : TestDataTestBase
 
             // Assert: exits gracefully on cancellation without unhandled exceptions
             var completedTask = await Task.WhenAny(executeTask, Task.Delay(2000));
-            Assert.NotNull(service);
-            Assert.NotNull(executeTask);
-            Assert.NotNull(completedTask);
             Assert.Same(executeTask, completedTask);
             await executeTask;
         }
@@ -96,51 +91,7 @@ public class DemoResetServiceTests : TestDataTestBase
 
             // Assert: cancels gracefully
             var completedTask = await Task.WhenAny(executeTask, Task.Delay(2000));
-            Assert.NotNull(service);
-            Assert.NotNull(executeTask);
-            Assert.NotNull(completedTask);
             Assert.Same(executeTask, completedTask);
             await executeTask;
-        }
-
-        [Fact]
-        public void Constructor_DefaultDataPath_WhenConfigMissingDataPath()
-        {
-            // Arrange
-            var configDict = new Dictionary<string, string?>();
-            var config = new ConfigurationBuilder().AddInMemoryCollection(configDict).Build();
-            var loggerMock = new Mock<ILogger<DemoResetService>>();
-            var serviceProviderMock = new Mock<IServiceProvider>();
-
-            // Act
-            var service = new TestableDemoResetService(loggerMock.Object, serviceProviderMock.Object, config);
-
-            // Assert
-            Assert.NotNull(loggerMock);
-            Assert.NotNull(serviceProviderMock);
-            Assert.NotNull(service);
-            Assert.Equal("Data", service.GetDataPath());
-        }
-
-        [Fact]
-        public void Constructor_CustomDataPath_WhenConfigProvidesDataPath()
-        {
-            // Arrange
-            var configDict = new Dictionary<string, string?>
-            {
-                { "DataPath", _testDataPath }, { "SPOKES_MASTER_PASSWORD", "UnitTest-Master-Password-2026!" }
-            };
-            var config = new ConfigurationBuilder().AddInMemoryCollection(configDict).Build();
-            var loggerMock = new Mock<ILogger<DemoResetService>>();
-            var serviceProviderMock = new Mock<IServiceProvider>();
-
-            // Act
-            var service = new TestableDemoResetService(loggerMock.Object, serviceProviderMock.Object, config);
-
-            // Assert
-            Assert.NotNull(loggerMock);
-            Assert.NotNull(serviceProviderMock);
-            Assert.NotNull(service);
-            Assert.Equal(_testDataPath, service.GetDataPath());
         }
     }

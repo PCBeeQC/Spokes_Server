@@ -650,6 +650,46 @@ public class GitHubBackupProvider : IBackupDestinationProvider
         throw new InvalidOperationException("GitHub did not return a commit SHA after initializing the repository.");
     }
 
+    private sealed record GitTreeNodeInfo(string? Type, string Path, string Sha);
+
+    private async Task<(List<GitTreeNodeInfo>? Entries, bool IsTruncated)> FetchGitTreeNodesAsync(
+        HttpClient client,
+        string owner,
+        string repo,
+        string treeOrCommitSha,
+        bool recursive,
+        CancellationToken cancellationToken)
+    {
+        var suffix = recursive ? "?recursive=1" : string.Empty;
+        var url = $"{GitHubApiBaseUrl}/repos/{owner}/{repo}/git/trees/{treeOrCommitSha}{suffix}";
+        using var res = await SendWithRateLimitRetryAsync(ct => client.GetAsync(url, ct), cancellationToken);
+        if (!res.IsSuccessStatusCode)
+        {
+            return (null, false);
+        }
+
+        using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+        if (!doc.RootElement.TryGetProperty("tree", out var treeProp) || treeProp.ValueKind != JsonValueKind.Array)
+        {
+            return (null, false);
+        }
+
+        bool isTruncated = doc.RootElement.TryGetProperty("truncated", out var truncProp) &&
+                           truncProp.ValueKind == JsonValueKind.True;
+
+        var entries = new List<GitTreeNodeInfo>();
+        foreach (var item in treeProp.EnumerateArray())
+        {
+            var type = item.TryGetProperty("type", out var tProp) ? tProp.GetString() : null;
+            var path = item.TryGetProperty("path", out var pProp) ? pProp.GetString() : null;
+            var sha = item.TryGetProperty("sha", out var sProp) ? sProp.GetString() : null;
+            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(sha)) continue;
+            entries.Add(new GitTreeNodeInfo(type, path, sha));
+        }
+
+        return (entries, isTruncated);
+    }
+
     private async Task<Dictionary<string, string>> GetRemoteFolderBlobsAsync(
         HttpClient client,
         string owner,
@@ -659,47 +699,28 @@ public class GitHubBackupProvider : IBackupDestinationProvider
         CancellationToken cancellationToken)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        var treeUrl = $"{GitHubApiBaseUrl}/repos/{owner}/{repo}/git/trees/{commitSha}?recursive=1";
-        using var res = await SendWithRateLimitRetryAsync(
-            ct => client.GetAsync(treeUrl, ct),
-            cancellationToken);
-        if (!res.IsSuccessStatusCode)
+        var (entries, isTruncated) = await FetchGitTreeNodesAsync(client, owner, repo, commitSha, recursive: true, cancellationToken);
+        if (entries == null)
         {
             return result;
         }
-
-        using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
-        if (!doc.RootElement.TryGetProperty("tree", out var treeProp) || treeProp.ValueKind != JsonValueKind.Array)
-        {
-            return result;
-        }
-
-        bool isTruncated = doc.RootElement.TryGetProperty("truncated", out var truncProp) &&
-                           truncProp.ValueKind == JsonValueKind.True;
 
         var folderPrefix = string.IsNullOrEmpty(normalizedFolder) ? string.Empty : normalizedFolder + "/";
         string? targetFolderSubtreeSha = null;
 
-        foreach (var item in treeProp.EnumerateArray())
+        foreach (var entry in entries)
         {
-            var type = item.TryGetProperty("type", out var tProp) ? tProp.GetString() : null;
-            var path = item.TryGetProperty("path", out var pProp) ? pProp.GetString() : null;
-            var sha = item.TryGetProperty("sha", out var sProp) ? sProp.GetString() : null;
-            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(sha)) continue;
-
             if (!string.IsNullOrEmpty(normalizedFolder) &&
-                string.Equals(type, "tree", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(path, normalizedFolder, StringComparison.Ordinal))
+                string.Equals(entry.Type, "tree", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(entry.Path, normalizedFolder, StringComparison.Ordinal))
             {
-                targetFolderSubtreeSha = sha;
+                targetFolderSubtreeSha = entry.Sha;
             }
 
-            if (string.Equals(type, "blob", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(entry.Type, "blob", StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrEmpty(folderPrefix) || entry.Path.StartsWith(folderPrefix, StringComparison.Ordinal)))
             {
-                if (string.IsNullOrEmpty(folderPrefix) || path.StartsWith(folderPrefix, StringComparison.Ordinal))
-                {
-                    result[path] = sha;
-                }
+                result[entry.Path] = entry.Sha;
             }
         }
 
@@ -730,33 +751,15 @@ public class GitHubBackupProvider : IBackupDestinationProvider
 
         foreach (var segment in segments)
         {
-            var url = $"{GitHubApiBaseUrl}/repos/{owner}/{repo}/git/trees/{currentSha}";
-            using var res = await SendWithRateLimitRetryAsync(ct => client.GetAsync(url, ct), cancellationToken);
-            if (!res.IsSuccessStatusCode)
+            var (entries, _) = await FetchGitTreeNodesAsync(client, owner, repo, currentSha, recursive: false, cancellationToken);
+            if (entries == null)
             {
                 return null;
             }
 
-            using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
-            if (!doc.RootElement.TryGetProperty("tree", out var treeProp) || treeProp.ValueKind != JsonValueKind.Array)
-            {
-                return null;
-            }
-
-            string? nextSha = null;
-            foreach (var item in treeProp.EnumerateArray())
-            {
-                var type = item.TryGetProperty("type", out var tProp) ? tProp.GetString() : null;
-                var path = item.TryGetProperty("path", out var pProp) ? pProp.GetString() : null;
-                var sha = item.TryGetProperty("sha", out var sProp) ? sProp.GetString() : null;
-                if (string.Equals(type, "tree", StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(path, segment, StringComparison.Ordinal) &&
-                    !string.IsNullOrWhiteSpace(sha))
-                {
-                    nextSha = sha;
-                    break;
-                }
-            }
+            var nextSha = entries.FirstOrDefault(e =>
+                string.Equals(e.Type, "tree", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(e.Path, segment, StringComparison.Ordinal))?.Sha;
 
             if (string.IsNullOrEmpty(nextSha))
             {
@@ -778,33 +781,48 @@ public class GitHubBackupProvider : IBackupDestinationProvider
         Dictionary<string, string> result,
         CancellationToken cancellationToken)
     {
-        var url = $"{GitHubApiBaseUrl}/repos/{owner}/{repo}/git/trees/{subtreeSha}?recursive=1";
-        using var res = await SendWithRateLimitRetryAsync(ct => client.GetAsync(url, ct), cancellationToken);
-        if (!res.IsSuccessStatusCode)
+        var (entries, _) = await FetchGitTreeNodesAsync(client, owner, repo, subtreeSha, recursive: true, cancellationToken);
+        if (entries == null)
         {
             return;
         }
 
-        using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
-        if (!doc.RootElement.TryGetProperty("tree", out var treeProp) || treeProp.ValueKind != JsonValueKind.Array)
+        foreach (var entry in entries)
         {
-            return;
-        }
-
-        foreach (var item in treeProp.EnumerateArray())
-        {
-            var type = item.TryGetProperty("type", out var tProp) ? tProp.GetString() : null;
-            var path = item.TryGetProperty("path", out var pProp) ? pProp.GetString() : null;
-            var sha = item.TryGetProperty("sha", out var sProp) ? sProp.GetString() : null;
-            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(sha)) continue;
-
-            if (string.Equals(type, "blob", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(entry.Type, "blob", StringComparison.OrdinalIgnoreCase))
             {
-                var fullPath = CombineRepoPath(prefixPath, path);
-                result[fullPath] = sha;
+                result[CombineRepoPath(prefixPath, entry.Path)] = entry.Sha;
             }
         }
     }
+
+    private Task<HttpResponseMessage> PostJsonWithProgressAsync(
+        HttpClient client,
+        string url,
+        byte[] payloadJson,
+        long baseCompletedBytes,
+        long representedBytes,
+        long totalBytes,
+        IProgress<BackupUploadProgress>? progress,
+        CancellationToken cancellationToken) =>
+        SendWithRateLimitRetryAsync(async ct =>
+        {
+            var payloadStream = new MemoryStream(payloadJson);
+            var progressStream = new ProgressStream(payloadStream, payloadJson.Length, sentPayloadBytes =>
+            {
+                if (representedBytes <= 0) return;
+                long proportionalBytes = payloadJson.Length > 0
+                    ? (long)((double)sentPayloadBytes / payloadJson.Length * representedBytes)
+                    : representedBytes;
+                long currentTotal = Math.Min(totalBytes, baseCompletedBytes + proportionalBytes);
+                double pct = totalBytes > 0 ? Math.Min(99.0, (double)currentTotal / totalBytes * 100.0) : 99.0;
+                progress?.Report(new BackupUploadProgress(currentTotal, totalBytes, pct));
+            });
+
+            var content = new StreamContent(progressStream, 81920);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            return await client.PostAsync(url, content, ct);
+        }, cancellationToken);
 
     [JsonConverter(typeof(GitTreeEntryPayloadConverter))]
     internal sealed class GitTreeEntryPayload
@@ -993,24 +1011,15 @@ public class GitHubBackupProvider : IBackupDestinationProvider
                 };
                 var treePayloadJson = JsonSerializer.SerializeToUtf8Bytes(createTreePayload);
 
-                using var createTreeRes = await SendWithRateLimitRetryAsync(async ct =>
-                {
-                    var payloadStream = new MemoryStream(treePayloadJson);
-                    var progressStream = new ProgressStream(payloadStream, treePayloadJson.Length, sentPayloadBytes =>
-                    {
-                        if (batchBytes <= 0) return;
-                        long proportionalBytes = treePayloadJson.Length > 0
-                            ? (long)((double)sentPayloadBytes / treePayloadJson.Length * batchBytes)
-                            : batchBytes;
-                        long currentTotal = Math.Min(totalBytes, baseCompletedBeforeTree + proportionalBytes);
-                        double pct = totalBytes > 0 ? Math.Min(99.0, (double)currentTotal / totalBytes * 100.0) : 99.0;
-                        progress?.Report(new BackupUploadProgress(currentTotal, totalBytes, pct));
-                    });
-
-                    var treeContent = new StreamContent(progressStream, 81920);
-                    treeContent.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-                    return await client.PostAsync($"{GitHubApiBaseUrl}/repos/{owner}/{repo}/git/trees", treeContent, ct);
-                }, cancellationToken);
+                using var createTreeRes = await PostJsonWithProgressAsync(
+                    client,
+                    $"{GitHubApiBaseUrl}/repos/{owner}/{repo}/git/trees",
+                    treePayloadJson,
+                    baseCompletedBeforeTree,
+                    batchBytes,
+                    totalBytes,
+                    progress,
+                    cancellationToken);
 
                 if (!createTreeRes.IsSuccessStatusCode)
                 {
@@ -1115,23 +1124,15 @@ public class GitHubBackupProvider : IBackupDestinationProvider
                         encoding = "base64"
                     });
 
-                    using var blobRes = await SendWithRateLimitRetryAsync(async ct =>
-                    {
-                        var payloadStream = new MemoryStream(blobPayloadJson);
-                        var progressStream = new ProgressStream(payloadStream, blobPayloadJson.Length, sentPayloadBytes =>
-                        {
-                            long proportionalFileBytes = blobPayloadJson.Length > 0
-                                ? (long)((double)sentPayloadBytes / blobPayloadJson.Length * fileLength)
-                                : fileLength;
-                            long currentTotal = Math.Min(totalBytes, baseCompleted + proportionalFileBytes);
-                            double pct = totalBytes > 0 ? Math.Min(99.0, (double)currentTotal / totalBytes * 100.0) : 99.0;
-                            progress?.Report(new BackupUploadProgress(currentTotal, totalBytes, pct));
-                        });
-
-                        var blobContent = new StreamContent(progressStream, 81920);
-                        blobContent.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-                        return await client.PostAsync($"{GitHubApiBaseUrl}/repos/{owner}/{repo}/git/blobs", blobContent, ct);
-                    }, cancellationToken);
+                    using var blobRes = await PostJsonWithProgressAsync(
+                        client,
+                        $"{GitHubApiBaseUrl}/repos/{owner}/{repo}/git/blobs",
+                        blobPayloadJson,
+                        baseCompleted,
+                        fileLength,
+                        totalBytes,
+                        progress,
+                        cancellationToken);
 
                     lastBlobPostAt = DateTimeOffset.UtcNow;
 

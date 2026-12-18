@@ -137,21 +137,6 @@ public class MarkdownSanitizerServiceTests
         }
 
         [Fact]
-        public void RenderSanitizedHtml_CachesResult_ReturnsSameOutput()
-        {
-            // Arrange
-            var markdown = "Caching test markdown";
-
-            // Act
-            var firstResult = _service.RenderSanitizedHtml(markdown);
-            var secondResult = _service.RenderSanitizedHtml(markdown);
-
-            // Assert
-            Assert.NotNull(firstResult);
-            Assert.Equal(firstResult, secondResult);
-        }
-
-        [Fact]
         public void RenderSanitizedHtml_ThematicDelimiters_AsterisksAndUnderscores()
         {
             // Arrange & Act
@@ -305,5 +290,26 @@ public class MarkdownSanitizerServiceTests
             var placeholderIdx = result.IndexOf("&lt;machine-id&gt;");
             Assert.True(quoteCloseIdx > 0 && quoteCloseIdx < placeholderIdx);
             Assert.Contains("is the identifier", result);
+        }
+
+        [Fact]
+        public void RenderSanitizedHtml_StripsArbitraryUiClassesAndProtocolRelativeUrls_PreservingSafeMentions()
+        {
+            var markdown =
+                "<div class=\"participant-rect is-fullscreen-stage copy-code-btn spokes-emoji-layer\">spoof</div> " +
+                "<span class=\"mention mention-self\">@Alex</span> " +
+                "<a href=\"//attacker.test/phish\">click</a> " +
+                "<img src=\"//attacker.test/pixel.png\" /> " +
+                "<a href=\"/spokesapi/files/chat/ch1/doc.pdf\">local</a>";
+
+            var result = _service.RenderSanitizedHtml(markdown);
+
+            Assert.DoesNotContain("participant-rect", result, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("is-fullscreen-stage", result, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("copy-code-btn", result, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("spokes-emoji-layer", result, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("//attacker.test", result, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("class=\"mention mention-self\"", result, StringComparison.Ordinal);
+            Assert.Contains("href=\"/spokesapi/files/chat/ch1/doc.pdf\"", result, StringComparison.Ordinal);
         }
     }

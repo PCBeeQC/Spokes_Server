@@ -1,0 +1,77 @@
+@namespace Spokes_Server.Components.Shared
+@using Spokes_Server.Core.Helpers
+@using Spokes_Server.Core.Models.Core
+
+<div>
+    @if (!string.IsNullOrWhiteSpace(Label))
+    {
+        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600;" Class="mb-2 d-block">
+            @Label
+        </MudText>
+    }
+    <div class="spokes-color-grid">
+        @foreach (var swatch in EffectivePalette)
+        {
+            var isSelected = string.Equals(ResolvedColor, swatch, StringComparison.OrdinalIgnoreCase);
+            var takenBy = GetColorOwner(swatch);
+            var isTaken = !isSelected && takenBy != null;
+            var tooltip = isTaken
+                ? (string.IsNullOrEmpty(takenBy) ? Loc["Already in use"].Value : string.Format(Loc["Used by {0}"].Value, takenBy))
+                : swatch;
+
+            <button type="button"
+                    class="spokes-color-swatch @(isSelected ? "is-selected" : "") @(isTaken ? "is-taken" : "")"
+                    style="@($"--swatch-color: {swatch};")"
+                    disabled="@(Disabled || isTaken)"
+                    title="@tooltip"
+                    aria-label="@tooltip"
+                    aria-pressed="@(isSelected ? "true" : "false")"
+                    @onclick="@(() => SelectColorAsync(swatch))">
+                @if (isSelected)
+                {
+                    <MudIcon Icon="@Icons.Material.Filled.Check" Size="Size.Small" Style="color: #FFFFFF; font-size: 16px;" />
+                }
+                else if (isTaken)
+                {
+                    <MudIcon Icon="@Icons.Material.Filled.Block" Size="Size.Small" Style="color: rgba(255,255,255,0.85); font-size: 14px;" />
+                }
+            </button>
+        }
+    </div>
+    @if (ShowConflictWarning && CurrentColorConflictOwner != null)
+    {
+        <MudText Typo="Typo.caption" Color="MudBlazor.Color.Warning" Class="mt-1 d-block">
+            @(string.IsNullOrEmpty(CurrentColorConflictOwner)
+                ? Loc["Already in use"].Value
+                : string.Format(Loc["Currently shares a color with {0}. Pick an available color to make it unique."].Value, CurrentColorConflictOwner))
+        </MudText>
+    }
+</div>
+
+@code {
+    [Parameter] public string Value { get; set; } = SiloConstants.DefaultColor;
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public IReadOnlyList<string>? Palette { get; set; }
+    [Parameter] public string DefaultColor { get; set; } = SiloConstants.DefaultColor;
+    [Parameter] public string? Label { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public IReadOnlyDictionary<string, string>? TakenColors { get; set; }
+    [Parameter] public bool ShowConflictWarning { get; set; } = true;
+
+    private IReadOnlyList<string> EffectivePalette =>
+        Palette is { Count: > 0 } ? Palette : SiloConstants.ColorPalette;
+
+    private string ResolvedColor =>
+        HexColorHelper.NormalizeOrDefault(Value, HexColorHelper.NormalizeOrDefault(DefaultColor, SiloConstants.DefaultColor));
+
+    private string? CurrentColorConflictOwner => GetColorOwner(ResolvedColor);
+
+    private string? GetColorOwner(string swatch) =>
+        TakenColors != null && TakenColors.TryGetValue(swatch, out var owner) ? owner : null;
+
+    private Task SelectColorAsync(string swatch)
+    {
+        if (Disabled) return Task.CompletedTask;
+        return ValueChanged.InvokeAsync(swatch);
+    }
+}

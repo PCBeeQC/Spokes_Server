@@ -1,0 +1,63 @@
+@namespace Spokes_Server.Components.Shared
+@using Spokes_Server.Core.Models.Core
+
+<MudSelect T="string"
+           Label="@Label"
+           Placeholder="@Placeholder"
+           HelperText="@HelperText"
+           MultiSelection="true"
+           SelectedValues="@SelectedSiloIds"
+           SelectedValuesChanged="OnSelectedValuesChanged"
+           MultiSelectionTextFunc="@FormatSelectedSilos"
+           ToStringFunc="@GetSiloName"
+           Variant="Variant.Outlined"
+           Margin="Margin.Dense"
+           ShrinkLabel="true"
+           Clearable="@Clearable"
+           Disabled="@Disabled"
+           AnchorOrigin="Origin.BottomLeft"
+           TransformOrigin="Origin.TopLeft"
+           Class="@Class">
+    @foreach (var silo in AvailableSilos)
+    {
+        var accent = SiloConstants.ResolveColor(silo.Color);
+        var icon = SiloConstants.ResolveIcon(silo.Icon);
+        <MudSelectItem T="string" Value="@silo.Id">
+            <div class="d-flex align-center gap-2" style="min-width: 0;">
+                <MudIcon Icon="@icon" Size="Size.Small" Style="@($"color: {accent}; font-size: 16px; flex-shrink: 0;")" />
+                <span class="text-truncate">@silo.Name</span>
+            </div>
+        </MudSelectItem>
+    }
+</MudSelect>
+
+@code {
+    [Parameter] public List<Silo> AvailableSilos { get; set; } = [];
+    [Parameter] public IReadOnlyCollection<string> SelectedSiloIds { get; set; } = [];
+    [Parameter] public EventCallback<IReadOnlyCollection<string>> SelectedSiloIdsChanged { get; set; }
+    [Parameter] public string Label { get; set; } = string.Empty;
+    [Parameter] public string Placeholder { get; set; } = string.Empty;
+    [Parameter] public string? HelperText { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool Clearable { get; set; } = true;
+    [Parameter] public string Class { get; set; } = string.Empty;
+
+    private async Task OnSelectedValuesChanged(IEnumerable<string> values)
+    {
+        var list = values?.Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.Ordinal).ToList() ?? [];
+        SelectedSiloIds = list;
+        if (SelectedSiloIdsChanged.HasDelegate)
+        {
+            await SelectedSiloIdsChanged.InvokeAsync(list);
+        }
+    }
+
+    private string GetSiloName(string id) =>
+        AvailableSilos.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.Ordinal))?.Name ?? id;
+
+    private string FormatSelectedSilos(IReadOnlyList<string> selectedValues)
+    {
+        if (selectedValues == null || selectedValues.Count == 0) return string.Empty;
+        return string.Join(", ", selectedValues.Select(GetSiloName));
+    }
+}

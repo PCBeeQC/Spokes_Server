@@ -65,7 +65,7 @@ else
                                   HelperText="@Loc["e.g. /mnt/nas/backups or \\\\nas\\backups"]" />
                 </MudItem>
                 <MudItem xs="12" sm="4">
-                    <MudNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                    <SpokesNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
                                      @bind-Value="Profile.Backup.SecondaryMount.RetentionCount"
                                      Label="@Loc["Backups to Keep"]" Min="1" Max="100" />
                 </MudItem>
@@ -131,7 +131,7 @@ else
                                           HelperText="@Loc["Folder will be created automatically in your Google Drive"]" />
                         </MudItem>
                         <MudItem xs="12" sm="4">
-                            <MudNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                            <SpokesNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
                                              @bind-Value="Profile.Backup.GoogleDrive.RetentionCount"
                                              Label="@Loc["Backups to Keep"]" Min="1" Max="100" />
                         </MudItem>
@@ -306,7 +306,7 @@ else
                                   Label="@Loc["Object Prefix / Folder"]" HelperText="@Loc["e.g. spokes-backups"]" />
                 </MudItem>
                 <MudItem xs="12" sm="4">
-                    <MudNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                    <SpokesNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
                                      @bind-Value="Profile.Backup.S3.RetentionCount"
                                      Label="@Loc["Backups to Keep"]" Min="1" Max="100" />
                 </MudItem>
@@ -353,7 +353,7 @@ else
                                   HelperText="@Loc["e.g. https://nextcloud.example.com/remote.php/dav/files/user/backups/"]" />
                 </MudItem>
                 <MudItem xs="12" sm="4">
-                    <MudNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                    <SpokesNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
                                      @bind-Value="Profile.Backup.WebDav.RetentionCount"
                                      Label="@Loc["Backups to Keep"]" Min="1" Max="100" />
                 </MudItem>
@@ -395,12 +395,12 @@ else
                                   Label="@Loc["Host / IP Address"]" />
                 </MudItem>
                 <MudItem xs="12" sm="2">
-                    <MudNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                    <SpokesNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
                                      @bind-Value="Profile.Backup.Sftp.Port"
                                      Label="@Loc["Port"]" Min="1" Max="65535" />
                 </MudItem>
                 <MudItem xs="12" sm="4">
-                    <MudNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                    <SpokesNumericField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense"
                                      @bind-Value="Profile.Backup.Sftp.RetentionCount"
                                      Label="@Loc["Backups to Keep"]" Min="1" Max="100" />
                 </MudItem>

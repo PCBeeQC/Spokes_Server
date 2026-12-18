@@ -1,0 +1,92 @@
+@using Spokes_Server.Core.Models.Communication.Integrations
+@using Spokes_Server.Core.Services.Communication.Integrations
+@inject IntegrationManagementService Integrations
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">
+            <MudIcon Icon="@Icons.Material.Filled.IntegrationInstructions" Class="mr-2" />
+            @string.Format(Loc["Connect {0}"].Value, Bot.DisplayName)
+        </MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (_details != null)
+        {
+            <SpokesTabs TabPanelsClass="pt-4">
+                <MudTabPanel Text="@Loc["Matrix (Arr-Bot, Home Assistant, n8n)"]" Icon="@Icons.Material.Filled.Hub">
+                    <MudStack Spacing="3">
+                        <MudAlert Severity="Severity.Info" Dense="true">
+                            @Loc["Point any Matrix bot or integration (Home Assistant, n8n, Arr-Bot, matrix-nio, maubot) to this Homeserver URL. Use the bot's access token directly or as the password for m.login.password."]
+                        </MudAlert>
+                        <MudTextField Value="@_details.BaseUrl" Label="@Loc["Homeserver URL"]" ReadOnly="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                      OnAdornmentClick="@(() => CopyAsync(_details.BaseUrl, Loc["Homeserver URL copied."].Value))" />
+                        <MudTextField Value="@_details.MatrixUserId" Label="@Loc["Matrix User ID"]" ReadOnly="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                      OnAdornmentClick="@(() => CopyAsync(_details.MatrixUserId, Loc["Matrix User ID copied."].Value))" />
+
+                        <MudText Typo="Typo.subtitle2" Class="mt-1">@Loc["Assigned Matrix Room IDs"]</MudText>
+                        @if (_details.Rooms.Count == 0)
+                        {
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@Loc["No unencrypted channels assigned yet. Edit this bot or assign it from Channel Info."]</MudText>
+                        }
+                        else
+                        {
+                            <MudStack Spacing="2">
+                                @foreach (var room in _details.Rooms)
+                                {
+                                    <MudTextField Value="@room.MatrixRoomId" Label="@($"# {room.ChannelName}")" ReadOnly="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                                  Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                                  OnAdornmentClick="@(() => CopyAsync(room.MatrixRoomId, Loc["Matrix Room ID copied."].Value))" />
+                                }
+                            </MudStack>
+                        }
+                    </MudStack>
+                </MudTabPanel>
+
+                <MudTabPanel Text="@Loc["Native Spokes API"]" Icon="@Icons.Material.Filled.Api">
+                    <MudStack Spacing="3">
+                        <MudTextField Value="@_details.NativeApiBaseUrl" Label="@Loc["Native API Base URL"]" ReadOnly="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                      OnAdornmentClick="@(() => CopyAsync(_details.NativeApiBaseUrl, Loc["API Base URL copied."].Value))" />
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                            @Loc["Authenticate with Authorization: Bearer <bot_token>. Stream real-time events via GET /events (Server-Sent Events), post rich embeds via POST /channels/{channelId}/messages, or send typing indicators via POST /channels/{channelId}/typing."]
+                        </MudText>
+                        @{
+                            var firstChId = _details.Rooms.FirstOrDefault()?.ChannelId ?? "<channelId>";
+                            var curlSnippet = $"curl -X POST \"{_details.NativeApiBaseUrl}/channels/{firstChId}/messages\" \\\n  -H \"Authorization: Bearer YOUR_BOT_TOKEN\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"content\": \"Hello from {Bot.DisplayName}!\"}}'";
+                        }
+                        <MudTextField Value="@curlSnippet" Label="@Loc["Quick Test (cURL)"]" ReadOnly="true" Lines="5" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      Adornment="Adornment.End" AdornmentIcon="@Icons.Material.Filled.ContentCopy"
+                                      OnAdornmentClick="@(() => CopyAsync(curlSnippet, Loc["cURL snippet copied."].Value))" />
+                    </MudStack>
+                </MudTabPanel>
+            </SpokesTabs>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudSpacer />
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@(() => MudDialog.Close())">@Loc["Close"]</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public BotIntegration Bot { get; set; } = default!;
+
+    private BotConnectionDetails? _details;
+
+    protected override void OnInitialized()
+    {
+        _details = Integrations.GetBotConnectionDetails(Bot, Nav.BaseUri);
+    }
+
+    private async Task CopyAsync(string text, string toast)
+    {
+        await JS.InvokeVoidSafeAsync("navigator.clipboard.writeText", text);
+        Snackbar.Add(toast, Severity.Success);
+    }
+}

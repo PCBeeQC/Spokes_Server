@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
@@ -6,6 +8,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Security;
+using Spokes_Server.Core.Services.Maintenance;
 
 namespace Spokes_Server.Controllers;
 
@@ -58,6 +61,24 @@ public abstract class SpokesControllerBase : ControllerBase
     protected ObjectResult ForbiddenError(string message = "Access forbidden.", string? code = null)
         => StatusCode(403, SpokesResult.Failure(message, code));
 
+    protected (string UserId, IActionResult? Error) ResolveAuthorizedUserId(
+        Core.Services.Identity.UserService userService,
+        bool allowSuspended = false)
+    {
+        var employee = userService.GetEmployee(User);
+        if (employee == null || !employee.IsActive || employee.IsBanned)
+        {
+            return (string.Empty, UnauthorizedError("Authentication required.", "UNAUTHORIZED"));
+        }
+
+        if (!allowSuspended && employee.IsSuspended)
+        {
+            return (string.Empty, ForbiddenError("Account is in read-only mode.", "ACCOUNT_SUSPENDED"));
+        }
+
+        return (employee.Id, null);
+    }
+
     protected IActionResult MapBackupUploadError(string? message, string? code) => code switch
     {
         "SESSION_NOT_FOUND" => NotFoundError(message ?? "Upload session not found.", code),
@@ -66,6 +87,60 @@ public abstract class SpokesControllerBase : ControllerBase
         "TOO_MANY_UPLOADS" => StatusCodeError(StatusCodes.Status429TooManyRequests, message ?? "Another upload is already in progress.", code),
         _ => BadRequestError(message ?? "Backup upload failed.", code)
     };
+
+    protected IActionResult ExecuteInitRestoreUpload(
+        BackupRestoreUploadService uploadService,
+        BackupUploadInitRequest? request,
+        BackupUploadScope scope,
+        string? ownerId)
+    {
+        if (request == null) return BadRequestError("Upload initialization payload is required.");
+
+        var result = uploadService.InitSession(request.FileName, request.TotalBytes, request.ChunkSizeBytes, scope, ownerId);
+        if (!result.Success) return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
+
+        return Ok(new BackupUploadInitResponse(result.UploadId, result.ChunkSizeBytes, result.TotalChunks));
+    }
+
+    protected async Task<IActionResult> ExecuteUploadRestoreChunkAsync(
+        BackupRestoreUploadService uploadService,
+        string uploadId,
+        int chunkIndex,
+        BackupUploadScope scope,
+        string? ownerId,
+        CancellationToken ct,
+        Action<string?>? onRejected = null)
+    {
+        var result = await uploadService.AppendChunkAsync(
+            uploadId,
+            chunkIndex,
+            Request.Body,
+            Request.ContentLength,
+            scope,
+            ownerId,
+            ct);
+
+        if (!result.Success)
+        {
+            onRejected?.Invoke(result.ErrorMessage);
+            return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
+        }
+
+        return Ok(new BackupUploadChunkResponse(result.ChunkIndex, result.BytesReceived, result.ExpectedTotalBytes));
+    }
+
+    protected async Task<IActionResult> ExecuteCompleteRestoreUploadAsync(
+        BackupRestoreUploadService uploadService,
+        string uploadId,
+        BackupUploadScope scope,
+        string? ownerId,
+        CancellationToken ct)
+    {
+        var result = await uploadService.CompleteSessionAsync(uploadId, scope, ownerId, ct);
+        if (!result.Success) return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
+
+        return Ok(new BackupUploadCompleteResponse(result.UploadId, result.FileName, result.FileSizeBytes));
+    }
 
     /// <summary>
     /// Translates a domain LogoutHandoffResult into the appropriate presentation IActionResult

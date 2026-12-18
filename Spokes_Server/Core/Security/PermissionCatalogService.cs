@@ -12,7 +12,6 @@ public interface IPermissionCatalogService
     Dictionary<string, List<string>> GetAllCategories(IServiceProvider? services = null, bool activeModulesOnly = false);
     IReadOnlyList<string> GetAllRegisteredPermissions();
     string? GetOwningModuleId(string? permission);
-    string? GetCategoryOwningModuleId(string? categoryKey);
     string GetDescription(string permission);
     bool IsReadOnlyAllowed(string? permission);
     List<PermissionGroup> GetDefaultPermissionGroups(string editionKey);
@@ -24,7 +23,6 @@ public sealed class PermissionCatalogService : IPermissionCatalogService
     private readonly IReadOnlyList<IPermissionCatalogProvider> _providers;
     private readonly ISpokesModuleRegistry _moduleRegistry;
     private readonly Dictionary<string, string> _permissionToModule = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _categoryToModule = new(StringComparer.OrdinalIgnoreCase);
 
     public PermissionCatalogService(
         IEnumerable<IPermissionCatalogProvider> providers,
@@ -35,9 +33,8 @@ public sealed class PermissionCatalogService : IPermissionCatalogService
 
         foreach (var provider in _providers)
         {
-            foreach (var (category, perms) in provider.GetPermissionCategories())
+            foreach (var (_, perms) in provider.GetPermissionCategories())
             {
-                _categoryToModule.TryAdd(category, provider.ModuleId);
                 foreach (var perm in perms)
                 {
                     _permissionToModule.TryAdd(perm, provider.ModuleId);
@@ -105,12 +102,6 @@ public sealed class PermissionCatalogService : IPermissionCatalogService
     {
         if (string.IsNullOrWhiteSpace(permission)) return null;
         return _permissionToModule.TryGetValue(permission, out var moduleId) ? moduleId : null;
-    }
-
-    public string? GetCategoryOwningModuleId(string? categoryKey)
-    {
-        if (string.IsNullOrWhiteSpace(categoryKey)) return null;
-        return _categoryToModule.TryGetValue(categoryKey, out var moduleId) ? moduleId : null;
     }
 
     public string GetDescription(string permission)

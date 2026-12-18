@@ -25,7 +25,6 @@
     }
 
     const origin = window.location.origin.toLowerCase();
-    const hostname = window.location.hostname;
     const prefs = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Preferences;
     let refreshRes = null;
     let devRes = null;
@@ -38,15 +37,6 @@
             ]);
             refreshRes = pair[0];
             devRes = pair[1];
-            if (!refreshRes || !refreshRes.value) {
-                refreshRes = await withTimeout(prefs.get({ key: 'spokes_refresh_' + hostname }), 2000);
-            }
-            if (!refreshRes || !refreshRes.value) {
-                refreshRes = await withTimeout(prefs.get({ key: 'spokes_refresh' }), 2000);
-            }
-            if (!devRes || !devRes.value) {
-                devRes = await withTimeout(prefs.get({ key: 'spokes_device_id' }), 2000);
-            }
         } catch (e) { }
     }
 

@@ -400,24 +400,42 @@
                                 </div>
                             }
                         </div>
-                        <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.6);">
-                            @if (CurrentMedia.DateTakenUtc.HasValue)
+                        <div class="lightbox-footer-meta-row">
+                            @if (!string.IsNullOrWhiteSpace(CurrentMedia.AddedByName))
                             {
-                                <span>@CurrentMedia.DateTakenUtc.Value.ToString("MMM dd, yyyy")</span>
+                                <span class="lightbox-uploader-chip" title="@string.Format(Loc["By {0}"].Value, CurrentMedia.AddedByName)">
+                                    <span class="lightbox-uploader-avatar" style="background-color: @(CurrentMedia.AddedByColor ?? "#7E6FFF");">
+                                        @if (!string.IsNullOrWhiteSpace(CurrentMedia.AddedByAvatarUrl))
+                                        {
+                                            <img src="@CurrentMedia.AddedByAvatarUrl" alt="" loading="lazy" decoding="async" />
+                                        }
+                                        else
+                                        {
+                                            <span>@(CurrentMedia.AddedByInitials ?? Spokes_Server.Core.Helpers.AlbumUploaderDisplayHelper.ComputeInitials(CurrentMedia.AddedByName))</span>
+                                        }
+                                    </span>
+                                    <span class="lightbox-uploader-name">@CurrentMedia.AddedByName</span>
+                                </span>
                             }
-                            else if (CurrentMedia.AddedAt.HasValue)
-                            {
-                                <span>@string.Format(Loc["Added {0}"].Value, CurrentMedia.AddedAt.Value.ToString("MMM dd, yyyy"))</span>
-                            }
-                            @if (!string.IsNullOrWhiteSpace(CurrentMedia.ExposureSummary))
-                            {
-                                <span> • @CurrentMedia.ExposureSummary</span>
-                            }
-                            @if (MediaList.Count > 1)
-                            {
-                                <span> • (@string.Format(Loc["{0} of {1}"].Value, CurrentIndex + 1, MediaList.Count))</span>
-                            }
-                        </MudText>
+                            <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.6);">
+                                @if (CurrentMedia.DateTakenUtc.HasValue)
+                                {
+                                    <span>@CurrentMedia.DateTakenUtc.Value.ToString("MMM dd, yyyy")</span>
+                                }
+                                else if (CurrentMedia.AddedAt.HasValue)
+                                {
+                                    <span>@string.Format(Loc["Added {0}"].Value, CurrentMedia.AddedAt.Value.ToString("MMM dd, yyyy"))</span>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(CurrentMedia.ExposureSummary))
+                                {
+                                    <span> • @CurrentMedia.ExposureSummary</span>
+                                }
+                                @if (MediaList.Count > 1)
+                                {
+                                    <span> • (@string.Format(Loc["{0} of {1}"].Value, CurrentIndex + 1, MediaList.Count))</span>
+                                }
+                            </MudText>
+                        </div>
                     }
                     else
                     {
@@ -434,20 +452,38 @@
                                 </MudButton>
                             }
                         </div>
-                        <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.65);">
-                            @if (CurrentMedia.AddedAt.HasValue)
+                        <div class="lightbox-footer-meta-row">
+                            @if (!string.IsNullOrWhiteSpace(CurrentMedia.AddedByName))
                             {
-                                <span>@string.Format(Loc["Added {0}"].Value, CurrentMedia.AddedAt.Value.ToString("MMM dd, yyyy HH:mm"))</span>
+                                <span class="lightbox-uploader-chip" title="@string.Format(Loc["By {0}"].Value, CurrentMedia.AddedByName)">
+                                    <span class="lightbox-uploader-avatar" style="background-color: @(CurrentMedia.AddedByColor ?? "#7E6FFF");">
+                                        @if (!string.IsNullOrWhiteSpace(CurrentMedia.AddedByAvatarUrl))
+                                        {
+                                            <img src="@CurrentMedia.AddedByAvatarUrl" alt="" loading="lazy" decoding="async" />
+                                        }
+                                        else
+                                        {
+                                            <span>@(CurrentMedia.AddedByInitials ?? Spokes_Server.Core.Helpers.AlbumUploaderDisplayHelper.ComputeInitials(CurrentMedia.AddedByName))</span>
+                                        }
+                                    </span>
+                                    <span class="lightbox-uploader-name">@CurrentMedia.AddedByName</span>
+                                </span>
                             }
-                            @if (CurrentMedia.FileSizeBytes > 0)
-                            {
-                                <span> • @FileHelper.FormatBytes(CurrentMedia.FileSizeBytes)</span>
-                            }
-                            @if (MediaList.Count > 1)
-                            {
-                                <span> • (@string.Format(Loc["{0} of {1}"].Value, CurrentIndex + 1, MediaList.Count))</span>
-                            }
-                        </MudText>
+                            <MudText Typo="Typo.caption" Style="color: rgba(255,255,255,0.65);">
+                                @if (CurrentMedia.AddedAt.HasValue)
+                                {
+                                    <span>@string.Format(Loc["Added {0}"].Value, CurrentMedia.AddedAt.Value.ToString("MMM dd, yyyy HH:mm"))</span>
+                                }
+                                @if (CurrentMedia.FileSizeBytes > 0)
+                                {
+                                    <span> • @FileHelper.FormatBytes(CurrentMedia.FileSizeBytes)</span>
+                                }
+                                @if (MediaList.Count > 1)
+                                {
+                                    <span> • (@string.Format(Loc["{0} of {1}"].Value, CurrentIndex + 1, MediaList.Count))</span>
+                                }
+                            </MudText>
+                        </div>
                     }
                 }
             </div>
@@ -532,14 +568,17 @@
     private void OnDraftTitleChanged(string value)
     {
         _draftTitle = value ?? string.Empty;
-        _isCaptionDirty = !string.Equals(_draftTitle, CurrentMedia?.Title ?? string.Empty, StringComparison.Ordinal)
-                       || !string.Equals(_draftCaption, CurrentMedia?.Caption ?? string.Empty, StringComparison.Ordinal);
-        _showSavedIndicator = false;
+        UpdateCaptionDirtyState();
     }
 
     private void OnDraftCaptionChanged(string value)
     {
         _draftCaption = value ?? string.Empty;
+        UpdateCaptionDirtyState();
+    }
+
+    private void UpdateCaptionDirtyState()
+    {
         _isCaptionDirty = !string.Equals(_draftTitle, CurrentMedia?.Title ?? string.Empty, StringComparison.Ordinal)
                        || !string.Equals(_draftCaption, CurrentMedia?.Caption ?? string.Empty, StringComparison.Ordinal);
         _showSavedIndicator = false;

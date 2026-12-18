@@ -23,7 +23,9 @@ public interface IModerationReportService
 {
     bool CanModerate(Employee? employee);
 
-    ModerationReportCounts GetCounts(string? viewerEmployeeId = null);
+    ModerationReportCounts GetCounts(string? viewerEmployeeId = null, string? siloIdFilter = null, bool includeOrphanedUnmanagedSilos = true);
+
+    int GetOrphanedUnmanagedOpenReportCount(string? viewerEmployeeId = null);
 
     IReadOnlyList<ModerationReportItem> GetReportItems(
         ModerationQueueTab tab = ModerationQueueTab.Open,
@@ -31,7 +33,9 @@ public interface IModerationReportService
         string? searchQuery = null,
         string unknownUserLabel = "Unknown",
         Func<string, string>? localize = null,
-        string? viewerEmployeeId = null);
+        string? viewerEmployeeId = null,
+        string? siloIdFilter = null,
+        bool includeOrphanedUnmanagedSilos = true);
 
     Task<SpokesResult<ReportedMessage>> SubmitReportAsync(
         ReportedMessage report,
@@ -45,7 +49,23 @@ public interface IModerationReportService
         string moderatorEmployeeId,
         CancellationToken cancellationToken = default);
 
-    SpokesResult DeleteHistoryReport(string reportId, string moderatorEmployeeId);
+    Task<SpokesResult<ReportedMessage>> DeleteMessageDirectlyAsync(
+        string messageId,
+        string moderatorEmployeeId,
+        string? decryptedSnapshotContent = null,
+        CancellationToken cancellationToken = default);
 
-    SpokesResult<int> ClearHistory(string moderatorEmployeeId);
+    Task<SpokesResult<ChatMessage>> ReinstateDeletedMessageAsync(
+        string reportId,
+        string moderatorEmployeeId,
+        CancellationToken cancellationToken = default);
+
+    Task<SpokesResult> DeleteHistoryReportAsync(
+        string reportId,
+        string moderatorEmployeeId,
+        CancellationToken cancellationToken = default);
+
+    Task<SpokesResult<int>> ClearHistoryAsync(
+        string moderatorEmployeeId,
+        CancellationToken cancellationToken = default);
 }

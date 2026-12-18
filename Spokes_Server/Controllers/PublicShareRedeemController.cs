@@ -40,10 +40,38 @@ public class PublicShareRedeemController : Controller
     public async Task<IActionResult> RedeemAsync(
         [FromRoute] string token,
         [FromForm] string? passcode,
-        CancellationToken cancellationToken)
+        [FromForm] string? displayName = null,
+        CancellationToken cancellationToken = default)
     {
+        var activeLink = _shareService.ResolveActiveLinkByRawToken(token);
+        if (activeLink != null &&
+            Request.Cookies.TryGetValue(ExternalShareAuthConstants.CookieName, out var existingRawToken) &&
+            !string.IsNullOrWhiteSpace(existingRawToken))
+        {
+            var existingSession = _shareService.TryResumeGuestSessionForLink(existingRawToken, activeLink);
+            if (existingSession != null)
+            {
+                if (!string.IsNullOrWhiteSpace(displayName))
+                {
+                    _shareService.UpdateGuestDisplayName(existingSession.Id, displayName);
+                }
+
+                var resumeLanding = await _shareService.ResolveLandingAsync(token, authenticatedMember: null, cancellationToken);
+                if (resumeLanding != null && !string.IsNullOrWhiteSpace(resumeLanding.DestinationPath))
+                {
+                    AppendGuestSessionCookie(existingRawToken, existingSession.ExpiresAtUtc);
+                    return Redirect(resumeLanding.DestinationPath);
+                }
+            }
+        }
+
         var remoteIp = HttpContext.Connection.RemoteIpAddress?.ToString();
-        var result = await _shareService.RedeemAsync(token, passcode, remoteIp, cancellationToken: cancellationToken);
+        var result = await _shareService.RedeemAsync(
+            token,
+            passcode,
+            remoteIp,
+            initialDisplayName: displayName,
+            cancellationToken: cancellationToken);
         if (!result.IsSuccess || result.Value == null)
         {
             _logger?.LogWarning(
@@ -68,8 +96,15 @@ public class PublicShareRedeemController : Controller
         }
 
         var redeemed = result.Value;
+        AppendGuestSessionCookie(redeemed.RawSessionToken, redeemed.Session.ExpiresAtUtc);
+
+        return Redirect(redeemed.DestinationPath);
+    }
+
+    private void AppendGuestSessionCookie(string rawSessionToken, DateTime expiresAtUtc)
+    {
         bool isSecureCookie = ResolveTransportIsHttps();
-        var sessionMaxAge = redeemed.Session.ExpiresAtUtc - DateTime.UtcNow;
+        var sessionMaxAge = expiresAtUtc - DateTime.UtcNow;
         if (sessionMaxAge < TimeSpan.FromMinutes(1))
         {
             sessionMaxAge = TimeSpan.FromMinutes(1);
@@ -77,7 +112,7 @@ public class PublicShareRedeemController : Controller
 
         Response.Cookies.Append(
             ExternalShareAuthConstants.CookieName,
-            redeemed.RawSessionToken,
+            rawSessionToken,
             new CookieOptions
             {
                 HttpOnly = true,
@@ -87,8 +122,6 @@ public class PublicShareRedeemController : Controller
                 MaxAge = sessionMaxAge,
                 IsEssential = true
             });
-
-        return Redirect(redeemed.DestinationPath);
     }
 
     [HttpPost("logout")]
@@ -101,7 +134,7 @@ public class PublicShareRedeemController : Controller
             var validated = _shareService.ValidateGuestSession(rawSessionToken);
             if (validated != null)
             {
-                await _shareService.RevokeGuestSessionAsync(validated.Value.Session.Id, "GuestSignedOut", cancellationToken);
+                await _shareService.RevokeGuestSessionAsync(validated.Value.Session.Id, ExternalShareRevocationReasons.GuestSignedOut, cancellationToken);
             }
         }
 

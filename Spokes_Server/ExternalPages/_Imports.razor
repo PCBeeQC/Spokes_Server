@@ -12,6 +12,3 @@
 @using Spokes_Server.Core.Security
 @using Spokes_Server.Resources
 @inject IStringLocalizer<AppResources> Loc
-
-@layout Spokes_Server.Components.Layout.ExternalShareLayout
-@attribute [Authorize(Policy = ExternalShareAuthConstants.SessionPolicy)]

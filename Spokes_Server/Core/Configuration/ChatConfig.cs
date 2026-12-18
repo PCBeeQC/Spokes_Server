@@ -5,6 +5,7 @@ public class ChatConfig
     public string DefaultPublicChannelSubscription { get; set; } = "Mentions";
     public string PublicChannelMasterPassword { get; set; } = string.Empty;
     public int MaxChatCacheSizeMb { get; set; } = 500;
+    public int VoiceIdleDisconnectMinutes { get; set; } = 60;
     public string GifProvider { get; set; } = "Spokes Default Provider";
     public string GifApiKey { get; set; } = string.Empty;
 

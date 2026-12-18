@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using Spokes_Server.Core.Models.Core;
+using Spokes_Server.Core.Services.Collaboration;
 using Spokes_Server.Core.Services.Communication.Chat;
 
 namespace Spokes_Server.Core.Services.Communication.Presence;
@@ -14,6 +15,7 @@ namespace Spokes_Server.Core.Services.Communication.Presence;
 /// </summary>
 public class UserCircuitContext
 {
+    public string CircuitInstanceId { get; } = Guid.NewGuid().ToString("N");
     public string? UserId { get; set; }
     public string? SessionId { get; set; }
     public string? SubscriptionId { get; set; }
@@ -32,8 +34,23 @@ public class UserCircuitContext
     }
 
     public bool HasPushEnabled { get; set; }
-    public bool IsCapacitorApp { get; set; }
+
+    private bool _isCapacitorApp;
+    public bool IsCapacitorApp
+    {
+        get => _isCapacitorApp;
+        set
+        {
+            if (_isCapacitorApp != value)
+            {
+                _isCapacitorApp = value;
+                NotifyDeviceTypeChanged();
+            }
+        }
+    }
+
     public bool IsFocused { get; set; }
+    public bool SupportsDesktopExternalAuth { get; set; }
     public bool IsIdle { get; set; }
     public bool IsConnected { get; set; } = true;
     public bool IsTerminated { get; set; }
@@ -117,15 +134,18 @@ public class PresenceCircuitHandler : CircuitHandler
     private readonly PresenceStateService _presenceState;
     private readonly UserCircuitContext _circuitContext;
     private readonly IUserClientStateService _clientStateService;
+    private readonly CollaborativeSessionService? _collaborativeSessions;
 
     public PresenceCircuitHandler(
         PresenceStateService presenceState,
         UserCircuitContext circuitContext,
-        IUserClientStateService clientStateService)
+        IUserClientStateService clientStateService,
+        CollaborativeSessionService? collaborativeSessions = null)
     {
         _presenceState = presenceState;
         _circuitContext = circuitContext;
         _clientStateService = clientStateService;
+        _collaborativeSessions = collaborativeSessions;
     }
 
     public override Task OnConnectionDownAsync(Circuit circuit, CancellationToken cancellationToken)
@@ -144,6 +164,7 @@ public class PresenceCircuitHandler : CircuitHandler
             _clientStateService.StopActiveTyping(_circuitContext.UserId);
         }
 
+        _collaborativeSessions?.HandleCircuitConnectionDown(_circuitContext.CircuitInstanceId);
         _circuitContext.NotifyConnectionDown();
 
         return circuit != null
@@ -167,6 +188,7 @@ public class PresenceCircuitHandler : CircuitHandler
             _clientStateService.StopActiveTyping(_circuitContext.UserId);
         }
 
+        _collaborativeSessions?.HandleCircuitDisconnected(_circuitContext.CircuitInstanceId);
         _circuitContext.NotifyCircuitClosed();
 
         return circuit != null

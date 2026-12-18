@@ -49,13 +49,103 @@ public interface IChatAuthorizationService : IChatChannelAccessService
     List<string> GetUserTeamIds(Employee? employee);
 
     /// <summary>
+    /// Resolves the normalized silo ID for a silo-scoped channel (General or Team).
+    /// Returns false for Direct, Group, Project, or missing channels.
+    /// </summary>
+    bool TryGetSiloScopedChannelSiloId(string channelId, out string siloId);
+
+    /// <summary>
+    /// Returns true if the employee is currently suspended (read-only) in the silo owning <paramref name="channel"/>.
+    /// </summary>
+    bool IsUserSuspendedInChannelSilo(ChatChannel? channel, Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee holds Silo Manager authority (explicit manager, Admin, or Silos.ManageAll in a joined silo)
+    /// for a silo-scoped (General or Team) channel. Always false for Direct, Group, or Project channels.
+    /// </summary>
+    bool IsSiloManagerForChannel(ChatChannel? channel, Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee has Silo Manager chat authority over the specified silo.
+    /// </summary>
+    bool CanUserManageSiloChat(Employee? employee, string? siloId);
+
+    /// <summary>
+    /// Returns true if the employee has Silo Manager chat authority over at least one silo (or server-wide silo authority).
+    /// </summary>
+    bool CanUserManageAnySiloChat(Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee is allowed to view an archived channel (via Admin, global Chat.ViewArchive, or Silo Manager authority for that channel's silo).
+    /// </summary>
+    bool CanUserViewArchivedChannel(ChatChannel? channel, Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee can view archived channels in at least one accessible silo.
+    /// </summary>
+    bool CanUserViewAnyArchivedChannels(Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee can create channels in the specified silo (via Admin, global Chat.CreateChannels, or Silo Manager authority for that silo).
+    /// </summary>
+    bool CanUserCreateChannelInSilo(Employee? employee, string? siloId);
+
+    /// <summary>
+    /// Returns true if the employee can create channels in at least one silo.
+    /// </summary>
+    bool CanUserCreateAnyChannel(Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee can manage chat categories and default sidebar order for the specified silo (or globally when siloId is null).
+    /// </summary>
+    bool CanUserManageCategoriesInSilo(Employee? employee, string? siloId);
+
+    /// <summary>
+    /// Returns true if the employee can manage chat categories or default sidebar order in at least one silo.
+    /// </summary>
+    bool CanUserManageAnyCategories(Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee can moderate non-DM/non-Group channel content (messages, polls, voice rooms)
+    /// via Admin, global Chat.Moderator, or Silo Manager authority for the channel's silo.
+    /// </summary>
+    bool CanUserModerateChannel(ChatChannel? channel, Employee? employee);
+
+    /// <summary>
+    /// Returns true if <paramref name="moderator"/> passes the moderation target hierarchy check
+    /// for content authored by <paramref name="authorUserId"/> in <paramref name="channel"/>.
+    /// </summary>
+    bool CanUserModerateChannelAuthor(Employee? moderator, string? authorUserId, ChatChannel? channel);
+
+    /// <summary>
+    /// Returns true if the employee can manage incoming webhooks and bot assignments on the channel
+    /// (via Admin, Silo Manager authority for the channel's silo, or global Chat.ManageWebhooks + channel management).
+    /// </summary>
+    bool CanUserManageChannelIntegrations(ChatChannel? channel, Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee can create voice channel guest invite links on the specified voice channel.
+    /// </summary>
+    bool CanUserCreateVoiceInviteLinks(ChatChannel? channel, Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee can view all active voice channel guest invite links on the specified voice channel.
+    /// </summary>
+    bool CanUserViewVoiceInviteLinks(ChatChannel? channel, Employee? employee);
+
+    /// <summary>
+    /// Returns true if the employee can revoke another user's voice channel guest invite links on the specified voice channel.
+    /// </summary>
+    bool CanUserRevokeVoiceInviteLinks(ChatChannel? channel, Employee? employee);
+
+    /// <summary>
     /// Evaluates if an employee has rights to manage channel properties, permissions, and settings.
     /// If the channel is encrypted and isSessionUnlocked is false, returns false.
     /// </summary>
     bool CanUserManageChannel(ChatChannel? channel, Employee? employee, bool isSessionUnlocked = true);
 
     /// <summary>
-    /// Evaluates if an employee has rights to permanently delete a channel.
+    /// Evaluates if an employee has rights to permanently delete or archive a channel.
     /// If the channel is encrypted and isSessionUnlocked is false, returns false.
     /// </summary>
     bool CanUserDeleteChannel(ChatChannel? channel, Employee? employee, bool isSessionUnlocked = true);

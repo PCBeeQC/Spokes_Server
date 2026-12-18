@@ -12,7 +12,8 @@ public enum ChatPickerRecordOutcome
 {
     Recorded,
     Invalid,
-    UserNotFound
+    UserNotFound,
+    Forbidden
 }
 
 /// <summary>
@@ -57,6 +58,7 @@ public class ChatPickerPreferencesService
         if (!IsValidEmoji(emoji)) return ChatPickerRecordOutcome.Invalid;
         var employee = string.IsNullOrWhiteSpace(userId) ? null : _employees.GetById(userId);
         if (employee == null) return ChatPickerRecordOutcome.UserNotFound;
+        if (!employee.IsActiveUnsuspended) return ChatPickerRecordOutcome.Forbidden;
 
         List<string> updated;
         lock (_gate)
@@ -75,6 +77,7 @@ public class ChatPickerPreferencesService
         if (!IsValidGifUrl(url)) return ChatPickerRecordOutcome.Invalid;
         var employee = string.IsNullOrWhiteSpace(userId) ? null : _employees.GetById(userId);
         if (employee == null) return ChatPickerRecordOutcome.UserNotFound;
+        if (!employee.IsActiveUnsuspended) return ChatPickerRecordOutcome.Forbidden;
 
         lock (_gate)
         {

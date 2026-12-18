@@ -293,6 +293,12 @@
                 return;
             }
 
+            if (!Db.CompanyProfile.Get().IsAlbumsEnabled)
+            {
+                _errorMessage = Loc["Albums are disabled by the server administrator."].Value;
+                return;
+            }
+
             var liveAlbum = Db.Albums.GetById(Album.Id);
             if (liveAlbum == null ||
                 !currentUser.HasPermission(AppPermissions.Albums.View) ||

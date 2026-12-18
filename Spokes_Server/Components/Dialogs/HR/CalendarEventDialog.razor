@@ -1,19 +1,22 @@
+@inherits CollaborativeEditorBase<CalendarEvent>
 @using Spokes_Server.Core.Constants
 @using Spokes_Server.Core.Models.HR
 @using Spokes_Server.Core.Models.Core
 @using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Silos
 @inject Database Db
 @inject CalendarService CalendarService
+@inject ISiloService SiloService
 @inject UserService UserService
 @inject IUserPrivacyService PrivacyService
 @inject AppLabelService AppLabels
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
-@inject UserCircuitContext CircuitContext
 @inject ISpokesModuleRegistry ModuleRegistry
 @inject IEnumerable<IChatProjectAccessProvider> ProjectAccessProviders
 @inject IServiceProvider Services
 
+<CascadingValue Value="CollabContext" IsFixed="false">
 <MudDialog DefaultFocus="DefaultFocus.None" Class="@($"calendar-dialog-cat-{_selectedCategoryId}")" Style="width: 100%; max-width: 600px;">
     <TitleContent>
         <div class="d-flex align-center justify-space-between flex-wrap gap-2 mud-width-full">
@@ -34,20 +37,26 @@
                     }
                 </MudText>
             </div>
-            @{
-                var effCat = GetEffectiveCategory();
-            }
-            @if (!string.IsNullOrEmpty(effCat.DisplayName))
-            {
-                <MudChip T="string"
-                         Color="@effCat.Color"
-                         Size="Size.Small"
-                         Variant="Variant.Filled"
-                         Class="ma-0"
-                         Style="max-width: 100%; min-width: 0; overflow: hidden;">
-                    <span style="display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="@effCat.DisplayName">@effCat.DisplayName</span>
-                </MudChip>
-            }
+            <div class="d-flex align-center gap-2 flex-wrap">
+                @if (!IsNew && CollabSession != null)
+                {
+                    <CollaboratorPresenceBar Context="CollabContext" ShowUndoRedo="@(!_viewMode && _canEdit)" ShowSaveStatus="@(!_viewMode && _canEdit)" />
+                }
+                @{
+                    var effCat = GetEffectiveCategory();
+                }
+                @if (!string.IsNullOrEmpty(effCat.DisplayName))
+                {
+                    <MudChip T="string"
+                             Color="@effCat.Color"
+                             Size="Size.Small"
+                             Variant="Variant.Filled"
+                             Class="ma-0"
+                             Style="max-width: 100%; min-width: 0; overflow: hidden;">
+                        <span style="display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="@effCat.DisplayName">@effCat.DisplayName</span>
+                    </MudChip>
+                }
+            </div>
         </div>
     </TitleContent>
     <DialogContent>
@@ -85,14 +94,14 @@
                     <div class="px-4 py-3 d-flex flex-column gap-3">
                         <MudText Typo="Typo.h5" Style="font-weight: 600; word-break: break-word;">@_workingEvent.Title</MudText>
 
-                        @if (!string.IsNullOrEmpty(_workingEvent.ProjectId))
+                        @if (!string.IsNullOrEmpty(_workingEvent.ProjectId) && _projects.Count > 0)
                         {
                             var proj = _projects.FirstOrDefault(p => p.Id == _workingEvent.ProjectId);
                             if (proj != null)
                             {
                                 <div class="d-flex align-center gap-2">
                                     <MudIcon Icon="@Icons.Material.Filled.Folder" Size="Size.Small" Color="Color.Primary" />
-                                    <MudText Typo="Typo.body2">@((MarkupString)$"Project: <strong>{System.Net.WebUtility.HtmlEncode(proj.DisplayName)}</strong>")</MudText>
+                                    <MudText Typo="Typo.body2"><strong>@proj.DisplayName</strong></MudText>
                                 </div>
                             }
                         }
@@ -193,10 +202,21 @@
                             <MudIcon Icon="@Icons.Material.Filled.People" Size="Size.Small" Class="mr-2 flex-shrink-0" />
                             <MudText Typo="Typo.subtitle2">@Loc["Participants & Visibility"]</MudText>
                         </div>
+                        @{
+                            var viewSharedSiloIds = _workingEvent.GetEffectiveSiloIds();
+                        }
                         <div class="d-flex align-center flex-shrink-0">
-                            @if (_workingEvent.IsCompanyWide)
+                            @if (_workingEvent.IsServerWideAllSilos)
                             {
                                 <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Info" Icon="@Icons.Material.Filled.Public" Class="ma-0">@string.Format(Loc["{0}-Wide"].Value, AppLabels.Company)</MudChip>
+                            }
+                            else if (viewSharedSiloIds.Count > 0)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Info" Icon="@Icons.Material.Filled.Hub" Class="ma-0">@Loc["Silo Event"]</MudChip>
+                            }
+                            else if (_workingEvent.SharedWithChannelIds?.Any() == true)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info" Icon="@Icons.Material.Filled.Forum" Class="ma-0">@Loc["Shared in Chat"]</MudChip>
                             }
                             else
                             {
@@ -206,15 +226,31 @@
                     </div>
                     <MudDivider />
                     <div class="px-4 py-3 d-flex flex-column gap-3">
-                        @if (_workingEvent.IsCompanyWide)
+                        @if (_workingEvent.IsServerWideAllSilos)
                         {
                             <div class="d-flex align-center gap-2">
                                 <MudIcon Icon="@Icons.Material.Filled.Public" Color="Color.Info" Size="Size.Small" />
                                 <MudText Typo="Typo.body2">@string.Format(Loc["Visible to everyone in {0}"].Value, AppLabels.Company)</MudText>
                             </div>
                         }
+                        else if (viewSharedSiloIds.Count > 0)
+                        {
+                            <div>
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600; text-transform: uppercase;" Class="d-block mb-1">@Loc["Shared Silos"]</MudText>
+                                <div class="d-flex flex-wrap gap-1">
+                                    @foreach (var sid in viewSharedSiloIds)
+                                    {
+                                        var silo = SiloService.GetSilo(sid);
+                                        if (silo != null)
+                                        {
+                                            <SiloChip Silo="@silo" Style="margin-left: 0;" />
+                                        }
+                                    }
+                                </div>
+                            </div>
+                        }
 
-                        @if ((_workingEvent.InvitedTeamIds?.Any() ?? false))
+                        @if (AppLabels.SupportsTeams && (_workingEvent.InvitedTeamIds?.Any() ?? false))
                         {
                             <div>
                                 <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; text-transform: uppercase;" Class="d-block mb-1">@AppLabels.Teams</MudText>
@@ -252,11 +288,20 @@
                             </div>
                         }
 
-                        @if (!_workingEvent.IsCompanyWide && !(_workingEvent.InvitedTeamIds?.Any() ?? false) && !_workingEvent.Attendees.Any())
+                        @if (!_workingEvent.IsServerWideAllSilos && viewSharedSiloIds.Count == 0 && !(_workingEvent.InvitedTeamIds?.Any() ?? false) && !_workingEvent.Attendees.Any())
                         {
-                            <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                @((MarkupString)Loc["Private event &ndash; only you have access."].Value)
-                            </MudText>
+                            @if (_workingEvent.SharedWithChannelIds?.Any() == true)
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                    @Loc["Shared in chat — channel members can view and RSVP."]
+                                </MudText>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                    @((MarkupString)Loc["Private event &ndash; only you have access."].Value)
+                                </MudText>
+                            }
                         }
                     </div>
                 </MudPaper>
@@ -479,15 +524,21 @@
                     <div class="pa-4">
                         <MudGrid Spacing="3">
                             <MudItem xs="12">
-                                <MudTextField @ref="_titleField"
-                                              @bind-Value="_workingEvent.Title"
-                                              Label="@Loc["Event Title"]"
-                                              Required="true"
-                                              Variant="Variant.Outlined"
-                                              Margin="Margin.Dense"
-                                               Adornment="Adornment.Start"
-                                               AdornmentIcon="@Icons.Material.Filled.EventNote"
-                                               Placeholder="@string.Format(Loc["e.g., Weekly {0} Sync"].Value, AppLabels.Team)" />
+                                <CollabField FieldKey="Title" Context="locked">
+                                    <MudTextField @ref="_titleField"
+                                                  T="string"
+                                                  Value="@_workingEvent.Title"
+                                                  ValueChanged="OnEventTitleChanged"
+                                                  Label="@Loc["Event Title"]"
+                                                  Required="true"
+                                                  ReadOnly="@locked"
+                                                  Disabled="@locked"
+                                                  Variant="Variant.Outlined"
+                                                  Margin="Margin.Dense"
+                                                   Adornment="Adornment.Start"
+                                                   AdornmentIcon="@Icons.Material.Filled.EventNote"
+                                                   Placeholder="@string.Format(Loc["e.g., Weekly {0} Sync"].Value, AppLabels.Team)" />
+                                </CollabField>
                             </MudItem>
 
                             <MudItem xs="12" sm="@(IsFriendEdition ? 12 : 6)">
@@ -533,31 +584,49 @@
                             }
 
                             <MudItem xs="12" sm="6">
-                                <MudTextField @bind-Value="_workingEvent.Location"
-                                              Label="@Loc["Location"]"
-                                              Variant="Variant.Outlined"
-                                              Margin="Margin.Dense"
-                                              Adornment="Adornment.Start"
-                                              AdornmentIcon="@Icons.Material.Filled.LocationOn"
-                                              Placeholder="@Loc["e.g., Room 102 or Zoom"]" />
+                                <CollabField FieldKey="Location" Compact="true" Context="locked">
+                                    <MudTextField T="string"
+                                                  Value="@_workingEvent.Location"
+                                                  ValueChanged="OnEventLocationChanged"
+                                                  Label="@Loc["Location"]"
+                                                  ReadOnly="@locked"
+                                                  Disabled="@locked"
+                                                  Variant="Variant.Outlined"
+                                                  Margin="Margin.Dense"
+                                                  Adornment="Adornment.Start"
+                                                  AdornmentIcon="@Icons.Material.Filled.LocationOn"
+                                                  Placeholder="@Loc["e.g., Room 102 or Zoom"]" />
+                                </CollabField>
                             </MudItem>
                             <MudItem xs="12" sm="6">
-                                <MudTextField @bind-Value="_workingEvent.ExternalParticipant"
-                                              Label="@Loc["External Participant(s)"]"
-                                              Variant="Variant.Outlined"
-                                              Margin="Margin.Dense"
-                                              Adornment="Adornment.Start"
-                                              AdornmentIcon="@Icons.Material.Filled.PersonOutline"
-                                              Placeholder="@Loc["e.g., guest@example.com"]" />
+                                <CollabField FieldKey="ExternalParticipant" Compact="true" Context="locked">
+                                    <MudTextField T="string"
+                                                  Value="@_workingEvent.ExternalParticipant"
+                                                  ValueChanged="OnEventExternalParticipantChanged"
+                                                  Label="@Loc["External Participant(s)"]"
+                                                  ReadOnly="@locked"
+                                                  Disabled="@locked"
+                                                  Variant="Variant.Outlined"
+                                                  Margin="Margin.Dense"
+                                                  Adornment="Adornment.Start"
+                                                  AdornmentIcon="@Icons.Material.Filled.PersonOutline"
+                                                  Placeholder="@Loc["e.g., guest@example.com"]" />
+                                </CollabField>
                             </MudItem>
 
                             <MudItem xs="12">
-                                <MudTextField @bind-Value="_workingEvent.Description"
-                                              Label="@Loc["Description (Optional)"]"
-                                              Lines="3"
-                                              Variant="Variant.Outlined"
-                                              Margin="Margin.Dense"
-                                              Placeholder="@Loc["Add meeting notes, agenda, or dial-in info..."]" />
+                                <CollabField FieldKey="Description" Context="locked">
+                                    <MudTextField T="string"
+                                                  Value="@_workingEvent.Description"
+                                                  ValueChanged="OnEventDescriptionChanged"
+                                                  Label="@Loc["Description (Optional)"]"
+                                                  ReadOnly="@locked"
+                                                  Disabled="@locked"
+                                                  Lines="3"
+                                                  Variant="Variant.Outlined"
+                                                  Margin="Margin.Dense"
+                                                  Placeholder="@Loc["Add meeting notes, agenda, or dial-in info..."]" />
+                                </CollabField>
                             </MudItem>
                         </MudGrid>
                     </div>
@@ -642,78 +711,123 @@
                     </div>
                 </MudPaper>
 
-                <!-- Card 3: Participants & Visibility -->
-                <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
-                    <div class="d-flex align-center justify-space-between ps-4 pe-3 py-2 cursor-pointer"
-                         style="min-height: 44px;"
-                         role="button"
-                         data-diag-label="toggle-calendar-participants"
-                         @onclick="@(() => _participantsExpanded = !_participantsExpanded)">
-                        <div class="d-flex align-center min-w-0 mr-2">
-                            <MudIcon Icon="@Icons.Material.Filled.People" Size="Size.Small" Class="mr-2 flex-shrink-0" />
-                            <MudText Typo="Typo.subtitle2">@Loc["Participants & Visibility"]</MudText>
-                            @{
-                                var participantCount = (_workingEvent.Attendees?.Count ?? 0) + (_workingEvent.InvitedTeamIds?.Count ?? 0);
-                            }
-                            @if (participantCount > 0)
-                            {
-                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Class="ma-0 ml-2" Style="height: 20px;">@participantCount</MudChip>
-                            }
-                        </div>
-                        <div class="d-flex align-center gap-2 flex-shrink-0">
-                            <div class="d-flex align-center gap-2" @onclick:stopPropagation="true">
-                                <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 500;">@string.Format(Loc["{0}-Wide"].Value, AppLabels.Company)</MudText>
-                                @if (_canCreateCompanyWideEvents)
-                                {
-                                    <MudSwitch Value="_workingEvent.IsCompanyWide" ValueChanged="@((bool v) => { _workingEvent.IsCompanyWide = v; if (v) _participantsExpanded = true; })" T="bool" Color="Color.Info" Size="Size.Small" Class="ma-0" />
+                @if (HideParticipantsSection && IsNew)
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" Icon="@Icons.Material.Filled.GroupAdd" Class="flex-shrink-0">
+                        @Loc["Channel members will be able to view and RSVP to this event once posted."]
+                    </MudAlert>
+                }
+                else
+                {
+                    <!-- Card 3: Participants & Visibility -->
+                    <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
+                        <div class="d-flex align-center justify-space-between ps-4 pe-3 py-2 cursor-pointer"
+                             style="min-height: 44px;"
+                             role="button"
+                             data-diag-label="toggle-calendar-participants"
+                             @onclick="@(() => _participantsExpanded = !_participantsExpanded)">
+                            <div class="d-flex align-center min-w-0 mr-2">
+                                <MudIcon Icon="@Icons.Material.Filled.People" Size="Size.Small" Class="mr-2 flex-shrink-0" />
+                                <MudText Typo="Typo.subtitle2">@Loc["Participants & Visibility"]</MudText>
+                                @{
+                                    var participantCount = (_workingEvent.Attendees?.Count ?? 0) +
+                                                           (AppLabels.SupportsTeams ? (_workingEvent.InvitedTeamIds?.Count ?? 0) : 0) +
+                                                           _workingEvent.GetEffectiveSiloIds().Count;
+                                    var availableCalendarSilos = GetAvailableCalendarSilos();
+                                    var serverHasMultipleSilos = SiloService.GetAllSilos().Count > 1;
+                                    var canToggleServerWide = _canCreateCompanyWideEvents && (!serverHasMultipleSilos || CanCreateCrossSiloAllMemberEvents());
                                 }
-                                else
+                                @if (participantCount > 0)
                                 {
-                                    <MudTooltip Text="@string.Format(Loc["{0}-wide events are restricted to administrators by server privacy policy."].Value, AppLabels.Company)">
-                                        <MudSwitch T="bool" Value="false" Disabled="true" Color="Color.Info" Size="Size.Small" Class="ma-0" />
-                                    </MudTooltip>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Class="ma-0 ml-2" Style="height: 20px;">@participantCount</MudChip>
                                 }
                             </div>
-                            <MudIcon Icon="@(_participantsExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" Color="Color.Secondary" />
+                            <div class="d-flex align-center gap-2 flex-shrink-0">
+                                @if (canToggleServerWide)
+                                {
+                                    <div class="d-flex align-center gap-2" @onclick:stopPropagation="true">
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 500;">@string.Format(Loc["{0}-Wide"].Value, AppLabels.Company)</MudText>
+                                        <MudSwitch Value="_workingEvent.IsServerWideAllSilos"
+                                                   ValueChanged="OnServerWideToggled"
+                                                   T="bool"
+                                                   Color="Color.Info"
+                                                   Size="Size.Small"
+                                                   Class="ma-0" />
+                                    </div>
+                                }
+                                <MudIcon Icon="@(_participantsExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" Style="color: var(--mud-palette-text-secondary);" />
+                            </div>
                         </div>
-                    </div>
-                    @if (_participantsExpanded)
-                    {
-                        <MudDivider />
-                        <div class="pa-4 d-flex flex-column gap-3">
-                            @if (_workingEvent.IsCompanyWide)
-                            {
-                                <MudAlert Severity="Severity.Info" Dense="true">
-                                    @((MarkupString)string.Format(Loc["This event is marked <strong>{0}-Wide</strong> and will appear on all {0} calendars. You can still tag specific attendees or {1} below."].Value, System.Net.WebUtility.HtmlEncode(AppLabels.Company), System.Net.WebUtility.HtmlEncode(AppLabels.Teams)))
-                                </MudAlert>
-                            }
+                        @if (_participantsExpanded)
+                        {
+                            <MudDivider />
+                            <div class="pa-4 d-flex flex-column gap-3">
+                                @if (_workingEvent.IsServerWideAllSilos)
+                                {
+                                    <MudAlert Severity="Severity.Info" Dense="true">
+                                        @((MarkupString)string.Format(Loc["This event is marked <strong>{0}-Wide</strong> and will appear on every member's calendar."].Value, System.Net.WebUtility.HtmlEncode(AppLabels.Company)))
+                                    </MudAlert>
+                                }
 
-                            <MudGrid Spacing="3">
-                                <MudItem xs="12" sm="6">
-                                    <EmployeeMultiPicker Label="@Loc["Add Attendee"]"
-                                                         @bind-SelectedUserIds="_workingEvent.Attendees"
-                                                         Employees="@_allEmployees"
-                                                         ExcludeCurrentUser="true"
-                                                         CurrentUserId="@(_workingEvent.EmployeeId ?? _currentUser?.Id)"
-                                                         Disabled="@(!_canEdit)" />
-                                </MudItem>
-                                <MudItem xs="12" sm="6">
-                                    <TeamMultiPicker Label="@string.Format(Loc["Share with {0}"].Value, AppLabels.Team)"
-                                                     @bind-SelectedTeamIds="_workingEvent.InvitedTeamIds"
-                                                     Teams="@_teams"
-                                                     Disabled="@(!_canEdit)" />
-                                </MudItem>
-                            </MudGrid>
+                                <MudGrid Spacing="3">
+                                    <MudItem xs="12" sm="6">
+                                        <UserSelect MultiSelection="true"
+                                                    Label="@Loc["Add Attendee"]"
+                                                    SelectedUserIds="@_workingEvent.Attendees"
+                                                    SelectedUserIdsChanged="@(ids => _workingEvent.Attendees = ids.ToList())"
+                                                    Employees="@_allEmployees"
+                                                    ExcludeCurrentUser="true"
+                                                    CurrentUserId="@(_workingEvent.EmployeeId ?? _currentUser?.Id)"
+                                                    Disabled="@(!_canEdit)" />
+                                    </MudItem>
+                                    @if (availableCalendarSilos.Count > 0 && !_workingEvent.IsServerWideAllSilos)
+                                    {
+                                        <MudItem xs="12" sm="6">
+                                            <MudSelect T="string"
+                                                       Label="@Loc["Share with Silos"]"
+                                                       MultiSelection="true"
+                                                       SelectedValues="@GetSelectedSiloIds()"
+                                                       SelectedValuesChanged="OnSelectedSilosChanged"
+                                                       Variant="Variant.Outlined"
+                                                       Margin="Margin.Dense"
+                                                       ShrinkLabel="true"
+                                                       ToStringFunc="@GetCalendarSiloName"
+                                                       Disabled="@(!_canEdit)">
+                                                @foreach (var silo in availableCalendarSilos)
+                                                {
+                                                    <MudSelectItem T="string" Value="@silo.Id">
+                                                        <div class="d-flex align-center gap-2">
+                                                            <MudIcon Icon="@SiloConstants.ResolveIcon(silo.Icon)" Size="Size.Small" Style="@($"color: {SiloConstants.ResolveColor(silo.Color)};")" />
+                                                            <span>@silo.Name</span>
+                                                        </div>
+                                                    </MudSelectItem>
+                                                }
+                                            </MudSelect>
+                                        </MudItem>
+                                    }
+                                    @if (AppLabels.SupportsTeams)
+                                    {
+                                        <MudItem xs="12" sm="6">
+                                            <TeamMultiPicker Label="@string.Format(Loc["Share with {0}"].Value, AppLabels.Team)"
+                                                             @bind-SelectedTeamIds="_workingEvent.InvitedTeamIds"
+                                                             Teams="@_teams"
+                                                             Disabled="@(!_canEdit)" />
+                                        </MudItem>
+                                    }
+                                </MudGrid>
 
-                            @if (!_workingEvent.IsCompanyWide && !(_workingEvent.InvitedTeamIds?.Any() ?? false) && !(_workingEvent.Attendees?.Any() ?? false))
-                            {
-                                <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-1">
-                                    @string.Format(Loc["Only you will see this event unless shared with {0} or other people."].Value, AppLabels.Teams)
-                                </MudText>
-                            }
-                        </div>
-                    }
-                </MudPaper>
+                                @if (!_workingEvent.IsServerWideAllSilos && _workingEvent.GetEffectiveSiloIds().Count == 0 && (!AppLabels.SupportsTeams || !(_workingEvent.InvitedTeamIds?.Any() ?? false)) && !(_workingEvent.Attendees?.Any() ?? false))
+                                {
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="mt-1">
+                                        @(AppLabels.SupportsTeams
+                                            ? string.Format(Loc["Only you will see this event unless shared with silos, {0}, or other people."].Value, AppLabels.Teams.ToLower())
+                                            : Loc["Only you will see this event unless shared with silos or other people."])
+                                    </MudText>
+                                }
+                            </div>
+                        }
+                    </MudPaper>
+                }
 
                 <!-- Card 4: Reminders & Alerts (Edit / New Mode) -->
                 <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden flex-shrink-0">
@@ -855,16 +969,20 @@
                 }
             }
         }
+        else if (!IsNew && CollabSession != null)
+        {
+            <MudSpacer />
+            <MudButton Color="@(IsAdminOverride ? Color.Warning : Color.Primary)"
+                       Variant="Variant.Filled"
+                       OnClick="DoneEditing"
+                       Disabled="@(string.IsNullOrWhiteSpace(_workingEvent.Title))"
+                       StartIcon="@Icons.Material.Filled.Check">
+                @Loc["Done"]
+            </MudButton>
+        }
         else
         {
-            @if (!IsNew)
-            {
-                <MudButton OnClick="CancelEdit">@Loc["Cancel"]</MudButton>
-            }
-            else
-            {
-                <MudButton OnClick="Close">@Loc["Cancel"]</MudButton>
-            }
+            <MudButton OnClick="Close">@Loc["Cancel"]</MudButton>
             <MudSpacer />
             <MudButton Color="@(IsAdminOverride ? Color.Warning : Color.Primary)"
                        Variant="Variant.Filled"
@@ -876,11 +994,13 @@
         }
     </DialogActions>
 </MudDialog>
+</CascadingValue>
 
 @code {
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = default!;
     [Parameter] public CalendarEvent Event { get; set; } = default!;
     [Parameter] public bool IsNew { get; set; }
+    [Parameter] public bool HideParticipantsSection { get; set; }
 
     private CalendarEvent _workingEvent = new();
 
@@ -920,6 +1040,7 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        await base.OnAfterRenderAsync(firstRender);
         if (firstRender && !CircuitContext.IsMobileViewport && (IsNew || !_viewMode))
         {
             await Task.Yield();
@@ -1009,6 +1130,116 @@
         }
 
         SyncSelectedCategory();
+
+        if (!IsNew && !string.IsNullOrWhiteSpace(_workingEvent.Id))
+        {
+            var initialSnapshot = CloneEvent(_workingEvent);
+            JoinCollaborativeSession(
+                initialSnapshot.Id,
+                () => initialSnapshot,
+                PersistCalendarEventFromSession,
+                _currentUser,
+                isReadOnly: _viewMode || !_canEdit,
+                isPersisted: true,
+                saveMode: CollaborativeSaveMode.AutoSave);
+            _workingEvent = WorkingEntity ?? _workingEvent;
+            InitFormFromEvent(_workingEvent);
+        }
+    }
+
+    private void PersistCalendarEventFromSession(CalendarEvent evt, string? originCircuitId, string? actorEmployeeId)
+    {
+        if (!_canEdit || _currentUser == null) return;
+        try
+        {
+            CalendarService.SaveEvent(evt, actorEmployeeId ?? _currentUser.Id);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _canEdit = false;
+            _viewMode = true;
+            UpdateSessionReadOnly(true);
+        }
+    }
+
+    protected override void OnRemoteOrUndoWorkingEntityUpdated()
+    {
+        if (WorkingEntity == null) return;
+
+        var liveUser = _currentUser != null ? Db.Employees.GetById(_currentUser.Id) : null;
+        if (liveUser == null || !CalendarService.CanUserViewEvent(WorkingEntity, liveUser))
+        {
+            LeaveCollaborativeSession();
+            _canEdit = false;
+            _viewMode = true;
+            Snackbar.Add(Loc["You do not have permission to access this calendar event."].Value, Severity.Warning);
+            MudDialog?.Cancel();
+            return;
+        }
+
+        _currentUser = liveUser;
+        bool liveCanEdit = CalendarService.CanUserEditEvent(WorkingEntity, liveUser);
+        if (_canEdit && !liveCanEdit)
+        {
+            _canEdit = false;
+            _viewMode = true;
+            UpdateSessionReadOnly(true);
+        }
+
+        _workingEvent = WorkingEntity;
+        InitFormFromEvent(_workingEvent);
+    }
+
+    private void OnEventTitleChanged(string value)
+    {
+        if (!IsNew && CollabSession != null && !_viewMode && _canEdit)
+        {
+            var prev = _workingEvent.Title;
+            if (prev == value) return;
+            MutateSession(e => e.Title = value, Loc["Change Event Title"].Value, e => e.Title = prev);
+            _workingEvent = WorkingEntity;
+            return;
+        }
+        _workingEvent.Title = value;
+    }
+
+    private void OnEventLocationChanged(string value)
+    {
+        if (!IsNew && CollabSession != null && !_viewMode && _canEdit)
+        {
+            var prev = _workingEvent.Location;
+            if (prev == value) return;
+            MutateSession(e => e.Location = value, Loc["Change Location"].Value, e => e.Location = prev);
+            _workingEvent = WorkingEntity;
+            return;
+        }
+        _workingEvent.Location = value;
+    }
+
+    private void OnEventExternalParticipantChanged(string value)
+    {
+        if (!IsNew && CollabSession != null && !_viewMode && _canEdit)
+        {
+            var prev = _workingEvent.ExternalParticipant;
+            if (prev == value) return;
+            MutateSession(e => e.ExternalParticipant = value, Loc["Change External Participant"].Value, e => e.ExternalParticipant = prev);
+            _workingEvent = WorkingEntity;
+            return;
+        }
+        _workingEvent.ExternalParticipant = value;
+    }
+
+    private void OnEventDescriptionChanged(string value)
+    {
+        if (!IsNew && CollabSession != null && !_viewMode && _canEdit)
+        {
+            var prev = _workingEvent.Description;
+            if (prev == value) return;
+            MutateSession(e => e.Description = value, Loc["Change Description"].Value, e => e.Description = prev);
+            _workingEvent = WorkingEntity;
+            return;
+        }
+        _workingEvent.Description = value;
     }
 
     private void InitFormFromEvent(CalendarEvent source)
@@ -1064,10 +1295,13 @@
             ExternalParticipant = source.ExternalParticipant,
             Attendees = new List<string>(source.Attendees ?? []),
             InvitedTeamIds = new List<string>(source.InvitedTeamIds ?? []),
+            SharedWithChannelIds = new List<string>(source.SharedWithChannelIds ?? []),
             Category = source.Category,
             CategoryId = source.CategoryId,
             CategoryColor = source.CategoryColor,
             IsCompanyWide = source.IsCompanyWide,
+            SiloId = source.SiloId,
+            SharedSiloIds = new List<string>(source.SharedSiloIds ?? []),
             Reminders = source.Reminders?.ConvertAll(r => r.Clone()) ?? [],
             UserReminderPreferences = source.UserReminderPreferences?.ToDictionary(
                 kvp => kvp.Key,
@@ -1161,14 +1395,7 @@
             };
         }
 
-        var userTeamIds = new HashSet<string>();
-        if (!string.IsNullOrEmpty(_currentUser?.TeamId))
-            userTeamIds.Add(_currentUser.TeamId);
-        if (_currentUser != null)
-        {
-            foreach (var t in _teams.Where(x => x.LeaderId == _currentUser.Id))
-                userTeamIds.Add(t.Id);
-        }
+        var userTeamIds = CalendarService.GetUserTeamIds(_currentUser);
 
         var viewingContext = new CalendarViewingContext(
             _currentUser?.Id ?? "",
@@ -1286,7 +1513,15 @@
 
     private async Task StartEditing()
     {
-        _workingEvent = CloneEvent(Event);
+        if (!IsNew && CollabSession != null)
+        {
+            UpdateSessionReadOnly(false);
+            _workingEvent = CollabSession.GetWorkingCopyClone();
+        }
+        else
+        {
+            _workingEvent = CloneEvent(Event);
+        }
         InitFormFromEvent(_workingEvent);
         _viewMode = false;
         MudDialog?.StateHasChanged();
@@ -1301,12 +1536,110 @@
         }
     }
 
-    private void CancelEdit()
+    private void DoneEditing()
     {
-        _workingEvent = CloneEvent(Event);
-        InitFormFromEvent(_workingEvent);
-        _viewMode = true;
-        MudDialog?.StateHasChanged();
+        if (!_canEdit || !TryAuthorizeLiveEdit(out var liveUser))
+        {
+            MudDialog.Close(DialogResult.Cancel());
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_workingEvent.Title)) return;
+
+        if (!string.IsNullOrEmpty(_workingEvent.ProjectId) &&
+            (IsNew || !string.Equals(_workingEvent.ProjectId, Event.ProjectId, StringComparison.Ordinal)))
+        {
+            if (liveUser == null || ActiveProjectAccess == null || !ActiveProjectAccess.CanUserAccessProject(liveUser, _workingEvent.ProjectId))
+            {
+                var errorText = (ActiveProjectAccess?.GetUiLabels() ?? ProjectLinkUiLabels.Default).NoProjectAccessError;
+                Snackbar.Add(errorText, Severity.Error);
+                return;
+            }
+        }
+
+        ApplyFormFieldsToWorkingEvent();
+
+        if (!IsNew && CollabSession != null)
+        {
+            var snapshot = CloneEvent(_workingEvent);
+            MutateSession(e =>
+            {
+                e.CategoryId = snapshot.CategoryId;
+                e.Category = snapshot.Category;
+                e.CategoryColor = snapshot.CategoryColor;
+                e.Start = snapshot.Start;
+                e.End = snapshot.End;
+                e.IsAllDay = snapshot.IsAllDay;
+                e.ProjectId = snapshot.ProjectId;
+                e.Attendees = new List<string>(snapshot.Attendees ?? []);
+                e.InvitedTeamIds = new List<string>(snapshot.InvitedTeamIds ?? []);
+                e.SharedWithChannelIds = new List<string>(snapshot.SharedWithChannelIds ?? []);
+                e.IsCompanyWide = snapshot.IsCompanyWide;
+                e.SiloId = snapshot.SiloId;
+                e.SharedSiloIds = new List<string>(snapshot.SharedSiloIds ?? []);
+                e.Reminders = snapshot.Reminders?.ConvertAll(r => r.Clone()) ?? [];
+                e.UserReminderPreferences = snapshot.UserReminderPreferences;
+            }, persistImmediately: true);
+            CollabSession.Flush();
+        }
+
+        MudDialog.Close(DialogResult.Cancel());
+    }
+
+    private void ApplyFormFieldsToWorkingEvent()
+    {
+        if (string.IsNullOrEmpty(_workingEvent.EmployeeId) && _currentUser != null)
+        {
+            _workingEvent.EmployeeId = _currentUser.Id;
+        }
+
+        var cat = _categories.FirstOrDefault(c => c.Id == _selectedCategoryId);
+        if (cat != null)
+        {
+            _workingEvent.CategoryId = cat.Id;
+            _workingEvent.Category = cat.Name;
+            _workingEvent.CategoryColor = cat.Color;
+        }
+
+        var sDate = StartDate ?? DateTime.Today;
+        var sTime = _workingEvent.IsAllDay ? TimeSpan.Zero : (StartTime ?? TimeSpan.Zero);
+        _workingEvent.Start = sDate.Add(sTime);
+
+        if (_multiDay)
+        {
+            var eDate = EndDate ?? sDate;
+            var eTime = _workingEvent.IsAllDay ? new TimeSpan(23, 59, 59) : (EndTime ?? sTime.Add(TimeSpan.FromHours(1)));
+            _workingEvent.End = eDate.Add(eTime);
+        }
+        else
+        {
+            var eTime = _workingEvent.IsAllDay ? new TimeSpan(23, 59, 59) : (EndTime ?? sTime.Add(TimeSpan.FromHours(1)));
+            _workingEvent.End = sDate.Add(eTime);
+        }
+
+        if (_workingEvent.End < _workingEvent.Start)
+        {
+            _workingEvent.End = _workingEvent.Start.AddHours(1);
+        }
+
+        if (_currentUser != null)
+        {
+            if (_workingEvent.UserReminderPreferences == null)
+                _workingEvent.UserReminderPreferences = new();
+
+            if (_currentUserPersonalReminders.Count > 0)
+            {
+                if (!_workingEvent.UserReminderPreferences.TryGetValue(_currentUser.Id, out var pref))
+                {
+                    pref = new CalendarUserReminderPreference();
+                    _workingEvent.UserReminderPreferences[_currentUser.Id] = pref;
+                }
+                pref.PersonalReminders = _currentUserPersonalReminders.ConvertAll(r => r.Clone());
+            }
+            else if (_workingEvent.UserReminderPreferences.TryGetValue(_currentUser.Id, out var pref))
+            {
+                pref.PersonalReminders.Clear();
+            }
+        }
     }
 
     private bool TryAuthorizeLiveEdit(out Employee? liveUser)
@@ -1364,62 +1697,7 @@
             }
         }
 
-        if (string.IsNullOrEmpty(_workingEvent.EmployeeId) && _currentUser != null)
-        {
-            _workingEvent.EmployeeId = _currentUser.Id;
-        }
-
-        var cat = _categories.FirstOrDefault(c => c.Id == _selectedCategoryId);
-        if (cat != null)
-        {
-            _workingEvent.CategoryId = cat.Id;
-            _workingEvent.Category = cat.Name;
-            _workingEvent.CategoryColor = cat.Color;
-        }
-
-        // Reconstruct DateTime
-        var sDate = StartDate ?? DateTime.Today;
-        var sTime = _workingEvent.IsAllDay ? TimeSpan.Zero : (StartTime ?? TimeSpan.Zero);
-        _workingEvent.Start = sDate.Add(sTime);
-
-        if (_multiDay)
-        {
-            var eDate = EndDate ?? sDate;
-            var eTime = _workingEvent.IsAllDay ? new TimeSpan(23, 59, 59) : (EndTime ?? sTime.Add(TimeSpan.FromHours(1)));
-            _workingEvent.End = eDate.Add(eTime);
-        }
-        else
-        {
-            // Default to same day
-            var eTime = _workingEvent.IsAllDay ? new TimeSpan(23, 59, 59) : (EndTime ?? sTime.Add(TimeSpan.FromHours(1)));
-            _workingEvent.End = sDate.Add(eTime);
-        }
-
-        if (_workingEvent.End < _workingEvent.Start)
-        {
-            _workingEvent.End = _workingEvent.Start.AddHours(1);
-        }
-
-        if (_currentUser != null)
-        {
-            if (_workingEvent.UserReminderPreferences == null)
-                _workingEvent.UserReminderPreferences = new();
-
-            if (_currentUserPersonalReminders.Count > 0)
-            {
-                if (!_workingEvent.UserReminderPreferences.TryGetValue(_currentUser.Id, out var pref))
-                {
-                    pref = new CalendarUserReminderPreference();
-                    _workingEvent.UserReminderPreferences[_currentUser.Id] = pref;
-                }
-                pref.PersonalReminders = _currentUserPersonalReminders.ConvertAll(r => r.Clone());
-            }
-            else if (_workingEvent.UserReminderPreferences.TryGetValue(_currentUser.Id, out var pref))
-            {
-                pref.PersonalReminders.Clear();
-            }
-        }
-
+        ApplyFormFieldsToWorkingEvent();
         MudDialog.Close(DialogResult.Ok(_workingEvent));
     }
 
@@ -1690,6 +1968,51 @@
         _workingEvent.Reminders?.Remove(rem);
         MudDialog?.StateHasChanged();
     }
+
+    private List<Silo> GetAvailableCalendarSilos()
+    {
+        if (_currentUser == null) return [];
+        return _currentUser.IsEffectiveAdmin
+            ? Spokes_Server.Core.Helpers.SidebarOrderHelper.OrderSilos(SiloService.GetAllSilos(), _currentUser.CustomSiloOrder)
+            : SiloService.GetUserSilos(_currentUser.Id);
+    }
+
+    private bool CanCreateCrossSiloAllMemberEvents()
+    {
+        if (_currentUser?.IsEffectiveAdmin == true) return true;
+        return PrivacyService.GetPrivacyConfig().AllowCrossSiloCalendarAllMembers;
+    }
+
+    private IReadOnlyCollection<string> GetSelectedSiloIds() =>
+        _workingEvent.GetEffectiveSiloIds();
+
+    private void OnSelectedSilosChanged(IReadOnlyCollection<string> selected)
+    {
+        var list = selected?
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList() ?? [];
+        _workingEvent.SharedSiloIds = list;
+        _workingEvent.SiloId = list.Count == 1 ? list[0] : null;
+        if (list.Count > 0)
+        {
+            _workingEvent.IsCompanyWide = false;
+        }
+    }
+
+    private void OnServerWideToggled(bool isServerWide)
+    {
+        _workingEvent.IsCompanyWide = isServerWide;
+        if (isServerWide)
+        {
+            _workingEvent.SharedSiloIds = [];
+            _workingEvent.SiloId = null;
+            _participantsExpanded = true;
+        }
+    }
+
+    private string GetCalendarSiloName(string siloId) =>
+        SiloService.GetSilo(siloId)?.Name ?? siloId;
 
     private void AddCurrentUserPersonalReminder()
     {

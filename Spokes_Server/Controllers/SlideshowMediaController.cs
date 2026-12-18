@@ -24,15 +24,18 @@ public class SlideshowMediaController : SpokesControllerBase
     private readonly ISlideshowSessionService _sessionService;
     private readonly ILogger<SlideshowMediaController> _logger;
     private readonly UserService? _userService;
+    private readonly Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository? _companyProfiles;
 
     public SlideshowMediaController(
         ISlideshowSessionService sessionService,
         ILogger<SlideshowMediaController> logger,
-        UserService? userService = null)
+        UserService? userService = null,
+        Spokes_Server.Core.Data.Repositories.Core.CompanyProfileRepository? companyProfiles = null)
     {
         _sessionService = sessionService;
         _logger = logger;
         _userService = userService;
+        _companyProfiles = companyProfiles;
     }
 
     [HttpGet("{sessionId}/media/{mediaId}")]
@@ -48,6 +51,12 @@ public class SlideshowMediaController : SpokesControllerBase
         if (string.IsNullOrWhiteSpace(sessionId) || string.IsNullOrWhiteSpace(mediaId))
         {
             return BadRequestError("Invalid session or media identifier.");
+        }
+
+        if (_companyProfiles?.Get()?.IsAlbumsEnabled == false)
+        {
+            _sessionService.EndSession(sessionId);
+            return ForbiddenError("Albums are disabled by the server administrator.");
         }
 
         // 1. Validate active slideshow session and active user bridge

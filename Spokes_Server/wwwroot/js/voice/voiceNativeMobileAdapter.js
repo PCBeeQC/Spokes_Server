@@ -974,13 +974,9 @@ export async function connectNativeMobileVoice(nativeVoice, token, url, noiseSup
             _callbacks.notifyHostVoiceState(false, false);
         }
         if (voiceState.dotnetHelper) {
-            if (reason === 'DUPLICATE_IDENTITY') {
-                voiceState.dotnetHelper.invokeMethodAsync('OnRoomDisconnectedWithReason', reason)?.catch?.(() => {
-                    voiceState.dotnetHelper?.invokeMethodAsync?.('OnRoomDisconnected')?.catch?.(() => {});
-                });
-            } else {
-                voiceState.dotnetHelper.invokeMethodAsync('OnRoomDisconnected')?.catch?.(() => {});
-            }
+            voiceState.dotnetHelper.invokeMethodAsync('OnRoomDisconnectedWithReason', reason)?.catch?.(() => {
+                voiceState.dotnetHelper?.invokeMethodAsync?.('OnRoomDisconnected')?.catch?.(() => {});
+            });
         }
     });
 

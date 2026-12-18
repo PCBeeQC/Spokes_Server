@@ -1,0 +1,291 @@
+@using Spokes_Server.Aggregate
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Silos
+@using Spokes_Server.Components.Shared
+@using Microsoft.Extensions.Localization
+@using Spokes_Server.Resources
+@inject Database Db
+@inject ISiloJoinService SiloJoinService
+@inject RelayInviteService RelayInviteService
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject IStringLocalizer<AppResources> Loc
+
+<div>
+    <MudGrid Spacing="2">
+        <MudItem xs="12" sm="6">
+            <MudTextField @bind-Value="_newLabel"
+                          Label="@Loc["Label (optional)"]"
+                          Placeholder="@(TargetSilo != null ? Loc["e.g. Family Chat Invite"].Value : Loc["e.g. Holiday Dinner Guests"].Value)"
+                          Variant="Variant.Outlined"
+                          Margin="Margin.Dense" />
+        </MudItem>
+        <MudItem xs="6" sm="3">
+            <MudSelect T="string"
+                       Label="@Loc["Expires In"]"
+                       @bind-Value="_expiryPreset"
+                       Variant="Variant.Outlined"
+                       Margin="Margin.Dense">
+                <MudSelectItem T="string" Value="@("24h")">@Loc["24 Hours"]</MudSelectItem>
+                <MudSelectItem T="string" Value="@("7d")">@Loc["7 Days"]</MudSelectItem>
+                <MudSelectItem T="string" Value="@("30d")">@Loc["30 Days"]</MudSelectItem>
+                <MudSelectItem T="string" Value="@("never")">@Loc["Never"]</MudSelectItem>
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" sm="3">
+            <SpokesNumericField T="int?"
+                                Label="@Loc["Max Uses"]"
+                                @bind-Value="_maxUses"
+                                Min="1"
+                                Clearable="true"
+                                Placeholder="@Loc["Unlimited"]"
+                                Variant="Variant.Outlined"
+                                Margin="Margin.Dense" />
+        </MudItem>
+
+        <MudItem xs="12">
+            <div class="d-flex flex-wrap align-center justify-space-between gap-2">
+                <div class="d-flex flex-column gap-1">
+                    @if (TargetSilo != null)
+                    {
+                        <div>
+                            <MudSwitch T="bool"
+                                       @bind-Value="_requireApproval"
+                                       Color="Color.Primary"
+                                       Label="@Loc["Require manager approval before joining (recommended)"]" />
+                            <MudText Typo="Typo.caption"
+                                     Style="color: var(--mud-palette-text-secondary); display: block; margin-left: 44px; margin-top: -6px;">
+                                @Loc["New social accounts always require approval. Turning this off only allows existing server members to join this silo immediately."]
+                            </MudText>
+                        </div>
+                    }
+
+                    @if (_canUseRelayInvites)
+                    {
+                        <MudSwitch T="bool"
+                                   @bind-Value="_useRelayShortLink"
+                                   Color="Color.Primary"
+                                   Label="@Loc["Create mobile short link & app join code (join.spokes.sh)"]" />
+                    }
+                    else
+                    {
+                        <MudTooltip Text="@Loc["This is a Spokes Pass feature. Upgrade your server to generate join.spokes.sh mobile short links and app join codes."]">
+                            <span class="d-inline-block">
+                                <MudSwitch T="bool"
+                                           Value="false"
+                                           Disabled="true"
+                                           Color="Color.Primary"
+                                           Label="@Loc["Create mobile short link & app join code (join.spokes.sh)"]" />
+                            </span>
+                        </MudTooltip>
+                    }
+                </div>
+
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           Size="@(TargetSilo == null ? Size.Small : Size.Medium)"
+                           Disabled="@_isCreating"
+                           StartIcon="@Icons.Material.Filled.AddLink"
+                           OnClick="CreateInviteLinkAsync">
+                    @if (_isCreating)
+                    {
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                    }
+                    @(TargetSilo != null ? Loc["Generate Invite Link"] : Loc["Generate Server Invite"])
+                </MudButton>
+            </div>
+        </MudItem>
+    </MudGrid>
+
+    @if (!string.IsNullOrWhiteSpace(_lastCreatedPrimaryUrl))
+    {
+        var profile = Db.CompanyProfile.Get();
+        var serverName = string.IsNullOrWhiteSpace(profile.CompanyName) ? "Spokes" : profile.CompanyName.Trim();
+        var serverHost = QrCodeDisplay.FormatDisplayHost(Db.SystemConfigs.Get()?.ServerPublicUrl, Nav.BaseUri);
+        var distinctSiloSubtitle = TargetSilo != null &&
+            !string.IsNullOrWhiteSpace(TargetSilo.Name) &&
+            !string.Equals(TargetSilo.Name.Trim(), serverName, StringComparison.OrdinalIgnoreCase)
+                ? string.Format(Loc["Invited to {0}"].Value, TargetSilo.Name)
+                : null;
+
+        <MudPaper Outlined="true"
+                  Class="mt-3 pa-3 rounded-lg w-100"
+                  Style="border-color: var(--mud-palette-success); background: rgba(var(--mud-palette-success-rgb), 0.06);">
+            <div class="d-flex flex-column gap-2 w-100" style="min-width: 0; max-width: 100%;">
+                <div class="d-flex flex-wrap align-center justify-space-between gap-2 w-100" style="min-width: 0; max-width: 100%;">
+                    <div class="d-flex align-start gap-2" style="min-width: 0; flex: 1 1 240px;">
+                        <MudIcon Icon="@Icons.Material.Outlined.CheckCircle" Color="Color.Success" Size="Size.Medium" Class="mt-1 flex-shrink-0" />
+                        <div style="min-width: 0; max-width: 100%;">
+                            <MudText Typo="Typo.subtitle2" Style="font-weight: 600; color: var(--mud-palette-success);">@Loc["Invite link ready!"]</MudText>
+                            <MudText Typo="Typo.body2" Style="word-break: break-all; font-weight: 500; color: var(--mud-palette-success);">@_lastCreatedPrimaryUrl</MudText>
+                            @if (!string.IsNullOrWhiteSpace(_lastCreatedShortCode))
+                            {
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); display: block; margin-top: 2px;">
+                                    @string.Format(Loc["App join code for the Spokes mobile app: {0}"].Value, _lastCreatedShortCode)
+                                </MudText>
+                            }
+                        </div>
+                    </div>
+                    <div class="d-flex align-center gap-1 flex-wrap flex-shrink-0" style="margin-left: auto;">
+                        <MudButton Variant="Variant.Filled"
+                                   Color="Color.Success"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.ContentCopy"
+                                   OnClick="@(() => CopyTextAsync(_lastCreatedPrimaryUrl!, Loc["Invite link copied to clipboard."].Value))">
+                            @Loc["Copy Link"]
+                        </MudButton>
+                        @if (!string.IsNullOrWhiteSpace(_lastCreatedShortCode))
+                        {
+                            <MudButton Variant="Variant.Outlined"
+                                       Color="Color.Success"
+                                       Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Smartphone"
+                                       OnClick="@(() => CopyTextAsync(_lastCreatedShortCode!, Loc["App join code copied to clipboard."].Value))">
+                                @Loc["Copy App Code"]
+                            </MudButton>
+                        }
+                        <MudIconButton Icon="@Icons.Material.Filled.QrCode2"
+                                       Size="Size.Small"
+                                       Color="Color.Success"
+                                       title="@Loc["Show QR Code"]"
+                                       OnClick="@(() => _showLastCreatedQr = !_showLastCreatedQr)" />
+                    </div>
+                </div>
+
+                @if (_showLastCreatedQr)
+                {
+                    <MudDivider Class="my-2" />
+                    <div class="d-flex justify-center w-100 py-2">
+                        <QrCodeDisplay Url="@(_lastCreatedPrimaryUrl!)"
+                                       DisplayUrl="@serverHost"
+                                       EventTitle="@(TargetSilo?.Name ?? serverName)"
+                                       EventSubtitle="@distinctSiloSubtitle"
+                                       JoinCode="@_lastCreatedShortCode"
+                                       ServerProfile="@profile"
+                                       ShareCardMode="true"
+                                       ShowPrintCard="false"
+                                       SizePx="180" />
+                    </div>
+                }
+            </div>
+        </MudPaper>
+    }
+</div>
+
+@code {
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public Silo? TargetSilo { get; set; }
+    [Parameter] public EventCallback OnCreated { get; set; }
+
+    private string _newLabel = string.Empty;
+    private string _expiryPreset = "7d";
+    private int? _maxUses;
+    private bool _requireApproval = true;
+    private bool _canUseRelayInvites;
+    private bool _useRelayShortLink;
+    private bool _isCreating;
+
+    private string? _lastCreatedPrimaryUrl;
+    private string? _lastCreatedShortCode;
+    private bool _showLastCreatedQr;
+
+    protected override void OnInitialized()
+    {
+        _canUseRelayInvites = RelayInviteService.CanUseRelayInvites(out _);
+        _useRelayShortLink = _canUseRelayInvites;
+    }
+
+    protected override void OnParametersSet()
+    {
+        var eligible = RelayInviteService.CanUseRelayInvites(out _);
+        if (eligible != _canUseRelayInvites)
+        {
+            _canUseRelayInvites = eligible;
+            _useRelayShortLink = eligible;
+        }
+    }
+
+    private async Task CreateInviteLinkAsync()
+    {
+        if (CurrentUser == null || _isCreating) return;
+        _isCreating = true;
+        try
+        {
+            DateTime? expiresUtc = _expiryPreset switch
+            {
+                "24h" => DateTime.UtcNow.AddHours(24),
+                "7d" => DateTime.UtcNow.AddDays(7),
+                "30d" => DateTime.UtcNow.AddDays(30),
+                _ => null
+            };
+
+            var res = SiloJoinService.CreateInviteLink(new CreateSiloInviteLinkRequest(
+                SiloId: TargetSilo?.Id,
+                Label: _newLabel,
+                ExpiresAtUtc: expiresUtc,
+                MaxUses: _maxUses,
+                RequireApproval: TargetSilo != null ? _requireApproval : true,
+                AccessCode: null), CurrentUser.Id);
+
+            if (!res.IsSuccess || res.Value == null)
+            {
+                Snackbar.Add(res.ErrorMessage ?? Loc["Failed to generate invite link."].Value, Severity.Error);
+                return;
+            }
+
+            var directUrl = $"{Nav.BaseUri.TrimEnd('/')}/join/{res.Value.RawToken}";
+            _lastCreatedPrimaryUrl = directUrl;
+            _lastCreatedShortCode = null;
+            _showLastCreatedQr = false;
+
+            if (_canUseRelayInvites && _useRelayShortLink)
+            {
+                var relayRes = await RelayInviteService.TryRegisterRelayInviteAsync(
+                    res.Value.Link,
+                    res.Value.RawToken,
+                    TargetSilo?.Name,
+                    fallbackServerOrigin: Nav.BaseUri);
+
+                if (relayRes.IsSuccess && relayRes.Value != null)
+                {
+                    _lastCreatedPrimaryUrl = relayRes.Value.JoinUrl;
+                    _lastCreatedShortCode = relayRes.Value.FormattedCode;
+                    Snackbar.Add(Loc["Mobile invite link and join code generated."].Value, Severity.Success);
+                }
+                else
+                {
+                    Snackbar.Add(
+                        relayRes.ErrorMessage ?? Loc["Invite link created, but mobile short link could not be registered."].Value,
+                        Severity.Warning);
+                }
+            }
+            else
+            {
+                Snackbar.Add(Loc["Invite link generated."].Value, Severity.Success);
+            }
+
+            _newLabel = string.Empty;
+            _maxUses = null;
+            await OnCreated.InvokeAsync();
+        }
+        finally
+        {
+            _isCreating = false;
+        }
+    }
+
+    private async Task CopyTextAsync(string text, string successMessage)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            Snackbar.Add(successMessage, Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add(text, Severity.Info);
+        }
+    }
+}

@@ -335,7 +335,7 @@ public static class AuthenticationExtensions
                         }
                     }
 
-                    if (!string.IsNullOrEmpty(idToken))
+                    if (!string.IsNullOrEmpty(idToken) && !SessionService.IsJwtExpired(idToken))
                     {
                         context.ProtocolMessage.IdTokenHint = idToken;
                     }
@@ -388,8 +388,41 @@ public static class AuthenticationExtensions
 
                     if (string.IsNullOrEmpty(sub)) return;
 
+                    var dataProtection = context.HttpContext.RequestServices.GetService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+                    var siloJoinService = context.HttpContext.RequestServices.GetService<Spokes_Server.Core.Services.Silos.ISiloJoinService>();
+                    var pendingInviteToken = dataProtection != null
+                        ? Spokes_Server.Controllers.SiloInviteCookieHelper.TryReadPendingInviteCookie(context.HttpContext, dataProtection)
+                        : null;
+                    bool hasApprovalInvite = false;
+                    if (!string.IsNullOrWhiteSpace(pendingInviteToken) && siloJoinService != null)
+                    {
+                        var inviteValidation = siloJoinService.ValidateInviteToken(pendingInviteToken);
+                        hasApprovalInvite = inviteValidation.IsSuccess && inviteValidation.Value.Link.RequireApproval;
+                    }
+
                     var userService = context.HttpContext.RequestServices.GetRequiredService<UserService>();
-                    var (_, existingUser, _) = userService.ProvisionOrSyncOidcUser(sub, name, email);
+                    var (openIdAccount, existingUser, _) = userService.ProvisionOrSyncOidcUser(
+                        sub,
+                        name,
+                        email,
+                        allowAutoCreate: !hasApprovalInvite);
+
+                    if (existingUser == null && siloJoinService != null)
+                    {
+                        await siloJoinService.SubmitForOpenIdAccountAsync(pendingInviteToken, openIdAccount, "oidc", context.HttpContext.RequestAborted);
+                        if (!string.IsNullOrWhiteSpace(pendingInviteToken))
+                        {
+                            Spokes_Server.Controllers.SiloInviteCookieHelper.ClearPendingInviteCookie(context.HttpContext);
+                        }
+                    }
+                    else if (existingUser != null && !string.IsNullOrWhiteSpace(pendingInviteToken))
+                    {
+                        if (siloJoinService != null && existingUser.IsActive && !existingUser.IsBanned)
+                        {
+                            await siloJoinService.RedeemForEmployeeAsync(pendingInviteToken, existingUser.Id, context.HttpContext.RequestAborted);
+                        }
+                        Spokes_Server.Controllers.SiloInviteCookieHelper.ClearPendingInviteCookie(context.HttpContext);
+                    }
 
                     if (existingUser != null && !existingUser.IsActive)
                     {
@@ -447,6 +480,7 @@ public static class AuthenticationExtensions
         })
         .AddScheme<DeviceTokenAuthOptions, DeviceTokenAuthHandler>("DeviceToken", null)
         .AddScheme<ExternalShareAuthOptions, ExternalShareAuthHandler>(ExternalShareAuthConstants.SchemeName, null)
+        .AddScheme<IntegrationBotAuthOptions, IntegrationBotAuthHandler>(IntegrationAuthConstants.SchemeName, null)
         .AddPolicyScheme("Smart", "Smart", options =>
         {
             options.ForwardDefaultSelector = context =>
@@ -477,6 +511,7 @@ public static class AuthenticationExtensions
         services.TryAddSingleton<IPermissionCatalogService, PermissionCatalogService>();
         services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
         services.AddScoped<IAuthorizationHandler, ExternalShareAuthorizationHandler>();
+        services.AddScoped<IAuthorizationHandler, ModerationOrSiloManagerAuthorizationHandler>();
 
         services.AddAuthorization(options =>
         {
@@ -505,8 +540,27 @@ public static class AuthenticationExtensions
                     routeIdKey: "shareId"));
             });
 
+            options.AddPolicy(ExternalShareAuthConstants.AlbumSharePolicy, policy =>
+            {
+                policy.AddAuthenticationSchemes(ExternalShareAuthConstants.SchemeName);
+                policy.RequireAuthenticatedUser();
+                policy.Requirements.Add(new ExternalShareRequirement(
+                    targetResourceType: ExternalShareCapabilities.ResourceTypeAlbum,
+                    routeIdKey: "shareId"));
+            });
+
+            options.AddPolicy(IntegrationAuthConstants.BotPolicy, policy =>
+            {
+                policy.AddAuthenticationSchemes(IntegrationAuthConstants.SchemeName);
+                policy.RequireAuthenticatedUser();
+                policy.RequireClaim(IntegrationAuthConstants.ClaimBotId);
+            });
+
             options.AddPolicy(AppPermissions.Admin.PolicyName, policy =>
                 policy.Requirements.Add(new PermissionRequirement(AppPermissions.Admin.RoleName)));
+
+            options.AddPolicy(ModerationOrSiloManagerRequirement.PolicyName, policy =>
+                policy.Requirements.Add(new ModerationOrSiloManagerRequirement()));
         });
 
         // Register a policy for every Family permission and every module-contributed permission.
@@ -566,35 +620,43 @@ public static class AuthenticationExtensions
         return IsBlockedTransportPath(path);
     }
 
+    private static string NormalizeRestrictedPath(string path) =>
+        path.Length > 1 ? path.TrimEnd('/') : path;
+
+    private static bool IsRestrictedPrincipalAllowedApiPath(string path)
+    {
+        var normalized = NormalizeRestrictedPath(path);
+        return normalized.Equals("/spokesapi/system/logo", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("/spokesapi/system/icon", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("/spokesapi/auth/force-logout", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Equals("/spokesapi/auth/pending-status", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsRestrictedPrincipalBlockedPath(string path)
     {
         if (string.IsNullOrEmpty(path)) return false;
 
         if (path.StartsWith("/spokesapi", StringComparison.OrdinalIgnoreCase))
         {
-            return !path.Equals("/spokesapi/system/logo", StringComparison.OrdinalIgnoreCase) &&
-                   !path.Equals("/spokesapi/system/icon", StringComparison.OrdinalIgnoreCase) &&
-                   !path.Equals("/spokesapi/auth/force-logout", StringComparison.OrdinalIgnoreCase);
+            return !IsRestrictedPrincipalAllowedApiPath(path);
         }
 
         return IsBlockedTransportPath(path);
     }
 
     private static bool IsSharedRestrictedAllowedRoute(string path) =>
-        path.Equals("/logout", StringComparison.OrdinalIgnoreCase) ||
+        NormalizeRestrictedPath(path).Equals("/logout", StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith("/branding", StringComparison.OrdinalIgnoreCase) ||
-        path.Equals("/spokesapi/system/logo", StringComparison.OrdinalIgnoreCase) ||
-        path.Equals("/spokesapi/system/icon", StringComparison.OrdinalIgnoreCase) ||
-        path.Equals("/spokesapi/auth/force-logout", StringComparison.OrdinalIgnoreCase) ||
+        IsRestrictedPrincipalAllowedApiPath(path) ||
         SpokesRequestClassifier.IsStaticAssetPath(new PathString(path));
 
     private static bool IsAllowedPendingRoute(string path) =>
-        path.Equals("/access-pending", StringComparison.OrdinalIgnoreCase) ||
+        NormalizeRestrictedPath(path).Equals("/access-pending", StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith("/sso", StringComparison.OrdinalIgnoreCase) ||
         IsSharedRestrictedAllowedRoute(path);
 
     private static bool IsAllowedBannedRoute(string path) =>
-        path.Equals("/banned", StringComparison.OrdinalIgnoreCase) ||
+        NormalizeRestrictedPath(path).Equals("/banned", StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith("/sso/logout", StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith("/sso/mobile-logout", StringComparison.OrdinalIgnoreCase) ||
         IsSharedRestrictedAllowedRoute(path);

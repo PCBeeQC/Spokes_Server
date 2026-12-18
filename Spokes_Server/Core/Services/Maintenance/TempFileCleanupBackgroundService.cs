@@ -14,9 +14,12 @@ namespace Spokes_Server.Core.Services.Maintenance;
 /// </summary>
 public class TempFileCleanupBackgroundService : BackgroundService
 {
+    public static readonly TimeSpan DefaultInitialDelay = TimeSpan.FromMinutes(5);
+
     private readonly IFileService _fileService;
     private readonly ILogger<TempFileCleanupBackgroundService> _logger;
     private readonly TimeSpan _cleanupInterval;
+    private readonly TimeSpan _initialDelay;
     private readonly TimeProvider _timeProvider;
     private readonly StorageMaintenanceService? _storageMaintenance;
     private readonly object _lock = new();
@@ -31,7 +34,7 @@ public class TempFileCleanupBackgroundService : BackgroundService
         IFileService fileService,
         ILogger<TempFileCleanupBackgroundService> logger,
         StorageMaintenanceService? storageMaintenance = null)
-        : this(fileService, logger, TimeSpan.FromHours(1), TimeProvider.System, storageMaintenance)
+        : this(fileService, logger, TimeSpan.FromHours(1), TimeProvider.System, storageMaintenance, DefaultInitialDelay)
     {
     }
 
@@ -39,7 +42,7 @@ public class TempFileCleanupBackgroundService : BackgroundService
         IFileService fileService,
         ILogger<TempFileCleanupBackgroundService> logger,
         TimeSpan cleanupInterval)
-        : this(fileService, logger, cleanupInterval, TimeProvider.System, null)
+        : this(fileService, logger, cleanupInterval, TimeProvider.System, null, TimeSpan.Zero)
     {
     }
 
@@ -48,13 +51,15 @@ public class TempFileCleanupBackgroundService : BackgroundService
         ILogger<TempFileCleanupBackgroundService> logger,
         TimeSpan cleanupInterval,
         TimeProvider? timeProvider,
-        StorageMaintenanceService? storageMaintenance = null)
+        StorageMaintenanceService? storageMaintenance = null,
+        TimeSpan? initialDelay = null)
     {
         _fileService = fileService;
         _logger = logger;
         _cleanupInterval = cleanupInterval;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _storageMaintenance = storageMaintenance;
+        _initialDelay = initialDelay is { } delay && delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
     }
 
     public Task WaitForIterationAsync(CancellationToken cancellationToken = default)
@@ -79,6 +84,18 @@ public class TempFileCleanupBackgroundService : BackgroundService
     {
         try
         {
+            if (_initialDelay > TimeSpan.Zero)
+            {
+                try
+                {
+                    await Task.Delay(_initialDelay, _timeProvider, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+            }
+
             while (!stoppingToken.IsCancellationRequested)
             {
                 try

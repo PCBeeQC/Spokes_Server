@@ -366,4 +366,34 @@ public class ServerEscrowServiceTests : TestDataTestBase
         Assert.Throws<InvalidOperationException>(() => service.GetRequiredPublicKey());
         Assert.Throws<InvalidOperationException>(() => service.GetRequiredDecryptedPrivateKey());
     }
+
+    [Fact]
+    public void CanDecryptEscrowCiphertext_DistinguishesCurrentVsStaleKeypair_AndResetsCacheOnKeyChange()
+    {
+        Environment.SetEnvironmentVariable("SPOKES_MASTER_PASSWORD", "EscrowVerifySecret-2026!");
+        var service = CreateService();
+        service.Initialize();
+
+        var plainKey = _crypto.GenerateAesKeyBase64();
+        var validCipher = _crypto.EncryptRsa(plainKey, service.EscrowPublicKey!);
+
+        var (otherPub, otherPriv) = _crypto.GenerateRsaKeyPair();
+        var staleCipher = _crypto.EncryptRsa(plainKey, otherPub);
+
+        Assert.True(service.CanDecryptEscrowCiphertext(validCipher));
+        Assert.True(service.TryDecryptEscrowCiphertext(validCipher, out var decrypted));
+        Assert.Equal(plainKey, decrypted);
+
+        Assert.False(service.CanDecryptEscrowCiphertext(staleCipher));
+        Assert.False(service.TryDecryptEscrowCiphertext(staleCipher, out _));
+        Assert.False(service.CanDecryptEscrowCiphertext(""));
+        Assert.False(service.CanDecryptEscrowCiphertext("not-valid-base64-rsa"));
+
+        // Switching the active escrow keypair invalidates cached outcomes
+        service.EscrowPublicKey = otherPub;
+        service.DecryptedEscrowPrivateKey = otherPriv;
+
+        Assert.True(service.CanDecryptEscrowCiphertext(staleCipher));
+        Assert.False(service.CanDecryptEscrowCiphertext(validCipher));
+    }
 }

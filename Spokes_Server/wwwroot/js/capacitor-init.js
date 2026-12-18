@@ -155,7 +155,6 @@ window.spokesSetServerViewActive = function (isActive, meta) {
     } catch (e) {}
 
     if (active) {
-        window._spokesShareNavigating = false;
         try { window.dispatchEvent(new CustomEvent('spokes:host-view-active')); } catch (e) {}
         if (changed && window.startupDiagnostics && typeof window.startupDiagnostics.recordHostViewSwitch === 'function') {
             try { window.startupDiagnostics.recordHostViewSwitch(window.__spokesPendingSwitchMeta || null); } catch (e) {}
@@ -314,7 +313,6 @@ window.initCapacitorEnv = async function () {
             '| cookies: Session=' + document.cookie.includes('Spokes_Session_v3') + ', Refresh=' + document.cookie.includes('Spokes_Refresh'));
         console.trace('[DOUBLE-LOAD-DEBUG] initCapacitorEnv duplicate call stack');
     }
-    window._capacitorInitStartedAt = Date.now();
     if (window.isCapacitorNative()) {
         try {
             // StatusBar initialization has been moved to the fastBootStatusBar helper at the top of the file for instant execution.
@@ -343,28 +341,35 @@ window.initCapacitorEnv = async function () {
                 var href = anchor.getAttribute('href');
                 if (!href) return;
 
+                var trimmedHref = href.trim();
+                if (!trimmedHref) return;
+
+                // Resolve against current location so protocol-relative (//evil.com), uppercase schemes
+                // (HTTPS://...), and leading-whitespace external links are all intercepted consistently.
+                var linkUrl;
+                try {
+                    linkUrl = new URL(trimmedHref, window.location.href);
+                } catch (err) { return; }
+
                 // Only intercept external HTTP(S) links
-                if (!href.startsWith('http://') && !href.startsWith('https://')) return;
+                if (linkUrl.protocol !== 'http:' && linkUrl.protocol !== 'https:') return;
 
                 // Skip same-origin links (internal app navigation)
-                try {
-                    var linkUrl = new URL(href);
-                    if (linkUrl.origin === window.location.origin) return;
-                } catch (err) { return; }
+                if (linkUrl.origin === window.location.origin) return;
 
                 // Prevent the WebView from navigating away
                 e.preventDefault();
                 e.stopPropagation();
 
                 // Open in system browser (Chrome Custom Tab / SFSafariViewController)
-                console.log('[Capacitor-Init] Intercepted external link click:', href);
+                console.log('[Capacitor-Init] Intercepted external link click:', linkUrl.href);
                 if (window.Capacitor.Plugins && window.Capacitor.Plugins.Browser) {
-                    await window.Capacitor.Plugins.Browser.open({ url: href });
+                    await window.Capacitor.Plugins.Browser.open({ url: linkUrl.href });
                 }
             }, true); // Capture phase to run before Blazor's event system
 
             // Register deep link and back button listeners
-            if (Capacitor.Plugins.App) {
+            if (window.Capacitor?.Plugins?.App) {
                 if (window._capacitorBackButtonListener && typeof window._capacitorBackButtonListener.remove === 'function') {
                     try { await window._capacitorBackButtonListener.remove(); } catch (e) {}
                     window._capacitorBackButtonListener = null;
@@ -624,7 +629,7 @@ window.initCapacitorEnv = async function () {
                     });
                 }
 
-            } else {
+            } else if (window.Capacitor) {
                 console.error('[Capacitor-Init] App plugin is MISSING from Capacitor.Plugins!');
             }
         } catch (err) {
@@ -678,7 +683,8 @@ window.openCapacitorBrowser = async function (url) {
 
 // SSO-specific browser function that uses ASWebAuthenticationSession (iOS) / AuthTabIntent (Android)
 // via the native SsoAuthPlugin. 
-window.openSsoAuth = async function (url) {
+window.openSsoAuth = async function (url, options) {
+    const opts = options || {};
     console.log('[Capacitor-Init] openSsoAuth PKCE flow starting...');
     const isProbablyNative = window.isCapacitorNative();
 
@@ -722,26 +728,7 @@ window.openSsoAuth = async function (url) {
         }
 
         // 0. Resolve stable device ID up front for challenge binding
-        let deviceId = '';
-        try {
-            if (window.pushNotifications?.getDeviceId) {
-                deviceId = await window.pushNotifications.getDeviceId();
-            }
-        } catch(e) {}
-        if (!deviceId) {
-            const origin = window.spokesAuth.getCanonicalOrigin();
-            if (origin && window.Capacitor?.Plugins?.Preferences) {
-                const devPrefKey = 'spokes_device_id::' + origin;
-                try {
-                    const existingDev = await window.Capacitor.Plugins.Preferences.get({ key: devPrefKey });
-                    deviceId = existingDev?.value || '';
-                } catch(e) {}
-                if (!deviceId) {
-                    deviceId = crypto.randomUUID ? crypto.randomUUID() : (Date.now().toString(36) + Math.random().toString(36).slice(2));
-                    try { await window.Capacitor.Plugins.Preferences.set({ key: devPrefKey, value: deviceId }); } catch(e) {}
-                }
-            }
-        }
+        const deviceId = await resolveMobileDeviceIdForAuthAsync();
         if (!deviceId) throw new Error('Device ID required for mobile authentication');
 
         // 1. Fetch Config & Server-Bound OAuth State/Nonce Challenge
@@ -749,13 +736,25 @@ window.openSsoAuth = async function (url) {
         if (!configRes.ok) throw new Error('Failed to fetch mobile auth config');
         const config = await configRes.json();
 
+        const challengeBody = { deviceId: deviceId };
+        if (opts.turnstileToken) {
+            challengeBody.turnstileToken = opts.turnstileToken;
+        }
         const challengeRes = await fetch('/spokesapi/auth/mobile/challenge', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ deviceId: deviceId }),
+            body: JSON.stringify(challengeBody),
             cache: 'no-store'
         });
-        if (!challengeRes.ok) throw new Error('Failed to initialize mobile auth challenge');
+        if (!challengeRes.ok) {
+            const errJson = await challengeRes.json().catch(() => null);
+            if (errJson && errJson.code === 'TURNSTILE_FAILED') {
+                const targetReturn = opts.returnUrl || '/chat?client=mobile';
+                window.location.replace('/mobile-login?auth_error=turnstile_failed&returnUrl=' + encodeURIComponent(targetReturn));
+                return;
+            }
+            throw new Error('Failed to initialize mobile auth challenge');
+        }
         const challengeData = await challengeRes.json();
         if (!challengeData || !challengeData.state || !challengeData.nonce) {
             throw new Error('Invalid mobile auth challenge response');
@@ -795,16 +794,28 @@ window.openSsoAuth = async function (url) {
                 // 4. Exchange Code
                 console.log('[Capacitor-Init] Exchanging code...');
 
+                let resolvedInviteToken = (opts && typeof opts.inviteToken === 'string') ? opts.inviteToken.trim() : '';
+                if (!resolvedInviteToken && typeof url === 'string') {
+                    try {
+                        resolvedInviteToken = new URL(url, window.location.origin).searchParams.get('inviteToken') || '';
+                    } catch (e) { }
+                }
+
+                const exchangeBody = {
+                    code: code,
+                    codeVerifier: verifier,
+                    redirectUri: redirectUri,
+                    deviceId: deviceId,
+                    state: challengeData.state
+                };
+                if (resolvedInviteToken) {
+                    exchangeBody.inviteToken = resolvedInviteToken;
+                }
+
                 const exchangeRes = await fetch('/spokesapi/auth/mobile/exchange', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        code: code,
-                        codeVerifier: verifier,
-                        redirectUri: redirectUri,
-                        deviceId: deviceId,
-                        state: challengeData.state
-                    })
+                    body: JSON.stringify(exchangeBody)
                 });
                 
                 if (!exchangeRes.ok) {
@@ -847,6 +858,481 @@ window.openSsoAuth = async function (url) {
             console.log('[Capacitor-Init] Falling back to openCapacitorBrowser');
             await window.openCapacitorBrowser(url);
         }
+    }
+};
+
+function resolveSsoAuthPlugin() {
+    let ssoPlugin = window.Capacitor?.Plugins?.SsoAuth;
+    if (!ssoPlugin && window.Capacitor?.registerPlugin) {
+        try { ssoPlugin = window.Capacitor.registerPlugin('SsoAuth'); } catch (e) {}
+    }
+    return ssoPlugin || null;
+}
+
+async function resolveMobileDeviceIdForAuthAsync() {
+    if (window.spokesAuth && typeof window.spokesAuth.resolveMobileDeviceIdAsync === 'function') {
+        return await window.spokesAuth.resolveMobileDeviceIdAsync({ createIfMissing: true });
+    }
+    try {
+        if (window.pushNotifications && typeof window.pushNotifications.getDeviceId === 'function') {
+            return (await window.pushNotifications.getDeviceId()) || '';
+        }
+    } catch (e) {}
+    return '';
+}
+
+function getDesktopExternalAuthBridge() {
+    if (window.SpokesBridge && typeof window.SpokesBridge.getExternalAuth === 'function') {
+        const resolved = window.SpokesBridge.getExternalAuth();
+        if (resolved) return resolved;
+    }
+    const ext = (window.SpokesBridge && window.SpokesBridge.externalAuth)
+        || (window.SpokesDesktopNative && window.SpokesDesktopNative.externalAuth);
+    if (ext && typeof ext.beginSession === 'function' && typeof ext.launchAndAwait === 'function') {
+        return ext;
+    }
+    return null;
+}
+
+async function resolveNativeDeviceIdForAuthAsync(isDesktopFlow) {
+    if (isDesktopFlow) {
+        try {
+            const getDevId = (window.SpokesBridge && typeof window.SpokesBridge.getDeviceId === 'function')
+                ? window.SpokesBridge.getDeviceId.bind(window.SpokesBridge)
+                : ((window.SpokesDesktopNative && typeof window.SpokesDesktopNative.getDeviceId === 'function')
+                    ? window.SpokesDesktopNative.getDeviceId.bind(window.SpokesDesktopNative)
+                    : null);
+            if (getDevId) {
+                const deskId = await getDevId();
+                if (deskId) return deskId;
+            }
+        } catch (e) {}
+    }
+    return await resolveMobileDeviceIdForAuthAsync();
+}
+
+// Unified Relayed Social Identity Provider flow for:
+//   - Capacitor Mobile (SsoAuthPlugin -> spokes://auth-callback)
+//   - Electron Desktop (RFC 8252 system-browser -> http://127.0.0.1:<port>/auth-callback)
+window.openSocialRelayAuth = async function (provider, options) {
+    const opts = options || {};
+    const isLinkMode = opts.linkMode === true;
+    const isCapacitorFlow = window.isCapacitorNative();
+    const desktopExtAuth = !isCapacitorFlow ? getDesktopExternalAuthBridge() : null;
+    const isDesktopFlow = Boolean(desktopExtAuth);
+
+    if (!isCapacitorFlow && !isDesktopFlow) {
+        return false;
+    }
+
+    const buildLoginErrorUrl = function (errCode) {
+        const basePath = isDesktopFlow ? '/authentication/login' : '/mobile-login';
+        const params = new URLSearchParams();
+        if (opts.returnUrl) params.set('returnUrl', opts.returnUrl);
+        params.set('auth_error', errCode || 'relay_unavailable');
+        return basePath + '?' + params.toString();
+    };
+
+    let desktopSessionId = null;
+
+    try {
+        const ssoPlugin = isCapacitorFlow ? resolveSsoAuthPlugin() : null;
+        if (isCapacitorFlow && !ssoPlugin) {
+            console.warn('[Capacitor-Init] SsoAuth plugin missing for social relay auth.');
+            return false;
+        }
+
+        const deviceId = await resolveNativeDeviceIdForAuthAsync(isDesktopFlow);
+        if (!deviceId) throw new Error('Device ID required for native social login');
+
+        const clientState = (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '') : (Date.now().toString(36) + Math.random().toString(36).slice(2)));
+        const formData = new URLSearchParams();
+        formData.set('mode', isDesktopFlow ? 'desktop' : 'mobile');
+        formData.set('deviceId', deviceId);
+        formData.set('mobileState', clientState);
+        formData.set('returnUrl', opts.returnUrl || (isDesktopFlow ? '/' : '/chat?client=mobile'));
+        if (!isLinkMode && opts.returningMember) formData.set('returningMember', '1');
+        if (!isLinkMode && opts.turnstileToken) formData.set('cf-turnstile-response', opts.turnstileToken);
+        if (!isLinkMode && opts.inviteToken) formData.set('inviteToken', opts.inviteToken);
+
+        if (isDesktopFlow) {
+            const sessionInfo = await desktopExtAuth.beginSession(clientState);
+            if (!sessionInfo || !sessionInfo.sessionId || !sessionInfo.callbackPort) {
+                throw new Error('Failed to start desktop loopback auth listener');
+            }
+            desktopSessionId = sessionInfo.sessionId;
+            formData.set('callbackPort', String(sessionInfo.callbackPort));
+            if (typeof opts.onSessionStarted === 'function') {
+                try { opts.onSessionStarted(desktopSessionId); } catch (e) {}
+            }
+        }
+
+        const startEndpoint = isLinkMode
+            ? '/sso/relay/link/start/' + encodeURIComponent(provider)
+            : '/sso/relay/start/' + encodeURIComponent(provider);
+
+        const startRes = await fetch(startEndpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: formData.toString(),
+            credentials: 'same-origin',
+            cache: 'no-store'
+        });
+
+        if (!startRes.ok) {
+            if (isDesktopFlow && desktopSessionId && typeof desktopExtAuth.cancelSession === 'function') {
+                try { await desktopExtAuth.cancelSession(desktopSessionId); } catch (e) {}
+                desktopSessionId = null;
+            }
+            const errJson = await startRes.json().catch(() => null);
+            const code = (errJson && errJson.code) ? errJson.code.toLowerCase() : 'relay_unavailable';
+            if (isLinkMode) {
+                return { ok: false, error: code, message: (errJson && errJson.message) || '' };
+            }
+            window.location.replace(buildLoginErrorUrl(code));
+            return true;
+        }
+
+        const startData = await startRes.json();
+        const expectedState = startData.state || clientState;
+
+        let callbackErr = '';
+        let code = '';
+        let returnedState = '';
+
+        if (isDesktopFlow) {
+            const desktopRes = await desktopExtAuth.launchAndAwait(desktopSessionId, startData.authorizeUrl);
+            desktopSessionId = null;
+            if (!desktopRes || !desktopRes.ok) {
+                const errCode = (desktopRes && desktopRes.error) ? desktopRes.error : 'provider_cancelled';
+                if (isLinkMode) {
+                    return { ok: false, error: errCode };
+                }
+                if (errCode === 'provider_cancelled') {
+                    return { ok: false, cancelled: true };
+                }
+                window.location.replace(buildLoginErrorUrl(errCode));
+                return true;
+            }
+            code = desktopRes.code || '';
+            returnedState = desktopRes.state || '';
+        } else {
+            const result = await ssoPlugin.login({
+                url: startData.authorizeUrl,
+                callbackScheme: 'spokes',
+                expectedState: expectedState
+            });
+            if (!result || !result.url) {
+                return isLinkMode ? { ok: false, error: 'provider_cancelled' } : true;
+            }
+            const urlObj = new URL(result.url);
+            callbackErr = urlObj.searchParams.get('error') || '';
+            code = urlObj.searchParams.get('code') || '';
+            returnedState = urlObj.searchParams.get('state') || '';
+        }
+
+        if (callbackErr) {
+            if (isLinkMode) {
+                return { ok: false, error: callbackErr };
+            }
+            window.location.replace(buildLoginErrorUrl(callbackErr));
+            return true;
+        }
+
+        if (!code || returnedState !== expectedState) {
+            if (isLinkMode) {
+                return { ok: false, error: 'state_invalid' };
+            }
+            window.location.replace(buildLoginErrorUrl('state_invalid'));
+            return true;
+        }
+
+        if (isLinkMode) {
+            const linkEndpoint = isDesktopFlow ? '/spokesapi/auth/native/relay-link' : '/spokesapi/auth/mobile/relay-link';
+            const linkRes = await fetch(linkEndpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                    code: code,
+                    deviceId: deviceId,
+                    state: returnedState
+                })
+            });
+            const linkData = await linkRes.json().catch(() => null);
+            if (!linkRes.ok) {
+                return { ok: false, error: (linkData && linkData.code) ? linkData.code.toLowerCase() : 'link_failed', message: (linkData && linkData.message) || '' };
+            }
+            return { ok: true, provider: linkData?.provider || provider, email: linkData?.email || '' };
+        }
+
+        const exchangeEndpoint = isDesktopFlow ? '/spokesapi/auth/native/relay-exchange' : '/spokesapi/auth/mobile/relay-exchange';
+        const exchangeRes = await fetch(exchangeEndpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({
+                code: code,
+                deviceId: deviceId,
+                state: returnedState
+            })
+        });
+
+        if (!exchangeRes.ok) {
+            window.location.replace(buildLoginErrorUrl('exchange_failed'));
+            return true;
+        }
+
+        const exchangeData = await exchangeRes.json();
+
+        if (isDesktopFlow) {
+            const targetUrl = exchangeData.redirectUrl || (exchangeData.status === 'pending' ? '/access-pending' : (opts.returnUrl || '/'));
+            window.location.replace(targetUrl);
+            return true;
+        }
+
+        if (exchangeData.status === 'pending') {
+            window.location.replace('/access-pending?client=mobile');
+            return true;
+        }
+
+        if (exchangeData.refreshToken) {
+            if (window.spokesAuth?.setRefreshToken) {
+                await window.spokesAuth.setRefreshToken(exchangeData.refreshToken);
+            }
+            if (window.spokesAuth?.refreshSessionAsync) {
+                await window.spokesAuth.refreshSessionAsync();
+            }
+            window.location.replace('/chat?client=mobile');
+            return true;
+        }
+
+        return isLinkMode ? { ok: false, error: 'provider_cancelled' } : true;
+    } catch (e) {
+        if (isDesktopFlow && desktopSessionId && typeof desktopExtAuth?.cancelSession === 'function') {
+            try { await desktopExtAuth.cancelSession(desktopSessionId); } catch (cancelErr) {}
+        }
+        if (e && typeof e.message === 'string' && /cancel/i.test(e.message)) {
+            return isLinkMode ? { ok: false, error: 'provider_cancelled' } : (isDesktopFlow ? { ok: false, cancelled: true } : true);
+        }
+        console.error('[SocialAuth] openSocialRelayAuth failed:', e);
+        if (isLinkMode) {
+            return { ok: false, error: 'relay_unavailable' };
+        }
+        window.location.replace(buildLoginErrorUrl('relay_unavailable'));
+        return true;
+    }
+};
+
+// Reconnect-resilient handoff for authenticated mobile account linking inside UserSettingsDialog.
+// Returns immediately so Blazor Server never holds a JS.InvokeAsync RPC across an external
+// Android AuthTabIntent / iOS ASWebAuthenticationSession (avoiding dropped EndInvokeJSFromDotNet
+// frames on circuit reconnect and the 60s JSInteropDefaultCallTimeout during 2FA logins).
+let _activeSocialLinkListener = null;
+let _pendingSocialLinkDelivery = null;
+let _socialLinkFlushInFlight = false;
+let _socialLinkReconnectSeenDuringFlush = false;
+let _socialLinkReconnectListenerAttached = false;
+
+function isBlazorCircuitReadyForSocialLinkDelivery() {
+    if (window._blazorDisconnected || window._isServerRestarting || window._reloadInProgress) {
+        return false;
+    }
+    const ws = window.__spokesBlazorSocket;
+    if (ws && typeof ws.readyState === 'number' && ws.readyState !== 1) {
+        return false;
+    }
+    return true;
+}
+
+function isDisposedDotNetRefError(err) {
+    const msg = String(err || '');
+    return msg.includes('There is no tracked object')
+        || msg.includes('ObjectDisposed')
+        || msg.includes('No interop methods are registered for renderer');
+}
+
+async function flushPendingSocialLinkDelivery() {
+    if (_socialLinkFlushInFlight || !_pendingSocialLinkDelivery) {
+        return;
+    }
+    if (!isBlazorCircuitReadyForSocialLinkDelivery()) {
+        return;
+    }
+
+    const item = _pendingSocialLinkDelivery;
+    if (!item.dotNetRef || typeof item.dotNetRef.invokeMethodAsync !== 'function') {
+        _pendingSocialLinkDelivery = null;
+        return;
+    }
+
+    _socialLinkFlushInFlight = true;
+    _socialLinkReconnectSeenDuringFlush = false;
+    try {
+        const invokePromise = item.dotNetRef.invokeMethodAsync('OnMobileSocialLinkCompleted', item.payload);
+        if (window.spokesResume && typeof window.spokesResume.verifyCircuitAlive === 'function') {
+            try {
+                window.spokesResume.verifyCircuitAlive(invokePromise, true, 'social-link-delivery');
+            } catch (e) {}
+        }
+        await invokePromise;
+        if (_pendingSocialLinkDelivery === item) {
+            _pendingSocialLinkDelivery = null;
+        }
+    } catch (err) {
+        if (isDisposedDotNetRefError(err)) {
+            if (_pendingSocialLinkDelivery === item) {
+                _pendingSocialLinkDelivery = null;
+            }
+            if (_activeSocialLinkListener === item.dotNetRef) {
+                _activeSocialLinkListener = null;
+            }
+            return;
+        }
+        console.warn('[Capacitor-Init] Social link completion delivery deferred until Blazor circuit reconnects:', err);
+        if (!window._blazorDisconnected && window.spokesResume && typeof window.spokesResume.probeCircuitLiveness === 'function') {
+            try { window.spokesResume.probeCircuitLiveness('social-link-delivery-retry'); } catch (e) {}
+        }
+    } finally {
+        _socialLinkFlushInFlight = false;
+    }
+
+    if (_pendingSocialLinkDelivery && isBlazorCircuitReadyForSocialLinkDelivery() &&
+        (_pendingSocialLinkDelivery !== item || _socialLinkReconnectSeenDuringFlush)) {
+        _socialLinkReconnectSeenDuringFlush = false;
+        flushPendingSocialLinkDelivery();
+    }
+}
+
+function ensureSocialLinkReconnectListener() {
+    if (_socialLinkReconnectListenerAttached) return;
+    _socialLinkReconnectListenerAttached = true;
+    window.addEventListener('spokes:blazor-connected', () => {
+        if (_socialLinkFlushInFlight) {
+            _socialLinkReconnectSeenDuringFlush = true;
+        }
+        flushPendingSocialLinkDelivery();
+    });
+}
+
+let _activeSocialLinkSessionId = null;
+
+function submitWebSocialRelayLinkForm(provider, returnUrl) {
+    if (typeof document === 'undefined' || !document.body) {
+        return false;
+    }
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = '/sso/relay/link/start/' + encodeURIComponent(provider);
+    form.style.display = 'none';
+
+    const retInput = document.createElement('input');
+    retInput.type = 'hidden';
+    retInput.name = 'returnUrl';
+    retInput.value = typeof returnUrl === 'string' && returnUrl.length > 0 ? returnUrl : '/chat';
+    form.appendChild(retInput);
+
+    document.body.appendChild(form);
+    form.submit();
+    return true;
+}
+
+window.startSocialRelayLink = function (provider, options, dotNetRef) {
+    const opts = options || {};
+    const isCapacitorFlow = window.isCapacitorNative();
+    const desktopExtAuth = !isCapacitorFlow ? getDesktopExternalAuthBridge() : null;
+    if (!isCapacitorFlow && !desktopExtAuth) {
+        if (opts.allowWebFormFallback === true && submitWebSocialRelayLinkForm(provider, opts.returnUrl)) {
+            return { started: true, mode: 'web_form' };
+        }
+        return { started: false, error: 'not_native' };
+    }
+    if (isCapacitorFlow && !resolveSsoAuthPlugin()) {
+        console.warn('[Capacitor-Init] SsoAuth plugin missing for social relay link.');
+        return { started: false, error: 'unavailable' };
+    }
+    const attemptId = typeof opts.attemptId === 'string' ? opts.attemptId.trim() : '';
+    if (!attemptId || !dotNetRef || typeof dotNetRef.invokeMethodAsync !== 'function') {
+        return { started: false, error: 'invalid_listener' };
+    }
+
+    ensureSocialLinkReconnectListener();
+    _activeSocialLinkListener = dotNetRef;
+    _activeSocialLinkSessionId = null;
+    _pendingSocialLinkDelivery = null;
+
+    Promise.resolve()
+        .then(() => window.openSocialRelayAuth(provider, Object.assign({}, opts, {
+            linkMode: true,
+            onSessionStarted: function (sessionId) {
+                if (_activeSocialLinkListener === dotNetRef) {
+                    _activeSocialLinkSessionId = sessionId;
+                }
+            }
+        })))
+        .then((res) => {
+            _activeSocialLinkSessionId = null;
+            if (_activeSocialLinkListener !== dotNetRef) {
+                return;
+            }
+            const normalized = (res && typeof res === 'object')
+                ? {
+                    attemptId: attemptId,
+                    ok: Boolean(res.ok),
+                    provider: res.provider || provider,
+                    error: res.error || '',
+                    message: res.message || ''
+                }
+                : {
+                    attemptId: attemptId,
+                    ok: false,
+                    provider: provider,
+                    error: 'relay_unavailable',
+                    message: ''
+                };
+            _pendingSocialLinkDelivery = { dotNetRef: dotNetRef, payload: normalized };
+            flushPendingSocialLinkDelivery();
+        })
+        .catch((err) => {
+            _activeSocialLinkSessionId = null;
+            console.error('[Capacitor-Init] Unexpected error in startSocialRelayLink:', err);
+            if (_activeSocialLinkListener !== dotNetRef) {
+                return;
+            }
+            _pendingSocialLinkDelivery = {
+                dotNetRef: dotNetRef,
+                payload: {
+                    attemptId: attemptId,
+                    ok: false,
+                    provider: provider,
+                    error: 'relay_unavailable',
+                    message: ''
+                }
+            };
+            flushPendingSocialLinkDelivery();
+        });
+
+    return { started: true, mode: isCapacitorFlow ? 'mobile' : 'desktop' };
+};
+
+window.cancelSocialRelayLink = function () {
+    const sessionToCancel = _activeSocialLinkSessionId;
+    _activeSocialLinkSessionId = null;
+    const desktopExtAuth = getDesktopExternalAuthBridge();
+    if (desktopExtAuth && typeof desktopExtAuth.cancelSession === 'function') {
+        try {
+            Promise.resolve(desktopExtAuth.cancelSession(sessionToCancel || undefined)).catch(function () {});
+        } catch (e) {}
+    }
+};
+
+window.clearSocialRelayLinkListener = function (dotNetRef) {
+    if (!dotNetRef || _activeSocialLinkListener === dotNetRef) {
+        _activeSocialLinkListener = null;
+        window.cancelSocialRelayLink();
+    }
+    if (_pendingSocialLinkDelivery && (!dotNetRef || _pendingSocialLinkDelivery.dotNetRef === dotNetRef)) {
+        _pendingSocialLinkDelivery = null;
     }
 };
 

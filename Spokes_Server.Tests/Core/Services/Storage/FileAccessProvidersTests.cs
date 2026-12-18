@@ -64,6 +64,20 @@ public class FileAccessProvidersTests : IDisposable
             Assert.True(result);
         }
 
+        [Theory]
+        [InlineData("bot-abc123")]
+        [InlineData("webhook-def456")]
+        public void AvatarFileAccessProvider_CanAccess_AllowsIntegrationAvatarsForReadableUsersAndDeniesBanned(string contextId)
+        {
+            var employees = new EmployeeRepository(_persistence, _config);
+            var provider = new AvatarFileAccessProvider(employees);
+            var activeUser = new Employee { Id = "u-active", IsActive = true, IsBanned = false };
+            var bannedUser = new Employee { Id = "u-banned", IsActive = true, IsBanned = true };
+
+            Assert.True(provider.CanAccess(activeUser, contextId));
+            Assert.False(provider.CanAccess(bannedUser, contextId));
+        }
+
         #endregion
 
 

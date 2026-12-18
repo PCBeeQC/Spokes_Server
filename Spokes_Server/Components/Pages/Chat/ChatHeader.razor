@@ -1,9 +1,13 @@
 @implements IAsyncDisposable
+@using Microsoft.Extensions.DependencyInjection
+@using Spokes_Server.Core.Models.Communication.Integrations
 @inject IJSRuntime JS
+@inject IServiceProvider Services
 @{
     var dmParticipant = GetDirectMessageParticipant();
+    var dmBot = GetDirectMessageBot();
 }
-<MudPaper Elevation="0" Class="chat-header-bar" Style="border-bottom: 1px solid var(--mud-palette-divider);">
+<MudPaper Elevation="0" Class="chat-header-bar">
     <div class="chat-header-row d-flex align-center">
         <MudIconButton id="chat-mobile-back-btn" Icon="@Icons.Material.Filled.ArrowBack"
             Size="@(IsMobile ? Size.Medium : Size.Small)"
@@ -26,6 +30,10 @@
                                     Size="Size.Small"
                                     Class="chat-header-avatar flex-shrink-0" />
                 }
+                else if (Channel?.IsBotDirectChannel == true)
+                {
+                    <IntegrationAvatar Bot="@dmBot" Size="Size.Small" Class="chat-header-avatar flex-shrink-0" />
+                }
                 else
                 {
                     <MudIcon Icon="@GetChannelIcon()" Size="@(IsMobile ? Size.Medium : Size.Small)" Class="flex-shrink-0" />
@@ -42,7 +50,7 @@
 
                 <MudIcon Icon="@Icons.Material.Filled.ChevronRight"
                          Size="Size.Small"
-                         Class="chat-header-chevron d-md-none flex-shrink-0" />
+                         Class="chat-header-chevron flex-shrink-0" />
             </div>
 
             @if (!IsMobile && !string.IsNullOrEmpty(Channel?.Description))
@@ -56,7 +64,7 @@
         @* Right Action Controls *@
         <div class="chat-header-actions d-flex align-center flex-shrink-0">
             @* Join Voice *@
-            @if (CanJoinVoice && !IsInCurrentChannelVoiceCall && Channel?.ChannelType == ChatChannelType.Direct && !IsSelfDirectMessage())
+            @if (CanJoinVoice && !IsInCurrentChannelVoiceCall && Channel?.ChannelType == ChatChannelType.Direct && !Channel.IsBotDirectChannel && !IsSelfDirectMessage())
             {
                 <MudIconButton Icon="@Icons.Material.Filled.Call" Size="@(IsMobile ? Size.Medium : Size.Small)"
                     Class="mr-md-1"
@@ -96,11 +104,16 @@
                     title="@Loc["Channel Info"]" aria-label="@Loc["Channel Info"]" />
 
                 @* Notification Level Bell Menu (Desktop; also available in Channel Info card) *@
+                var channelDefaultLevel = Channel != null && Channel.ChannelType != ChatChannelType.Direct
+                    ? Channel.ResolveDefaultNotificationLevel(Db?.CompanyProfile?.Get()?.DefaultPublicChannelSubscription ?? ChatNotificationLevel.Mentions)
+                    : null;
+                var isUsingChannelDefault = Channel == null || string.IsNullOrEmpty(CurrentUserId) ||
+                    (Db?.ChatReadStates?.IsUsingDefaultNotificationLevel(CurrentUserId, Channel) ?? true);
                 <LazyMudMenu Icon="@ChatUiHelper.GetNotificationIcon(NotificationLevel)" Size="Size.Small" Dense="true" Class="mr-2"
                     Color="@ChatUiHelper.GetNotificationColor(NotificationLevel)" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight"
                     Title="@Loc["Notification settings"]" AriaLabel="@Loc["Notification settings"]"
                     MinWidth="240px"
-                    ContentVersion="@HashCode.Combine(NotificationLevel)"
+                    ContentVersion="@HashCode.Combine(NotificationLevel, channelDefaultLevel, isUsingChannelDefault)"
                     Context="closeMenu">
                     <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await SetNotificationLevel(ChatNotificationLevel.All); })">
                         <div class="d-flex align-center gap-2">
@@ -108,9 +121,9 @@
                                 Color="@(NotificationLevel == ChatNotificationLevel.All ? Color.Success : Color.Default)" />
                             <div>
                                 <MudText Typo="Typo.body2" Style="@(NotificationLevel == ChatNotificationLevel.All ? "font-weight: 600;" : "")">
-                                    @Loc["All Messages"]
+                                    @Loc["All Messages"] @(channelDefaultLevel == ChatNotificationLevel.All ? $"({Loc["Default"].Value})" : string.Empty)
                                 </MudText>
-                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
                                     @Loc["Get notified for every new message"]
                                 </MudText>
                             </div>
@@ -123,9 +136,9 @@
                             <div>
                                 <MudText Typo="Typo.body2"
                                     Style="@(NotificationLevel == ChatNotificationLevel.Mentions ? "font-weight: 600;" : "")">
-                                    @Loc["Mentions Only"]
+                                    @Loc["Mentions Only"] @(channelDefaultLevel == ChatNotificationLevel.Mentions ? $"({Loc["Default"].Value})" : string.Empty)
                                 </MudText>
-                                <MudText Typo="Typo.caption" Color="Color.Secondary">@Loc["Only when you're @mentioned"]</MudText>
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@Loc["Only when you're @mentioned"]</MudText>
                             </div>
                         </div>
                     </MudListItem>
@@ -136,14 +149,24 @@
                             <div>
                                 <MudText Typo="Typo.body2"
                                     Style="@(NotificationLevel == ChatNotificationLevel.None ? "font-weight: 600;" : "")">
-                                    @Loc["Muted"]
+                                    @Loc["Muted"] @(channelDefaultLevel == ChatNotificationLevel.None ? $"({Loc["Default"].Value})" : string.Empty)
                                 </MudText>
-                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
                                     @Loc["No notifications from this channel"]
                                 </MudText>
                             </div>
                         </div>
                     </MudListItem>
+                    @if (!isUsingChannelDefault && channelDefaultLevel != null)
+                    {
+                        <MudDivider Class="my-1" />
+                        <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { closeMenu(); await SetNotificationLevel(string.Empty); })">
+                            <div class="d-flex align-center gap-2">
+                                <MudIcon Icon="@Icons.Material.Filled.RestartAlt" Size="Size.Small" Color="Color.Primary" />
+                                <MudText Typo="Typo.body2" Color="Color.Primary">@Loc["Reset to default"]</MudText>
+                            </div>
+                        </MudListItem>
+                    }
                 </LazyMudMenu>
             }
         </div>
@@ -213,11 +236,21 @@
         _lastIsMobile = IsMobile;
     }
 
+    private Database? Db => Services.GetService<Database>();
+
     private Employee? GetDirectMessageParticipant() =>
         ChatChannelFormatter.GetDirectMessageParticipant(Channel, CurrentUserId, Employees);
 
+    private BotIntegration? GetDirectMessageBot()
+    {
+        if (Channel?.IsBotDirectChannel != true) return null;
+        var botId = Channel.GetBotDirectParticipantId();
+        return !string.IsNullOrEmpty(botId) ? Db?.BotIntegrations?.GetById(botId) : null;
+    }
+
     private int ComputeRenderFingerprint(Employee? dmParticipant)
     {
+        var dmBot = GetDirectMessageBot();
         var hash = new HashCode();
         hash.Add(Channel?.Id, StringComparer.Ordinal);
         hash.Add(Channel?.Name, StringComparer.Ordinal);
@@ -225,6 +258,8 @@
         hash.Add(Channel?.IsEncrypted ?? false);
         hash.Add(Channel?.IsVoiceChannel ?? false);
         hash.Add(Channel?.ChannelType, StringComparer.Ordinal);
+        hash.Add(Channel?.DefaultNotificationLevel, StringComparer.Ordinal);
+        hash.Add(Channel != null && !string.IsNullOrEmpty(CurrentUserId) && (Db?.ChatReadStates?.IsUsingDefaultNotificationLevel(CurrentUserId, Channel) ?? true));
         hash.Add(Channel?.Description, StringComparer.Ordinal);
         hash.Add(Channel?.ParticipantIds?.Count ?? 0);
         hash.Add(DisplayName, StringComparer.Ordinal);
@@ -244,6 +279,11 @@
         hash.Add(dmParticipant?.Initials, StringComparer.Ordinal);
         hash.Add(dmParticipant?.FirstName, StringComparer.Ordinal);
         hash.Add(dmParticipant?.LastName, StringComparer.Ordinal);
+        hash.Add(dmBot?.Id, StringComparer.Ordinal);
+        hash.Add(dmBot?.ProfileColor, StringComparer.Ordinal);
+        hash.Add(dmBot?.AvatarFile, StringComparer.Ordinal);
+        hash.Add(dmBot?.AvatarVersion ?? 0);
+        hash.Add(dmBot?.AvatarUrl, StringComparer.Ordinal);
         if (_showSearch)
         {
             hash.Add(Employees.Count);

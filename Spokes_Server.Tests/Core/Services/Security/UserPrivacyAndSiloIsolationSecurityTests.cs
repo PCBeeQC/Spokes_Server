@@ -221,7 +221,7 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         profile.Edition = "Business";
         profile.Privacy = new PrivacyConfig
         {
-            BaseScope = NetworkScope.SameTeam,
+            BaseScope = NetworkScope.SameSilo,
             DiscoveryMethod = UserDiscoveryMethod.OpenSearch,
             AdminVisibility = AdminVisibilityMode.None,
             AllowDirectoryBrowsing = true
@@ -470,7 +470,7 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         var profile = _companyProfiles.Get() ?? new CompanyProfile();
         profile.Privacy = new PrivacyConfig
         {
-            BaseScope = NetworkScope.SameTeam,
+            BaseScope = NetworkScope.SameSilo,
             AdminVisibility = AdminVisibilityMode.None
         };
         _companyProfiles.Save(profile);
@@ -588,7 +588,7 @@ public class UserPrivacyAndSiloIsolationSecurityTests : TestDataTestBase
         var profile = _companyProfiles.Get() ?? new CompanyProfile();
         profile.Privacy = new PrivacyConfig
         {
-            BaseScope = NetworkScope.SameTeam,
+            BaseScope = NetworkScope.SameSilo,
             DiscoveryMethod = UserDiscoveryMethod.ExactEmailOrUsername,
             AdminVisibility = AdminVisibilityMode.DesignatedAdminsOnly,
             DesignatedAdminIds = []

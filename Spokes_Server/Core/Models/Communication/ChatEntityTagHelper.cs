@@ -42,6 +42,7 @@ public static class ChatEntityTagHelper
             "poll" => "Poll",
             "event" => "Event",
             "album" => "Album",
+            "eventalbum" => "Event Album",
             _ => "Item"
         };
         var cleanTitle = SanitizeTitle(title, fallbackTitle);

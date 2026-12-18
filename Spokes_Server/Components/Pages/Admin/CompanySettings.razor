@@ -30,8 +30,8 @@
 @inject Spokes_Server.Core.Services.Security.OAuthStateNonceService OAuthStateNonce
 @inject Spokes_Server.Core.Services.Security.ExternalShare.ExternalShareService ExternalShareService
 @inject Spokes_Server.Core.Services.Communication.Voice.MeetingService MeetingService
+@inject Spokes_Server.Core.Services.Communication.Chat.ISlideshowSessionService SlideshowSessionService
 @inject ISpokesModuleRegistry ModuleRegistry
-@inject IPermissionCatalogService PermissionCatalog
 @inject IEnumerable<ISettingsTabProvider> SettingsTabProviders
 @inject IServiceProvider Services
 @using Spokes_Server.Core.Services.Maintenance
@@ -43,29 +43,52 @@
     <MudContainer MaxWidth="MaxWidth.Large" Class="pa-2 pb-16">
     <MudText Typo="Typo.h4" GutterBottom="true">@(string.Format(Loc["{0} Settings"].Value, AppLabels.Company))</MudText>
     <div class="mb-6">
-        <MudMenu Label="@GetActiveTabName()" StartIcon="@GetActiveTabIcon()" EndIcon="@Icons.Material.Filled.KeyboardArrowDown" Variant="Variant.Outlined" Color="Color.Default" FullWidth="true" AnchorOrigin="Origin.BottomCenter" TransformOrigin="Origin.TopCenter" MaxHeight="800">
-            <MudText Typo="Typo.overline" Color="Color.Secondary" Class="px-4 pt-2 pb-1 d-block" Style="font-weight: 700; letter-spacing: 0.08em;">@Loc["Server Administration"]</MudText>
-            <MudMenuItem OnClick="@(() => UpdateActiveTab(0))" Icon="@Icons.Material.Filled.Business">@(string.Format(Loc["{0} Profile"].Value, AppLabels.Company))</MudMenuItem>
-            @if (IsEffectiveAdmin)
+        <MudMenu Label="@GetActiveTabName()" StartIcon="@GetActiveTabIcon()" EndIcon="@Icons.Material.Filled.KeyboardArrowDown" Variant="Variant.Outlined" Color="Color.Default" FullWidth="true" AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft" MaxHeight="800">
+            <MudText Typo="Typo.overline" Class="px-4 pt-2 pb-1 d-block" Style="font-weight: 700; letter-spacing: 0.08em; color: var(--mud-palette-text-secondary);">@Loc["Server"]</MudText>
+            <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(0))" Icon="@Icons.Material.Filled.Business">@(string.Format(Loc["{0} Profile"].Value, AppLabels.Company))</MudMenuItem>
+            <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(11))" Icon="@Icons.Material.Filled.Hub">@Loc["Silos & Privacy"]</MudMenuItem>
+            @foreach (var mt in GetActiveModuleTabs(SettingsTabGroup.Server))
             {
-                <MudMenuItem OnClick="@(() => UpdateActiveTab(4))" Icon="@Icons.Material.Filled.Backup">@Loc["Backups & Restore"]</MudMenuItem>
+                <MudMenuItem OnClick="@(() => SelectModuleTabAsync(mt))" Icon="@mt.Icon">@mt.Label</MudMenuItem>
             }
-            <MudMenuItem OnClick="@(() => UpdateActiveTab(5))" Icon="@Icons.Material.Filled.Security">@Loc["Permission Groups"]</MudMenuItem>
-            @foreach (var mt in GetActiveModuleTabs(SettingsTabGroup.ServerAdministration))
-            {
-                <MudMenuItem OnClick="@(() => SelectModuleTab(mt))" Icon="@mt.Icon">@mt.Label</MudMenuItem>
-            }
-            <MudMenuItem OnClick="@(() => UpdateActiveTab(8))" Icon="@Icons.Material.Filled.SettingsApplications">@Loc["System Setup"]</MudMenuItem>
-            <MudMenuItem OnClick="@(() => UpdateActiveTab(9))" Icon="@Icons.Material.Filled.Terminal">@Loc["Server Logs"]</MudMenuItem>
 
             <MudDivider Class="my-1" />
 
-            <MudText Typo="Typo.overline" Color="Color.Secondary" Class="px-4 pt-2 pb-1 d-block" Style="font-weight: 700; letter-spacing: 0.08em;">@Loc["Apps & Features"]</MudText>
-            <MudMenuItem OnClick="@(() => UpdateActiveTab(10))" Icon="@Icons.Material.Filled.Extension">@Loc["Features"]</MudMenuItem>
-            <MudMenuItem OnClick="@(() => UpdateActiveTab(7))" Icon="@Icons.Material.Filled.Chat">@Loc["Chat Settings"]</MudMenuItem>
-            @foreach (var mt in GetActiveModuleTabs(SettingsTabGroup.AppsAndFeatures))
+            <MudText Typo="Typo.overline" Class="px-4 pt-2 pb-1 d-block" Style="font-weight: 700; letter-spacing: 0.08em; color: var(--mud-palette-text-secondary);">@Loc["Access & Security"]</MudText>
+            @if (IsEffectiveAdmin)
             {
-                <MudMenuItem OnClick="@(() => SelectModuleTab(mt))" Icon="@mt.Icon">@mt.Label</MudMenuItem>
+                <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(12))" Icon="@Icons.Material.Filled.Login">@Loc["Login & Identity"]</MudMenuItem>
+            }
+            <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(5))" Icon="@Icons.Material.Filled.Security">@Loc["Permission Groups"]</MudMenuItem>
+            <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(13))" Icon="@Icons.Material.Filled.Share">@Loc["External Sharing"]</MudMenuItem>
+            @foreach (var mt in GetActiveModuleTabs(SettingsTabGroup.AccessAndSecurity))
+            {
+                <MudMenuItem OnClick="@(() => SelectModuleTabAsync(mt))" Icon="@mt.Icon">@mt.Label</MudMenuItem>
+            }
+
+            <MudDivider Class="my-1" />
+
+            <MudText Typo="Typo.overline" Class="px-4 pt-2 pb-1 d-block" Style="font-weight: 700; letter-spacing: 0.08em; color: var(--mud-palette-text-secondary);">@Loc["Features"]</MudText>
+            <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(7))" Icon="@Icons.Material.Filled.Chat">@Loc["Chat"]</MudMenuItem>
+            <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(14))" Icon="@Icons.Material.Filled.PhotoLibrary">@Loc["Albums"]</MudMenuItem>
+            <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(10))" Icon="@Icons.Material.Filled.Extension">@Loc["Other Features"]</MudMenuItem>
+            @foreach (var mt in GetActiveModuleTabs(SettingsTabGroup.Features))
+            {
+                <MudMenuItem OnClick="@(() => SelectModuleTabAsync(mt))" Icon="@mt.Icon">@mt.Label</MudMenuItem>
+            }
+
+            <MudDivider Class="my-1" />
+
+            <MudText Typo="Typo.overline" Class="px-4 pt-2 pb-1 d-block" Style="font-weight: 700; letter-spacing: 0.08em; color: var(--mud-palette-text-secondary);">@Loc["System"]</MudText>
+            <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(8))" Icon="@Icons.Material.Filled.SettingsApplications">@Loc["System Setup"]</MudMenuItem>
+            @if (IsEffectiveAdmin)
+            {
+                <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(4))" Icon="@Icons.Material.Filled.Backup">@Loc["Backups & Restore"]</MudMenuItem>
+                <MudMenuItem OnClick="@(() => UpdateActiveTabAsync(9))" Icon="@Icons.Material.Filled.Terminal">@Loc["Server Logs"]</MudMenuItem>
+            }
+            @foreach (var mt in GetActiveModuleTabs(SettingsTabGroup.System))
+            {
+                <MudMenuItem OnClick="@(() => SelectModuleTabAsync(mt))" Icon="@mt.Icon">@mt.Label</MudMenuItem>
             }
         </MudMenu>
     </div>
@@ -75,53 +98,34 @@
         <MudStack Spacing="4">
             @if (ServerUpdateService.IsUpdateAvailable)
             {
-                bool latestExceedsAllowed = !ServerUpdateService.IsLatestUpdatePermittedByLicense(out string maxVer);
-
-                if (latestExceedsAllowed)
-                {
-                    bool isDemo = string.IsNullOrEmpty(Profile.LicensePayload);
-                    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Icon="@Icons.Material.Filled.Warning">
-                        @if (isDemo)
-                        {
-                            <MudText Typo="Typo.body2">@((MarkupString)string.Format(Loc["Updating to the latest version will lock up your server. Your demo server does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a license at {1}."].Value, $"<b>{maxVer}</b>", "<a href=\"https://www.spokes.sh\" target=\"_blank\" style=\"color: white; text-decoration: underline;\"><b>www.spokes.sh</b></a>"))</MudText>
-                        }
-                        else
-                        {
-                            <MudText Typo="Typo.body2">@((MarkupString)string.Format(Loc["Updating to the latest version will lock up your server. Your current license does not allow updates past {0}. You can either stay on {0} for as long as you like or you can purchase a new license at {1}."].Value, $"<b>{maxVer}</b>", "<a href=\"https://www.spokes.sh\" target=\"_blank\" style=\"color: white; text-decoration: underline;\"><b>www.spokes.sh</b></a>"))</MudText>
-                        }
-                    </MudAlert>
-                }
-                else
-                {
-                    <MudAlert Severity="Severity.Info" Variant="Variant.Filled">
-                        <div class="d-flex flex-column flex-sm-row align-start align-sm-center justify-space-between gap-2 w-100" style="width: 100%;">
-                            <div>
-                                <MudText Typo="Typo.body2">@Loc["A new server update is available:"] <b>@(ServerUpdateService.LatestVersion)</b>. @Loc["Your current version is"] <b>@(ServerUpdateService.CurrentVersion)</b>.</MudText>
-                                @if (ServerUpdateService.LastCheckedAt.HasValue)
-                                {
-                                    <MudText Typo="Typo.caption" Style="opacity: 0.9;">@string.Format(Loc["Last checked: {0}"].Value, FormatLastUpdateCheck())</MudText>
-                                }
-                            </div>
-                            <div class="d-flex align-center gap-2 flex-shrink-0">
-                                <MudButton Variant="Variant.Outlined" Color="Color.Inherit" Size="Size.Small" Disabled="@_isCheckingUpdates" OnClick="CheckForUpdatesManuallyAsync">
-                                    @if (_isCheckingUpdates)
-                                    {
-                                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
-                                        @Loc["Checking..."]
-                                    }
-                                    else
-                                    {
-                                        @Loc["Check Again"]
-                                    }
-                                </MudButton>
-                                @if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN")) && IsEffectiveAdmin)
-                                {
-                                    <MudButton Variant="Variant.Filled" Color="Color.Surface" Size="Size.Small" OnClick="TriggerManualUpdate">@Loc["Update Now"]</MudButton>
-                                }
-                            </div>
+                <MudAlert Severity="Severity.Info" Variant="Variant.Filled">
+                    <div class="d-flex flex-column flex-sm-row align-start align-sm-center justify-space-between gap-2 w-100" style="width: 100%;">
+                        <div>
+                            <MudText Typo="Typo.body2">@Loc["A new server update is available:"] <b>@(ServerUpdateService.LatestVersion)</b>. @Loc["Your current version is"] <b>@(ServerUpdateService.CurrentVersion)</b>.</MudText>
+                            @if (ServerUpdateService.LastCheckedAt.HasValue)
+                            {
+                                <MudText Typo="Typo.caption" Style="opacity: 0.9;">@string.Format(Loc["Last checked: {0}"].Value, FormatLastUpdateCheck())</MudText>
+                            }
                         </div>
-                    </MudAlert>
-                }
+                        <div class="d-flex align-center gap-2 flex-shrink-0">
+                            <MudButton Variant="Variant.Outlined" Color="Color.Inherit" Size="Size.Small" Disabled="@_isCheckingUpdates" OnClick="CheckForUpdatesManuallyAsync">
+                                @if (_isCheckingUpdates)
+                                {
+                                    <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" />
+                                    @Loc["Checking..."]
+                                }
+                                else
+                                {
+                                    @Loc["Check Again"]
+                                }
+                            </MudButton>
+                            @if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN")) && IsEffectiveAdmin)
+                            {
+                                <MudButton Variant="Variant.Filled" Color="Color.Surface" Size="Size.Small" OnClick="TriggerManualUpdate">@Loc["Update Now"]</MudButton>
+                            }
+                        </div>
+                    </div>
+                </MudAlert>
             }
 
             @* --- Card 1: Branding & Identity --- *@
@@ -221,13 +225,10 @@
                           Description="@Loc["Set maximum file upload limits for attachments, documents, and media."]">
                 <MudGrid>
                     <MudItem xs="12" sm="8" md="6">
-                        <MudNumericField T="long" ShrinkLabel="true" Value="@(Profile.MaxFileUploadSizeBytes / 1024L / 1024L)" ValueChanged="@((long v) => Profile.MaxFileUploadSizeBytes = v * 1024L * 1024L)" Label="@Loc["Max Upload Size (MB)"]" Variant="Variant.Outlined" Margin="Margin.Dense" Min="1" Max="1048576" HelperText="@Loc["Maximum allowed size per file (requires server restart to fully apply to Kestrel)"]" />
+                        <SpokesNumericField T="long" ShrinkLabel="true" Value="@(Profile.MaxFileUploadSizeBytes / 1024L / 1024L)" ValueChanged="@((long v) => Profile.MaxFileUploadSizeBytes = v * 1024L * 1024L)" Label="@Loc["Max Upload Size (MB)"]" Variant="Variant.Outlined" Margin="Margin.Dense" Min="1" Max="1048576" HelperText="@Loc["Maximum allowed size per file (requires server restart to fully apply to Kestrel)"]" />
                     </MudItem>
                 </MudGrid>
             </SettingsCard>
-
-            @* --- Card 3: User Privacy & Discovery --- *@
-            <PrivacyDiscoverySettings Profile="@Profile" ActiveAdmins="@_activeAdmins" OnSaved="SaveProfile" />
 
             @if (!IsFriendEdition)
             {
@@ -256,6 +257,13 @@
 
         </MudStack>
     }
+    else if (activeTabIndex == 11)
+    {
+        <MudStack Spacing="4">
+            <SilosSettingsSection CurrentUser="@_currentUser" />
+            <PrivacyDiscoverySettings Profile="@Profile" ActiveAdmins="@_activeAdmins" OnSaved="SaveProfile" />
+        </MudStack>
+    }
     else if (activeTabIndex == 4 && IsEffectiveAdmin)
     {
         <MudStack Spacing="4">
@@ -276,7 +284,7 @@
 
                 <MudGrid Class="mt-2">
                     <MudItem xs="12" sm="6">
-                        <MudNumericField ShrinkLabel="true" @bind-Value="Profile.BackupRetentionCount" Margin="Margin.Dense" Label="@Loc["Backups to Keep"]" Min="1" Max="100"
+                        <SpokesNumericField ShrinkLabel="true" @bind-Value="Profile.BackupRetentionCount" Margin="Margin.Dense" Label="@Loc["Backups to Keep"]" Min="1" Max="100"
                                          Variant="Variant.Outlined" HelperText="@Loc["Older backups are automatically deleted"]" />
                     </MudItem>
                     <MudItem xs="12" sm="6">
@@ -445,57 +453,9 @@
     }
     else if (activeTabIndex == 5)
     {
-        <MudStack Spacing="4">
-            <SettingsCard Title="@Loc["Permission Groups & Roles"]"
-                          Icon="@Icons.Material.Filled.Security"
-                          Description="@Loc["Create roles and permission groups for your users. Select a default group for new users."]">
-                <MudGrid Class="mb-3">
-                    <MudItem xs="12" sm="7" md="6">
-                        <MudSelect ShrinkLabel="true" @bind-Value="Profile.DefaultPermissionGroupId" 
-                                   ToStringFunc="@(id => string.IsNullOrEmpty(id) ? Loc["-- None (Chat Only) --"].Value : Profile.PermissionGroups.FirstOrDefault(g => g.Id == id)?.Name ?? id)"
-                                   Label="@Loc["Default New User Role"]" Variant="Variant.Outlined" Margin="Margin.Dense">
-                            <MudSelectItem Value="@string.Empty">@Loc["-- None (Chat Only) --"]</MudSelectItem>
-                            @{
-                                var persistedDefaultGroupId = Db.CompanyProfile.Get().DefaultPermissionGroupId;
-                            }
-                            @foreach (var g in Profile.PermissionGroups)
-                            {
-                                bool canSelectGroup = IsEffectiveAdmin || UserService.CanAssignPermissionGroup(_currentUser, g, persistedDefaultGroupId);
-                                <MudSelectItem Value="@g.Id" Disabled="@(!canSelectGroup)">@g.Name</MudSelectItem>
-                            }
-                        </MudSelect>
-                    </MudItem>
-
-                    <MudItem xs="12" sm="5" md="6" Class="d-flex align-center">
-                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="LoadEditionDefaults">@Loc["Load Defaults"]</MudButton>
-                    </MudItem>
-                </MudGrid>
-
-                <div class="overflow-x-auto">
-                    <MudTable Items="@Profile.PermissionGroups" Breakpoint="Breakpoint.None" Hover="true" Dense="true" Outlined="true" Bordered="true" Elevation="0">
-                        <HeaderContent>
-                            <MudTh Style="min-width: 250px;">@Loc["Group Name"]</MudTh>
-                            <MudTh Style="min-width: 200px;">@Loc["Permissions Count"]</MudTh>
-                            <MudTh Style="width: 160px;">@Loc["Actions"]</MudTh>
-                        </HeaderContent>
-                        <RowTemplate>
-                            <MudTd>@context.Name</MudTd>
-                            <MudTd>@(string.Format(Loc["{0} permission(s)"].Value, context.Permissions.Count))</MudTd>
-                            <MudTd>
-                                <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Info" Size="Size.Small" OnClick="@(() => EditPermissionGroup(context))" />
-                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="@(() => RemovePermissionGroup(context))" />
-                            </MudTd>
-                        </RowTemplate>
-                        <FooterContent>
-                            <MudTd colspan="3">
-                                <MudButton StartIcon="@Icons.Material.Filled.Add" OnClick="AddPermissionGroup" Color="Color.Primary">@Loc["Add Group"]</MudButton>
-                            </MudTd>
-                        </FooterContent>
-                    </MudTable>
-                </div>
-
-            </SettingsCard>
-        </MudStack>
+        <PermissionsSettingsSection Profile="@Profile"
+                                    CurrentUser="@_currentUser"
+                                    OnProfileSaveRequested="SaveProfile" />
     }
     else if (activeTabIndex == 7)
     {
@@ -532,7 +492,17 @@
                         </MudSelect>
                     </MudItem>
                     <MudItem xs="12" sm="6">
-                        <MudNumericField ShrinkLabel="true" @bind-Value="Profile.MaxChatCacheSizeMb" Label="@Loc["Max Global Chat Cache Size (MB)"]" Variant="Variant.Outlined" Margin="Margin.Dense" Min="10" Max="5000" Step="100" HelperText="@Loc["Limits the amount of RAM the server will allocate for caching chat messages globally. At least 500MB is recommended."]" />
+                        <SpokesNumericField ShrinkLabel="true" @bind-Value="Profile.MaxChatCacheSizeMb" Label="@Loc["Max Global Chat Cache Size (MB)"]" Variant="Variant.Outlined" Margin="Margin.Dense" Min="10" Max="5000" Step="100" HelperText="@Loc["Limits the amount of RAM the server will allocate for caching chat messages globally. At least 500MB is recommended."]" />
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudSelect ShrinkLabel="true" @bind-Value="Profile.Chat.VoiceIdleDisconnectMinutes" Label="@Loc["Voice Call Inactivity Timeout"]" Variant="Variant.Outlined" Margin="Margin.Dense" HelperText="@Loc["Automatically disconnect inactive participants from voice channels and calls after this duration (a 1-minute warning is shown first)."]">
+                            <MudSelectItem Value="0">@Loc["Disabled"]</MudSelectItem>
+                            <MudSelectItem Value="15">@Loc["15 minutes"]</MudSelectItem>
+                            <MudSelectItem Value="30">@Loc["30 minutes"]</MudSelectItem>
+                            <MudSelectItem Value="60">@Loc["1 hour (Default)"]</MudSelectItem>
+                            <MudSelectItem Value="120">@Loc["2 hours"]</MudSelectItem>
+                            <MudSelectItem Value="240">@Loc["4 hours"]</MudSelectItem>
+                        </MudSelect>
                     </MudItem>
                 </MudGrid>
             </SettingsCard>
@@ -657,6 +627,12 @@
                     </MudItem>
                 </MudGrid>
             </SettingsCard>
+
+            @* --- Card 5: Bots & Integrations (Global Admin only) --- *@
+            @if (IsEffectiveAdmin)
+            {
+                <ChatIntegrationsSettingsSection Profile="@Profile" CurrentUser="@_currentUser" />
+            }
 
         </MudStack>
     }
@@ -801,7 +777,7 @@
             <SettingsCard Title="@Loc["Server & Network Setup"]"
                           Icon="@Icons.Material.Filled.Dns"
                           Description="@Loc["Configure core system settings such as public URLs and LiveKit WebRTC routing ports."]">
-                <MudTextField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense" @bind-Value="_systemConfig.ServerPublicUrl" Label="@Loc["Server Public URL"]" HelperText="@Loc["The base URL where this server is accessible (e.g. https://spokes.example.com)"]" Class="mb-3" />
+                <MudTextField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense" @bind-Value="_systemConfig.ServerPublicUrl" Label="@Loc["Server Public URL"]" HelperText="@Loc["The base URL where this server is accessible (e.g. https://spokes.example.com)"]" ReadOnly="@(!IsEffectiveAdmin)" Class="mb-3" />
 
                 @if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN")) && IsEffectiveAdmin)
                 {
@@ -856,13 +832,13 @@
                     
                     <MudGrid>
                         <MudItem xs="12" sm="4">
-                            <MudNumericField ShrinkLabel="true" @bind-Value="_systemConfig.LiveKitFallbackPort" Margin="Margin.Dense" Label="@Loc["TCP Fallback Port"]" Variant="Variant.Outlined" />
+                            <SpokesNumericField ShrinkLabel="true" @bind-Value="_systemConfig.LiveKitFallbackPort" Margin="Margin.Dense" Label="@Loc["TCP Fallback Port"]" Variant="Variant.Outlined" />
                         </MudItem>
                         <MudItem xs="12" sm="4">
-                            <MudNumericField ShrinkLabel="true" @bind-Value="_systemConfig.LiveKitUdpStartPort" Margin="Margin.Dense" Label="@Loc["UDP Start Port"]" Variant="Variant.Outlined" />
+                            <SpokesNumericField ShrinkLabel="true" @bind-Value="_systemConfig.LiveKitUdpStartPort" Margin="Margin.Dense" Label="@Loc["UDP Start Port"]" Variant="Variant.Outlined" />
                         </MudItem>
                         <MudItem xs="12" sm="4">
-                            <MudNumericField ShrinkLabel="true" @bind-Value="_systemConfig.LiveKitUdpEndPort" Margin="Margin.Dense" Label="@Loc["UDP End Port"]" Variant="Variant.Outlined" />
+                            <SpokesNumericField ShrinkLabel="true" @bind-Value="_systemConfig.LiveKitUdpEndPort" Margin="Margin.Dense" Label="@Loc["UDP End Port"]" Variant="Variant.Outlined" />
                         </MudItem>
                     </MudGrid>
                     <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-2 d-block">
@@ -979,17 +955,20 @@
                           Icon="@Icons.Material.Filled.AccessTime"
                           Description="@Loc["Configure how the server determines authoritative time and select the system time zone for scheduled jobs, logs, and dates."]">
                 <MudGrid>
-                    <MudItem xs="12" sm="6">
-                        <MudSelect ShrinkLabel="true"
-                                   @bind-Value="Profile.Time.TimeSource"
-                                   Margin="Margin.Dense"
-                                   Label="@Loc["Time Source"]"
-                                   Variant="Variant.Outlined">
-                            <MudSelectItem Value="@("Host")">@Loc["Host System Clock (Default)"]</MudSelectItem>
-                            <MudSelectItem Value="@("Ntp")">@Loc["Network Time Protocol (NTP)"]</MudSelectItem>
-                        </MudSelect>
-                    </MudItem>
-                    <MudItem xs="12" sm="6">
+                    @if (IsEffectiveAdmin)
+                    {
+                        <MudItem xs="12" sm="6">
+                            <MudSelect ShrinkLabel="true"
+                                       @bind-Value="Profile.Time.TimeSource"
+                                       Margin="Margin.Dense"
+                                       Label="@Loc["Time Source"]"
+                                       Variant="Variant.Outlined">
+                                <MudSelectItem Value="@("Host")">@Loc["Host System Clock (Default)"]</MudSelectItem>
+                                <MudSelectItem Value="@("Ntp")">@Loc["Network Time Protocol (NTP)"]</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                    }
+                    <MudItem xs="12" sm="@(IsEffectiveAdmin ? 6 : 12)">
                         <SpokesAutocomplete TItem="string"
                                             Value="@Profile.TimeZoneId"
                                             ValueChanged="@(tz => Profile.TimeZoneId = tz ?? string.Empty)"
@@ -1006,7 +985,7 @@
                     </MudItem>
                 </MudGrid>
 
-                @if (Profile.Time?.TimeSource == "Ntp")
+                @if (IsEffectiveAdmin && Profile.Time?.TimeSource == "Ntp")
                 {
                     <MudDivider Class="my-3" />
                     <MudText Typo="Typo.subtitle2" Class="mb-2">@Loc["NTP Configuration"]</MudText>
@@ -1077,30 +1056,6 @@
                 </div>
             </SettingsCard>
 
-            @* --- Card 3: Identity Provider --- *@
-            @if (IsEffectiveAdmin)
-            {
-                <SettingsCard Title="@Loc["Identity Provider"]"
-                              Icon="@Icons.Material.Filled.Key"
-                              Description="@Loc["Configure the system's global identity provider (Built-in Casdoor or External OIDC)."]">
-                    <MudSelect ShrinkLabel="true" Value="_systemConfig.ProviderType" ValueChanged="@((IdpType v) => OnProviderTypeChanged(v))" Label="@Loc["Identity Provider Type"]" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3">
-                        <MudSelectItem Value="@IdpType.BuiltInCasdoor">@Loc["Built-in Casdoor"]</MudSelectItem>
-                        <MudSelectItem Value="@IdpType.External">@Loc["External Provider (OIDC)"]</MudSelectItem>
-                    </MudSelect>
-
-                    @if (_systemConfig.ProviderType == IdpType.External)
-                    {
-                        <MudDivider Class="my-3" />
-                        <MudText Typo="Typo.subtitle2" Class="mb-3">@Loc["External Provider Configuration"]</MudText>
-                        <MudStack Spacing="3">
-                            <MudTextField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense" @bind-Value="_systemConfig.Authority" Label="@Loc["Issuer / Authority URL"]" Required="true" />
-                            <MudTextField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense" @bind-Value="_systemConfig.ClientId" Label="@Loc["Client ID"]" Required="true" />
-                            <MudTextField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense" @bind-Value="_systemConfig.ClientSecret" Label="@Loc["Client Secret"]" InputType="InputType.Password" Required="true" />
-                        </MudStack>
-                    }
-                </SettingsCard>
-            }
-
             @* --- Card 4: Browser Push (VAPID) Keys --- *@
             <SettingsCard Title="@Loc["Browser Push (VAPID) Keys"]"
                           Icon="@Icons.Material.Filled.Notifications"
@@ -1150,7 +1105,7 @@
 
         </MudStack>
     }
-    else if (activeTabIndex == 9)
+    else if (activeTabIndex == 9 && IsEffectiveAdmin)
     {
         <MudStack Spacing="4">
             @* --- Card 1: Diagnostics --- *@
@@ -1235,9 +1190,25 @@
     else if (activeTabIndex == 10)
     {
         <FeaturesSettingsSection Profile="@Profile"
-                                 CurrentUser="@_currentUser"
                                  OnAddCategory="AddCategory"
                                  OnRemoveCategory="RemoveCategory" />
+    }
+    else if (activeTabIndex == 12 && IsEffectiveAdmin)
+    {
+        <LoginIdentitySettingsSection @ref="_loginIdentitySection"
+                                      Profile="@Profile"
+                                      SystemConfig="@_systemConfig"
+                                      CurrentUser="@_currentUser"
+                                      OnProviderTypeChanged="OnProviderTypeChanged"
+                                      RunIsolatedProfileSubSave="RunIsolatedProfileSubSave" />
+    }
+    else if (activeTabIndex == 13)
+    {
+        <ExternalSharingSettingsSection Profile="@Profile" CurrentUser="@_currentUser" />
+    }
+    else if (activeTabIndex == 14)
+    {
+        <AlbumsSettingsSection Profile="@Profile" />
     }
 
     @if (activeTabIndex != 9)
@@ -1270,6 +1241,7 @@
     private CompanyProfile Profile = default!;
     private SystemConfig _systemConfig = new();
     private SystemConfig _initialSystemConfig = new();
+    private LoginIdentitySettingsSection? _loginIdentitySection;
     private string _primaryColor = string.Empty;
     private string _secondaryColor = string.Empty;
     private string MaskedPrivateKey => string.IsNullOrEmpty(Profile?.VapidPrivateKey) ? "" : new string('*', 20);
@@ -1288,16 +1260,35 @@
     [SupplyParameterFromQuery(Name = "gdrive_error")] public string? GDriveErrorParam { get; set; }
     private bool _pendingUrlClean;
 
-    private async Task<bool> RequireEffectiveAdminAsync()
+    private async Task<Employee?> RequireManageSettingsAsync(bool notify = true, string? deniedMessage = null)
     {
         var liveUser = await UserService.GetEmployeeAsync();
         _currentUser = liveUser;
-        if (liveUser is { IsActiveUnsuspended: true } && liveUser.IsEffectiveAdmin)
+        if (Spokes_Server.Core.Services.Security.DomainActorGuard.HasAnyPermission(liveUser, AppPermissions.Admin.ManageSettings))
+        {
+            return liveUser;
+        }
+
+        if (notify)
+        {
+            Snackbar.Add(deniedMessage ?? Loc["You do not have permission to save settings."].Value, Severity.Error);
+        }
+        return null;
+    }
+
+    private async Task<bool> RequireEffectiveAdminAsync(bool notify = true)
+    {
+        var liveUser = await UserService.GetEmployeeAsync();
+        _currentUser = liveUser;
+        if (Spokes_Server.Core.Services.Security.DomainActorGuard.IsEffectiveAdmin(liveUser))
         {
             return true;
         }
 
-        Snackbar.Add(Loc["Only active global administrators can perform this action."].Value, Severity.Error);
+        if (notify)
+        {
+            Snackbar.Add(Loc["Only active global administrators can perform this action."].Value, Severity.Error);
+        }
         return false;
     }
 
@@ -1310,6 +1301,9 @@
         target.Backup = persisted.Backup;
         target.Edition = persisted.Edition;
         target.LicensePayload = persisted.LicensePayload;
+        target.Auth = persisted.Auth;
+        target.Integrations = persisted.Integrations;
+        target.Time = persisted.Time;
     }
     private int activeTabIndex = 0;
     private int _previousActiveTabIndex = -1;
@@ -1318,8 +1312,9 @@
     private DateTime _selectedLogDate = DateTime.Today;
     private List<Spokes_Server.Core.Services.Logging.SystemLogEntry> _currentLogs = new();
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
+        _currentUser = await UserService.GetEmployeeAsync();
         if (!string.IsNullOrEmpty(Tab))
         {
             var tabLower = Tab.ToLower();
@@ -1345,23 +1340,32 @@
                 "chat" => 7,
                 "setup" or "licensing" => 8,
                 "logs" => 9,
-                "features" or "categories" or "albums" or "album" or "meetings" or "meeting" or "external-sharing" or "sharing" => 10,
+                "features" or "categories" or "meetings" or "meeting" => 10,
+                "silos" or "privacy" => 11,
+                "identity" or "login" or "auth" or "social" => 12,
+                "external-sharing" or "sharing" => 13,
+                "albums" or "album" => 14,
                 _ => 0
             };
 
-            if (newIndex == 4 && _currentUser != null && !IsEffectiveAdmin)
+            if ((newIndex == 4 || newIndex == 9 || newIndex == 12) && !IsEffectiveAdmin)
             {
                 newIndex = 0;
             }
 
-            if (newIndex == 9 && _previousActiveTabIndex != 9)
+            if (newIndex == 9 && IsEffectiveAdmin && _previousActiveTabIndex != 9)
             {
                 _selectedLogDate = DateTime.Today;
                 _availableLogDates = SystemLog.GetAvailableLogDates().Select(d => d.Date).ToHashSet();
-                _ = LoadLogsForDate(_selectedLogDate);
+                await LoadLogsForDate(_selectedLogDate);
             }
             activeTabIndex = newIndex;
             _previousActiveTabIndex = newIndex;
+        }
+        else if ((activeTabIndex == 4 || activeTabIndex == 9 || activeTabIndex == 12) && !IsEffectiveAdmin)
+        {
+            activeTabIndex = 0;
+            _previousActiveTabIndex = 0;
         }
     }
 
@@ -1377,23 +1381,40 @@
         return base.DisposeAsync();
     }
 
+    private bool _suppressSelfProfileSnapshot;
+
     private void HandleCompanyProfileUpdated(CompanyProfile updated)
     {
-        if (IsDisposed) return;
-        _ = SafeInvokeAsync(() =>
-        {
-            Profile = updated.DeepClone();
-            _primaryColor = Profile.PrimaryColor;
-            _secondaryColor = Profile.SecondaryColor;
-        });
+        if (_suppressSelfProfileSnapshot) return;
+        ApplyProfileSnapshot(updated);
     }
 
-    private void HandleCompanyProfileLoaded()
+    private void RunIsolatedProfileSubSave(Action persistAction)
+    {
+        _suppressSelfProfileSnapshot = true;
+        try
+        {
+            persistAction();
+        }
+        finally
+        {
+            _suppressSelfProfileSnapshot = false;
+        }
+
+        var persistedSocial = Db.CompanyProfile.Get().Auth.SocialAuth;
+        Profile.Auth.SocialAuth.ServerAccessCodes = persistedSocial.ServerAccessCodes.DeepClone();
+        Profile.Auth.SocialAuth.ServerAccessCodeHash = persistedSocial.ServerAccessCodeHash;
+        Profile.Auth.SocialAuth.EncryptedServerAccessCode = persistedSocial.EncryptedServerAccessCode;
+    }
+
+    private void HandleCompanyProfileLoaded() => ApplyProfileSnapshot(Db.CompanyProfile.Get());
+
+    private void ApplyProfileSnapshot(CompanyProfile snapshot)
     {
         if (IsDisposed) return;
         _ = SafeInvokeAsync(() =>
         {
-            Profile = Db.CompanyProfile.Get().DeepClone();
+            Profile = snapshot.DeepClone();
             _primaryColor = Profile.PrimaryColor;
             _secondaryColor = Profile.SecondaryColor;
         });
@@ -1402,11 +1423,18 @@
     private void HandleLocalBackupStateChanged()
     {
         if (IsDisposed) return;
-        _ = SafeInvokeAsync(() =>
+        _ = SafeInvokeAsync(async () =>
         {
-            if (!BackupSvc.IsLocalBackupInProgress && IsEffectiveAdmin)
+            if (await RequireEffectiveAdminAsync(notify: false))
             {
-                RefreshBackups();
+                if (!BackupSvc.IsLocalBackupInProgress)
+                {
+                    RefreshBackups();
+                }
+            }
+            else
+            {
+                _backupFiles.Clear();
             }
         });
     }
@@ -1422,22 +1450,27 @@
         _ => Loc["Creating Backup..."].Value
     };
 
-    private void UpdateActiveTab(int index)
+    private async Task UpdateActiveTabAsync(int index)
     {
         if (IsDisposed) return;
-        if (index == 4 && !IsEffectiveAdmin) return;
+        var liveUser = await RequireManageSettingsAsync(notify: false);
+        if (liveUser == null) return;
+        if ((index == 4 || index == 9 || index == 12) && !liveUser.IsEffectiveAdmin) return;
         
         activeTabIndex = index;
+        _previousActiveTabIndex = index;
         
         if (index == 9)
         {
             _selectedLogDate = DateTime.Today;
             _availableLogDates = SystemLog.GetAvailableLogDates().Select(d => d.Date).ToHashSet();
-            _ = LoadLogsForDate(_selectedLogDate);
+            await LoadLogsForDate(_selectedLogDate);
         }
 
         // Prevent navigation if the component is being disposed due to navigating to another page
-        if (!Nav.Uri.Contains("/admin/settings", StringComparison.OrdinalIgnoreCase))
+        if (Uri.TryCreate(Nav.Uri, UriKind.Absolute, out var currentUri) &&
+            !currentUri.AbsolutePath.Equals("/admin/settings", StringComparison.OrdinalIgnoreCase) &&
+            !currentUri.AbsolutePath.Equals("/settings", StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -1452,6 +1485,10 @@
             8 => "setup",
             9 => "logs",
             10 => "features",
+            11 => "silos",
+            12 => "identity",
+            13 => "sharing",
+            14 => "albums",
             _ => "profile"
         };
         
@@ -1468,6 +1505,8 @@
     protected override async Task OnInitializedAsync()
     {
         Profile = Db.CompanyProfile.Get().DeepClone();
+        Profile.PermissionGroups ??= [];
+        bool permissionGroupsNormalized = DefaultPermissionGroups.NormalizePermissionGroups(Profile.PermissionGroups);
         Profile.Time ??= new TimeConfig();
         if (string.IsNullOrWhiteSpace(Profile.Time.NtpServer))
         {
@@ -1485,20 +1524,31 @@
         Db.CompanyProfile.OnSaved += HandleCompanyProfileUpdated;
         Db.CompanyProfile.OnLoaded += HandleCompanyProfileLoaded;
 
-        _availableLogDates = SystemLog.GetAvailableLogDates().Select(d => d.Date).ToHashSet();
-        _selectedLogDate = DateTime.Today;
-        await LoadLogsForDate(_selectedLogDate);
-
         _currentUser = await UserService.GetEmployeeAsync();
+        if (permissionGroupsNormalized && _currentUser is { IsActiveUnsuspended: true } &&
+            (_currentUser.IsEffectiveAdmin || _currentUser.HasPermission(AppPermissions.Admin.ManageSettings)))
+        {
+            var latestProfile = Db.CompanyProfile.Get().DeepClone();
+            latestProfile.PermissionGroups ??= [];
+            if (DefaultPermissionGroups.NormalizePermissionGroups(latestProfile.PermissionGroups))
+            {
+                Db.CompanyProfile.Save(latestProfile);
+            }
+        }
         _activeAdmins = Db.Employees.GetAll().Where(e => e.IsEffectiveAdmin).ToList();
         if (IsEffectiveAdmin)
         {
             RefreshBackups();
+            _availableLogDates = SystemLog.GetAvailableLogDates().Select(d => d.Date).ToHashSet();
+            _selectedLogDate = DateTime.Today;
+            await LoadLogsForDate(_selectedLogDate);
         }
         else
         {
             _backupFiles.Clear();
-            if (activeTabIndex == 4)
+            _availableLogDates.Clear();
+            _currentLogs.Clear();
+            if (activeTabIndex == 4 || activeTabIndex == 9 || activeTabIndex == 12)
             {
                 activeTabIndex = 0;
                 _previousActiveTabIndex = 0;
@@ -1662,6 +1712,7 @@
     // --- Logs Logic ---
     private async Task OnLogDateChanged(DateTime newDate)
     {
+        if (!await RequireEffectiveAdminAsync()) return;
         _selectedLogDate = newDate.Date;
         await LoadLogsForDate(_selectedLogDate);
     }
@@ -1683,12 +1734,18 @@
 
     private async Task LoadLogsForDate(DateTime date)
     {
+        if (!await RequireEffectiveAdminAsync(notify: false))
+        {
+            _currentLogs = [];
+            return;
+        }
         _currentLogs = await SystemLog.GetLogsAsync(date);
         StateHasChanged();
     }
 
     private async Task CopyLogsToClipboard()
     {
+        if (!await RequireEffectiveAdminAsync()) return;
         if (_currentLogs.Count == 0) return;
         var sb = new System.Text.StringBuilder();
         foreach (var log in _currentLogs)
@@ -1703,24 +1760,28 @@
         Snackbar.Add(Loc["Logs copied to clipboard."].Value, Severity.Success);
     }
 
-    private Task OnDetailedCircuitErrorsChanged(bool enabled)
+    private async Task OnDetailedCircuitErrorsChanged(bool enabled)
     {
+        if (!await RequireEffectiveAdminAsync()) return;
+        var persistedConfig = Db.SystemConfigs.Get().DeepClone();
+        persistedConfig.EnableDetailedCircuitErrors = enabled;
+        Db.SystemConfigs.Save(persistedConfig);
         _systemConfig.EnableDetailedCircuitErrors = enabled;
-        Db.SystemConfigs.Save(_systemConfig);
         _initialSystemConfig.EnableDetailedCircuitErrors = enabled;
         Snackbar.Add(Loc["Diagnostic settings updated."].Value, Severity.Success);
-        return Task.CompletedTask;
     }
 
-    private Task OnLiveKitLogLevelChanged(string level)
+    private async Task OnLiveKitLogLevelChanged(string level)
     {
+        if (!await RequireEffectiveAdminAsync()) return;
         var normalized = LiveKitService.NormalizeLogLevel(level);
+        var persistedConfig = Db.SystemConfigs.Get().DeepClone();
+        persistedConfig.LiveKitLogLevel = normalized;
+        Db.SystemConfigs.Save(persistedConfig);
         _systemConfig.LiveKitLogLevel = normalized;
-        Db.SystemConfigs.Save(_systemConfig);
         _initialSystemConfig.LiveKitLogLevel = normalized;
-        LiveKitService.ApplyPortConfiguration(_systemConfig);
+        LiveKitService.ApplyPortConfiguration(persistedConfig);
         Snackbar.Add(Loc["LiveKit log level updated and reloaded."].Value, Severity.Success);
-        return Task.CompletedTask;
     }
 
     private bool _isTestingVoiceBot;
@@ -1731,32 +1792,17 @@
         _systemConfig.LiveKitUdpStartPort != _initialSystemConfig.LiveKitUdpStartPort ||
         _systemConfig.LiveKitUdpEndPort != _initialSystemConfig.LiveKitUdpEndPort;
 
-    private string? ValidateLiveKitSettingsPorts()
-    {
-        if (_systemConfig.LiveKitFallbackPort < LiveKitService.MinValidPort ||
-            _systemConfig.LiveKitFallbackPort > LiveKitService.MaxValidPort)
-        {
-            return Loc["TCP Fallback Port must be between 1024 and 65535."].Value;
-        }
-
-        return LiveKitService.ValidateUdpMuxRange(_systemConfig.LiveKitUdpStartPort, _systemConfig.LiveKitUdpEndPort) switch
-        {
-            UdpPortRangeValidationError.InvalidStartPort => Loc["UDP Start Port must be between 1024 and 65535."].Value,
-            UdpPortRangeValidationError.InvalidEndPort => Loc["UDP End Port must be between 1024 and 65535."].Value,
-            UdpPortRangeValidationError.EndBeforeStart => Loc["UDP End Port must be greater than or equal to UDP Start Port."].Value,
-            UdpPortRangeValidationError.ExceedsMaxMuxPorts => string.Format(Loc["UDP Mux supports between 1 and {0} ports."].Value, LiveKitService.MaxUdpMuxPortCount),
-            _ => null
-        };
-    }
+    private string? ValidateLiveKitSettingsPorts() =>
+        LiveKitService.ValidateLocalizedPorts(
+            _systemConfig.LiveKitFallbackPort,
+            _systemConfig.LiveKitUdpStartPort,
+            _systemConfig.LiveKitUdpEndPort,
+            Loc);
 
     private async Task RunVoiceBotSelfTest()
     {
-        var liveUser = await UserService.GetEmployeeAsync();
-        _currentUser = liveUser;
-        if (liveUser is not { IsActiveUnsuspended: true } ||
-            (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
+        if (await RequireManageSettingsAsync(deniedMessage: Loc["You do not have permission to run voice diagnostics."].Value) == null)
         {
-            Snackbar.Add(Loc["You do not have permission to run voice diagnostics."].Value, Severity.Error);
             return;
         }
 
@@ -1923,6 +1969,7 @@
     private async Task CleanOrphanedFilesAsync()
     {
         if (_isCleaningOrphans) return;
+        if (await RequireManageSettingsAsync() == null) return;
 
         var confirmed = await DialogService.ShowMessageBoxAsync(
             Loc["Clean Orphaned Files"].Value,
@@ -1931,6 +1978,7 @@
             cancelText: Loc["Cancel"].Value);
 
         if (confirmed != true) return;
+        if (await RequireManageSettingsAsync() == null) return;
 
         _isCleaningOrphans = true;
         StateHasChanged();
@@ -1979,6 +2027,13 @@
             {
                 await SaveSystemSetup();
             }
+            else if (activeTabIndex == 12)
+            {
+                if (!await RequireEffectiveAdminAsync()) return;
+                _loginIdentitySection?.ApplyPendingSecretsToProfile();
+                await SaveSystemSetup();
+                await SaveProfile();
+            }
             else if (activeTabIndex != 9)
             {
                 await SaveProfile();
@@ -2005,8 +2060,11 @@
         var persistedProfile = Db.CompanyProfile.Get();
         bool wasExternalShareEnabled = persistedProfile.IsExternalSharingEnabled;
         bool wasMeetingsEnabled = persistedProfile.IsMeetingsEnabled;
+        bool wasAlbumsEnabled = persistedProfile.IsAlbumsEnabled;
         bool wasGuestMeetingLinksEnabled = persistedProfile.ExternalShare.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting);
+        bool wasAlbumShareEnabled = persistedProfile.ExternalShare.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeAlbum);
         bool wasVoiceInvitesEnabled = persistedProfile.ExternalShare.AllowGuestVoiceChannelInvites;
+        var previousPermissionGroupsJson = System.Text.Json.JsonSerializer.Serialize(persistedProfile.PermissionGroups);
 
         if (!liveUser.IsEffectiveAdmin)
         {
@@ -2028,12 +2086,20 @@
         Profile.SecondaryColor = _secondaryColor;
         BrandingService.SaveWithOptimizedBranding(Profile);
 
+        bool permissionGroupsChanged = !string.Equals(
+            previousPermissionGroupsJson,
+            System.Text.Json.JsonSerializer.Serialize(Profile.PermissionGroups),
+            StringComparison.Ordinal);
+
         if (wasExternalShareEnabled && !(Profile.ExternalShare?.Enabled ?? false))
         {
             await ExternalShareService.RevokeAllActiveGrantsGloballyAsync("ExternalShareDisabled");
         }
         else if ((wasGuestMeetingLinksEnabled && !(Profile.ExternalShare?.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting) ?? false)) ||
-                 (wasVoiceInvitesEnabled && !(Profile.ExternalShare?.AllowGuestVoiceChannelInvites ?? false)))
+                 (wasVoiceInvitesEnabled && !(Profile.ExternalShare?.AllowGuestVoiceChannelInvites ?? false)) ||
+                 (wasAlbumsEnabled && !Profile.IsAlbumsEnabled) ||
+                 (wasAlbumShareEnabled && !(Profile.ExternalShare?.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeAlbum) ?? false)) ||
+                 permissionGroupsChanged)
         {
             await ExternalShareService.RevokeIneligibleActiveGrantsAsync("ExternalSharePolicyChanged");
         }
@@ -2041,6 +2107,10 @@
         if (wasMeetingsEnabled && !Profile.IsMeetingsEnabled)
         {
             await MeetingService.EndAllActiveMeetingsAsync();
+        }
+        if (wasAlbumsEnabled && !Profile.IsAlbumsEnabled)
+        {
+            SlideshowSessionService.EndAllSessions();
         }
         CultureCircuitHandler.ApplyDateFormat(Profile.DateFormat);
         
@@ -2057,248 +2127,67 @@
         Snackbar.Add(string.Format(Loc["{0} Profile Saved"].Value, AppLabels.Company), Severity.Success);
     }
 
-    // --- Permission Group Logic ---
-
     private Employee? _currentUser;
-
-    private async Task AddPermissionGroup()
-    {
-        var liveUser = await UserService.GetEmployeeAsync();
-        _currentUser = liveUser;
-        if (liveUser is not { IsActiveUnsuspended: true } ||
-            (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
-        {
-            return;
-        }
-
-        var group = new PermissionGroup { Name = Loc["New Group"].Value };
-        var parameters = new DialogParameters { ["Group"] = group };
-        var dialog = await DialogService.ShowAsync<PermissionGroupDialog>(Loc["Create Permission Group"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
-        var result = await dialog.Result;
-
-        if (result != null && !result.Canceled && result.Data is PermissionGroup newGroup)
-        {
-            liveUser = await UserService.GetEmployeeAsync();
-            _currentUser = liveUser;
-            if (liveUser is not { IsActiveUnsuspended: true } ||
-                (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
-            {
-                return;
-            }
-            if (!liveUser.IsEffectiveAdmin)
-            {
-                newGroup.Permissions = UserService.FilterAllowedPermissions(liveUser, newGroup.Permissions);
-            }
-            Profile.PermissionGroups.Add(newGroup);
-            await SaveProfile();
-        }
-    }
-
-    private async Task EditPermissionGroup(PermissionGroup group)
-    {
-        var liveUser = await UserService.GetEmployeeAsync();
-        _currentUser = liveUser;
-        if (liveUser is not { IsActiveUnsuspended: true } ||
-            (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
-        {
-            return;
-        }
-
-        var initialPerms = group.Permissions?.ToList() ?? [];
-        var clone = new PermissionGroup
-        {
-            Id = group.Id,
-            Name = group.Name,
-            Permissions = group.Permissions?.ToList() ?? []
-        };
-        var parameters = new DialogParameters { ["Group"] = clone };
-        var dialog = await DialogService.ShowAsync<PermissionGroupDialog>(Loc["Edit Permission Group"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
-        var result = await dialog.Result;
-
-        if (result != null && !result.Canceled && result.Data is PermissionGroup updatedGroup)
-        {
-            liveUser = await UserService.GetEmployeeAsync();
-            _currentUser = liveUser;
-            if (liveUser is not { IsActiveUnsuspended: true } ||
-                (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
-            {
-                return;
-            }
-            if (!liveUser.IsEffectiveAdmin)
-            {
-                var allowed = UserService.FilterAllowedPermissions(liveUser, updatedGroup.Permissions);
-                foreach (var existing in initialPerms)
-                {
-                    if (updatedGroup.Permissions.Contains(existing) && !allowed.Contains(existing, StringComparer.OrdinalIgnoreCase))
-                    {
-                        allowed.Add(existing);
-                    }
-                }
-                updatedGroup.Permissions = allowed;
-            }
-            var index = Profile.PermissionGroups.FindIndex(g => g.Id == updatedGroup.Id);
-            if (index != -1)
-            {
-                Profile.PermissionGroups[index] = updatedGroup;
-            }
-            await SaveProfile();
-        }
-    }
-
-    private async Task RemovePermissionGroup(PermissionGroup group)
-    {
-        bool hasDuplicateEntry = Profile.PermissionGroups.Count(g => g.Id == group.Id) > 1;
-
-        if (!hasDuplicateEntry)
-        {
-            var assignedActiveUsers = Db.Employees.GetAll()
-                .Where(e => e.IsActive && (e.PermissionGroupIds.Contains(group.Id) || e.PermissionGroupId == group.Id))
-                .ToList();
-
-            if (assignedActiveUsers.Count > 0)
-            {
-                await DialogService.ShowMessageBoxAsync(
-                    Loc["Cannot Delete Group"].Value,
-                    string.Format(Loc["Cannot delete '{0}' because it is assigned to {1} active {2}. Please reassign them before deleting this group."].Value,
-                        group.Name, assignedActiveUsers.Count, assignedActiveUsers.Count == 1 ? AppLabels.Employee.ToLower() : AppLabels.Employees.ToLower()),
-                    yesText: Loc["OK"].Value);
-                return;
-            }
-        }
-
-        var confirmed = await DialogService.ShowMessageBoxAsync(
-            Loc["Delete Permission Group"].Value,
-            string.Format(Loc["Are you sure you want to delete {0}? Users currently having these permissions will not lose them, but this group will no longer be available for new users."].Value, group.Name),
-            yesText: Loc["Delete"].Value, cancelText: Loc["Cancel"].Value);
-        if (confirmed == true)
-        {
-            Profile.PermissionGroups.Remove(group);
-            if (Profile.DefaultPermissionGroupId == group.Id && !Profile.PermissionGroups.Any(g => g.Id == group.Id))
-            {
-                Profile.DefaultPermissionGroupId = string.Empty;
-            }
-            await SaveProfile();
-        }
-    }
-
-    private Task LoadEditionDefaults() =>
-        LoadDefaultPermissionGroupsAsync(
-            PermissionCatalog.GetDefaultPermissionGroups(Profile?.Edition ?? "Family"),
-            Loc["Load Defaults"].Value,
-            Loc["This will append the default permission groups to your list. Proceed?"].Value);
-
-    private async Task LoadDefaultPermissionGroupsAsync(List<PermissionGroup> defaults, string dialogTitle, string dialogMessage)
-    {
-        var liveUser = await UserService.GetEmployeeAsync();
-        _currentUser = liveUser;
-        if (liveUser is not { IsActiveUnsuspended: true } ||
-            (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
-        {
-            return;
-        }
-
-        var existingIds = Profile.PermissionGroups.Select(g => g.Id).ToHashSet();
-        var existingNames = Profile.PermissionGroups.Select(g => g.Name.Trim().ToLowerInvariant()).ToHashSet();
-
-        var toAdd = defaults
-            .Where(d => !existingIds.Contains(d.Id) && !existingNames.Contains(d.Name.Trim().ToLowerInvariant()))
-            .ToList();
-
-        if (toAdd.Count == 0)
-        {
-            Snackbar.Add(Loc["All default permission groups are already present."].Value, Severity.Info);
-            return;
-        }
-
-        var confirmed = await DialogService.ShowMessageBoxAsync(
-            dialogTitle,
-            dialogMessage,
-            yesText: Loc["Load"].Value, cancelText: Loc["Cancel"].Value);
-        if (confirmed == true)
-        {
-            liveUser = await UserService.GetEmployeeAsync();
-            _currentUser = liveUser;
-            if (liveUser is not { IsActiveUnsuspended: true } ||
-                (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
-            {
-                return;
-            }
-            if (!liveUser.IsEffectiveAdmin)
-            {
-                foreach (var g in toAdd)
-                {
-                    g.Permissions = UserService.FilterAllowedPermissions(liveUser, g.Permissions);
-                }
-            }
-            Profile.PermissionGroups.AddRange(toAdd);
-            await SaveProfile();
-            Snackbar.Add(string.Format(Loc["Added {0} default group(s)."].Value, toAdd.Count), Severity.Success);
-        }
-    }
 
     [Inject] private IFileService FileService { get; set; } = default!;
     [Inject] private ImageProcessingService ImageService { get; set; } = default!;
 
-    private void HandleLogoUploaded(List<ApiFileUpload.UploadResult> results)
+    private void HandleLogoUploaded(List<ApiFileUpload.UploadResult> results) =>
+        HandleBrandingImageUpload(
+            results,
+            _logoTempCtx,
+            maxDimension: 1024,
+            dataUri =>
+            {
+                Profile.LogoBase64 = dataUri;
+                Profile.LogoVersion++;
+            },
+            Loc["Error processing logo: {0}"].Value);
+
+    private void HandleIconUploaded(List<ApiFileUpload.UploadResult> results) =>
+        HandleBrandingImageUpload(
+            results,
+            _iconTempCtx,
+            maxDimension: 256,
+            dataUri =>
+            {
+                Profile.IconBase64 = dataUri;
+                Profile.IconVersion++;
+            },
+            Loc["Error processing icon: {0}"].Value);
+
+    private void HandleBrandingImageUpload(
+        List<ApiFileUpload.UploadResult> results,
+        string tempCtx,
+        int maxDimension,
+        Action<string> applyDataUri,
+        string errorFormat)
     {
         if (results == null || results.Count == 0) return;
 
         var result = results.First();
-        if (!FileService.TryResolveScopedFileName(result.FilePath, "temp", _logoTempCtx, out var safeName))
+        if (!FileService.TryResolveScopedFileName(result.FilePath, "temp", tempCtx, out var safeName))
         {
             return;
         }
 
         try
         {
-            using var stream = FileService.OpenRead("temp", _logoTempCtx, safeName);
+            using var stream = FileService.OpenRead("temp", tempCtx, safeName);
             if (stream == null) return;
             using var ms = new MemoryStream();
             stream.CopyTo(ms);
-            var (optimizedBytes, mimeType) = ImageService.OptimizeImage(ms.ToArray(), maxDimension: 1024);
+            var (optimizedBytes, mimeType) = ImageService.OptimizeImage(ms.ToArray(), maxDimension: maxDimension);
             var base64 = Convert.ToBase64String(optimizedBytes);
-            Profile.LogoBase64 = $"data:{mimeType};base64,{base64}";
-            Profile.LogoVersion++;
+            applyDataUri($"data:{mimeType};base64,{base64}");
         }
         catch (Exception ex)
         {
-            Snackbar.Add(string.Format(Loc["Error processing logo: {0}"].Value, ex.Message), Severity.Error);
+            Snackbar.Add(string.Format(errorFormat, ex.Message), Severity.Error);
         }
         finally
         {
-            FileService.CleanTempContext(_logoTempCtx);
-            StateHasChanged();
-        }
-    }
-
-    private void HandleIconUploaded(List<ApiFileUpload.UploadResult> results)
-    {
-        if (results == null || results.Count == 0) return;
-
-        var result = results.First();
-        if (!FileService.TryResolveScopedFileName(result.FilePath, "temp", _iconTempCtx, out var safeName))
-        {
-            return;
-        }
-
-        try
-        {
-            using var stream = FileService.OpenRead("temp", _iconTempCtx, safeName);
-            if (stream == null) return;
-            using var ms = new MemoryStream();
-            stream.CopyTo(ms);
-            var (optimizedBytes, mimeType) = ImageService.OptimizeImage(ms.ToArray(), maxDimension: 256);
-            var base64 = Convert.ToBase64String(optimizedBytes);
-            Profile.IconBase64 = $"data:{mimeType};base64,{base64}";
-            Profile.IconVersion++;
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add(string.Format(Loc["Error processing icon: {0}"].Value, ex.Message), Severity.Error);
-        }
-        finally
-        {
-            FileService.CleanTempContext(_iconTempCtx);
+            FileService.CleanTempContext(tempCtx);
             StateHasChanged();
         }
     }
@@ -2417,17 +2306,27 @@
     }
 
     // --- Push Notification Methods ---
-    private void GenerateVapidKeys()
+    private async Task GenerateVapidKeys()
+    {
+        if (await RequireManageSettingsAsync() == null) return;
+        PersistFreshVapidKeys();
+        Snackbar.Add(Loc["VAPID keys generated! Push notifications are now enabled."].Value, Severity.Success);
+    }
+
+    private void PersistFreshVapidKeys()
     {
         var (publicKey, privateKey) = WebPushService.GenerateVapidKeys();
+        var persistedProfile = Db.CompanyProfile.Get().DeepClone();
+        persistedProfile.VapidPublicKey = publicKey;
+        persistedProfile.VapidPrivateKey = privateKey;
+        Db.CompanyProfile.Save(persistedProfile);
         Profile.VapidPublicKey = publicKey;
         Profile.VapidPrivateKey = privateKey;
-        Db.CompanyProfile.Save(Profile);
-        Snackbar.Add(Loc["VAPID keys generated! Push notifications are now enabled."].Value, Severity.Success);
     }
 
     private async Task RegenerateVapidKeys()
     {
+        if (await RequireManageSettingsAsync() == null) return;
         var result = await DialogService.ShowMessageBoxAsync(
             Loc["Regenerate VAPID Keys?"].Value,
             Loc["This will invalidate all existing push subscriptions. Users will need to re-enable notifications in their browser."].Value,
@@ -2435,6 +2334,7 @@
 
         if (result == true)
         {
+            if (await RequireManageSettingsAsync() == null) return;
             // Delete all existing subscriptions
             var allSessionsWithPush = Db.DeviceSessions.GetAll().Where(s => s.HasPush).ToList();
             foreach (var session in allSessionsWithPush)
@@ -2442,7 +2342,7 @@
                 Db.DeviceSessions.ClearPushFields(session);
             }
 
-            GenerateVapidKeys();
+            PersistFreshVapidKeys();
             Snackbar.Add(Loc["Keys regenerated. All existing subscriptions have been cleared."].Value, Severity.Warning);
         }
     }
@@ -2476,7 +2376,7 @@
         return null;
     }
 
-    private void SelectModuleTab(SettingsTabContribution tab)
+    private async Task SelectModuleTabAsync(SettingsTabContribution tab)
     {
         if (!string.IsNullOrEmpty(tab.NavigateHref))
         {
@@ -2484,7 +2384,7 @@
             return;
         }
         _activeModuleTabKey = tab.TabKey;
-        UpdateActiveTab(6);
+        await UpdateActiveTabAsync(6);
     }
 
     private string GetActiveTabName()
@@ -2497,10 +2397,14 @@
             0 => string.Format(Loc["{0} Profile"].Value, AppLabels.Company),
             4 => Loc["Backups & Restore"].Value,
             5 => Loc["Permission Groups"].Value,
-            7 => Loc["Chat Settings"].Value,
+            7 => Loc["Chat"].Value,
             8 => Loc["System Setup"].Value,
             9 => Loc["Server Logs"].Value,
-            10 => Loc["Features"].Value,
+            10 => Loc["Other Features"].Value,
+            11 => Loc["Silos & Privacy"].Value,
+            12 => Loc["Login & Identity"].Value,
+            13 => Loc["External Sharing"].Value,
+            14 => Loc["Albums"].Value,
             _ => string.Format(Loc["{0} Profile"].Value, AppLabels.Company)
         };
     }
@@ -2519,6 +2423,10 @@
             8 => Icons.Material.Filled.SettingsApplications,
             9 => Icons.Material.Filled.Terminal,
             10 => Icons.Material.Filled.Extension,
+            11 => Icons.Material.Filled.Hub,
+            12 => Icons.Material.Filled.Login,
+            13 => Icons.Material.Filled.Share,
+            14 => Icons.Material.Filled.PhotoLibrary,
             _ => Icons.Material.Filled.Business
         };
     }
@@ -2548,15 +2456,6 @@
             _systemConfig.ProviderType = newType;
             StateHasChanged();
         }
-        else
-        {
-            // Force Blazor to sync the old value back to the component
-            var old = _systemConfig.ProviderType;
-            _systemConfig.ProviderType = newType;
-            await Task.Yield();
-            _systemConfig.ProviderType = old;
-            StateHasChanged();
-        }
     }
 
     private async Task SaveSystemSetup()
@@ -2578,8 +2477,20 @@
             _systemConfig.ClientId = persistedConfig.ClientId;
             _systemConfig.ClientSecret = persistedConfig.ClientSecret;
             _systemConfig.EnableAutoUpdate = persistedConfig.EnableAutoUpdate;
+            _systemConfig.ServerPublicUrl = persistedConfig.ServerPublicUrl;
 
             PreserveRestrictedProfileFields(Profile, Db.CompanyProfile.Get());
+        }
+        else if (!string.IsNullOrWhiteSpace(_systemConfig.ServerPublicUrl))
+        {
+            var rawPublicUrl = _systemConfig.ServerPublicUrl.Trim();
+            var parsedPublicUri = ServerUrlResolver.TryParseHttpAuthorityUri(rawPublicUrl);
+            if (parsedPublicUri == null || rawPublicUrl.IndexOfAny(['\r', '\n']) >= 0)
+            {
+                Snackbar.Add(Loc["Server Public URL must be a valid http:// or https:// URL."].Value, Severity.Error);
+                return;
+            }
+            _systemConfig.ServerPublicUrl = parsedPublicUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
         }
 
         if (!string.IsNullOrWhiteSpace(_systemConfig.Authority))
@@ -2613,11 +2524,17 @@
 
         bool publicUrlChanged = _systemConfig.ServerPublicUrl != _initialSystemConfig.ServerPublicUrl;
 
+        // Preserve immediately-persisted reusable server access codes so saving other fields never clobbers live additions/deletions
+        var persistedSocialCodes = Db.CompanyProfile.Get().Auth.SocialAuth;
+        Profile.Auth.SocialAuth.ServerAccessCodes = persistedSocialCodes.ServerAccessCodes.DeepClone();
+        Profile.Auth.SocialAuth.ServerAccessCodeHash = persistedSocialCodes.ServerAccessCodeHash;
+        Profile.Auth.SocialAuth.EncryptedServerAccessCode = persistedSocialCodes.EncryptedServerAccessCode;
+
         // 1. Save both configs
         Db.SystemConfigs.Save(_systemConfig);
         Db.CompanyProfile.Save(Profile);
 
-        if (Profile.Time?.TimeSource == TimeConfig.SourceNtp)
+        if (liveUser.IsEffectiveAdmin && Profile.Time?.TimeSource == TimeConfig.SourceNtp)
         {
             _ = Task.Run(async () =>
             {
@@ -2694,6 +2611,7 @@
     private bool _isNtpSyncing;
     private async Task SyncNtpNowAsync()
     {
+        if (!await RequireEffectiveAdminAsync()) return;
         _isNtpSyncing = true;
         try
         {

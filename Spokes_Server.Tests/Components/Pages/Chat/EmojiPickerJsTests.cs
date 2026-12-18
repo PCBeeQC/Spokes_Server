@@ -74,6 +74,24 @@ public sealed class EmojiPickerJsTests : IDisposable
             assert.deepEqual(mod.promoteRecent(['a', 'b', 'c'], 'd', 3), ['d', 'a', 'b']);
             assert.deepEqual(mod.promoteRecent(null, 'x', 5), ['x']);
 
+            // 5. GIF search normalization, auto-search min-length guard, and bounded LRU/TTL cache.
+            assert.equal(mod.normalizeGifQuery('  Happy   Cat  '), 'happy cat');
+            assert.equal(mod.shouldAutoSearchGif(''), false);
+            assert.equal(mod.shouldAutoSearchGif(' a '), false);
+            assert.equal(mod.shouldAutoSearchGif('ok'), true);
+            assert.equal(mod.shouldAutoSearchGif('  hi  '), true);
+
+            const gifCache = mod.createGifSearchCache(2, 1000);
+            gifCache.set('cat|p1', { results: [{ url: 'https://cdn.example.test/1.webp' }] }, 100);
+            gifCache.set('dog|p1', { results: [{ url: 'https://cdn.example.test/2.webp' }] }, 200);
+            // Touch 'cat|p1' so 'dog|p1' becomes the oldest entry before eviction.
+            assert.deepEqual(gifCache.get('cat|p1', 300), { results: [{ url: 'https://cdn.example.test/1.webp' }] });
+            gifCache.set('fox|p1', { results: [{ url: 'https://cdn.example.test/3.webp' }] }, 400);
+            assert.equal(gifCache.size, 2);
+            assert.equal(gifCache.get('dog|p1', 500), null, 'least-recently-used entry evicted');
+            assert.ok(gifCache.get('cat|p1', 500), 'recently used entry kept');
+            assert.equal(gifCache.get('cat|p1', 1200), null, 'expired entry returns null');
+
             console.log('EMOJI_PICKER_JS_OK');
             """;
 

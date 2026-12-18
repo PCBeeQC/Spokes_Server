@@ -35,7 +35,7 @@ window.getCroppedImage = (elementId, width) => {
         imageSmoothingQuality: 'high'
     });
     
-    return canvas ? canvas.toDataURL("image/jpeg", 0.9) : null;
+    return canvas ? canvas.toDataURL("image/png") : null;
 };
 
 window.destroyCropper = (elementId) => {

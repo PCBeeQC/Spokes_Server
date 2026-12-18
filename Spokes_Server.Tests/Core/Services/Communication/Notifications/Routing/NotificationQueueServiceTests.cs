@@ -33,89 +33,36 @@ public class NotificationQueueServiceTests : IDisposable
 
     #region IsWithinSchedule Tests
 
-    [Fact]
-    public void IsWithinSchedule_ScheduleDisabled_ReturnsTrue()
+    [Theory]
+    [InlineData(false, false, false, 8, 17, true)]   // Schedule disabled -> allowed
+    [InlineData(true, false, false, 8, 17, false)]   // Enabled, day disabled -> blocked
+    [InlineData(true, false, true, 0, 24, true)]     // Enabled, all hours allowed -> allowed
+    [InlineData(true, false, true, 0, 0, false)]     // Enabled, zero hours allowed -> blocked
+    [InlineData(true, true, false, 8, 17, true)]     // Enabled, empty day list (null match) -> allowed
+    public void IsWithinSchedule_EvaluatesBasicScheduleFlags(
+        bool scheduleEnabled,
+        bool emptyDayList,
+        bool dayEnabled,
+        int startHour,
+        int endHour,
+        bool expected)
     {
-        // Arrange
-        var employee = new Employee { NotificationScheduleEnabled = false };
-
-        // Act
-        var result = _service.IsWithinSchedule(employee);
-
-        // Assert
-        Assert.True(result);
-    }
-
-    [Fact]
-    public void IsWithinSchedule_EnabledButDayDisabled_ReturnsFalse()
-    {
-        // Arrange
-        var employee = new Employee { NotificationScheduleEnabled = true };
-        foreach (var day in employee.NotificationSchedule)
+        var employee = new Employee { NotificationScheduleEnabled = scheduleEnabled };
+        if (emptyDayList)
         {
-            day.IsEnabled = false;
+            employee.NotificationSchedule = [];
+        }
+        else
+        {
+            foreach (var day in employee.NotificationSchedule)
+            {
+                day.IsEnabled = dayEnabled;
+                day.StartHour = startHour;
+                day.EndHour = endHour;
+            }
         }
 
-        // Act
-        var result = _service.IsWithinSchedule(employee);
-
-        // Assert
-        Assert.False(result);
-    }
-
-    [Fact]
-    public void IsWithinSchedule_EnabledAndAllHoursAllowed_ReturnsTrue()
-    {
-        // Arrange
-        var employee = new Employee { NotificationScheduleEnabled = true };
-        foreach (var day in employee.NotificationSchedule)
-        {
-            day.IsEnabled = true;
-            day.StartHour = 0;
-            day.EndHour = 24;
-        }
-
-        // Act
-        var result = _service.IsWithinSchedule(employee);
-
-        // Assert
-        Assert.True(result);
-    }
-
-    [Fact]
-    public void IsWithinSchedule_EnabledAndNoHoursAllowed_ReturnsFalse()
-    {
-        // Arrange
-        var employee = new Employee { NotificationScheduleEnabled = true };
-        foreach (var day in employee.NotificationSchedule)
-        {
-            day.IsEnabled = true;
-            day.StartHour = 0;
-            day.EndHour = 0;
-        }
-
-        // Act
-        var result = _service.IsWithinSchedule(employee);
-
-        // Assert
-        Assert.False(result);
-    }
-
-    [Fact]
-    public void IsWithinSchedule_NullScheduleDay_ReturnsTrue()
-    {
-        // Arrange
-        var employee = new Employee 
-        { 
-            NotificationScheduleEnabled = true,
-            NotificationSchedule = [] // Empty list, so FirstOrDefault returns null
-        };
-
-        // Act
-        var result = _service.IsWithinSchedule(employee);
-
-        // Assert
-        Assert.True(result);
+        Assert.Equal(expected, _service.IsWithinSchedule(employee));
     }
 
     [Theory]
@@ -238,21 +185,6 @@ public class NotificationQueueServiceTests : IDisposable
     #region Enqueue Tests
 
     [Fact]
-    public void Enqueue_ValidNotification_AddsToQueue()
-    {
-        // Arrange
-        var notification = new QueuedNotification { UserId = "user1", Title = "Test" };
-
-        // Act
-        _service.Enqueue(notification);
-
-        // Assert
-        Assert.Equal(1, _service.GetQueuedCount("user1"));
-        var userIds = _service.GetQueuedUserIds();
-        Assert.Contains("user1", userIds);
-    }
-
-    [Fact]
     public void Enqueue_MultipleNotificationsSameUser_AddsToSameQueue()
     {
         // Arrange
@@ -265,6 +197,7 @@ public class NotificationQueueServiceTests : IDisposable
 
         // Assert
         Assert.Equal(2, _service.GetQueuedCount("user1"));
+        Assert.Contains("user1", _service.GetQueuedUserIds());
     }
 
     #endregion
@@ -290,30 +223,21 @@ public class NotificationQueueServiceTests : IDisposable
     [Fact]
     public void DequeueAll_NonExistingUser_ReturnsEmptyList()
     {
-        // Arrange
+        Assert.Empty(_service.GetQueuedUserIds());
+        Assert.Equal(0, _service.GetQueuedCount("missing_user"));
+
         _service.Enqueue(new QueuedNotification { UserId = "user2", Title = "Test2" });
 
-        // Act
         var result = _service.DequeueAll("user1");
 
-        // Assert
         Assert.Empty(result);
+        Assert.Equal(0, _service.GetQueuedCount("user1"));
         Assert.Equal(1, _service.GetQueuedCount("user2"));
     }
 
     #endregion
 
     #region GetQueuedUserIds Tests
-
-    [Fact]
-    public void GetQueuedUserIds_EmptyQueue_ReturnsEmpty()
-    {
-        // Act
-        var result = _service.GetQueuedUserIds();
-
-        // Assert
-        Assert.Empty(result);
-    }
 
     [Fact]
     public void GetQueuedUserIds_MultipleUsers_ReturnsAllKeys()
@@ -330,20 +254,6 @@ public class NotificationQueueServiceTests : IDisposable
         Assert.Equal(2, result.Count);
         Assert.Contains("user1", result);
         Assert.Contains("user2", result);
-    }
-
-    #endregion
-
-    #region GetQueuedCount Tests
-
-    [Fact]
-    public void GetQueuedCount_NonExistingUser_ReturnsZero()
-    {
-        // Act
-        var count = _service.GetQueuedCount("missing_user");
-
-        // Assert
-        Assert.Equal(0, count);
     }
 
     #endregion
@@ -808,10 +718,12 @@ public class NotificationQueueServiceTests : IDisposable
                 config,
                 companyRepo);
 
+            // Encrypted E2EE preview body is kept strictly in memory and NEVER persisted to disk;
+            // restoring from disk falls back to MaskedBody ("🔒 New Secure Message").
             var restored = Assert.Single(service2.DequeueAll("emp-secret-user"));
             var restoredReq = restored.ToPushNotificationRequest();
             Assert.Equal("Confidential Merger Chat", restoredReq.Title);
-            Assert.Equal("Decrypted E2EE message text", restoredReq.Body);
+            Assert.Equal("🔒 New Secure Message", restoredReq.Body);
             Assert.Equal("🔒 New Secure Message", restoredReq.MaskedBody);
             Assert.True(restoredReq.IsEncrypted);
             Assert.Equal("custom-chime.mp3", restoredReq.Sound);

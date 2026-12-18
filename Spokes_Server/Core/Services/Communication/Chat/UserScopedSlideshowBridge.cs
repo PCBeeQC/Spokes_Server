@@ -1,6 +1,7 @@
 namespace Spokes_Server.Core.Services.Communication.Chat;
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,10 +26,12 @@ public class UserScopedSlideshowBridge : ISlideshowFileBridge
     private readonly Employee _user;
     private readonly string _albumId;
     private readonly string? _plainAlbumKey;
-    private readonly Dictionary<string, string> _allowedMedia; // mediaId -> fileName
+    private readonly ConcurrentDictionary<string, string> _allowedMedia; // mediaId -> fileName
     private readonly string? _sessionId;
     private readonly string? _hostDeviceSessionId;
     private readonly bool _requiresUnlockedVault;
+
+    internal string? PlainAlbumKey => _plainAlbumKey;
 
     public UserScopedSlideshowBridge(
         IServiceProvider serviceProvider,
@@ -44,10 +47,49 @@ public class UserScopedSlideshowBridge : ISlideshowFileBridge
         _user = user ?? throw new ArgumentNullException(nameof(user));
         _albumId = albumId ?? throw new ArgumentNullException(nameof(albumId));
         _plainAlbumKey = plainAlbumKey;
-        _allowedMedia = allowedMedia ?? throw new ArgumentNullException(nameof(allowedMedia));
+        _allowedMedia = new ConcurrentDictionary<string, string>(
+            allowedMedia ?? throw new ArgumentNullException(nameof(allowedMedia)),
+            StringComparer.Ordinal);
         _sessionId = sessionId;
         _hostDeviceSessionId = hostDeviceSessionId;
         _requiresUnlockedVault = requiresUnlockedVault;
+    }
+
+    /// <summary>
+    /// Synchronizes the bridge's allowed media map against the live album when new photos/videos
+    /// are uploaded (including via Event Album guest links) or removed while the TV slideshow is active.
+    /// </summary>
+    public void RefreshAllowedMedia(Spokes_Server.Core.Models.Communication.Album album)
+    {
+        if (album == null || !string.Equals(album.Id, _albumId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var liveMap = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (album.Media != null)
+        {
+            foreach (var media in album.Media)
+            {
+                if (!string.IsNullOrWhiteSpace(media.Id) && !string.IsNullOrWhiteSpace(media.FilePath))
+                {
+                    liveMap[media.Id] = System.IO.Path.GetFileName(media.FilePath.Split('?', '#')[0]);
+                }
+            }
+        }
+
+        foreach (var kvp in liveMap)
+        {
+            _allowedMedia[kvp.Key] = kvp.Value;
+        }
+
+        foreach (var staleKey in _allowedMedia.Keys)
+        {
+            if (!liveMap.ContainsKey(staleKey))
+            {
+                _allowedMedia.TryRemove(staleKey, out _);
+            }
+        }
     }
 
     /// <summary>

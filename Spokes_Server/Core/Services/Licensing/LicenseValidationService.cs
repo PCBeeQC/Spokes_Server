@@ -30,8 +30,6 @@ public class LicenseValidationResult
     public LicenseStatus Status { get; set; }
     public string Message { get; set; } = string.Empty;
     public SpokesLicenseFile? ParsedLicense { get; set; }
-    public string? FirstInstalledVersion { get; set; }
-    public string? MaxAllowedVersion { get; set; }
 }
 
 public class LicenseValidationService
@@ -109,25 +107,6 @@ public class LicenseValidationService
         return IsLicenseActive(result.Status);
     }
 
-
-        public static string CalculateMaxAllowedVersion(string baseVersion, int monthOffset = 2)
-        {
-            if (string.IsNullOrEmpty(baseVersion)) return "vUnknown";
-            string cleanVersion = VersionMetadata.GetCleanVersion(baseVersion);
-            var parts = cleanVersion.Split('.');
-            if (parts.Length >= 2 && int.TryParse(parts[0], out int year) && int.TryParse(parts[1], out int month))
-            {
-                month += monthOffset;
-                while (month > 12)
-                {
-                    month -= 12;
-                    year++;
-                }
-                return $"v{year}.{month}.0";
-            }
-            return "vUnknown";
-        }
-
     /// <summary>
     /// Ensures the server's creation version and id exist. Called once at boot, which saves the config when this returns true.
     /// </summary>
@@ -158,19 +137,13 @@ public class LicenseValidationService
     /// </summary>
     private static LicenseValidationResult EvaluateTrial(ServerConfig? config)
     {
-        string? firstInstalled = config?.DatabaseCreationVersion;
-        // Update gating for unlicensed servers stays version-based (2 months of free updates from the first installed version).
-        string maxAllowed = config != null ? CalculateMaxAllowedVersion(config.DatabaseCreationVersion, 2) : "vUnknown";
-
         var ticket = config != null ? RelayTrialTicketService.GetTicketForCurrentKey(config) : null;
         if (ticket == null || !RelayTrialTicketService.TryGetExpiry(ticket, out var expiresAt))
         {
             return new LicenseValidationResult
             {
                 Status = LicenseStatus.Valid,
-                Message = "Your 2-month free trial of native mobile push notifications starts with the first mobile notification.",
-                FirstInstalledVersion = firstInstalled,
-                MaxAllowedVersion = maxAllowed
+                Message = "Your 2-month free trial of native mobile push notifications starts with the first mobile notification."
             };
         }
 
@@ -179,18 +152,14 @@ public class LicenseValidationService
             return new LicenseValidationResult
             {
                 Status = LicenseStatus.Valid,
-                Message = $"Your free trial of native mobile push notifications is active until {expiresAt:yyyy-MM-dd}.",
-                FirstInstalledVersion = firstInstalled,
-                MaxAllowedVersion = maxAllowed
+                Message = $"Your free trial of native mobile push notifications is active until {expiresAt:yyyy-MM-dd}."
             };
         }
 
         return new LicenseValidationResult
         {
             Status = LicenseStatus.Expired,
-            Message = $"Your 2-month free trial for the Spokes Push Relay expired on {expiresAt:yyyy-MM-dd}.",
-            FirstInstalledVersion = firstInstalled,
-            MaxAllowedVersion = maxAllowed
+            Message = $"Your 2-month free trial for the Spokes Push Relay expired on {expiresAt:yyyy-MM-dd}."
         };
     }
 
@@ -254,8 +223,6 @@ public class LicenseValidationService
                     _cachedSignatureCheck = Tuple.Create<string, SpokesLicenseFile?, LicenseValidationResult?>(jsonPayload, license, null);
                 }
 
-                string maxPaidAllowed = $"v{license.ValidForUpdatesUntil.Year}.{license.ValidForUpdatesUntil.Month}.0";
-
                 // Date Validation Logic: License gives access to Push Relay until ValidForUpdatesUntil
                 if (license.ValidForUpdatesUntil < DateTime.UtcNow)
                 {
@@ -263,8 +230,7 @@ public class LicenseValidationService
                     { 
                         Status = LicenseStatus.Expired, 
                         Message = $"Your Spokes license expired on {license.ValidForUpdatesUntil:yyyy-MM-dd}.", 
-                        ParsedLicense = license, 
-                        MaxAllowedVersion = maxPaidAllowed 
+                        ParsedLicense = license
                     };
                 }
 
@@ -272,8 +238,7 @@ public class LicenseValidationService
                 { 
                     Status = LicenseStatus.Valid, 
                     Message = "Spokes license is active.", 
-                    ParsedLicense = license, 
-                    MaxAllowedVersion = maxPaidAllowed 
+                    ParsedLicense = license
                 };
             }
             catch (Exception ex)

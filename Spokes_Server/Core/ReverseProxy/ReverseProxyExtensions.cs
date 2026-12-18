@@ -105,10 +105,12 @@ public static class ReverseProxyExtensions
         var configuredEntries = EnumerateConfiguredProxyEntries(configuration).ToList();
         if (configuredEntries.Count == 0)
         {
-            // Default to RFC 1918 + IPv6 ULA private networks (Docker bridges, NPM, Caddy, Traefik, Cloudflare Tunnel)
-            // with ForwardLimit = 1 so the rightmost hop added by a local/Docker reverse proxy works out of the box.
+            // Default to RFC 1918 + RFC 6598 (Tailscale/Headscale/NetBird/WireGuard mesh) + IPv6 ULA private networks
+            // (Docker bridges, NPM, Caddy, Traefik, Cloudflare Tunnel, VPS-to-home mesh proxies) with ForwardLimit = 1
+            // so the rightmost hop added by a local/Docker/mesh reverse proxy works out of the box.
             // Admins exposing port 8080 directly without a proxy can set SPOKES_TRUSTED_PROXIES=loopback (or none).
             options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("10.0.0.0"), 8));
+            options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("100.64.0.0"), 10));
             options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("172.16.0.0"), 12));
             options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("192.168.0.0"), 16));
             options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Parse("fc00::"), 7));

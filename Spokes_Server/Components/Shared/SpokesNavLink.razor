@@ -1,0 +1,28 @@
+<div class="spokes-nav-link-wrap">
+    <MudNavLink Href="@Href" Match="@Match" Icon="@Icon">
+        <div class="spokes-nav-link-content">
+            <span class="spokes-nav-link-title">@Title</span>
+            @if (BadgeCount > 0)
+            {
+                <NotificationBadge Count="@BadgeCount" MaxCount="@MaxBadgeCount" Class="spokes-nav-badge-expanded" />
+            }
+            @TrailingContent
+        </div>
+    </MudNavLink>
+    @if (BadgeCount > 0)
+    {
+        <NotificationBadge Count="@BadgeCount" MaxCount="@MaxBadgeCount" Small="true" Class="spokes-nav-badge-mini" aria-hidden="true" />
+    }
+</div>
+
+@* Styles live in wwwroot/css/app.css: rendered once per nav link item (AGENTS.md §3). *@
+
+@code {
+    [Parameter] public string Href { get; set; } = "";
+    [Parameter] public NavLinkMatch Match { get; set; } = NavLinkMatch.Prefix;
+    [Parameter] public string Icon { get; set; } = "";
+    [Parameter] public string Title { get; set; } = "";
+    [Parameter] public int BadgeCount { get; set; } = 0;
+    [Parameter] public int MaxBadgeCount { get; set; } = 99;
+    [Parameter] public RenderFragment? TrailingContent { get; set; }
+}

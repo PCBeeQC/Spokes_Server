@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Spokes_Server.Aggregate;
 using Spokes_Server.Core.Data.Repositories.HR;
-using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Modules;
 using Spokes_Server.Core.Services.Identity;
 using Spokes_Server.Core.Services.Security;
@@ -17,7 +16,9 @@ public enum SearchResultCategory
     Quote,
     Invoice,
     PurchaseOrder,
-    ExpenseReport
+    ExpenseReport,
+    Board,
+    BoardCard
 }
 
 public class SearchResult

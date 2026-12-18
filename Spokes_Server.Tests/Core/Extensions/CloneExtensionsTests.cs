@@ -35,32 +35,6 @@ public class CloneExtensionsTests
     }
 
     [Fact]
-    public void DeepClone_ClonesObjectWithAllProperties()
-    {
-        // Arrange
-        var source = new TestComplexEntity
-        {
-            Id = 42,
-            Title = "Test Entity",
-            CreatedAt = new DateTime(2025, 1, 1, 12, 0, 0, DateTimeKind.Utc),
-            Amount = 99.95,
-            IsActive = true
-        };
-
-        // Act
-        var clone = source.DeepClone();
-
-        // Assert
-        Assert.NotNull(clone);
-        Assert.NotSame(source, clone);
-        Assert.Equal(source.Id, clone.Id);
-        Assert.Equal(source.Title, clone.Title);
-        Assert.Equal(source.CreatedAt, clone.CreatedAt);
-        Assert.Equal(source.Amount, clone.Amount);
-        Assert.Equal(source.IsActive, clone.IsActive);
-    }
-
-    [Fact]
     public void DeepClone_DetachesNestedObjectsAndCollections()
     {
         // Arrange

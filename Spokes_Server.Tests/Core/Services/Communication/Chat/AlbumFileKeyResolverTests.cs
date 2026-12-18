@@ -165,6 +165,7 @@ public class AlbumFileKeyResolverTests : IDisposable
         _channels.Save(new ChatChannel { Id = "c_public_unenc", ChannelType = ChatChannelType.General, IsEncrypted = false });
 
         // Album shared to an unencrypted public channel legitimately permits Escrow decryption
+        var realCrypto = new CryptoService();
         _albums.Save(new Album
         {
             Id = "alb_pub_escrow",
@@ -174,7 +175,7 @@ public class AlbumFileKeyResolverTests : IDisposable
             EncryptedAlbumKeys = new Dictionary<string, string>
             {
                 ["u_vault_owner"] = "cipher_o",
-                ["Escrow"] = "cipher_escrow"
+                ["Escrow"] = realCrypto.EncryptRsa(realCrypto.GenerateAesKeyBase64(), _escrow.EscrowPublicKey!)
             }
         });
         Assert.Equal("tok_key", _resolver.ResolveDownloadKey("alb_pub_escrow", viewer, "tok_key").EncryptionKey);

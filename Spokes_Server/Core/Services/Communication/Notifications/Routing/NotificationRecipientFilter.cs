@@ -39,7 +39,7 @@ public class NotificationRecipientFilter
             return false;
         }
 
-        var notifLevel = _readStates.GetNotificationLevel(employee.Id, channel.Id, channel.ChannelType.ToString(), channel.IsVoiceChannel);
+        var notifLevel = _readStates.GetNotificationLevel(employee.Id, channel);
         if (notifLevel == ChatNotificationLevel.None)
         {
             return false;
@@ -52,6 +52,26 @@ public class NotificationRecipientFilter
         }
 
         return true;
+    }
+
+    public virtual bool ShouldNotifyArrival([NotNullWhen(true)] Employee? employee, Employee sender, ChatChannel channel)
+    {
+        if (employee == null ||
+            !employee.IsActive ||
+            employee.IsBanned ||
+            employee.IsSuspended ||
+            !employee.ChatNotificationsEnabled)
+        {
+            return false;
+        }
+
+        if (employee.BlockedUserIds?.Contains(sender.Id) == true)
+        {
+            return false;
+        }
+
+        var notifLevel = _readStates.GetNotificationLevel(employee.Id, channel);
+        return notifLevel != ChatNotificationLevel.None;
     }
 
     public virtual bool ShouldNotifyReaction([NotNullWhen(true)] Employee? originalSender, Employee reactionSender)

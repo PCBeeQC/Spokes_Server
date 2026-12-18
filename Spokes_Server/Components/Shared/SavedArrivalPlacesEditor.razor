@@ -1,0 +1,319 @@
+@using Spokes_Server.Core.Models.Communication
+@using Spokes_Server.Components.Dialogs.Common
+@inherits SpokesComponentBase
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject IDialogService DialogService
+
+<div class="d-flex flex-column gap-3">
+    @if (_loading)
+    {
+        <div class="d-flex align-center gap-2 py-2">
+            <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">@Loc["Checking device capabilities..."]</MudText>
+        </div>
+    }
+    else if (!_capabilities.IsNativeSupported)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Icon="@Icons.Material.Filled.Smartphone">
+            <MudText Typo="Typo.body2">
+                @Loc["Saved Home Wi-Fi and arrival zones are saved only to your phone."]
+            </MudText>
+        </MudAlert>
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+            @Loc["Your saved Home Wi-Fi names and arrival zones stay 100% on this phone and are never uploaded to the server."]
+        </MudText>
+
+        @if (_places.Count == 0)
+        {
+            <MudPaper Outlined="true" Class="pa-3 text-center">
+                <MudIcon Icon="@Icons.Material.Filled.HomeWork" Size="Size.Medium" Style="color: var(--mud-palette-text-secondary);" Class="mb-1" />
+                <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["No saved places yet"]</MudText>
+                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="d-block mt-1">
+                    @Loc["While you are at home, tap below to save your current Home Wi-Fi and arrival zone on this device."]
+                </MudText>
+            </MudPaper>
+        }
+        else
+        {
+            <MudStack Spacing="2">
+                @foreach (var place in _places)
+                {
+                    <MudPaper @key="place.Id" Outlined="true" Class="pa-2 px-3 d-flex align-center justify-space-between gap-2">
+                        <div class="d-flex flex-column" style="min-width: 0;">
+                            <div class="d-flex align-center gap-1">
+                                <MudText Typo="Typo.body2" Style="font-weight: 600;">@place.Name</MudText>
+                                @if (place.IsDefault)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Text" Class="ma-0 px-1" Style="height: 20px; font-size: 0.68rem;">
+                                        @Loc["Default"]
+                                    </MudChip>
+                                }
+                            </div>
+                            <div class="d-flex flex-wrap align-center gap-2 mt-1">
+                                @if (place.HasWifi)
+                                {
+                                    <span class="d-inline-flex align-center gap-1" style="font-size: 0.72rem; color: var(--mud-palette-text-secondary);">
+                                        <MudIcon Icon="@Icons.Material.Filled.Wifi" Style="font-size: 0.85rem;" />
+                                        @Loc["Home Wi-Fi"]
+                                    </span>
+                                }
+                                @if (place.HasGeofence)
+                                {
+                                    <span class="d-inline-flex align-center gap-1" style="font-size: 0.72rem; color: var(--mud-palette-text-secondary);">
+                                        <MudIcon Icon="@Icons.Material.Filled.Radar" Style="font-size: 0.85rem;" />
+                                        @Loc["On-device zone"]
+                                    </span>
+                                }
+                            </div>
+                        </div>
+
+                        <div class="d-flex align-center flex-shrink-0">
+                            @if (!place.IsDefault)
+                            {
+                                <MudTooltip Text="@Loc["Set as default"]">
+                                    <MudIconButton Icon="@Icons.Material.Outlined.StarBorder"
+                                                   Size="Size.Small"
+                                                   Color="Color.Default"
+                                                   Disabled="_busy"
+                                                   OnClick="@(() => SetDefaultPlaceAsync(place))" />
+                                </MudTooltip>
+                            }
+                            <MudTooltip Text="@Loc["Remove place"]">
+                                <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline"
+                                               Size="Size.Small"
+                                               Color="Color.Error"
+                                               Disabled="_busy"
+                                               OnClick="@(() => DeletePlaceAsync(place.Id))" />
+                            </MudTooltip>
+                        </div>
+                    </MudPaper>
+                }
+            </MudStack>
+        }
+
+        @if (_capturingDraft != null)
+        {
+            <MudPaper Outlined="true" Class="pa-3 d-flex flex-column gap-2" Style="border-color: var(--mud-palette-primary);">
+                <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@Loc["Name This Place"]</MudText>
+                <MudTextField @bind-Value="_newPlaceName"
+                              Label="@Loc["Place Name"]"
+                              Placeholder="@Loc["e.g., Home, Mom's House, Cabin"]"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              MaxLength="@ArrivalCheckIn.MaxPlaceLabelLength"
+                              Immediate="true" />
+                <div class="d-flex flex-wrap gap-2">
+                    @if (_capturingDraft.HasWifi)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Wifi">
+                            @Loc["Home Wi-Fi captured"]
+                        </MudChip>
+                    }
+                    @if (_capturingDraft.HasGeofence)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Radar">
+                            @Loc["Arrival zone captured"]
+                        </MudChip>
+                    }
+                </div>
+                <div class="d-flex justify-end gap-2 mt-1">
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="CancelCapture">@Loc["Cancel"]</MudButton>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="@(_busy || string.IsNullOrWhiteSpace(_newPlaceName))" OnClick="SaveCapturedPlaceAsync">
+                        @Loc["Save Place"]
+                    </MudButton>
+                </div>
+            </MudPaper>
+        }
+        else
+        {
+            <div class="d-flex flex-wrap gap-2">
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.MyLocation"
+                           Disabled="_busy"
+                           OnClick="CaptureCurrentPlaceAsync">
+                    @(_places.Count == 0 ? Loc["Save Current Spot as Home"] : Loc["Add Current Spot"])
+                </MudButton>
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Map"
+                           Disabled="_busy"
+                           OnClick="OpenMapPickerAsync">
+                    @Loc["Pick on Map"]
+                </MudButton>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public EventCallback<List<SavedArrivalPlaceDto>> OnPlacesChanged { get; set; }
+
+    private bool _loading = true;
+    private bool _busy;
+    private ArrivalNativeCapabilities _capabilities = new();
+    private List<SavedArrivalPlaceDto> _places = [];
+    private CapturedArrivalPlaceDto? _capturingDraft;
+    private string _newPlaceName = "Home";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        await LoadAsync();
+    }
+
+    public async Task LoadAsync()
+    {
+        _loading = true;
+        StateHasChanged();
+
+        try
+        {
+            _capabilities = await JS.InvokeAsync<ArrivalNativeCapabilities>("SpokesBridge.arrival.getCapabilities");
+            if (_capabilities.IsNativeSupported)
+            {
+                _places = await JS.InvokeAsync<List<SavedArrivalPlaceDto>>("SpokesBridge.arrival.getPlaceSummaries") ?? [];
+            }
+        }
+        catch
+        {
+            _capabilities = new ArrivalNativeCapabilities { IsNativeSupported = false };
+            _places = [];
+        }
+        finally
+        {
+            _loading = false;
+            await SafeInvokeAsync(StateHasChanged);
+            await OnPlacesChanged.InvokeAsync(_places);
+        }
+    }
+
+    private async Task CaptureCurrentPlaceAsync()
+    {
+        _busy = true;
+        try
+        {
+            var perm = await JS.InvokeAsync<ArrivalPermissionResultDto>("SpokesBridge.arrival.requestPermissions");
+            if (perm == null || !perm.Granted)
+            {
+                Snackbar.Add(Loc["Location permission is needed on-device to detect when you reach home. Coordinates never leave your phone."].Value, Severity.Warning);
+                return;
+            }
+
+            var captured = await JS.InvokeAsync<CapturedArrivalPlaceDto>("SpokesBridge.arrival.captureCurrentPlaceDraft");
+            if (captured == null || (!captured.HasGeofence && !captured.HasWifi))
+            {
+                Snackbar.Add(captured?.Error ?? Loc["Could not detect current Wi-Fi or location. Please ensure Wi-Fi or Location is enabled."].Value, Severity.Warning);
+                return;
+            }
+
+            _capturingDraft = captured;
+            _newPlaceName = _places.Count == 0 ? Loc["Home"].Value : string.Empty;
+        }
+        catch
+        {
+            Snackbar.Add(Loc["Could not capture current place on this device."].Value, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task OpenMapPickerAsync()
+    {
+        var parameters = new DialogParameters<ArrivalMapPickerDialog>
+        {
+            { x => x.SetAsDefaultIfFirst, _places.Count == 0 },
+            { x => x.InitialPlaceName, _places.Count == 0 ? Loc["Home"].Value : string.Empty }
+        };
+        var options = new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true };
+        var dialog = await DialogService.ShowAsync<ArrivalMapPickerDialog>(Loc["Pick Location on Map"].Value, parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+        {
+            await LoadAsync();
+        }
+    }
+
+    private async Task CancelCapture()
+    {
+        _capturingDraft = null;
+        _newPlaceName = string.Empty;
+        try { await JS.InvokeVoidAsync("SpokesBridge.arrival.clearCapturedPlaceDraft"); } catch { }
+    }
+
+    private async Task SaveCapturedPlaceAsync()
+    {
+        if (_capturingDraft == null || string.IsNullOrWhiteSpace(_newPlaceName)) return;
+
+        _busy = true;
+        try
+        {
+            var trimmedName = _newPlaceName.Trim();
+            var saved = await JS.InvokeAsync<SavedArrivalPlaceDto?>(
+                "SpokesBridge.arrival.saveCapturedPlaceDraft",
+                trimmedName,
+                _places.Count == 0,
+                150);
+
+            if (saved == null)
+            {
+                Snackbar.Add(Loc["Failed to save place on this device."].Value, Severity.Error);
+                return;
+            }
+
+            _capturingDraft = null;
+            _places = await JS.InvokeAsync<List<SavedArrivalPlaceDto>>("SpokesBridge.arrival.getPlaceSummaries") ?? [];
+            Snackbar.Add(string.Format(Loc["Saved \"{0}\" on this device."].Value, saved.Name), Severity.Success);
+            await OnPlacesChanged.InvokeAsync(_places);
+        }
+        catch
+        {
+            Snackbar.Add(Loc["Failed to save place on this device."].Value, Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task SetDefaultPlaceAsync(SavedArrivalPlaceDto place)
+    {
+        _busy = true;
+        try
+        {
+            await JS.InvokeAsync<bool>("SpokesBridge.arrival.setDefaultPlace", place.Id);
+            _places = await JS.InvokeAsync<List<SavedArrivalPlaceDto>>("SpokesBridge.arrival.getPlaceSummaries") ?? [];
+            await OnPlacesChanged.InvokeAsync(_places);
+        }
+        finally
+        {
+            _busy = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task DeletePlaceAsync(string placeId)
+    {
+        _busy = true;
+        try
+        {
+            await JS.InvokeAsync<bool>("SpokesBridge.arrival.deletePlace", placeId);
+            _places = await JS.InvokeAsync<List<SavedArrivalPlaceDto>>("SpokesBridge.arrival.getPlaceSummaries") ?? [];
+            Snackbar.Add(Loc["Place removed from this device."].Value, Severity.Info);
+            await OnPlacesChanged.InvokeAsync(_places);
+        }
+        finally
+        {
+            _busy = false;
+            await SafeInvokeAsync(StateHasChanged);
+        }
+    }
+}

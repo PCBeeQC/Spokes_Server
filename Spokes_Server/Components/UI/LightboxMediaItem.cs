@@ -23,6 +23,11 @@ public class LightboxMediaItem
     public string? Caption { get; set; }
     public bool CanEditCaption { get; set; }
     public string? AddedByName { get; set; }
+    public string? AddedByAvatarUrl { get; set; }
+    public string? AddedByInitials { get; set; }
+    public string? AddedByColor { get; set; }
+    public bool IsAddedByGuest { get; set; }
+    public bool IsAddedByCurrentUser { get; set; }
     public string? CaptionUpdatedByName { get; set; }
     public DateTime? CaptionUpdatedAtUtc { get; set; }
     public int? ImageWidth { get; set; }
@@ -44,7 +49,11 @@ public class LightboxMediaItem
         !string.IsNullOrWhiteSpace(ExposureSummary) ||
         DateTakenUtc.HasValue;
 
+    public string? ThumbnailUrlOverride { get; set; }
+
     [JsonIgnore]
     public string ThumbnailUrl =>
-        Spokes_Server.Core.Helpers.FileHelper.BuildThumbnailUrl(FilePath, HasServerThumbnail);
+        !string.IsNullOrWhiteSpace(ThumbnailUrlOverride)
+            ? ThumbnailUrlOverride
+            : Spokes_Server.Core.Helpers.FileHelper.BuildThumbnailUrl(FilePath, HasServerThumbnail);
 }

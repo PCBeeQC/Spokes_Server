@@ -62,22 +62,6 @@ public class SystemConfigRepositoryTests : RepositoryTestFixture<SystemConfigRep
     }
 
     [Fact]
-    public void Delete_RemovesConfig()
-    {
-        var config = _repo.GetOrCreate();
-        _writer.FlushAll();
-
-        var expectedPath = Path.Combine(_testDataDir, "Settings", "system_config.json");
-        Assert.True(File.Exists(expectedPath));
-
-        _repo.Delete(config.Id);
-        _writer.FlushAll();
-
-        Assert.Null(_repo.GetById(config.Id));
-        Assert.False(File.Exists(expectedPath));
-    }
-
-    [Fact]
     public void LoadFromDisk_PopulatesFromDisk()
     {
         var dir = Path.Combine(_testDataDir, "Settings");

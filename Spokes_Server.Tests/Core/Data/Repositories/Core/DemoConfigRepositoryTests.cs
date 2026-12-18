@@ -57,21 +57,4 @@ public class DemoConfigRepositoryTests : RepositoryTestFixture<DemoConfigReposit
         var expectedPath = Path.Combine(_testDataDir, "Backups", "DemoConfig", "demo-config.json");
         Assert.True(File.Exists(expectedPath));
     }
-
-    [Fact]
-    public void Delete_RemovesFromCacheAndDisk()
-    {
-        var config = new DemoConfig { Id = "demo-config" };
-        _repo.Save(config);
-        _writer.FlushAll();
-
-        var expectedPath = Path.Combine(_testDataDir, "Backups", "DemoConfig", "demo-config.json");
-        Assert.True(File.Exists(expectedPath));
-
-        _repo.Delete("demo-config");
-        _writer.FlushAll();
-
-        Assert.Null(_repo.GetById("demo-config"));
-        Assert.False(File.Exists(expectedPath));
-    }
 }

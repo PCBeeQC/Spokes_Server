@@ -10,6 +10,7 @@ using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 using Ganss.Xss;
 using Markdown.ColorCode;
+using AngleSharp.Dom;
 
 namespace Spokes_Server.Core.Services.Content;
 
@@ -54,13 +55,67 @@ public class MarkdownSanitizerService
             .Build();
 
         _sanitizer = new HtmlSanitizer();
-        // Allow common attributes used by the app, such as 'class' for formatting/mentions and 'style' for layouts
+        // Allow 'class' strictly for safe Markdig / Markdown.ColorCode / mention classes (never app layout or interactive classes)
         _sanitizer.AllowedAttributes.Add("class");
         _sanitizer.AllowedAttributes.Add("style");
 
-        // Let's ensure target attributes are preserved for autolinks
+        foreach (var cls in AllowedMarkdownClasses)
+        {
+            _sanitizer.AllowedClasses.Add(cls);
+        }
+
+        // Preserve target and rel attributes for autolinks
         _sanitizer.AllowedAttributes.Add("target");
         _sanitizer.AllowedAttributes.Add("rel");
+
+        // Reject protocol-relative (//...) and backslash-prefixed (\\...) URLs on href/src
+        _sanitizer.PostProcessNode += (_, e) =>
+        {
+            if (e.Node is not IElement element)
+            {
+                return;
+            }
+
+            StripUnsafeRelativeUrl(element, "href");
+            StripUnsafeRelativeUrl(element, "src");
+        };
+    }
+
+    private static readonly string[] AllowedMarkdownClasses =
+    [
+        // Spokes mentions & tags rendered before sanitization
+        "mention", "mention-self", "mention-team", "mention-special", "mention-bot",
+        // Markdig advanced extension classes (task lists, footnotes, math, figures)
+        "task-list", "task-list-item", "contains-task-list",
+        "footnotes", "footnote", "footnote-ref", "footnote-back-ref",
+        "math", "math-inline", "math-block",
+        "figure", "figcaption",
+        // Common fenced-code language classes emitted by Markdig when not styled inline by ColorCode
+        "language-text", "language-plaintext", "language-txt", "language-json", "language-xml", "language-yaml", "language-yml",
+        "language-csharp", "language-cs", "language-c", "language-cpp", "language-java", "language-kotlin", "language-swift",
+        "language-javascript", "language-js", "language-typescript", "language-ts", "language-jsx", "language-tsx",
+        "language-python", "language-py", "language-go", "language-rust", "language-rs", "language-ruby", "language-php",
+        "language-html", "language-css", "language-scss", "language-sql", "language-bash", "language-sh", "language-shell",
+        "language-powershell", "language-ps1", "language-dockerfile", "language-docker", "language-markdown", "language-md",
+        "language-diff", "language-ini", "language-toml", "language-http", "language-graphql"
+    ];
+
+    private static void StripUnsafeRelativeUrl(IElement element, string attributeName)
+    {
+        var raw = element.GetAttribute(attributeName);
+        if (string.IsNullOrEmpty(raw))
+        {
+            return;
+        }
+
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith("//", StringComparison.Ordinal) ||
+            trimmed.StartsWith(@"\\", StringComparison.Ordinal) ||
+            trimmed.StartsWith("/\\", StringComparison.Ordinal) ||
+            trimmed.StartsWith(@"\/", StringComparison.Ordinal))
+        {
+            element.RemoveAttribute(attributeName);
+        }
     }
 
     private static readonly ConcurrentDictionary<string, string> _htmlCache = new();

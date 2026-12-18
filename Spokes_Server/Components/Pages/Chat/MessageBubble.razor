@@ -2,8 +2,13 @@
 @using Spokes_Server.Core.Services.UI
 @using Spokes_Server.Core.Services.Communication.Voice
 @using Spokes_Server.Core.Services.Communication.Presence
+@using Microsoft.Extensions.DependencyInjection
+@using Spokes_Server.Core.Modules
 @using static Spokes_Server.Core.Helpers.FileHelper
 @using static Spokes_Server.Components.UI.FileUiHelper
+@inject IDialogService DialogService
+@inject IServiceProvider Services
+@inject IEnumerable<IChatMessageActionProvider> MessageActionProviders
 @inject LinkPreviewService LinkPreviews
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
@@ -11,6 +16,7 @@
 @inject ImageRecoveryService ImageRecovery
 @inject GlobalVoiceService VoiceService
 @inject UserCircuitContext CircuitContext
+@inject Database Db
 @inherits SpokesComponentBase
 
 <div class="w-100 @(!IsGrouped ? "mt-2" : "")">
@@ -19,12 +25,36 @@
 {
     <div class="reply-preview-row" @onclick="@(() => OnScrollToMessage.InvokeAsync(Message.ReplyToId))">
         <div class="reply-spine @(IsGrouped ? "is-grouped" : "")"></div>
-        <EmployeeAvatar Employee="ReplyToSender" Size="Size.Small" ShowPresence="false" Class="chat-reply-avatar" />
+        @if (ReplyToMessage.IsIntegrationMessage)
+        {
+            var replyBotId = ReplyToMessage.IsBotMessage
+                ? Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ExtractBotId(ReplyToMessage.SenderId)
+                : null;
+            var replyWhId = ReplyToMessage.IsWebhookMessage
+                ? Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ExtractWebhookId(ReplyToMessage.SenderId)
+                : null;
+            var replyBot = !string.IsNullOrEmpty(replyBotId) ? Db.BotIntegrations?.GetById(replyBotId) : null;
+            var replyWh = !string.IsNullOrEmpty(replyWhId) ? Db.ChannelWebhooks?.GetById(replyWhId) : null;
+            <IntegrationAvatar Bot="@replyBot"
+                               Webhook="@replyWh"
+                               SenderId="@ReplyToMessage.SenderId"
+                               ProfileColor="@(replyBot?.ProfileColor ?? replyWh?.ProfileColor ?? ReplyToSender?.ProfileColor)"
+                               ExternalAvatarUrl="@ReplyToMessage.IntegrationAvatarUrl"
+                               IsWebhook="@ReplyToMessage.IsWebhookMessage"
+                               Size="Size.Small"
+                               Class="chat-reply-avatar"
+                               Style="width: 16px; height: 16px;"
+                               IconStyle="font-size: 11px;" />
+        }
+        else
+        {
+            <EmployeeAvatar Employee="ReplyToSender" Size="Size.Small" ShowPresence="false" Class="chat-reply-avatar" />
+        }
         <span class="mud-typography mud-typography-caption mt-1 reply-sender-name">
-            @(ReplyToSender?.FullName ?? Loc["Unknown"].Value)
+            @(ReplyToSender?.FullName ?? ReplyToMessage.IntegrationSenderName ?? ReplyToMessage.GuestSenderName ?? Loc["Unknown"].Value)
         </span>
         <span class="mud-typography mud-typography-caption reply-text mt-1">
-            @GetReplyPreview(EffectiveDecryptedReplyContent ?? ReplyToMessage.Content)
+            @(ReplyToMessage.IsDeleted ? Loc["Original message was deleted."].Value : GetReplyPreview(EffectiveDecryptedReplyContent ?? ReplyToMessage.Content))
         </span>
     </div>
 }
@@ -43,8 +73,24 @@
     else
     {
         @* Avatar *@
-        <div class="message-avatar-trigger" @onclick="@(() => { if (!Message.IsGuestMessage) OnAvatarClicked.InvokeAsync(Sender); })" style="@(Message.IsGuestMessage ? "cursor: default;" : null)">
-            <EmployeeAvatar Employee="@Sender" Size="Size.Medium" Class="chat-msg-avatar" />
+        var isNonMemberSender = Message.IsGuestMessage || Message.IsIntegrationMessage;
+        <div class="message-avatar-trigger" @onclick="@(() => { if (!isNonMemberSender) OnAvatarClicked.InvokeAsync(Sender); })" style="@(isNonMemberSender ? "cursor: default;" : null)">
+            @if (Message.IsIntegrationMessage)
+            {
+                <IntegrationAvatar SenderId="@Message.SenderId"
+                                   ProfileColor="@Sender?.ProfileColor"
+                                   HasCustomAvatar="@(Sender?.HasCustomAvatar == true)"
+                                   AvatarVersion="@((int)(Sender?.AvatarVersion ?? 0u))"
+                                   ExternalAvatarUrl="@(Message.IntegrationAvatarUrl ?? Sender?.AvatarBase64)"
+                                   IsWebhook="@Message.IsWebhookMessage"
+                                   Size="Size.Medium"
+                                   Class="chat-msg-avatar"
+                                   Alt="@(Message.IntegrationSenderName ?? Sender?.FullName ?? Loc["Bot"].Value)" />
+            }
+            else
+            {
+                <EmployeeAvatar Employee="@Sender" Size="Size.Medium" Class="chat-msg-avatar" />
+            }
         </div>
     }
 
@@ -52,7 +98,7 @@
         var decryptedContent = EffectiveDecryptedContent;
         var txt = decryptedContent ?? Message.Content ?? "";
         bool isInlineMedia = txt.Contains("![") || txt.Contains(".gif") || txt.Contains("tenor.com") || txt.Contains("giphy.com") || txt.Contains("klipy.com");
-        bool hasVisualMedia = HasMediaAttachments || _linkPreviews.Any() || isInlineMedia;
+        bool hasVisualMedia = HasMediaAttachments || _linkPreviews.Any() || isInlineMedia || (Message.Embeds?.Count > 0);
     }
     <div class="message-content-wrapper @(hasVisualMedia ? "has-media" : "")">
         @* Message Body *@
@@ -60,13 +106,22 @@
             @if (!IsGrouped)
             {
                 @* Header: Name + Time *@
+                var isNonMemberHeader = Message.IsGuestMessage || Message.IsIntegrationMessage;
                 <div class="d-flex align-center gap-2">
-                    <span class="mud-typography mud-typography-subtitle2 message-sender-name" @onclick="@(() => { if (!Message.IsGuestMessage) OnAvatarClicked.InvokeAsync(Sender); })" style="@(Message.IsGuestMessage ? "cursor: default;" : null)">
-                        @(Message.IsGuestMessage ? (!string.IsNullOrWhiteSpace(Message.GuestSenderName) ? Message.GuestSenderName : (Sender?.FullName ?? Loc["Guest"].Value)) : (Sender?.FullName ?? Loc["Unknown User"].Value))
+                    <span class="mud-typography mud-typography-subtitle2 message-sender-name" @onclick="@(() => { if (!isNonMemberHeader) OnAvatarClicked.InvokeAsync(Sender); })" style="@(isNonMemberHeader ? "cursor: default;" : null)">
+                        @(Message.IsIntegrationMessage
+                            ? (!string.IsNullOrWhiteSpace(Message.IntegrationSenderName) ? Message.IntegrationSenderName : (Sender?.FullName ?? Loc["Integration"].Value))
+                            : Message.IsGuestMessage
+                                ? (!string.IsNullOrWhiteSpace(Message.GuestSenderName) ? Message.GuestSenderName : (Sender?.FullName ?? Loc["Guest"].Value))
+                                : (Sender?.FullName ?? Loc["Unknown User"].Value))
                     </span>
                     @if (Message.IsGuestMessage)
                     {
                         <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Class="ma-0" Style="height: 18px; font-size: 0.65rem; padding: 0 6px;">@Loc["Guest"]</MudChip>
+                    }
+                    else if (Message.IsIntegrationMessage)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled" Class="ma-0" Style="height: 18px; font-size: 0.65rem; padding: 0 6px; text-transform: uppercase;">@Loc["Bot"]</MudChip>
                     }
                     <span class="mud-typography mud-typography-caption message-timestamp">
                         @{
@@ -78,14 +133,25 @@
                 </div>
             }
 
-            @if (IsEditing)
+            @if (Message.IsDeleted && Message.IsModerationDeleted && IsOwnMessage)
+            {
+                <div class="chat-moderation-deleted-row" data-moderation-deleted="true">
+                    <MudIcon Icon="@Icons.Material.Filled.Gavel" Size="Size.Small" Color="Color.Warning" Style="font-size: 1rem;" />
+                    <MudText Typo="Typo.body2" Style="color: inherit;">
+                        @(string.Equals(Message.ModeratedDeletedByRole, ModerationActorRole.SiloManager, StringComparison.Ordinal)
+                            ? Loc["This message has been deleted by the silo manager."]
+                            : Loc["This message has been deleted by a moderator."])
+                    </MudText>
+                </div>
+            }
+            else if (IsEditing && !IsMobile)
             {
                 <div class="mt-2 mb-2 mud-width-full" style="min-width: 0;">
                     <ChatComposer @key="@($"edit-{Message.Id}")"
                         ChannelId="@Message.ChannelId" 
                         CurrentUserId="@CurrentUserId" 
                         IsEditMode="true" 
-                        IsMobile="@IsMobile"
+                        IsMobile="false"
                         InitialText="@(decryptedContent ?? Message.Content)" 
                         IdSuffix="@Message.Id"
                         Employees="@(ChannelEmployees ?? Employees)"
@@ -144,7 +210,8 @@
                 var rawContent = decryptedContent ?? Message.Content ?? "";
                 var displayContent = GetDisplayContent(rawContent);
                 var truncatedFullContent = (rawContent.Length > MaxMessageLength && !_isExpanded) ? new ChatTextRef(rawContent) : null;
-                <ChatMarkdownRenderer Content="@displayContent" FullContentRef="@truncatedFullContent" MessageId="@Message.Id" CurrentUserId="@CurrentUserId" ChannelId="@Message.ChannelId" SessionId="@SessionId" Employees="Employees" IsEdited="@Message.EditedAt.HasValue" ChannelKey="@ChannelKey" />
+                var mentionedBotHandles = ResolveMentionedBotHandles();
+                <ChatMarkdownRenderer Content="@displayContent" FullContentRef="@truncatedFullContent" MessageId="@Message.Id" CurrentUserId="@CurrentUserId" ChannelId="@Message.ChannelId" SessionId="@SessionId" Employees="Employees" IsEdited="@Message.EditedAt.HasValue" ChannelKey="@ChannelKey" AllowEveryoneMentionHighlight="@(!Message.IsIntegrationMessage)" MentionedBotHandles="@mentionedBotHandles" />
                 if (rawContent.Length > MaxMessageLength)
                 {
                     <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" OnClick="() => { _isExpanded = !_isExpanded; _forceRender = true; }" Class="mt-1 px-1" Style="min-width: unset;">
@@ -152,7 +219,18 @@
                     </MudButton>
                 }
             }
+            @if (!(Message.IsDeleted && Message.IsModerationDeleted))
+            {
             @RenderLinkPreviews()
+            @if (Message.Embeds != null && Message.Embeds.Count > 0)
+            {
+                <div class="d-flex flex-column gap-1 w-100">
+                    @foreach (var embed in Message.Embeds)
+                    {
+                        <ChatEmbedCard Embed="@embed" />
+                    }
+                </div>
+            }
             @if (Message.Attachments.Any())
             {
                 <div class="@(IsGrouped ? "d-flex flex-wrap gap-2 my-1" : "d-flex flex-wrap gap-2 mt-2")">
@@ -181,6 +259,15 @@
                     }
                 </div>
             }
+            @if (Message.MentionedEventAlbumShareIds != null && Message.MentionedEventAlbumShareIds.Any())
+            {
+                <div class="@(IsGrouped ? "d-flex flex-wrap gap-2 mt-2 mb-1 w-100" : "d-flex flex-wrap gap-2 mt-2 w-100")">
+                    @foreach (var shareId in Message.MentionedEventAlbumShareIds)
+                    {
+                        <EventAlbumMentionCard ShareId="@shareId" CurrentUserId="@CurrentUserId" ChannelId="@Message.ChannelId" Employees="Employees" />
+                    }
+                </div>
+            }
             @if (Message.MentionedPollIds != null && Message.MentionedPollIds.Any())
             {
                 <div class="@(IsGrouped ? "d-flex flex-wrap gap-2 mt-2 mb-1 w-100" : "d-flex flex-wrap gap-2 mt-2 w-100")">
@@ -190,7 +277,17 @@
                     }
                 </div>
             }
-            @if (Message.Reactions.Any() || ReadReceiptUserIds.Any(id => id != Message.SenderId && id != CurrentUserId))
+            @if (!string.IsNullOrWhiteSpace(Message.ArrivalCheckInId))
+            {
+                <div class="@(IsGrouped ? "d-flex flex-wrap gap-2 mt-2 mb-1 w-100" : "d-flex flex-wrap gap-2 mt-2 w-100")">
+                    <ArrivalCheckInCard CheckInId="@Message.ArrivalCheckInId"
+                                        CurrentUserId="@CurrentUserId"
+                                        Employees="Employees"
+                                        CompactConfirmation="@(Message.MessageType == ChatMessageType.ArrivalConfirmation)" />
+                </div>
+            }
+            var hasHumanReadReceipts = ReadReceiptUserIds.Any(id => id != Message.SenderId && id != CurrentUserId && !Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.IsIntegrationIdentity(id));
+            @if (Message.Reactions.Any() || hasHumanReadReceipts)
             {
                 <div class="d-flex justify-space-between align-center w-100 mt-1">
                     <div class="reactions-container">
@@ -212,12 +309,13 @@
                     </div>
                     
                     <div class="message-read-receipts d-flex align-center justify-end gap-1">
-                        @if (ReadReceiptUserIds.Any(id => id != Message.SenderId && id != CurrentUserId))
+                        @if (hasHumanReadReceipts)
                         {
                             @RenderReadReceipts()
                         }
                     </div>
                 </div>
+            }
             }
         </div>
 
@@ -275,7 +373,6 @@
     [Parameter] public Employee? ReplyToSender { get; set; }
     [Parameter] public EventCallback<ChatMessage> OnEdit { get; set; }
     [Parameter] public EventCallback<ChatMessage> OnDelete { get; set; }
-    [Parameter] public EventCallback<ChatMessage> OnReply { get; set; }
     [Parameter] public EventCallback<ChatMessage> OnViewReactions { get; set; }
     [Parameter] public EventCallback<ChatMessage> OnViewReadReceipts { get; set; }
     [Parameter] public EventCallback<string> OnScrollToMessage { get; set; }
@@ -298,6 +395,7 @@
     [Parameter]
     public string? ChannelKey { get; set; }
     [Parameter] public bool CanReact { get; set; } = true;
+    [Parameter] public bool CanDeleteMessage { get; set; } = false;
     [Parameter] public bool IsArchivedChannel { get; set; } = false;
     [Parameter] public bool AnonymizeReactions { get; set; } = false;
     [Parameter] public List<Employee>? ChannelEmployees { get; set; }
@@ -309,13 +407,17 @@
     [Parameter] public EventCallback OnCloseActionPopups { get; set; }
     [Parameter] public IReadOnlyList<string>? QuickReactEmojis { get; set; }
 
-    private string GetMessageRowCssClass() => (IsGrouped, IsActionSheetTarget) switch
+    private string GetMessageRowCssClass()
     {
-        (true, true) => "py-0 pr-2 message-row message-row-grouped message-row-action-target",
-        (true, false) => "py-0 pr-2 message-row message-row-grouped",
-        (false, true) => "mb-0 py-1 pr-2 message-row message-row-action-target",
-        (false, false) => "mb-0 py-1 pr-2 message-row",
-    };
+        var baseClass = (IsGrouped, IsActionSheetTarget) switch
+        {
+            (true, true) => "pr-2 message-row message-row-grouped message-row-action-target",
+            (true, false) => "pr-2 message-row message-row-grouped",
+            (false, true) => "mb-0 py-1 pr-2 message-row message-row-action-target",
+            (false, false) => "mb-0 py-1 pr-2 message-row",
+        };
+        return IsEditing ? $"{baseClass} message-row-editing" : baseClass;
+    }
 
     private bool _isExpanded;
     private const int MaxMessageLength = 1000;
@@ -497,7 +599,27 @@
             IsMobile,
             ShowMoreMenu,
             isActiveCallInvite ? VoiceService?.IsConnecting : null,
-            IsActionSheetTarget) + $"|{CanCreateAlbum}|{SuggestedSameDayAlbum?.Id}|{SuggestedSameDayAlbum?.Title}|{_isAddingToAlbum}|{_dismissedAlbumPrompt}|{MediaAttachmentCount}|{Message.MentionedAlbumIds?.Count ?? 0}|{HideReadReceipts}|{AnonymizeReactions}|{CanReact}|{IsArchivedChannel}";
+            IsActionSheetTarget) + $"|{CanCreateAlbum}|{SuggestedSameDayAlbum?.Id}|{SuggestedSameDayAlbum?.Title}|{_isAddingToAlbum}|{_dismissedAlbumPrompt}|{MediaAttachmentCount}|{Message.MentionedAlbumIds?.Count ?? 0}|{Message.MentionedEventAlbumShareIds?.Count ?? 0}|{Message.MentionedBotIds?.Count ?? 0}|{Message.Embeds?.Count ?? 0}|{HideReadReceipts}|{AnonymizeReactions}|{CanReact}|{CanDeleteMessage}|{IsArchivedChannel}|{Message.IsModerationDeleted}|{Message.ModeratedDeletedByRole}|{(Message.IsIntegrationMessage ? $"{Sender?.ProfileColor}:{Sender?.AvatarFile}:{Sender?.AvatarVersion}:{Sender?.AvatarBase64}" : string.Empty)}";
+    }
+
+    private List<string>? ResolveMentionedBotHandles()
+    {
+        if (Message.MentionedBotIds == null || Message.MentionedBotIds.Count == 0 || Db.BotIntegrations == null)
+        {
+            return null;
+        }
+
+        List<string>? handles = null;
+        foreach (var botId in Message.MentionedBotIds)
+        {
+            var bot = Db.BotIntegrations.GetById(botId);
+            if (bot != null && !string.IsNullOrWhiteSpace(bot.Handle))
+            {
+                handles ??= [];
+                handles.Add(bot.Handle);
+            }
+        }
+        return handles;
     }
 
     protected override bool ShouldRender()
@@ -636,12 +758,6 @@
         {
             // Component already disposed
         }
-    }
-
-    protected override Task OnAfterRenderAsync(bool firstRender)
-    {
-        // No-op: CSS overflow-anchor handles scroll-after-preview natively.
-        return Task.CompletedTask;
     }
 
     private RenderFragment RenderLinkPreviews() => __builder =>
@@ -790,6 +906,15 @@
                                 @Loc["Copy Text"]
                             </div>
                         </MudListItem>
+                        @foreach (var modAction in GetModuleMessageActions())
+                        {
+                            <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await InvokeModuleMessageActionAsync(modAction); })">
+                                <div class="d-flex align-center">
+                                    <MudIcon Icon="@modAction.Icon" Size="Size.Small" Class="mr-2" Color="Color.Primary" />
+                                    @modAction.Label
+                                </div>
+                            </MudListItem>
+                        }
                         @if (Message.Attachments.Any())
                         {
                             <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await OnShareMedia.InvokeAsync(Message); })">
@@ -827,15 +952,18 @@
                                         @Loc["Edit"]
                                     </div>
                                 </MudListItem>
-                                <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await OnDelete.InvokeAsync(Message); })">
-                                    <div class="d-flex align-center">
-                                        <MudIcon Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Class="mr-2" Color="Color.Error" />
-                                        @Loc["Delete"]
-                                    </div>
-                                </MudListItem>
                             }
                         }
-                        else
+                        @if (!IsArchivedChannel && CanDeleteMessage)
+                        {
+                            <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await OnDelete.InvokeAsync(Message); })">
+                                <div class="d-flex align-center">
+                                    <MudIcon Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Class="mr-2" Color="Color.Error" />
+                                    @(IsOwnMessage ? Loc["Delete"] : Loc["Delete Message"])
+                                </div>
+                            </MudListItem>
+                        }
+                        @if (!IsOwnMessage)
                         {
                             <MudListItem T="string" Class="mud-menu-item" OnClick="@(async () => { await CloseActionPopupsAsync(); await OnBlockUser.InvokeAsync(Message); })">
                                 <div class="d-flex align-center">
@@ -979,6 +1107,49 @@
         _lastVoiceConnecting = connecting;
         _forceRender = true;
         _ = SafeInvokeAsync(() => { });
+    }
+
+    private List<ChatMessageActionItem> GetModuleMessageActions()
+    {
+        if (string.IsNullOrEmpty(CurrentUserId) || Message.IsDeleted) return [];
+        if (Db?.Employees == null) return [];
+        var currentUser = Db.Employees.GetById(CurrentUserId);
+        if (currentUser == null) return [];
+
+        var channel = Db.ChatChannels.GetById(Message.ChannelId);
+        var channelName = channel?.Name ?? "chat";
+        var senderName = Sender?.FullName ?? Message.GuestSenderName ?? Message.IntegrationSenderName ?? Loc["Unknown User"].Value;
+        var content = EffectiveDecryptedContent ?? Message.Content ?? string.Empty;
+
+        var linkedProjectId = channel != null && string.Equals(channel.ChannelType, ChatChannelType.Project, StringComparison.OrdinalIgnoreCase)
+            ? channel.LinkedEntityId
+            : null;
+        var actions = new List<ChatMessageActionItem>();
+        var moduleRegistry = Services.GetService<ISpokesModuleRegistry>();
+        foreach (var provider in MessageActionProviders)
+        {
+            if (moduleRegistry != null && !moduleRegistry.IsModuleActive(provider.ModuleId, Services)) continue;
+            actions.AddRange(provider.GetMessageActions(
+                Message.ChannelId,
+                channelName,
+                linkedProjectId,
+                Message.Id,
+                senderName,
+                content,
+                currentUser));
+        }
+        return actions;
+    }
+
+    private async Task InvokeModuleMessageActionAsync(ChatMessageActionItem action)
+    {
+        var parameters = new DialogParameters();
+        foreach (var kv in action.Parameters)
+        {
+            parameters.Add(kv.Key, kv.Value);
+        }
+        var options = new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true };
+        await DialogService.ShowAsync(action.DialogComponentType, action.DialogTitle, parameters, options);
     }
 
     public override ValueTask DisposeAsync()

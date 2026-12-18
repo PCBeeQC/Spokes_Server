@@ -1,0 +1,20 @@
+@namespace Spokes_Server.Components.Shared
+@using Spokes_Server.Core.Models.Core
+
+@if (Silo != null)
+{
+    var accent = SiloConstants.ResolveColor(Silo.Color);
+    var icon = SiloConstants.ResolveIcon(Silo.Icon);
+    <span class="spokes-silo-chip @Class"
+          style="@($"--silo-accent: {accent}; {Style}")"
+          title="@Silo.Name">
+        <MudIcon Icon="@icon" Class="spokes-silo-chip-icon" />
+        <span class="spokes-silo-chip-label">@Silo.Name</span>
+    </span>
+}
+
+@code {
+    [Parameter] public Silo? Silo { get; set; }
+    [Parameter] public string Class { get; set; } = string.Empty;
+    [Parameter] public string Style { get; set; } = string.Empty;
+}

@@ -13,9 +13,20 @@ using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Identity;
 using Spokes_Server.Core.Services.Security;
+using Spokes_Server.Core.Services.Silos;
 using Spokes_Server.Core.Services.Storage;
 
 namespace Spokes_Server.Core.Services.Communication.Chat;
+
+public enum ChatChannelVaultStatus
+{
+    Ready,
+    NeedsVaultSetup,
+    LockedNeedsUnlock,
+    ClaimingEscrowKey,
+    WaitingForKeySync,
+    NotOnAccessList
+}
 
 public sealed record ChannelEncryptionReadiness(
     bool IsReady,
@@ -26,7 +37,7 @@ public sealed record ChannelEncryptionReadiness(
 /// Domain service managing E2EE key distribution, Server Escrow synchronization, and channel encryption toggling.
 /// Extracted from ChatService to maintain single responsibility.
 /// </summary>
-public class ChatSecurityService
+public class ChatSecurityService : IDisposable
 {
     private readonly EmployeeRepository _employees;
     private readonly ChatChannelRepository _channels;
@@ -41,6 +52,7 @@ public class ChatSecurityService
     private readonly ILogger<ChatSecurityService> _logger;
     private readonly IUserPrivacyService? _privacyService;
     private readonly Spokes_Server.Core.Services.UI.EmployeeDisplayService? _employeeDisplay;
+    private readonly SiloStateService? _siloState;
 
     public ChatSecurityService(
         EmployeeRepository employees,
@@ -55,7 +67,8 @@ public class ChatSecurityService
         ILogger<ChatSecurityService> logger,
         IUserPrivacyService? privacyService = null,
         Spokes_Server.Core.Services.UI.EmployeeDisplayService? employeeDisplay = null,
-        PollService? pollService = null)
+        PollService? pollService = null,
+        SiloStateService? siloState = null)
     {
         _employees = employees;
         _channels = channels;
@@ -70,6 +83,121 @@ public class ChatSecurityService
         _logger = logger;
         _privacyService = privacyService;
         _employeeDisplay = employeeDisplay;
+        _siloState = siloState;
+
+        if (_siloState != null)
+        {
+            _siloState.SiloMembershipChanged += HandleSiloMembershipChanged;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_siloState != null)
+        {
+            _siloState.SiloMembershipChanged -= HandleSiloMembershipChanged;
+        }
+    }
+
+    private void HandleSiloMembershipChanged(string siloId, string employeeId)
+    {
+        if (string.IsNullOrWhiteSpace(employeeId) || !_escrowService.IsEscrowAvailable)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = ClaimEscrowedKeysAsync(employeeId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to proactively claim escrowed keys for user {UserId} after silo {SiloId} membership change.", employeeId, siloId);
+        }
+    }
+
+    public virtual bool HasDecryptableEscrowKey(ChatChannel? channel)
+    {
+        if (channel is not { IsEncrypted: true } || !_escrowService.IsEscrowAvailable)
+        {
+            return false;
+        }
+
+        foreach (var serverMasterCipher in channel.GetAllEncryptedKeysForOwner("ServerMaster"))
+        {
+            if (_escrowService.CanDecryptEscrowCiphertext(serverMasterCipher))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public virtual bool CanClaimChannelFromEscrow(ChatChannel? channel, Employee? user)
+    {
+        if (channel is not { IsEncrypted: true } || IsDmOrGroupRestricted(channel))
+        {
+            return false;
+        }
+
+        if (user is not { IsActive: true, IsSuspended: false, IsBanned: false } ||
+            !user.HasPermission(AppPermissions.Chat.Use))
+        {
+            return false;
+        }
+
+        if (user.HasVaultPassword && string.IsNullOrEmpty(user.PublicKey))
+        {
+            return false;
+        }
+
+        return HasDecryptableEscrowKey(channel) &&
+               _chatAuth.CanUserAccessChannel(channel, user);
+    }
+
+    public virtual ChatChannelVaultStatus EvaluateChannelVaultStatus(
+        ChatChannel? channel,
+        Employee? user,
+        bool isVaultUnlocked,
+        bool isClaimingEscrow = false)
+    {
+        if (channel == null || !channel.IsEncrypted)
+        {
+            return ChatChannelVaultStatus.Ready;
+        }
+
+        if (user == null || !user.IsActive || user.IsBanned || !_chatAuth.CanUserAccessChannel(channel, user))
+        {
+            return ChatChannelVaultStatus.NotOnAccessList;
+        }
+
+        if (!user.HasVaultPassword)
+        {
+            return ChatChannelVaultStatus.NeedsVaultSetup;
+        }
+
+        bool hasUserKey = channel.HasAnyEpochKey(user.Id);
+        bool canClaimFromEscrow = CanClaimChannelFromEscrow(channel, user);
+
+        if (!isVaultUnlocked)
+        {
+            return hasUserKey || canClaimFromEscrow
+                ? ChatChannelVaultStatus.LockedNeedsUnlock
+                : ChatChannelVaultStatus.WaitingForKeySync;
+        }
+
+        if (hasUserKey)
+        {
+            return ChatChannelVaultStatus.Ready;
+        }
+
+        if (isClaimingEscrow && canClaimFromEscrow)
+        {
+            return ChatChannelVaultStatus.ClaimingEscrowKey;
+        }
+
+        return ChatChannelVaultStatus.WaitingForKeySync;
     }
 
     public virtual async Task ToggleChannelEncryptionAsync(
@@ -182,6 +310,11 @@ public class ChatSecurityService
 
     private void ValidateEncryptionPrerequisites(ChatChannel channel, bool isDMRestricted, string? privateKeyContext)
     {
+        if (channel.IsBotDirectChannel)
+        {
+            throw new DomainException("Direct message channels with external bots cannot be encrypted.", "BOT_CHANNEL_UNENCRYPTABLE");
+        }
+
         if (string.IsNullOrEmpty(privateKeyContext))
         {
             throw new DomainException("Vault must be unlocked before encrypting a channel.", "VAULT_LOCKED");
@@ -772,49 +905,111 @@ public class ChatSecurityService
 
         foreach (var channel in allChannels)
         {
-            if (!_chatAuth.CanUserAccessChannel(channel, user)) continue;
-            if (channel.ChannelType == ChatChannelType.Direct || channel.ChannelType == ChatChannelType.Group) continue;
-
-            bool modified = false;
-
-            // Ensure legacy CurrentKeyEpoch is materialized in EncryptedEpochKeys before healing all epochs.
-            if (channel.EncryptedChannelKeys.Count > 0 && !channel.EncryptedEpochKeys.ContainsKey(channel.CurrentKeyEpoch))
-            {
-                channel.EncryptedEpochKeys[channel.CurrentKeyEpoch] = new Dictionary<string, string>(channel.EncryptedChannelKeys);
-                modified = true;
-            }
-
-            foreach (var (epoch, epochKeys) in channel.EncryptedEpochKeys)
-            {
-                if (epochKeys.ContainsKey(userId)) continue;
-                if (!epochKeys.TryGetValue("ServerMaster", out var encryptedEscrowKey)) continue;
-
-                try
-                {
-                    var plainEpochKey = _crypto.DecryptRsa(encryptedEscrowKey, _escrowService.DecryptedEscrowPrivateKey!);
-                    var wrapped = _crypto.EncryptRsa(plainEpochKey, user.PublicKey);
-                    epochKeys[userId] = wrapped;
-                    if (epoch == channel.CurrentKeyEpoch)
-                    {
-                        channel.EncryptedChannelKeys[userId] = wrapped;
-                    }
-                    modified = true;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to claim escrow for user {UserId} in channel {ChannelId} epoch {Epoch}", userId, channel.Id, epoch);
-                }
-            }
-
-            if (modified)
-            {
-                _channels.Save(channel);
-                _chatState.NotifyChannelUpdated(channel);
-                _logger.LogInformation("Claimed escrow key(s) for user {UserId} in channel {ChannelId}", userId, channel.Id);
-            }
+            TryClaimEscrowEpochsForChannel(channel, user);
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Fast on-demand escrow claim for a single encrypted non-DM/non-Group channel.
+    /// Grants all escrowed epochs so authorized members can read the channel's full history immediately.
+    /// Returns true if the user now holds at least one epoch key for the channel.
+    /// </summary>
+    public virtual Task<bool> EnsureUserChannelKeyFromEscrowAsync(string channelId, string userId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(channelId) || string.IsNullOrWhiteSpace(userId))
+        {
+            return Task.FromResult(false);
+        }
+
+        var channel = _channels.GetById(channelId);
+        if (channel == null || !channel.IsEncrypted)
+        {
+            return Task.FromResult(false);
+        }
+
+        var user = _employees.GetById(userId);
+        if (user is not { IsActive: true, IsSuspended: false, IsBanned: false } ||
+            !user.HasPermission(AppPermissions.Chat.Use) ||
+            string.IsNullOrEmpty(user.PublicKey))
+        {
+            return Task.FromResult(channel.HasAnyEpochKey(userId));
+        }
+
+        if (_escrowService.IsEscrowAvailable)
+        {
+            TryClaimEscrowEpochsForChannel(channel, user);
+        }
+
+        return Task.FromResult(channel.HasAnyEpochKey(userId));
+    }
+
+    private bool TryClaimEscrowEpochsForChannel(ChatChannel channel, Employee user)
+    {
+        if (!channel.IsEncrypted || IsDmOrGroupRestricted(channel)) return false;
+        if (!_escrowService.IsEscrowAvailable || string.IsNullOrEmpty(user.PublicKey)) return false;
+        if (!_chatAuth.CanUserAccessChannel(channel, user)) return false;
+
+        bool normalized = channel.NormalizeCurrentEpochKeyMaps();
+        bool keysGranted = false;
+
+        foreach (var (epoch, epochKeys) in channel.EncryptedEpochKeys)
+        {
+            if (epochKeys == null) continue;
+            if (epochKeys.TryGetValue(user.Id, out var existingUserKey) && !string.IsNullOrEmpty(existingUserKey))
+            {
+                if (epoch == channel.CurrentKeyEpoch &&
+                    (!channel.EncryptedChannelKeys.TryGetValue(user.Id, out var currentUserKey) || string.IsNullOrEmpty(currentUserKey)))
+                {
+                    channel.EncryptedChannelKeys[user.Id] = existingUserKey;
+                    normalized = true;
+                }
+                continue;
+            }
+
+            if (!epochKeys.TryGetValue("ServerMaster", out var encryptedEscrowKey) || string.IsNullOrEmpty(encryptedEscrowKey))
+            {
+                continue;
+            }
+
+            if (!_escrowService.TryDecryptEscrowCiphertext(encryptedEscrowKey, out var plainEpochKey))
+            {
+                _logger.LogWarning(
+                    "Could not claim escrow key for user {UserId} in channel {ChannelId} epoch {Epoch}: ServerMaster ciphertext cannot be decrypted by the active server escrow key (stale or mismatched escrow keypair).",
+                    user.Id,
+                    channel.Id,
+                    epoch);
+                continue;
+            }
+
+            try
+            {
+                var wrapped = _crypto.EncryptRsa(plainEpochKey, user.PublicKey);
+                epochKeys[user.Id] = wrapped;
+                if (epoch == channel.CurrentKeyEpoch)
+                {
+                    channel.EncryptedChannelKeys[user.Id] = wrapped;
+                }
+                keysGranted = true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to wrap claimed escrow key for user {UserId} in channel {ChannelId} epoch {Epoch}", user.Id, channel.Id, epoch);
+            }
+        }
+
+        if (keysGranted || normalized)
+        {
+            _channels.Save(channel);
+            if (keysGranted)
+            {
+                _chatState.NotifyChannelUpdated(channel);
+                _logger.LogInformation("Claimed escrow key(s) for user {UserId} in channel {ChannelId}", user.Id, channel.Id);
+            }
+        }
+
+        return keysGranted;
     }
 
     public virtual Task ShareKeyOpportunisticallyAsync(string channelId, string plainChannelKey, CancellationToken cancellationToken = default) =>
@@ -825,6 +1020,46 @@ public class ChatSecurityService
 
     public virtual Task ShareKeyOpportunisticallyAsync(string channelId, string plainChannelKey, int? expectedEpoch, string? requestingUserId, CancellationToken cancellationToken = default)
     {
+        if (string.IsNullOrEmpty(plainChannelKey))
+        {
+            return Task.CompletedTask;
+        }
+
+        var channel = _channels.GetById(channelId);
+        if (channel == null || !channel.IsEncrypted)
+        {
+            return Task.CompletedTask;
+        }
+
+        var targetEpoch = expectedEpoch ?? channel.CurrentKeyEpoch;
+        if (targetEpoch != channel.CurrentKeyEpoch)
+        {
+            return Task.CompletedTask;
+        }
+
+        var singleEpochMap = new Dictionary<int, string> { [targetEpoch] = plainChannelKey };
+        return ShareKeysOpportunisticallyAsync(channelId, singleEpochMap, expectedCurrentEpoch: targetEpoch, requestingUserId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Opportunistically repairs missing, desynced, or stale/undecryptable ServerMaster escrow keys
+    /// and shares decrypted channel keys with authorized active members across the current epoch
+    /// and any historical epochs the caller holds.
+    /// </summary>
+    public virtual Task ShareKeysOpportunisticallyAsync(
+        string channelId,
+        IReadOnlyDictionary<int, string> plainEpochKeys,
+        int? expectedCurrentEpoch = null,
+        string? requestingUserId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(channelId) || plainEpochKeys == null || plainEpochKeys.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        var epochSnapshot = new Dictionary<int, string>(plainEpochKeys);
+
         return Task.Run(() =>
         {
             try
@@ -843,31 +1078,13 @@ public class ChatSecurityService
                     }
                 }
 
-                var targetEpoch = expectedEpoch ?? channel.CurrentKeyEpoch;
-                if (targetEpoch != channel.CurrentKeyEpoch)
+                if (expectedCurrentEpoch.HasValue && expectedCurrentEpoch.Value != channel.CurrentKeyEpoch)
                 {
                     return;
                 }
 
-                bool modified = false;
-                if (!channel.EncryptedEpochKeys.TryGetValue(targetEpoch, out var epochKeys))
-                {
-                    epochKeys = new Dictionary<string, string>(channel.EncryptedChannelKeys);
-                    channel.EncryptedEpochKeys[targetEpoch] = epochKeys;
-                }
-
-                if (_escrowService.IsEscrowAvailable && !channel.EncryptedChannelKeys.ContainsKey("ServerMaster"))
-                {
-                    bool isDMRestricted = channel.ChannelType == ChatChannelType.Direct || channel.ChannelType == ChatChannelType.Group;
-                    if (!isDMRestricted && !string.IsNullOrEmpty(_escrowService.EscrowPublicKey))
-                    {
-                        var wrappedEscrow = _crypto.EncryptRsa(plainChannelKey, _escrowService.EscrowPublicKey);
-                        channel.EncryptedChannelKeys["ServerMaster"] = wrappedEscrow;
-                        epochKeys["ServerMaster"] = wrappedEscrow;
-                        modified = true;
-                        _logger.LogInformation("Opportunistically healed ServerMaster escrow key for channel {ChannelId}", channelId);
-                    }
-                }
+                bool modified = channel.NormalizeCurrentEpochKeyMaps();
+                bool isDMRestricted = IsDmOrGroupRestricted(channel);
 
                 var allActiveKeyedUsers = _employees.GetAll()
                     .Where(e => e.IsActive && !e.IsSuspended && !e.IsBanned &&
@@ -875,25 +1092,108 @@ public class ChatSecurityService
                                 e.HasPermission(AppPermissions.Chat.Use))
                     .ToList();
 
-                foreach (var u in allActiveKeyedUsers)
+                var authorizedUsers = allActiveKeyedUsers
+                    .Where(u => _chatAuth.CanUserAccessChannel(channel, u))
+                    .ToList();
+
+                foreach (var (epoch, plainEpochKey) in epochSnapshot.OrderBy(k => k.Key))
                 {
-                    if (string.IsNullOrEmpty(u.PublicKey)) continue;
-
-                    if (channel.EncryptedChannelKeys.ContainsKey(u.Id) && epochKeys.ContainsKey(u.Id)) continue;
-
-                    if (!_chatAuth.CanUserAccessChannel(channel, u)) continue;
-
-                    try
+                    if (string.IsNullOrEmpty(plainEpochKey) || epoch < 0 || epoch > channel.CurrentKeyEpoch)
                     {
-                        var wrappedUserKey = _crypto.EncryptRsa(plainChannelKey, u.PublicKey);
-                        channel.EncryptedChannelKeys[u.Id] = wrappedUserKey;
-                        epochKeys[u.Id] = wrappedUserKey;
-                        modified = true;
-                        _logger.LogInformation("Opportunistically shared key with user {UserId} for channel {ChannelId}", u.Id, channelId);
+                        continue;
                     }
-                    catch (Exception ex)
+
+                    bool isCurrentEpoch = epoch == channel.CurrentKeyEpoch;
+
+                    if (!isCurrentEpoch)
                     {
-                        _logger.LogError(ex, "Failed opportunistic key encryption for user {UserId} in channel {ChannelId}", u.Id, channelId);
+                        // Never fabricate nonexistent historical epochs, and require the caller to hold a key for the epoch when identified.
+                        if (!channel.EncryptedEpochKeys.ContainsKey(epoch))
+                        {
+                            continue;
+                        }
+
+                        if (!string.IsNullOrEmpty(requestingUserId) &&
+                            !channel.TryGetEncryptedKeyForEpoch(epoch, requestingUserId, out _))
+                        {
+                            continue;
+                        }
+                    }
+
+                    if (!channel.EncryptedEpochKeys.TryGetValue(epoch, out var epochKeys) || epochKeys == null)
+                    {
+                        epochKeys = isCurrentEpoch
+                            ? new Dictionary<string, string>(channel.EncryptedChannelKeys)
+                            : new Dictionary<string, string>();
+                        channel.EncryptedEpochKeys[epoch] = epochKeys;
+                        modified = true;
+                    }
+
+                    if (!isDMRestricted &&
+                        _escrowService.IsEscrowAvailable &&
+                        !string.IsNullOrEmpty(_escrowService.EscrowPublicKey))
+                    {
+                        bool hasEpochEscrow = epochKeys.TryGetValue("ServerMaster", out var existingEpochEscrow) &&
+                                              !string.IsNullOrEmpty(existingEpochEscrow);
+                        bool epochEscrowValid = hasEpochEscrow && _escrowService.CanDecryptEscrowCiphertext(existingEpochEscrow);
+
+                        bool currentEscrowValid = !isCurrentEpoch ||
+                            (channel.EncryptedChannelKeys.TryGetValue("ServerMaster", out var existingCurrentEscrow) &&
+                             !string.IsNullOrEmpty(existingCurrentEscrow) &&
+                             _escrowService.CanDecryptEscrowCiphertext(existingCurrentEscrow));
+
+                        if (!epochEscrowValid || !currentEscrowValid)
+                        {
+                            try
+                            {
+                                var wrappedEscrow = _crypto.EncryptRsa(plainEpochKey, _escrowService.EscrowPublicKey);
+                                epochKeys["ServerMaster"] = wrappedEscrow;
+                                if (isCurrentEpoch)
+                                {
+                                    channel.EncryptedChannelKeys["ServerMaster"] = wrappedEscrow;
+                                }
+                                modified = true;
+                                _logger.LogInformation(
+                                    "Opportunistically healed ServerMaster escrow key for channel {ChannelId} epoch {Epoch} (hadEntry={HadEntry})",
+                                    channelId,
+                                    epoch,
+                                    hasEpochEscrow);
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogError(ex, "Failed to heal ServerMaster escrow key for channel {ChannelId} epoch {Epoch}", channelId, epoch);
+                            }
+                        }
+                    }
+
+                    foreach (var u in authorizedUsers)
+                    {
+                        bool hasEpochUserKey = epochKeys.TryGetValue(u.Id, out var existingEpochUserKey) &&
+                                               !string.IsNullOrEmpty(existingEpochUserKey);
+                        bool hasCurrentUserKey = !isCurrentEpoch ||
+                            (channel.EncryptedChannelKeys.TryGetValue(u.Id, out var existingCurrentUserKey) &&
+                             !string.IsNullOrEmpty(existingCurrentUserKey));
+
+                        if (hasEpochUserKey && hasCurrentUserKey) continue;
+
+                        try
+                        {
+                            var wrappedUserKey = hasEpochUserKey
+                                ? existingEpochUserKey!
+                                : _crypto.EncryptRsa(plainEpochKey, u.PublicKey!);
+
+                            epochKeys[u.Id] = wrappedUserKey;
+                            if (isCurrentEpoch)
+                            {
+                                channel.EncryptedChannelKeys[u.Id] = wrappedUserKey;
+                            }
+                            modified = true;
+                            _logger.LogInformation("Opportunistically shared key with user {UserId} for channel {ChannelId} epoch {Epoch}", u.Id, channelId, epoch);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(ex, "Failed opportunistic key encryption for user {UserId} in channel {ChannelId} epoch {Epoch}", u.Id, channelId, epoch);
+                        }
                     }
                 }
 
@@ -954,6 +1254,8 @@ public class ChatSecurityService
             return Task.FromResult(new List<ChatMessage>());
         }
 
+        const int MaxColdMessagesScannedPerSearch = 2000;
+        int scannedDiskCount = 0;
         var allResults = new List<ChatMessage>();
 
         foreach (var channel in targetChannels)
@@ -966,10 +1268,10 @@ public class ChatSecurityService
                 continue;
             }
 
-            var channelResults = SearchChannelMessages(channel, requestingUserId, requestingUserPrivateKey, filter, resolvedSenderIds, resolvedMentionIds, cancellationToken);
+            var channelResults = SearchChannelMessages(channel, requestingUserId, requestingUserPrivateKey, filter, resolvedSenderIds, resolvedMentionIds, ref scannedDiskCount, MaxColdMessagesScannedPerSearch, cancellationToken);
             allResults.AddRange(channelResults);
 
-            if (allResults.Count >= 100) break;
+            if (allResults.Count >= 100 || scannedDiskCount >= MaxColdMessagesScannedPerSearch) break;
         }
 
         var sortedResults = allResults
@@ -1002,8 +1304,7 @@ public class ChatSecurityService
         var user = _employees.GetById(requestingUserId);
         return user is { IsActiveUnsuspended: true } &&
                user.HasPermission(AppPermissions.Chat.Use) &&
-               _escrowService.IsEscrowAvailable &&
-               channel.HasAnyEpochKey("ServerMaster");
+               HasDecryptableEscrowKey(channel);
     }
 
     private bool HasAnyDecryptCandidateKey(ChatChannel channel, string requestingUserId, string? requestingUserPrivateKey)
@@ -1137,6 +1438,8 @@ public class ChatSecurityService
         ChatSearchFilter filter,
         HashSet<string>? resolvedSenderIds,
         HashSet<string>? resolvedMentionIds,
+        ref int scannedDiskCount,
+        int maxColdMessagesScanned,
         CancellationToken cancellationToken)
     {
         var results = new List<ChatMessage>();
@@ -1146,6 +1449,7 @@ public class ChatSecurityService
         foreach (var entry in index.OrderByDescending(e => e.SentAt))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (scannedDiskCount >= maxColdMessagesScanned) break;
             if (entry.IsDeleted) continue;
 
             // 1. Fast index pruning: Senders
@@ -1185,6 +1489,7 @@ public class ChatSecurityService
             // Candidate passed index-level checks -> load and verify message
             if (!entry.IsEncrypted && !channel.IsEncrypted)
             {
+                scannedDiskCount++;
                 var msg = _messages.GetMessageFromDisk(channel.Id, entry.Id);
                 if (msg != null && MatchesMessage(msg, filter, resolvedMentionIds))
                 {
@@ -1193,11 +1498,12 @@ public class ChatSecurityService
             }
             else if (channel.IsEncrypted && entry.IsEncrypted)
             {
+                scannedDiskCount++;
                 var match = TryDecryptAndMatchMessage(channel, entry.Id, requestingUserId, requestingUserPrivateKey, epochKeys, filter, resolvedMentionIds);
                 if (match != null) results.Add(match);
             }
 
-            if (results.Count >= 100) break;
+            if (results.Count >= 100 || scannedDiskCount >= maxColdMessagesScanned) break;
         }
 
         return results;
@@ -1237,7 +1543,14 @@ public class ChatSecurityService
 
         if (!string.IsNullOrEmpty(filter.ReactionEmoji))
         {
-            if (msg.Reactions == null || !msg.Reactions.Any(r => r.StartsWith(filter.ReactionEmoji, StringComparison.OrdinalIgnoreCase)))
+            // Match strictly on the emoji key prefix before the trailing ":userId" delimiter
+            // so reaction: searches can never act as an anonymity oracle for reactor user IDs.
+            if (msg.Reactions == null || !msg.Reactions.Any(r =>
+                {
+                    var colonIdx = r.LastIndexOf(':');
+                    var emojiKey = colonIdx > 0 ? r[..colonIdx] : r;
+                    return string.Equals(emojiKey, filter.ReactionEmoji, StringComparison.OrdinalIgnoreCase);
+                }))
                 return false;
         }
 

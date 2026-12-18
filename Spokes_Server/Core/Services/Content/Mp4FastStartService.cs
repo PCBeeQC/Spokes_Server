@@ -2,7 +2,6 @@
 
 using System;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -75,15 +74,18 @@ public class Mp4FastStartService : IMp4FastStartService
 
             seekableStream.Position = 0;
 
-            // 1. Scan top-level boxes
-            var boxes = new List<BoxHeader>();
+            // 1. Scan top-level boxes (bounded to prevent malformed box storms)
+            const int maxTopLevelBoxes = 4096;
+            int scannedBoxes = 0;
             BoxHeader? ftypBox = null;
             BoxHeader? moovBox = null;
             BoxHeader? mdatBox = null;
 
-            while (seekableStream.Position + 8 <= streamLength)
+            while (seekableStream.Position + 8 <= streamLength && scannedBoxes < maxTopLevelBoxes)
             {
+                scannedBoxes++;
                 long boxStart = seekableStream.Position;
+                long remainingStream = streamLength - boxStart;
                 var headerBuf = new byte[8];
                 int read = seekableStream.Read(headerBuf, 0, 8);
                 if (read < 8) break;
@@ -96,27 +98,31 @@ public class Mp4FastStartService : IMp4FastStartService
 
                 if (size32 == 1)
                 {
-                    // Extended 64-bit size
+                    // Extended 64-bit size — validate as unsigned before narrowing to signed long
                     var extBuf = new byte[8];
                     int extRead = seekableStream.Read(extBuf, 0, 8);
                     if (extRead < 8) break;
                     headerSize = 16;
-                    totalSize = (long)BinaryPrimitives.ReadUInt64BigEndian(extBuf);
+                    ulong extSize = BinaryPrimitives.ReadUInt64BigEndian(extBuf);
+                    if (extSize < (ulong)headerSize || extSize > (ulong)remainingStream)
+                    {
+                        break;
+                    }
+                    totalSize = (long)extSize;
                 }
                 else if (size32 == 0)
                 {
                     // Extends to EOF
-                    totalSize = streamLength - boxStart;
+                    totalSize = remainingStream;
                 }
 
-                if (totalSize < headerSize)
+                if (totalSize < headerSize || totalSize > remainingStream)
                 {
                     // Malformed box
                     break;
                 }
 
                 var box = new BoxHeader(type, boxStart, headerSize, totalSize);
-                boxes.Add(box);
 
                 if (type == "ftyp" && ftypBox == null) ftypBox = box;
                 else if (type == "moov" && moovBox == null) moovBox = box;
@@ -260,19 +266,33 @@ public class Mp4FastStartService : IMp4FastStartService
         headerSize = 8;
         totalSize = 0;
 
-        if (pos + 8 > span.Length) return false;
+        if (pos < 0 || pos > span.Length - 8) return false;
 
+        int remaining = span.Length - pos;
         uint boxSize = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(pos, 4));
         boxType = Encoding.ASCII.GetString(span.Slice(pos + 4, 4));
-        totalSize = boxSize;
 
-        if (boxSize == 1 && pos + 16 <= span.Length)
+        if (boxSize == 1)
         {
+            if (remaining < 16) return false;
             headerSize = 16;
-            totalSize = (long)BinaryPrimitives.ReadUInt64BigEndian(span.Slice(pos + 8, 8));
+            ulong extSize = BinaryPrimitives.ReadUInt64BigEndian(span.Slice(pos + 8, 8));
+            if (extSize < (ulong)headerSize || extSize > (ulong)remaining)
+            {
+                return false;
+            }
+            totalSize = (long)extSize;
+            return true;
         }
 
-        return totalSize >= headerSize && pos + totalSize <= span.Length;
+        if (boxSize == 0)
+        {
+            totalSize = remaining;
+            return totalSize >= headerSize;
+        }
+
+        totalSize = boxSize;
+        return totalSize >= headerSize && totalSize <= remaining;
     }
 
     private static bool TryReadDurationSeconds(ReadOnlySpan<byte> content, out uint timescale, out double? durationSeconds)
@@ -327,12 +347,15 @@ public class Mp4FastStartService : IMp4FastStartService
             else if (boxType == "stco")
             {
                 // 32-bit chunk offsets: [4 header][1 version][3 flags][4 entry_count][entries * 4]
+                int boxEnd = Math.Min(rootBytes.Length, currentAbsPos + (int)totalSize);
                 int tablePos = currentAbsPos + headerSize + 4; // skip version & flags
-                if (tablePos + 4 <= rootBytes.Length)
+                if (tablePos + 4 <= boxEnd)
                 {
                     uint count = BinaryPrimitives.ReadUInt32BigEndian(rootBytes.AsSpan(tablePos, 4));
                     tablePos += 4;
-                    for (int i = 0; i < count && tablePos + 4 <= rootBytes.Length; i++)
+                    int maxEntries = (boxEnd - tablePos) / 4;
+                    int safeCount = (int)Math.Min(count, (uint)Math.Max(0, maxEntries));
+                    for (int i = 0; i < safeCount; i++)
                     {
                         uint offset = BinaryPrimitives.ReadUInt32BigEndian(rootBytes.AsSpan(tablePos, 4));
                         offset += (uint)shift;
@@ -344,12 +367,15 @@ public class Mp4FastStartService : IMp4FastStartService
             else if (boxType == "co64")
             {
                 // 64-bit chunk offsets: [4 header][1 version][3 flags][4 entry_count][entries * 8]
+                int boxEnd = Math.Min(rootBytes.Length, currentAbsPos + (int)totalSize);
                 int tablePos = currentAbsPos + headerSize + 4; // skip version & flags
-                if (tablePos + 4 <= rootBytes.Length)
+                if (tablePos + 4 <= boxEnd)
                 {
                     uint count = BinaryPrimitives.ReadUInt32BigEndian(rootBytes.AsSpan(tablePos, 4));
                     tablePos += 4;
-                    for (int i = 0; i < count && tablePos + 8 <= rootBytes.Length; i++)
+                    int maxEntries = (boxEnd - tablePos) / 8;
+                    int safeCount = (int)Math.Min(count, (uint)Math.Max(0, maxEntries));
+                    for (int i = 0; i < safeCount; i++)
                     {
                         ulong offset = BinaryPrimitives.ReadUInt64BigEndian(rootBytes.AsSpan(tablePos, 8));
                         offset += (ulong)shift;

@@ -13,6 +13,8 @@
 @using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Core.Services.Communication.Presence
 @inject Database Db
+@inject Spokes_Server.Core.Services.Silos.ISiloService SiloService
+@inject Spokes_Server.Core.Services.Silos.SiloStateService SiloState
 @inject IEnumerable<IChatProjectAccessProvider> ProjectAccessProviders
 @inject ISpokesModuleRegistry ModuleRegistry
 @inject IServiceProvider Services
@@ -38,7 +40,6 @@
 @inject IVoiceUiStateService VoiceUiState
 @inject PhysicalVoiceRoomService PhysicalRoomService
 @inject IDemoVoiceAdapter DemoVoiceAdapter
-@inject Spokes_Server.Core.Services.Security.ExternalShare.ExternalShareService ExternalShareService
 @inject MeetingService MeetingService
 @inject ICryptoService Crypto
 @inject ScopedKeystoreService ScopedKeystore
@@ -71,8 +72,7 @@
                          CurrentUserId="@_currentUser?.Id"
                          Employees="_discoverableEmployees"
                          CanViewArchive="@CanViewArchivedChannels()"
-                         OnUnarchiveChannel="UnarchiveChannel"
-                         OnChannelOrdersChanged="HandleChannelOrdersChanged" />
+                         OnUnarchiveChannel="UnarchiveChannel" />
         </div>
 
         <!-- Desktop Drag Resizer (0-RTT, reusable primitive) -->
@@ -82,12 +82,12 @@
              aria-orientation="vertical"
              aria-label="@Loc["Resize channel sidebar"]"
              aria-valuemin="180"
-             aria-valuenow="260"
+             aria-valuenow="390"
              title="@Loc["Drag to resize · Double-click to reset"]"
              data-spokes-pane-resizer
              data-resize-var="--chat-sidebar-width"
              data-resize-storage-key="chat-sidebar-width"
-             data-resize-default="260"
+             data-resize-default="390"
              data-resize-min="180"
              data-resize-min-remaining="64"
              data-resize-side="start">
@@ -211,7 +211,7 @@
                                         OnSearchResultSelected="ScrollToMessage"
                                         OnToggleInfo="ToggleInfoPanel"
                                         ShowInfoPanel="_showInfoPanel"
-                                        CanJoinVoice="@(_currentUser?.IsActiveUnsuspended == true && _currentUser.HasPermission(AppPermissions.Chat.Use))"
+                                        CanJoinVoice="@(_currentUser?.IsActiveUnsuspended == true && !IsCurrentUserSuspendedInSelectedSilo && _currentUser.HasPermission(AppPermissions.Chat.Use))"
                                         IsInCurrentChannelVoiceCall="@isInCurrentChannelVoiceCall"
                                         OnJoinVoice="JoinVoiceChannel"
                                         CanInviteGuest="@CanAccessVoiceGuestLinks"
@@ -238,7 +238,7 @@
                                                 CurrentUser="@_currentUser"
                                                 IsConnecting="@isConnectingStage"
                                                 IsDisconnected="@isDisconnectedVoiceChannel"
-                                                CanConnect="@(_currentUser?.IsActiveUnsuspended == true)"
+                                                CanConnect="@(_currentUser?.IsActiveUnsuspended == true && !IsCurrentUserSuspendedInSelectedSilo)"
                                                 OnConnectClicked="JoinVoiceChannel"
                                                 RingingCallee="@ringingCallee"
                                                 ResolveParticipant="@GetVoiceParticipantEmployee"
@@ -279,15 +279,22 @@
                                     }
 
                                     <!-- Messages Area -->
-                                @if (_selectedChannel is { IsEncrypted: true } && (!ScopedKeystore.IsUnlocked || !_selectedChannel.HasAnyEpochKey(_currentUser?.Id ?? "")))
+                                var channelVaultStatus = ChatSecurityService.EvaluateChannelVaultStatus(_selectedChannel, _currentUser, ScopedKeystore.IsUnlocked, _isClaimingEscrowKey);
+                                @if (channelVaultStatus != ChatChannelVaultStatus.Ready)
                                 {
-                                    <VaultLockView Title="@Loc["Secure Channel"]"
+                                    var isWaitingForKeySync = channelVaultStatus == ChatChannelVaultStatus.WaitingForKeySync;
+                                    var isNotOnAccessList = channelVaultStatus == ChatChannelVaultStatus.NotOnAccessList;
+                                    var isClaimingEscrowKey = channelVaultStatus == ChatChannelVaultStatus.ClaimingEscrowKey;
+                                    <VaultLockView Title="@(isWaitingForKeySync ? Loc["Waiting for Encryption Key"] : Loc["Secure Channel"])"
+                                                   Icon="@(isWaitingForKeySync ? Icons.Material.Filled.HourglassTop : Icons.Material.Filled.Lock)"
                                                    Description="@Loc["This channel uses channel Encryption. Enter your vault password to unlock your vault and read messages."]"
                                                    ButtonText="@Loc["Unlock Channel"]"
                                                    SetupText="@Loc["This channel is encrypted. You must set up your secure Chat Vault password before you can view these messages."]"
-                                                   IsNotOnAccessList="@(!_selectedChannel.HasAnyEpochKey(_currentUser?.Id ?? ""))"
-                                                   NotOnAccessListText="@Loc["This channel is encrypted and you are not on the access list to view its contents."]"
-                                                   IsCheckingKeystoreCookie="@_isCheckingKeystoreCookie"
+                                                   IsNotOnAccessList="@(isWaitingForKeySync || isNotOnAccessList)"
+                                                   NotOnAccessListText="@(isWaitingForKeySync
+                                                       ? Loc["Your Chat Vault is ready and you have access to this channel. Waiting for another channel member to open this channel and sync the encryption key with your vault."]
+                                                       : Loc["This channel is encrypted and you are not on the access list to view its contents."])"
+                                                   IsCheckingKeystoreCookie="@(_isCheckingKeystoreCookie || isClaimingEscrowKey)"
                                                    CheckingText="@Loc["Unlocking Secure Channel..."]"
                                                    CurrentUser="@_currentUser"
                                                    OnUnlocked="HandleVaultUnlockedInChat"
@@ -299,7 +306,7 @@
                                 
                                 @if (_typingUsers.Any())
                                 {
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mb-2">
+                                    <MudText Typo="Typo.caption" Class="mb-2" Style="color: var(--mud-palette-text-secondary);">
                                         <em>@GetTypingText()</em>
                                     </MudText>
                                 }
@@ -331,6 +338,7 @@
                                             // Reset grouping if this message is a reply (show full header for replies)
                                             var isGrouped = nextOlderMessage != null
                                                 && nextOlderMessage.SenderId == message.SenderId
+                                                && string.Equals(nextOlderMessage.IntegrationSenderName, message.IntegrationSenderName, StringComparison.Ordinal)
                                                 && (message.SentAt - nextOlderMessage.SentAt).TotalMinutes <= 5
                                                 && message.SentAt.ToLocalTime().Date == nextOlderMessage.SentAt.ToLocalTime().Date
                                                 && string.IsNullOrEmpty(message.ReplyToId);
@@ -358,7 +366,6 @@
                                                            OnSaveEdit="SaveEditMessage"
                                                            OnCancelEdit="CancelEditMessage"
                                                            OnDelete="DeleteMessage"
-                                                           OnReply="StartReply"
                                                            OnViewReactions="@(msg => OpenReactionsDialog(msg))"
                                                            OnViewReadReceipts="OpenReadReceiptsDialog"
                                                            OnScrollToMessage="ScrollToMessage"
@@ -380,6 +387,7 @@
                                                            CumulativeReadReceiptUserIds="@(!PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser) && _cumulativeReadReceipts.TryGetValue(message.Id, out var cumulativeReaders) ? cumulativeReaders : _emptyReaders)"
                                                            ChannelKey="@GetDecryptedKeyForMessage(message)"
                                                            CanReact="@(_selectedChannel is { IsArchived: false } && PrivacyService.CanReactInChannel(_selectedChannel, _currentUser))"
+                                                           CanDeleteMessage="@ChatAuth.CanUserDeleteMessage(message, _selectedChannel, _currentUser)"
                                                            IsArchivedChannel="@(_selectedChannel?.IsArchived == true)"
                                                            AnonymizeReactions="@(PrivacyService.ShouldAnonymizeReactions(_selectedChannel, _currentUser))"
                                                            ChannelEmployees="_channelEmployees"
@@ -419,21 +427,31 @@
                                 }
                             
                                 <!-- Message Composer (kept warm once mounted to avoid full remount + 5 JS init calls on GoBack/SelectChannel) -->
+                                @{
+                                    var mobileEditingMsg = CircuitContext.IsMobileLayout && !string.IsNullOrEmpty(_editingMessageId)
+                                        ? _messages.FirstOrDefault(m => m.Id == _editingMessageId)
+                                        : null;
+                                }
                                 <ChatComposer @ref="_composer"
                                               ChannelId="@ChannelId"
                                               CurrentUserId="@_currentUser?.Id"
                                               IsMobile="@CircuitContext.IsMobileLayout"
                                               IsArchived="@(_selectedChannel?.IsArchived == true)"
+                                              IsSiloSuspended="@IsCurrentUserSuspendedInSelectedSilo"
                                               IsAnnouncementOnly="@(_selectedChannel?.IsAnnouncementOnly == true)"
                                               CanPost="@CanCurrentUserPostToChannel()"
                                               Employees="_channelEmployees"
                                               Teams="_channelTeams"
-                                              ReplyingTo="_replyingTo"
-                                              DecryptedReplyContent="@(_replyingTo != null ? _decryptedContents.GetValueOrDefault(_replyingTo.Id) : null)"
-                                              ReplyToSenderName="@(_replyingTo != null ? GetMessageSender(_replyingTo)?.FullName : null)"
+                                              ReplyingTo="@(mobileEditingMsg == null ? _replyingTo : null)"
+                                              DecryptedReplyContent="@(mobileEditingMsg == null && _replyingTo != null ? _decryptedContents.GetValueOrDefault(_replyingTo.Id) : null)"
+                                              ReplyToSenderName="@(mobileEditingMsg == null && _replyingTo != null ? GetMessageSender(_replyingTo)?.FullName : null)"
+                                              EditingMessage="@mobileEditingMsg"
+                                              DecryptedEditingContent="@(mobileEditingMsg != null ? (_decryptedContents.GetValueOrDefault(mobileEditingMsg.Id) ?? mobileEditingMsg.Content) : null)"
                                               OnSendMessage="HandleSendMessage"
+                                              OnSaveEditMessage="SaveEditMessage"
+                                              OnCancelEdit="CancelEditMessage"
                                               OnCancelReply="CancelReply"
-                                              Disabled="@((_selectedChannel?.IsEncrypted == true && (!ScopedKeystore.IsUnlocked || string.IsNullOrEmpty(_decryptedChannelKey))) || _currentUser?.IsSuspended == true)"
+                                              Disabled="@((_selectedChannel?.IsEncrypted == true && (!ScopedKeystore.IsUnlocked || string.IsNullOrEmpty(_decryptedChannelKey))) || _currentUser?.IsSuspended == true || IsCurrentUserSuspendedInSelectedSilo)"
                                               OnEditLastMessage="HandleEditLastMessage"
                                               ChannelKey="@_decryptedChannelKey"
                                               ChannelDisplayName="@(_selectedChannel != null ? GetChannelDisplayName(_selectedChannel) : null)"
@@ -453,6 +471,14 @@
                                 <MudText Typo="Typo.h5" Color="Color.Surface" Class="mt-4" Style="opacity: 0.5;">@Loc["Channel Not Found"]</MudText>
                                 <MudText Typo="Typo.body1" Color="Color.Surface" Class="mt-1" Style="opacity: 0.5;">@Loc["This channel does not exist or you do not have permission to view it."]</MudText>
                             }
+                            else if (_currentUser != null && _channels.Count == 0 && SiloService.GetUserSilos(_currentUser.Id).Count == 0)
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.Hub" Size="Size.Large" Style="font-size: 72px; color: var(--mud-palette-text-secondary); opacity: 0.5;" />
+                                <MudText Typo="Typo.h5" Class="mt-4">@Loc["You are not in any Silo yet"]</MudText>
+                                <MudText Typo="Typo.body1" Class="mt-1" Style="color: var(--mud-palette-text-secondary); max-width: 420px; text-align: center;">
+                                    @Loc["Ask a silo manager for an invite link or contact a server administrator to be added to a silo."]
+                                </MudText>
+                            }
                             else
                             {
                                 <MudIcon Icon="@Icons.Material.Filled.Forum" Size="Size.Large" Color="Color.Surface" Style="font-size: 80px; opacity: 0.3;" />
@@ -463,15 +489,32 @@
                     }
                 </div> @* Close chat-drop-zone div *@
 
-                @* Channel Info Panel *@
-                @if (_showInfoPanel && _selectedChannel != null)
+                @* Channel Info Panel (Desktop side column only; Mobile uses fullscreen ChannelInfoDialog) *@
+                @if (_showInfoPanel && !CircuitContext.IsMobileLayout && _selectedChannel != null)
                 {
-                    <div style="width: 300px; flex-shrink: 0; height: 100%; overflow-y: auto;">
+                    <div class="spokes-pane-resizer d-none d-md-block"
+                         role="separator"
+                         tabindex="0"
+                         aria-orientation="vertical"
+                         aria-label="@Loc["Resize channel info panel"]"
+                         aria-valuemin="280"
+                         aria-valuenow="390"
+                         title="@Loc["Drag to resize · Double-click to reset"]"
+                         data-spokes-pane-resizer
+                         data-resize-var="--chat-info-width"
+                         data-resize-storage-key="chat-info-width"
+                         data-resize-default="390"
+                         data-resize-min="280"
+                         data-resize-min-remaining="320"
+                         data-resize-max-ratio="0.55"
+                         data-resize-side="end">
+                    </div>
+                    <div class="chat-info-pane d-none d-md-block">
                         <ChannelInfoPanel Channel="_selectedChannel"
                                          DisplayName="@GetChannelDisplayName(_selectedChannel)"
                                          Employees="_discoverableEmployees"
                                          CurrentUserId="@_currentUser?.Id"
-                                         OnClose="ToggleInfoPanel"
+                                         OnClose="CloseDesktopInfoPanel"
                                          OnPinnedMessageClicked="ScrollToMessage"
                                          OnChannelUpdated="HandleChannelUpdated"
                                          OnLeaveGroup="HandleLeaveGroup"
@@ -549,11 +592,7 @@
                         <MudText Typo="Typo.body1" >@Loc["Share"]</MudText>
                     </MudListItem>
                 }
-                @if (_actionSheetMessage.Attachments.Any(a =>
-                {
-                    var ext = System.IO.Path.GetExtension(a.FileName).ToLowerInvariant();
-                    return ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".webp" or ".bmp" or ".mp4" or ".webm" or ".ogg" or ".mov";
-                }))
+                @if (_actionSheetMessage.Attachments.Any(a => FileHelper.IsMediaFile(a.FileName, a.ContentType)))
                 {
                     <MudListItem OnClick="ActionSheetDownloadMedia" Icon="@Icons.Material.Filled.Download">
                         <MudText Typo="Typo.body1" >@Loc["Download"]</MudText>
@@ -577,10 +616,10 @@
         @* Group 3: Moderation/Danger *@
         <MudPaper Elevation="0" Class="mb-4 overflow-hidden" Style="border-radius: 16px;">
                 <MudList T="string" Dense="false" Padding="false" ReadOnly="false">
-                    @if (_selectedChannel is { IsArchived: false } && (_actionSheetMessage.SenderId == _currentUser?.Id || _currentUser?.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Chat.Moderator) == true))
+                    @if (ChatAuth.CanUserDeleteMessage(_actionSheetMessage, _selectedChannel, _currentUser))
                     {
                         <MudListItem OnClick="ActionSheetDelete" Icon="@Icons.Material.Filled.Delete" IconColor="Color.Error">
-                            <MudText Typo="Typo.body1" Color="Color.Error" >@Loc["Delete"]</MudText>
+                            <MudText Typo="Typo.body1" Color="Color.Error">@(_actionSheetMessage.SenderId == _currentUser?.Id ? Loc["Delete"] : Loc["Delete Message"])</MudText>
                         </MudListItem>
                     }
                     @if (_actionSheetMessage.SenderId != _currentUser?.Id)
@@ -634,7 +673,6 @@
     private Employee? _currentUser;
     private List<ChatChannel> _channels = [];
     private List<Employee> _employees = [];
-    private List<Team> _teams = [];
     private static readonly List<string> _emptyReaders = [];
     private ChatChannel? _selectedChannel;
     private List<ChatMessage> _messages = [];
@@ -665,6 +703,7 @@
     private Dictionary<string, string> _decryptedContents = [];
     private string? _decryptedChannelKey;
     private bool _isCheckingKeystoreCookie = true;
+    private bool _isClaimingEscrowKey;
 
     private bool _hasMoreMessages;
     private Dictionary<string, List<string>> _latestReadReceipts = [];
@@ -867,7 +906,6 @@
             _employees = Db.Employees.GetAll();
             _employeeLookup = _employees.ToDictionary(e => e.Id, e => e);
             RecomputeDiscoverableEmployees();
-            _teams = Db.Teams.GetAll();
             StartupTimings.Add($"Server: Chat Load DB Entities Done (+{sw.ElapsedMilliseconds}ms)");
             sw.Restart();
 
@@ -956,6 +994,10 @@
 
     private void HandleDeviceTypeChanged()
     {
+        if (CircuitContext.IsMobileLayout && _showInfoPanel)
+        {
+            _showInfoPanel = false;
+        }
         SyncVoiceStageVisibility();
         _ = SafeInvokeAsync(() => { });
     }
@@ -982,20 +1024,7 @@
         if (_selectedChannel != null && !MainLayout.IsChatChannelUrl(e.Location))
         {
             StartupTimings.AddChatTransition($"Server: Chat[{_diagTag}].HandleLocationChanged Clearing channel (location={e.Location})");
-            _channelCts?.Cancel();
-            _previousChannelId = null;
-            _pendingAutoJoinVoiceChannelId = null;
-            ChannelId = null;
-            _selectedChannel = null;
-            _channelNotFound = false;
-            ClearMessageActionOverlays();
-            _messages.Clear();
-            _sortedMessages.Clear();
-            _isScrolledUp = false;
-            _shouldScrollToBottomAndInitObserver = false;
-            _pendingReadConfirmationChannelId = null;
-            CircuitContext.NotifyChatChannelOpenChanged(false);
-            SyncVoiceStageVisibility();
+            ClearActiveChannelState();
             _ = SafeInvokeAsync(() => { });
         }
     }
@@ -1034,14 +1063,6 @@
     }
 
     private readonly HashSet<string> _opportunisticKeySharedChannels = new();
-
-    private void HandleChannelOrdersChanged(Dictionary<string, int> updates)
-    {
-        if (_currentUser != null)
-        {
-            ChatService.UpdateChannelOrders(updates, _currentUser.Id);
-        }
-    }
 
     private string? GetDecryptedKeyForEpoch(int epoch)
     {
@@ -1082,10 +1103,26 @@
         {
             _decryptedChannelKey = currentEpochKey;
 
-            // Share the current epoch key with any newly setup/authorized users seamlessly once per channel session
+            // Share decrypted current + historical epoch keys (and heal missing/stale ServerMaster escrow keys) once per channel session
             if (_currentUser.IsActiveUnsuspended && _opportunisticKeySharedChannels.Add(_selectedChannel.Id))
             {
-                _ = ChatSecurityService.ShareKeyOpportunisticallyAsync(_selectedChannel.Id, currentEpochKey, _selectedChannel.CurrentKeyEpoch, _currentUser.Id);
+                var decryptableEpochKeys = new Dictionary<int, string>
+                {
+                    [_selectedChannel.CurrentKeyEpoch] = currentEpochKey
+                };
+                if (_selectedChannel.EncryptedEpochKeys != null)
+                {
+                    foreach (var epoch in _selectedChannel.EncryptedEpochKeys.Keys)
+                    {
+                        if (epoch == _selectedChannel.CurrentKeyEpoch) continue;
+                        var historicalKey = GetDecryptedKeyForEpoch(epoch);
+                        if (!string.IsNullOrEmpty(historicalKey))
+                        {
+                            decryptableEpochKeys[epoch] = historicalKey;
+                        }
+                    }
+                }
+                _ = ChatSecurityService.ShareKeysOpportunisticallyAsync(_selectedChannel.Id, decryptableEpochKeys, _selectedChannel.CurrentKeyEpoch, _currentUser.Id);
             }
         }
 
@@ -1121,13 +1158,60 @@
         return _decryptedChannelKey;
     }
 
-    private void HandleVaultUnlockedInChat()
+    private async Task TryClaimEscrowedKeyForSelectedChannelAsync()
+    {
+        if (_selectedChannel is not { IsEncrypted: true } || _currentUser is not { HasVaultPassword: true })
+        {
+            return;
+        }
+
+        if (_selectedChannel.HasAnyEpochKey(_currentUser.Id))
+        {
+            return;
+        }
+
+        if (!ChatSecurityService.CanClaimChannelFromEscrow(_selectedChannel, _currentUser))
+        {
+            return;
+        }
+
+        _isClaimingEscrowKey = true;
+        try
+        {
+            if (await ChatSecurityService.EnsureUserChannelKeyFromEscrowAsync(_selectedChannel.Id, _currentUser.Id))
+            {
+                var refreshed = Db.ChatChannels.GetById(_selectedChannel.Id);
+                if (refreshed != null)
+                {
+                    _selectedChannel = refreshed;
+                }
+            }
+        }
+        finally
+        {
+            _isClaimingEscrowKey = false;
+        }
+    }
+
+    private async Task HandleVaultUnlockedInChat()
     {
         if (_currentUser != null)
         {
             _currentUser = Db.Employees.GetById(_currentUser.Id);
         }
+        await TryClaimEscrowedKeyForSelectedChannelAsync();
+        if (_selectedChannel != null)
+        {
+            var refreshed = Db.ChatChannels.GetById(_selectedChannel.Id);
+            if (refreshed != null)
+            {
+                _selectedChannel = refreshed;
+            }
+        }
+        _decryptedChannelKey = null;
+        _decryptedContents.Clear();
         TryDecryptMessages();
+        RecomputeSortedMessages();
         _isScrolledUp = false;
         _shouldScrollToBottomAndInitObserver = true;
         StateHasChanged();
@@ -1248,7 +1332,9 @@
                     {
                         // GlobalKeystore is unlocked inside InitializeFromDeviceCookieAsync
                         // when the device-stored password is successfully decrypted.
+                        await TryClaimEscrowedKeyForSelectedChannelAsync();
                         TryDecryptMessages();
+                        RecomputeSortedMessages();
                     }
                 }
 
@@ -1386,6 +1472,8 @@
         ChatState.UserStoppedTyping += OnUserStoppedTyping;
         ChatState.MessageEdited += OnMessageEdited;
         ChatState.MessageDeleted += OnMessageDeleted;
+        ChatState.MessageModerationDeleted += OnMessageModerationDeleted;
+        ChatState.MessageReinstated += OnMessageReinstated;
         ChatState.ReactionAdded += OnReactionAdded;
         ChatState.ReactionRemoved += OnReactionRemoved;
         ChatState.ChannelCreated += OnChannelCreated;
@@ -1402,6 +1490,9 @@
         Db.Teams.OnDeleted += HandleRepositoryTeamChanged;
         Db.CompanyProfile.OnSaved += HandleRepositoryCompanyProfileSaved;
         AlbumService.OnAlbumUpdated += HandleAlbumUpdated;
+        SiloState.SiloChanged += HandleSiloChanged;
+        SiloState.SiloDeleted += HandleSiloDeleted;
+        SiloState.SiloMembershipChanged += HandleSiloMembershipChanged;
     }
 
     private void UnsubscribeFromLocalEvents()
@@ -1411,6 +1502,8 @@
         ChatState.UserStoppedTyping -= OnUserStoppedTyping;
         ChatState.MessageEdited -= OnMessageEdited;
         ChatState.MessageDeleted -= OnMessageDeleted;
+        ChatState.MessageModerationDeleted -= OnMessageModerationDeleted;
+        ChatState.MessageReinstated -= OnMessageReinstated;
         ChatState.ReactionAdded -= OnReactionAdded;
         ChatState.ReactionRemoved -= OnReactionRemoved;
         ChatState.ChannelCreated -= OnChannelCreated;
@@ -1427,7 +1520,14 @@
         Db.Teams.OnDeleted -= HandleRepositoryTeamChanged;
         Db.CompanyProfile.OnSaved -= HandleRepositoryCompanyProfileSaved;
         AlbumService.OnAlbumUpdated -= HandleAlbumUpdated;
+        SiloState.SiloChanged -= HandleSiloChanged;
+        SiloState.SiloDeleted -= HandleSiloDeleted;
+        SiloState.SiloMembershipChanged -= HandleSiloMembershipChanged;
     }
+
+    private void HandleSiloChanged(Spokes_Server.Core.Models.Core.Silo silo) => HandleAccessTopologyChanged();
+    private void HandleSiloDeleted(string siloId) => HandleAccessTopologyChanged();
+    private void HandleSiloMembershipChanged(string siloId, string empId) => HandleAccessTopologyChanged();
 
     private void HandleRepositoryEmployeeSaved(Employee emp)
     {
@@ -1490,11 +1590,24 @@
 
     private void HandleKeystoreUnlocked()
     {
-        _ = SafeInvokeAsync(() =>
+        _ = SafeInvokeAsync(async () =>
         {
             _isCheckingKeystoreCookie = false;
             if (_currentUser == null) return;
+            _currentUser = Db.Employees.GetById(_currentUser.Id) ?? _currentUser;
+            await TryClaimEscrowedKeyForSelectedChannelAsync();
+            if (_selectedChannel != null)
+            {
+                var refreshed = Db.ChatChannels.GetById(_selectedChannel.Id);
+                if (refreshed != null)
+                {
+                    _selectedChannel = refreshed;
+                }
+            }
+            _decryptedChannelKey = null;
+            _decryptedContents.Clear();
             TryDecryptMessages();
+            RecomputeSortedMessages();
             RefreshSameDayAlbumSuggestion();
         });
     }
@@ -1641,6 +1754,14 @@
             {
                 return;
             }
+            if (Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.IsBotIdentity(userId))
+            {
+                var botId = Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ExtractBotId(userId);
+                var botName = (!string.IsNullOrEmpty(botId) ? Db.BotIntegrations?.GetById(botId)?.DisplayName : null)
+                              ?? (string.IsNullOrWhiteSpace(userName) ? Loc["Bot"].Value : userName);
+                _typingUsers[userId] = (botName, DateTime.UtcNow);
+                return;
+            }
             var typingEmp = GetEmployee(userId);
             if (typingEmp == null || PrivacyService.ShouldHideMemberList(_selectedChannel, _currentUser))
             {
@@ -1731,6 +1852,85 @@
             RecomputeLatestReadReceipts();
         });
     }
+
+    private void OnMessageModerationDeleted(ChatMessage deleted)
+    {
+        if (deleted.ChannelId != ChannelId) return;
+        _ = SafeInvokeAsync(async () =>
+        {
+            if (!await TryAuthorizeSelectedLiveChannelEventAsync())
+            {
+                return;
+            }
+
+            if (_actionSheetMessage?.Id == deleted.Id)
+            {
+                _actionSheetMessage = null;
+            }
+            if (_activeMoreMenuMessageId == deleted.Id)
+            {
+                _activeMoreMenuMessageId = null;
+            }
+            if (_editingMessageId == deleted.Id)
+            {
+                _editingMessageId = null;
+            }
+            _decryptedContents.Remove(deleted.Id);
+
+            if (string.Equals(deleted.SenderId, _currentUser?.Id, StringComparison.Ordinal))
+            {
+                var existing = _messages.FirstOrDefault(m => m.Id == deleted.Id);
+                if (existing != null)
+                {
+                    existing.IsDeleted = true;
+                    existing.IsModerationDeleted = true;
+                    existing.ModeratedDeletedById = deleted.ModeratedDeletedById;
+                    existing.ModeratedDeletedByRole = deleted.ModeratedDeletedByRole;
+                    existing.ModeratedDeletedAtUtc = deleted.ModeratedDeletedAtUtc;
+                }
+            }
+            else
+            {
+                _messages.RemoveAll(m => m.Id == deleted.Id);
+            }
+
+            RecomputeSortedMessages();
+            RecomputeLatestReadReceipts();
+        });
+    }
+
+    private void OnMessageReinstated(ChatMessage reinstated)
+    {
+        if (reinstated.ChannelId != ChannelId) return;
+        _ = SafeInvokeAsync(async () =>
+        {
+            if (!await TryAuthorizeSelectedLiveChannelEventAsync())
+            {
+                return;
+            }
+
+            var existingIndex = _messages.FindIndex(m => m.Id == reinstated.Id);
+            if (existingIndex >= 0)
+            {
+                _messages[existingIndex] = reinstated;
+            }
+            else
+            {
+                _messages.Add(reinstated);
+            }
+
+            if (reinstated.IsEncrypted)
+            {
+                TryDecryptMessages();
+            }
+
+            RecomputeSortedMessages();
+            RecomputeLatestReadReceipts();
+        });
+    }
+
+    private bool IsCurrentUserSuspendedInSelectedSilo =>
+        ChatAuth.IsUserSuspendedInChannelSilo(_selectedChannel, _currentUser);
 
     private void OnReactionAdded(string channelId, string messageId, string emoji, string userId, string userName)
     {
@@ -1872,11 +2072,8 @@
 
     // --- Channel Management ---
 
-    private bool CanViewArchivedChannels()
-    {
-        return _currentUser?.HasPermission(Spokes_Server.Core.Constants.AppPermissions.Chat.ViewArchive) == true ||
-               _currentUser?.IsAdmin == true;
-    }
+    private bool CanViewArchivedChannels() =>
+        ChatAuth.CanUserViewAnyArchivedChannels(_currentUser);
 
     private bool CanCurrentUserPostToChannel()
     {
@@ -1918,6 +2115,8 @@
         hash.Add(message.EditedAt?.Ticks ?? 0L);
         hash.Add(message.CallStatus);
         hash.Add(message.IsDeleted);
+        hash.Add(message.IsModerationDeleted);
+        hash.Add(message.ModeratedDeletedByRole, StringComparer.Ordinal);
         hash.Add(message.Attachments.Count);
         foreach (var reaction in message.Reactions)
         {
@@ -2056,7 +2255,7 @@
 
         // Stage 1: Load only the newest 12 messages asynchronously for instant first paint;
         // Chat.razor.js automatically fills the remaining viewport height in Stage 2 (FillViewportMessagesJS).
-        var loadTask = Db.ChatMessages.GetByChannelWithStatsAsync(channelId, InitialChannelMessageCount, token);
+        var loadTask = Db.ChatMessages.GetByChannelWithStatsAsync(channelId, InitialChannelMessageCount, token, _currentUser?.Id);
         Spokes_Server.Core.Data.Repositories.Communication.ChannelMessageLoadResult loadResult;
         if (loadTask.IsCompletedSuccessfully)
         {
@@ -2088,6 +2287,8 @@
         ClearMessageActionOverlays();
         _isLoadingMessages = false;
         _isFillingViewport = false;
+
+        await TryClaimEscrowedKeyForSelectedChannelAsync();
 
         var decryptSw = System.Diagnostics.Stopwatch.StartNew();
         TryDecryptMessages();
@@ -2153,8 +2354,7 @@
         // Load notification level preference before rendering
         if (_currentUser != null && _selectedChannel != null)
         {
-            _notificationLevel = Db.ChatReadStates.GetNotificationLevel(
-                _currentUser.Id, channelId, _selectedChannel.ChannelType.ToString(), _selectedChannel.IsVoiceChannel);
+            _notificationLevel = Db.ChatReadStates.GetNotificationLevel(_currentUser.Id, _selectedChannel);
         }
 
         // Clear unread state immediately on explicit user channel clicks so the sidebar and nav
@@ -2309,8 +2509,19 @@
     private void HandleNotificationLevelChanged(string level)
     {
         if (_currentUser == null || ChannelId == null) return;
-        _notificationLevel = level;
-        Db.ChatReadStates.SetNotificationLevel(_currentUser.Id, ChannelId, level);
+        if (string.IsNullOrWhiteSpace(level))
+        {
+            Db.ChatReadStates.ResetNotificationLevelToDefault(_currentUser.Id, ChannelId);
+            _notificationLevel = _selectedChannel != null
+                ? Db.ChatReadStates.GetNotificationLevel(_currentUser.Id, _selectedChannel)
+                : Db.ChatReadStates.GetNotificationLevel(_currentUser.Id, ChannelId);
+        }
+        else
+        {
+            _notificationLevel = level;
+            Db.ChatReadStates.SetNotificationLevel(_currentUser.Id, ChannelId, level);
+        }
+        ChatNotifications.ReloadUnreadCounts();
         StateHasChanged();
     }
 
@@ -2759,6 +2970,12 @@
         await DebouncedRefreshVideoLayoutsAsync();
     }
 
+    private void CloseDesktopInfoPanel()
+    {
+        _showInfoPanel = false;
+        StateHasChanged();
+    }
+
     private async Task ToggleInfoPanel()
     {
         if (CircuitContext.IsMobileLayout)
@@ -2783,7 +3000,8 @@
             { 
                 FullScreen = true, 
                 CloseButton = false,
-                NoHeader = true
+                NoHeader = true,
+                CloseOnEscapeKey = true
             };
             
             await DialogService.ShowAsync<ChannelInfoDialog>("", parameters, options);
@@ -2810,7 +3028,7 @@
             int pos = Db.ChatMessages.GetIndexPosition(ChannelId, messageId);
             
             // Load messages up to this position + 50 buffer
-            _messages = await Db.ChatMessages.GetByChannelAsync(ChannelId, pos + 50);
+            _messages = await Db.ChatMessages.GetByChannelAsync(ChannelId, pos + 50, viewerUserId: _currentUser?.Id);
             
             TryDecryptMessages();
             RecomputeSortedMessages();
@@ -2818,7 +3036,7 @@
             
             // Recalculate lazy loading state
             var oldest = _sortedMessages.LastOrDefault() ?? _messages.MinBy(m => m.SentAt);
-            _hasMoreMessages = oldest != null && Db.ChatMessages.HasMessagesBefore(ChannelId, oldest.SentAt);
+            _hasMoreMessages = oldest != null && Db.ChatMessages.HasMessagesBefore(ChannelId, oldest.SentAt, _currentUser?.Id);
         }
 
         if (requiresRender)
@@ -2853,7 +3071,7 @@
         {
             Id = m.Id,
             FileName = m.FileName,
-            FilePath = GetTokenizedFileUrl(m.FilePath, m.FileName, args.Message),
+            FilePath = GetTokenizedFileUrl(m.FilePath, args.Message),
             ContentType = m.ContentType,
             FileSizeBytes = m.FileSizeBytes,
             HasServerThumbnail = m.HasServerThumbnail,
@@ -2877,11 +3095,15 @@
 
     private async Task EditMessage(ChatMessage message)
     {
+        _replyingTo = null;
         _editingMessageId = message.Id;
         StateHasChanged();
-        // Wait for DOM to update with the inline composer before scrolling
-        await Task.Delay(100);
+        await Task.Delay(80);
         await ScrollToMessage(message.Id);
+        if (CircuitContext.IsMobileLayout && _composer != null)
+        {
+            await _composer.FocusInputAsync();
+        }
     }
 
     private async Task SaveEditMessage((ChatMessage message, string newContent) args)
@@ -2912,7 +3134,7 @@
     private async Task HandleEditLastMessage()
     {
         if (_currentUser == null) return;
-        var lastSentMsg = _messages.Where(m => m.SenderId == _currentUser.Id).OrderByDescending(m => m.SentAt).FirstOrDefault();
+        var lastSentMsg = _messages.Where(m => !m.IsDeleted && m.SenderId == _currentUser.Id).OrderByDescending(m => m.SentAt).FirstOrDefault();
         if (lastSentMsg != null)
         {
             _editingMessageId = lastSentMsg.Id;
@@ -2929,10 +3151,15 @@
             return;
         }
 
+        bool isOwnMessage = string.Equals(message.SenderId, _currentUser.Id, StringComparison.Ordinal);
+        var confirmBody = isOwnMessage
+            ? Loc["Are you sure you want to delete this message? This action cannot be undone."].Value
+            : Loc["Are you sure you want to delete this message? It will be hidden from other members and logged in Moderation History so it can be reinstated if needed."].Value;
+
         var options = new DialogOptions { CloseOnEscapeKey = true };
         bool? confirmed = await DialogService.ShowMessageBoxAsync(
             Loc["Delete Message"].Value,
-            Loc["Are you sure you want to delete this message? This action cannot be undone."].Value,
+            confirmBody,
             yesText: Loc["Delete"].Value,
             cancelText: Loc["Cancel"].Value,
             options: options);
@@ -2942,10 +3169,26 @@
             return;
         }
 
-        var result = await ChatService.DeleteMessageAsync(_currentUser.Id, message.Id);
-        if (!result.IsSuccess)
+        if (isOwnMessage)
         {
-            Snackbar.Add(result.ErrorMessage ?? Loc["Failed to delete message."].Value, Severity.Error);
+            var result = await ChatService.DeleteMessageAsync(_currentUser.Id, message.Id);
+            if (!result.IsSuccess)
+            {
+                Snackbar.Add(result.ErrorMessage ?? Loc["Failed to delete message."].Value, Severity.Error);
+            }
+        }
+        else
+        {
+            var decContent = _decryptedContents.GetValueOrDefault(message.Id);
+            var modResult = await ModerationReports.DeleteMessageDirectlyAsync(message.Id, _currentUser.Id, decContent);
+            if (!modResult.IsSuccess)
+            {
+                Snackbar.Add(modResult.ErrorMessage ?? Loc["Failed to delete message."].Value, Severity.Error);
+            }
+            else
+            {
+                Snackbar.Add(Loc["Message deleted and logged in Moderation History."].Value, Severity.Success);
+            }
         }
     }
 
@@ -3020,7 +3263,8 @@
     {
         return SafeInvokeAsync(() =>
         {
-            _actionSheetMessage = _messages.FirstOrDefault(m => m.Id == messageId);
+            var target = _messages.FirstOrDefault(m => m.Id == messageId);
+            _actionSheetMessage = target is { IsDeleted: false } ? target : null;
         });
     }
 
@@ -3302,14 +3546,11 @@
     private async Task DownloadMedia(ChatMessage message)
     {
         if (message == null) return;
-        ChatAttachment? media = message.Attachments.FirstOrDefault(a => {
-            var ext = System.IO.Path.GetExtension(a.FileName).ToLowerInvariant();
-            return ext is ".jpg" or ".jpeg" or ".png" or ".gif" or ".webp" or ".bmp" or ".mp4" or ".webm" or ".ogg" or ".mov";
-        });
+        ChatAttachment? media = message.Attachments.FirstOrDefault(a => FileHelper.IsMediaFile(a.FileName, a.ContentType));
 
         if (media != null)
         {
-            await JS.InvokeVoidSafeAsync("downloadMediaFromUrl", media.FileName, GetTokenizedFileUrl(media.FilePath, media.FileName, message));
+            await JS.InvokeVoidSafeAsync("downloadMediaFromUrl", media.FileName, GetTokenizedFileUrl(media.FilePath, message));
         }
     }
 
@@ -3320,7 +3561,7 @@
 
         if (attachment != null)
         {
-            await JS.InvokeVoidSafeAsync("shareFileFromUrl", attachment.FileName, GetTokenizedFileUrl(attachment.FilePath, attachment.FileName, message));
+            await JS.InvokeVoidSafeAsync("shareFileFromUrl", attachment.FileName, GetTokenizedFileUrl(attachment.FilePath, message));
         }
     }
 
@@ -3512,11 +3753,11 @@
 
         if (oldestDisplayed != null)
         {
-            loadResult = await Db.ChatMessages.GetByChannelBeforeWithStatsAsync(channelId, oldestDisplayed.SentAt, totalToLoad, cancellationToken);
+            loadResult = await Db.ChatMessages.GetByChannelBeforeWithStatsAsync(channelId, oldestDisplayed.SentAt, totalToLoad, cancellationToken, _currentUser?.Id);
         }
         else if (_messages.Count == 0)
         {
-            loadResult = await Db.ChatMessages.GetByChannelWithStatsAsync(channelId, totalToLoad, cancellationToken);
+            loadResult = await Db.ChatMessages.GetByChannelWithStatsAsync(channelId, totalToLoad, cancellationToken, _currentUser?.Id);
         }
         else
         {
@@ -3616,7 +3857,7 @@
         return $"/spokesapi/files/chat/{ChannelId}";
     }
 
-    private string GetTokenizedFileUrl(string filePath, string fileName, ChatMessage? message = null, bool isThumbnail = false)
+    private string GetTokenizedFileUrl(string filePath, ChatMessage? message = null)
     {
         var effectiveChannelId = message?.ChannelId ?? _selectedChannel?.Id ?? ChannelId;
         if (string.IsNullOrEmpty(effectiveChannelId) || _selectedChannel == null)
@@ -3639,7 +3880,7 @@
             channelKey,
             _currentUser?.Id,
             effectiveSessionId,
-            isThumbnail: isThumbnail);
+            isThumbnail: false);
     }
 
     [JSInvokable]
@@ -3733,6 +3974,56 @@
             };
         }
 
+        if (message.IsIntegrationMessage)
+        {
+            var displayName = !string.IsNullOrWhiteSpace(message.IntegrationSenderName)
+                ? message.IntegrationSenderName
+                : (message.IsBotMessage ? Loc["Bot"].Value : Loc["Webhook"].Value);
+            string profileColor = message.IsBotMessage
+                ? Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.DefaultBotColor
+                : Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.DefaultWebhookColor;
+            string? avatarFile = null;
+            int avatarVersion = 0;
+            string? legacyExternalAvatarUrl = null;
+
+            if (message.IsBotMessage)
+            {
+                var botId = Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ExtractBotId(message.SenderId);
+                var bot = !string.IsNullOrEmpty(botId) ? Db.BotIntegrations?.GetById(botId) : null;
+                if (bot != null)
+                {
+                    profileColor = bot.ProfileColor;
+                    avatarFile = bot.AvatarFile;
+                    avatarVersion = bot.AvatarVersion;
+                    legacyExternalAvatarUrl = bot.AvatarUrl;
+                }
+            }
+            else if (message.IsWebhookMessage)
+            {
+                var whId = Spokes_Server.Core.Models.Communication.Integrations.IntegrationIdentityHelper.ExtractWebhookId(message.SenderId);
+                var wh = !string.IsNullOrEmpty(whId) ? Db.ChannelWebhooks?.GetById(whId) : null;
+                if (wh != null)
+                {
+                    profileColor = wh.ProfileColor;
+                    avatarFile = wh.AvatarFile;
+                    avatarVersion = wh.AvatarVersion;
+                    legacyExternalAvatarUrl = wh.AvatarUrl;
+                }
+            }
+
+            return new Employee
+            {
+                Id = message.SenderId,
+                FirstName = displayName,
+                LastName = string.Empty,
+                ProfileColor = profileColor,
+                AvatarFile = avatarFile,
+                AvatarVersion = (uint)Math.Max(0, avatarVersion),
+                AvatarBase64 = legacyExternalAvatarUrl,
+                IsActive = true
+            };
+        }
+
         return GetEmployee(message.SenderId);
     }
 
@@ -3756,16 +4047,15 @@
         !_selectedChannel.IsArchived &&
         _currentUser?.IsActiveUnsuspended == true &&
         Db.CompanyProfile.Get().IsVoiceChannelGuestInvitesEnabled &&
-        _currentUser.HasEffectivePermission(AppPermissions.Chat.CreateInviteLinks, allowSuspended: false);
+        ChatAuth.CanUserCreateVoiceInviteLinks(_selectedChannel, _currentUser);
 
     private bool CanAccessVoiceGuestLinks =>
         _selectedChannel?.IsVoiceChannel == true &&
         !_selectedChannel.IsArchived &&
         _currentUser?.IsActiveUnsuspended == true &&
         Db.CompanyProfile.Get().IsVoiceChannelGuestInvitesEnabled &&
-        (_currentUser.HasEffectivePermission(AppPermissions.Chat.CreateInviteLinks, allowSuspended: false) ||
-         _currentUser.HasEffectivePermission(AppPermissions.Chat.ViewInviteLinks, allowSuspended: false) ||
-         _currentUser.HasEffectivePermission(AppPermissions.Chat.Moderator, allowSuspended: false));
+        (ChatAuth.CanUserCreateVoiceInviteLinks(_selectedChannel, _currentUser) ||
+         ChatAuth.CanUserViewVoiceInviteLinks(_selectedChannel, _currentUser));
 
     private async Task OpenVoiceGuestInviteDialogAsync()
     {
@@ -3837,22 +4127,44 @@
         return url;
     }
 
+    private void ClearActiveChannelState(
+        bool cancelCts = true,
+        bool clearChannelId = true,
+        bool closeInfoPanel = false,
+        bool clearEncryptionState = false,
+        bool clearScrollAndReadState = true,
+        bool syncVoiceStage = true)
+    {
+        if (cancelCts) _channelCts?.Cancel();
+        if (closeInfoPanel) _showInfoPanel = false;
+        if (clearChannelId) ChannelId = null;
+        _previousChannelId = null;
+        _pendingAutoJoinVoiceChannelId = null;
+        _selectedChannel = null;
+        if (clearScrollAndReadState) _channelNotFound = false;
+        ClearMessageActionOverlays();
+        if (clearEncryptionState)
+        {
+            _decryptedChannelKey = null;
+            _decryptedContents.Clear();
+            _typingUsers.Clear();
+        }
+        _messages.Clear();
+        _sortedMessages.Clear();
+        if (clearScrollAndReadState)
+        {
+            _isScrolledUp = false;
+            _shouldScrollToBottomAndInitObserver = false;
+            _pendingReadConfirmationChannelId = null;
+        }
+        CircuitContext.NotifyChatChannelOpenChanged(false);
+        if (syncVoiceStage) SyncVoiceStageVisibility();
+    }
+
     private void GoBack()
     {
         StartupTimings.EnsureTransition("GoBack", "Server: GoBack Clicked (Clearing channel in Pass 1 & Calling Nav.NavigateTo /chat)"); // DIAG-TEMP
-        _channelCts?.Cancel();
-        _previousChannelId = null;
-        _pendingAutoJoinVoiceChannelId = null;
-        ChannelId = null;
-        _selectedChannel = null;
-        _channelNotFound = false;
-        ClearMessageActionOverlays();
-        _messages.Clear();
-        _sortedMessages.Clear();
-        _isScrolledUp = false;
-        _shouldScrollToBottomAndInitObserver = false;
-        CircuitContext.NotifyChatChannelOpenChanged(false);
-        SyncVoiceStageVisibility();
+        ClearActiveChannelState();
         NavigateSelfToChatRoute(PreserveMobileQuery("/chat"), targetChannelId: null, replace: true);
         StateHasChanged();
     }
@@ -3952,18 +4264,7 @@
                  {
                      StartupTimings.EnsureTransition("GoBack (PopState)", $"Server: Chat[{_diagTag}].OnParametersSetAsync Clearing _selectedChannel"); // DIAG-TEMP
                  }
-                 _previousChannelId = null;
-                 _pendingAutoJoinVoiceChannelId = null;
-                 _selectedChannel = null;
-                 _channelNotFound = false;
-                 ClearMessageActionOverlays();
-                 _messages.Clear();
-                 _sortedMessages.Clear();
-                 _isScrolledUp = false;
-                 _shouldScrollToBottomAndInitObserver = false;
-                 _pendingReadConfirmationChannelId = null;
-                 CircuitContext.NotifyChatChannelOpenChanged(false);
-                 SyncVoiceStageVisibility();
+                 ClearActiveChannelState(cancelCts: false, clearChannelId: false);
                  StateHasChanged();
              }
              else
@@ -4102,19 +4403,7 @@
                 await JS.InvokeVoidSafeAsync("spokesMediaLoader.evictContext", "chat", evictedChannelId);
             });
         }
-        _channelCts?.Cancel();
-        ChannelId = null;
-        _previousChannelId = null;
-        _pendingAutoJoinVoiceChannelId = null;
-        _selectedChannel = null;
-        _showInfoPanel = false;
-        ClearMessageActionOverlays();
-        _decryptedChannelKey = null;
-        _decryptedContents.Clear();
-        _messages.Clear();
-        _sortedMessages.Clear();
-        _typingUsers.Clear();
-        CircuitContext.NotifyChatChannelOpenChanged(false);
+        ClearActiveChannelState(closeInfoPanel: true, clearEncryptionState: true, clearScrollAndReadState: false, syncVoiceStage: false);
         LoadChannels();
         if (navigateToBanned)
         {
@@ -4145,14 +4434,19 @@
             }
 
             _selectedChannel = refreshed;
+            if (_currentUser != null && _selectedChannel != null)
+            {
+                _notificationLevel = Db.ChatReadStates.GetNotificationLevel(_currentUser.Id, _selectedChannel);
+            }
             _channelTeams = GetChannelTeams();
             _channelEmployees = GetChannelEmployees();
             var refreshCount = Math.Max(InitialChannelMessageCount, _messages.Count);
-            _messages = await Db.ChatMessages.GetByChannelAsync(_selectedChannel!.Id, refreshCount);
+            _messages = await Db.ChatMessages.GetByChannelAsync(_selectedChannel!.Id, refreshCount, viewerUserId: _currentUser?.Id);
             var oldest = _messages.MinBy(m => m.SentAt);
-            _hasMoreMessages = oldest != null && Db.ChatMessages.HasMessagesBefore(_selectedChannel.Id, oldest.SentAt);
+            _hasMoreMessages = oldest != null && Db.ChatMessages.HasMessagesBefore(_selectedChannel.Id, oldest.SentAt, _currentUser?.Id);
             _decryptedChannelKey = null;
             _decryptedContents.Clear();
+            await TryClaimEscrowedKeyForSelectedChannelAsync();
             TryDecryptMessages();
             RecomputeSortedMessages();
             RecomputeLatestReadReceipts();
@@ -4179,17 +4473,7 @@
         {
             await RemovePwaShortcutAsync(ChannelId);
         }
-        _channelCts?.Cancel();
-        _showInfoPanel = false;
-        ChannelId = null;
-        _previousChannelId = null;
-        _pendingAutoJoinVoiceChannelId = null;
-        _selectedChannel = null;
-        ClearMessageActionOverlays();
-        _messages.Clear();
-        _sortedMessages.Clear();
-        CircuitContext.NotifyChatChannelOpenChanged(false);
-        SyncVoiceStageVisibility();
+        ClearActiveChannelState(closeInfoPanel: true, clearScrollAndReadState: false);
         LoadChannels();
         NavigateSelfToChatRoute(PreserveMobileQuery("/chat"), targetChannelId: null, replace: false);
         StateHasChanged();
@@ -4216,17 +4500,7 @@
                 return;
             }
             await RemovePwaShortcutAsync(_selectedChannel.Id);
-            _channelCts?.Cancel();
-            _showInfoPanel = false;
-            ChannelId = null;
-            _previousChannelId = null;
-            _pendingAutoJoinVoiceChannelId = null;
-            _selectedChannel = null;
-            ClearMessageActionOverlays();
-            _messages.Clear();
-            _sortedMessages.Clear();
-            CircuitContext.NotifyChatChannelOpenChanged(false);
-            SyncVoiceStageVisibility();
+            ClearActiveChannelState(closeInfoPanel: true, clearScrollAndReadState: false);
             LoadChannels();
             NavigateSelfToChatRoute(PreserveMobileQuery("/chat"), targetChannelId: null, replace: false);
             StateHasChanged();
@@ -4251,18 +4525,7 @@
                 return;
             }
             await RemovePwaShortcutAsync(channelId);
-
-            _channelCts?.Cancel();
-            _showInfoPanel = false;
-            ChannelId = null;
-            _previousChannelId = null;
-            _pendingAutoJoinVoiceChannelId = null;
-            _selectedChannel = null;
-            ClearMessageActionOverlays();
-            _messages.Clear();
-            _sortedMessages.Clear();
-            CircuitContext.NotifyChatChannelOpenChanged(false);
-            SyncVoiceStageVisibility();
+            ClearActiveChannelState(closeInfoPanel: true, clearScrollAndReadState: false);
             LoadChannels();
             NavigateSelfToChatRoute(PreserveMobileQuery("/chat"), targetChannelId: null, replace: false);
             StateHasChanged();

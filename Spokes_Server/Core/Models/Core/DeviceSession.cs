@@ -99,6 +99,13 @@ public class DeviceSession : IDataEntity
     public string? IdToken { get; set; }
 
     /// <summary>
+    /// Authentication provider used to establish this session ("oidc" for Built-in Casdoor/External OIDC,
+    /// or a relayed social provider key such as "google", "apple", "facebook", "discord", "microsoft").
+    /// Defaults to "oidc" for backward compatibility.
+    /// </summary>
+    public string AuthProvider { get; set; } = "oidc";
+
+    /// <summary>
     /// Serialized AuthenticationTicket (Base64). Stored server-side by DeviceSessionTicketStore
     /// so the browser cookie contains only a stable session reference key.
     /// </summary>

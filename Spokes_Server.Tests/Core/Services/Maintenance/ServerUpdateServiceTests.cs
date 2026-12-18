@@ -17,7 +17,6 @@ public class ServerUpdateServiceTests : TestDataTestBase
     private readonly ServiceProvider _serviceProvider;
     private readonly Database _db;
     private readonly Mock<ILogger<ServerUpdateService>> _mockLogger;
-    private readonly Mock<ILogger<LicenseValidationService>> _mockLicenseLogger;
 
     public ServerUpdateServiceTests()
     {
@@ -36,7 +35,6 @@ public class ServerUpdateServiceTests : TestDataTestBase
         _db = _serviceProvider.GetRequiredService<Database>();
 
         _mockLogger = new Mock<ILogger<ServerUpdateService>>();
-        _mockLicenseLogger = new Mock<ILogger<LicenseValidationService>>();
     }
 
     public override void Dispose()
@@ -50,58 +48,21 @@ public class ServerUpdateServiceTests : TestDataTestBase
         public TestableServerUpdateService(
             ILogger<ServerUpdateService> logger,
             Database db,
-            LicenseValidationService license,
             VersionMetadata version,
             IConfiguration? configuration = null,
             HttpClient? httpClient = null)
-            : base(logger, db.CoreContext, license, version, configuration, httpClient) { }
+            : base(logger, db.CoreContext, version, configuration, httpClient) { }
 
         public Task RunExecuteAsync(CancellationToken token) => ExecuteAsync(token);
-    }
-
-    private LicenseValidationService CreateLicenseService()
-    {
-        return new LicenseValidationService(_mockLicenseLogger.Object);
     }
 
     private TestableServerUpdateService CreateService(VersionMetadata? version = null, IConfiguration? configuration = null, HttpClient? httpClient = null)
     {
         var ver = version ?? new VersionMetadata("dev");
-        var license = CreateLicenseService();
-        return new TestableServerUpdateService(_mockLogger.Object, _db, license, ver, configuration, httpClient);
+        return new TestableServerUpdateService(_mockLogger.Object, _db, ver, configuration, httpClient);
     }
 
     #region Constructor Tests
-
-    [Fact]
-    public void Constructor_SetsProperties()
-    {
-        var version = new VersionMetadata("server-v2026.9.16");
-        var license = CreateLicenseService();
-
-        var service = new ServerUpdateService(_mockLogger.Object, _db.CoreContext, license, version);
-
-        Assert.Equal(LicenseValidationService.AppVersion, service.CurrentVersion);
-        Assert.Equal("server", service.Channel);
-        Assert.Null(service.LatestVersion);
-        Assert.False(service.IsUpdateAvailable);
-    }
-
-    [Fact]
-    public void Constructor_WithConfiguration_SetsProperties()
-    {
-        var version = new VersionMetadata("server-v2026.9.16");
-        var license = CreateLicenseService();
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["WATCHTOWER_HTTP_API_TOKEN"] = "test-token"
-        }).Build();
-
-        var service = new ServerUpdateService(_mockLogger.Object, _db.CoreContext, license, version, config);
-
-        Assert.Equal(LicenseValidationService.AppVersion, service.CurrentVersion);
-        Assert.Equal("server", service.Channel);
-    }
 
     [Theory]
     [InlineData("test-v2026.1.0", "test")]
@@ -454,65 +415,58 @@ public class ServerUpdateServiceTests : TestDataTestBase
     }
 
     [Fact]
-    public async Task IsLatestUpdatePermittedByLicense_And_TriggerWatchtower_FailClosedOnTamperedOrBlockedCeiling()
+    public async Task CheckForUpdatesAsync_AutoUpdateTriggersUnconditionallyWithoutSpokesPass()
     {
-        var originalToken = Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN");
-        try
+        var systemConfig = _db.CoreContext.SystemConfigs.Get();
+        systemConfig.EnableAutoUpdate = true;
+        _db.CoreContext.SystemConfigs.Save(systemConfig);
+
+        // Simulate a server installed more than 2 months ago with no Spokes Pass installed.
+        var serverConfig = _db.CoreContext.ServerConfigs.GetOrCreateGlobalConfig();
+        serverConfig.DatabaseCreationVersion = "server-v2025.1.0";
+        _db.CoreContext.ServerConfigs.Save(serverConfig);
+
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            Environment.SetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN", "test-token");
-            var profile = _db.CompanyProfile.Get();
-            profile.LicensePayload = "{\"licenseId\":\"tampered\",\"signature\":\"invalid\"}";
-            _db.CompanyProfile.Save(profile);
+            ["WATCHTOWER_HTTP_API_TOKEN"] = "test-token"
+        }).Build();
 
-            var triggered = false;
-            using var httpClient = new HttpClient(new FakeGhcrWithCallbackHandler(
-                "{\"tags\":[\"2026.12.0\"]}",
-                () => triggered = true));
-            var service = CreateService(new VersionMetadata("server-v2026.9.5"), httpClient: httpClient);
+        using var watchtowerSignal = new SemaphoreSlim(0);
+        using var httpClient = new HttpClient(new FakeGhcrWithCallbackHandler(
+            "{\"tags\":[\"2026.12.0\"]}",
+            () => watchtowerSignal.Release()));
+        var service = CreateService(new VersionMetadata("server-v2026.9.5"), configuration: config, httpClient: httpClient);
 
-            await service.CheckForUpdatesAsync();
-            Assert.True(service.IsUpdateAvailable);
-            Assert.Equal("server-v2026.12.0", service.LatestVersion);
-            Assert.False(service.IsLatestUpdatePermittedByLicense(out _));
+        await service.CheckForUpdatesAsync();
 
-            await service.TriggerWatchtowerUpdateAsync();
-            await Task.Delay(50);
-            Assert.False(triggered);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN", originalToken);
-        }
+        Assert.True(service.IsUpdateAvailable);
+        Assert.Equal("server-v2026.12.0", service.LatestVersion);
+        Assert.True(await watchtowerSignal.WaitAsync(TimeSpan.FromSeconds(2)));
     }
 
     [Fact]
-    public async Task IsLatestUpdatePermittedByLicense_And_TriggerWatchtower_FailClosedWhenLatestVersionEmptyAndLicenseInvalid()
+    public async Task TriggerWatchtowerUpdateAsync_TriggersUnconditionallyRegardlessOfLicenseState()
     {
-        var originalToken = Environment.GetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN");
-        try
+        var profile = _db.CompanyProfile.Get();
+        profile.LicensePayload = "{\"licenseId\":\"expired-or-invalid\",\"signature\":\"invalid\"}";
+        _db.CompanyProfile.Save(profile);
+
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            Environment.SetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN", "test-token");
-            var profile = _db.CompanyProfile.Get();
-            profile.LicensePayload = "{\"licenseId\":\"tampered\",\"signature\":\"invalid\"}";
-            _db.CompanyProfile.Save(profile);
+            ["WATCHTOWER_HTTP_API_TOKEN"] = "test-token"
+        }).Build();
 
-            var triggered = false;
-            using var httpClient = new HttpClient(new FakeGhcrWithCallbackHandler(
-                "{\"tags\":[]}",
-                () => triggered = true));
-            var service = CreateService(new VersionMetadata("server-v2026.9.5"), httpClient: httpClient);
+        using var watchtowerSignal = new SemaphoreSlim(0);
+        using var httpClient = new HttpClient(new FakeGhcrWithCallbackHandler(
+            "{\"tags\":[\"2026.12.0\"]}",
+            () => watchtowerSignal.Release()));
+        var service = CreateService(new VersionMetadata("server-v2026.9.5"), configuration: config, httpClient: httpClient);
 
-            Assert.True(string.IsNullOrWhiteSpace(service.LatestVersion));
-            Assert.False(service.IsLatestUpdatePermittedByLicense(out _));
+        await service.CheckForUpdatesAsync();
+        Assert.True(service.IsUpdateAvailable);
 
-            await service.TriggerWatchtowerUpdateAsync();
-            await Task.Delay(50);
-            Assert.False(triggered);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("WATCHTOWER_HTTP_API_TOKEN", originalToken);
-        }
+        await service.TriggerWatchtowerUpdateAsync();
+        Assert.True(await watchtowerSignal.WaitAsync(TimeSpan.FromSeconds(2)));
     }
 
     private sealed class FakeGhcrWithCallbackHandler(string tagsJson, Action onWatchtowerCall) : HttpMessageHandler

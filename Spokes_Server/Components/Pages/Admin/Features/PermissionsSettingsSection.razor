@@ -1,0 +1,888 @@
+@inherits SpokesComponentBase
+@using Spokes_Server.Components.Dialogs.Admin
+@using Spokes_Server.Components.Dialogs.HR
+@using Spokes_Server.Components.Shared
+@using Spokes_Server.Components.UI
+@using Spokes_Server.Core.Constants
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Security
+@using Spokes_Server.Core.Services.Identity
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.UI
+
+@inject Database Db
+@inject UserService UserService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject AppLabelService AppLabels
+@inject IPermissionCatalogService PermissionCatalog
+@inject IUserPrivacyService PrivacyService
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IEnumerable<IEmployeeUiContributionProvider> EmployeeUiProviders
+@inject IServiceProvider Services
+
+<MudStack Spacing="4">
+    @* --- Card 1: Permission Groups & Roles --- *@
+    <SettingsCard Title="@Loc["Permission Groups & Roles"]"
+                  Icon="@Icons.Material.Filled.Security"
+                  Description="@Loc["Create roles and permission groups for your users. Select a default group for new users."]">
+        <MudGrid Spacing="2" Class="mb-4 align-center">
+            <MudItem xs="12" sm="6">
+                <MudSelect ShrinkLabel="true"
+                           @bind-Value="Profile.DefaultPermissionGroupId"
+                           ToStringFunc="@(id => string.IsNullOrEmpty(id) ? Loc["-- None (Chat Only) --"].Value : Profile.PermissionGroups.FirstOrDefault(g => g.Id == id)?.Name ?? id)"
+                           Label="@Loc["Default New User Role"]"
+                           Variant="Variant.Outlined"
+                           Margin="Margin.Dense">
+                    <MudSelectItem Value="@string.Empty">@Loc["-- None (Chat Only) --"]</MudSelectItem>
+                    @{
+                        var persistedDefaultGroupId = Db.CompanyProfile.Get().DefaultPermissionGroupId;
+                    }
+                    @foreach (var g in UniquePermissionGroups)
+                    {
+                        bool canSelectGroup = IsEffectiveAdmin || UserService.CanAssignPermissionGroup(_liveUser, g, persistedDefaultGroupId);
+                        <MudSelectItem Value="@g.Id" Disabled="@(!canSelectGroup)">@g.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+
+            <MudItem xs="12" sm="6" Class="d-flex align-center justify-start justify-sm-end gap-2">
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           Class="flex-grow-1 flex-sm-grow-0"
+                           Style="height: 40px; white-space: nowrap;"
+                           OnClick="LoadEditionDefaults">
+                    @Loc["Load Defaults"]
+                </MudButton>
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.Add"
+                           Class="flex-grow-1 flex-sm-grow-0"
+                           Style="height: 40px; white-space: nowrap;"
+                           OnClick="AddPermissionGroup">
+                    @Loc["Add Group"]
+                </MudButton>
+            </MudItem>
+        </MudGrid>
+
+        @if (Profile.PermissionGroups.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);">
+                @Loc["No permission groups configured yet."]
+            </MudText>
+        }
+        else
+        {
+            <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden">
+                @for (int i = 0; i < Profile.PermissionGroups.Count; i++)
+                {
+                    var group = Profile.PermissionGroups[i];
+                    var isDefaultGroup = !string.IsNullOrEmpty(Profile.DefaultPermissionGroupId) &&
+                                         string.Equals(group.Id, Profile.DefaultPermissionGroupId, StringComparison.OrdinalIgnoreCase);
+                    var assignedMembers = CanManageUsers ? GetActiveMembersForGroup(group.Id) : [];
+                    var isRoleFilterActive = CanManageUsers && string.Equals(_roleFilter, group.Id, StringComparison.OrdinalIgnoreCase);
+
+                    <div @key="group"
+                         class="d-flex flex-wrap align-center justify-space-between gap-2 px-3 py-3"
+                         style="@(i > 0 ? "border-top: 1px solid var(--mud-palette-lines-default);" : null)">
+                        <div class="d-flex flex-column" style="min-width: 0; flex: 1 1 200px;">
+                            <div class="d-flex align-center flex-wrap gap-2">
+                                <MudText Typo="Typo.body1" Style="font-weight: 600;" Class="text-truncate">@group.Name</MudText>
+                                @if (isDefaultGroup)
+                                {
+                                    <MudChip T="string"
+                                             Size="Size.Small"
+                                             Variant="Variant.Outlined"
+                                             Color="Color.Primary"
+                                             Class="ma-0"
+                                             Style="height: 20px; font-size: 0.7rem;">
+                                        @Loc["Default"]
+                                    </MudChip>
+                                }
+                            </div>
+                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                @(string.Format(Loc["{0} permission(s)"].Value, group.Permissions?.Count ?? 0))
+                            </MudText>
+                        </div>
+
+                        <div class="d-flex align-center gap-2 flex-shrink-0">
+                            @if (CanManageUsers)
+                            {
+                                <div class="d-flex align-center gap-2">
+                                    @if (assignedMembers.Count > 0)
+                                    {
+                                        <div class="d-none d-sm-flex align-center" style="cursor: pointer;"
+                                             title="@string.Format(Loc["Filter by {0}"].Value, group.Name)"
+                                             @onclick="@(() => ToggleRoleFilter(group.Id))">
+                                            <EmployeeAvatarGroup Employees="@assignedMembers"
+                                                                 Max="4"
+                                                                 Size="Size.Small"
+                                                                 Layout="AvatarGroupLayout.Inline"
+                                                                 OverflowStyle="AvatarOverflowStyle.Count"
+                                                                 ShowOverflowNamesInTooltip="true" />
+                                        </div>
+                                    }
+
+                                    <MudChip T="string"
+                                             Size="Size.Small"
+                                             Variant="@(isRoleFilterActive ? Variant.Filled : Variant.Outlined)"
+                                             Color="@(isRoleFilterActive ? Color.Primary : Color.Default)"
+                                             Icon="@Icons.Material.Filled.People"
+                                             Class="ma-0"
+                                             OnClick="@(() => ToggleRoleFilter(group.Id))"
+                                             title="@(isRoleFilterActive ? Loc["Clear role filter"].Value : string.Format(Loc["Filter by {0}"].Value, group.Name))">
+                                        @FormatMemberCount(assignedMembers.Count)
+                                    </MudChip>
+                                </div>
+                            }
+
+                            <div class="d-flex align-center gap-1">
+                                <MudIconButton Icon="@Icons.Material.Filled.Edit"
+                                               Color="Color.Info"
+                                               Size="Size.Small"
+                                               title="@Loc["Edit"]"
+                                               aria-label="@Loc["Edit"]"
+                                               OnClick="@(() => EditPermissionGroup(group))" />
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                               Color="Color.Error"
+                                               Size="Size.Small"
+                                               title="@Loc["Delete"]"
+                                               aria-label="@Loc["Delete"]"
+                                               OnClick="@(() => RemovePermissionGroup(group))" />
+                            </div>
+                        </div>
+                    </div>
+                }
+            </MudPaper>
+        }
+    </SettingsCard>
+
+    @* --- Card 2: Member Roles & Permissions (Hidden if caller lacks Admin.ManageUsers) --- *@
+    @if (CanManageUsers)
+    {
+        var scopedMembers = GetScopedMembers();
+        var filteredMembers = GetFilteredMembers(scopedMembers);
+        var hasActiveFilter = !string.Equals(_roleFilter, FilterAll, StringComparison.Ordinal) || !string.IsNullOrWhiteSpace(_searchQuery);
+
+        <SettingsCard Title="@(string.Format(Loc["{0} & Role Assignments"].Value, AppLabels.Employees))"
+                      Icon="@Icons.Material.Filled.ManageAccounts"
+                      Description="@(string.Format(Loc["See which {0} belong to each role, assign roles directly, or customize granular permissions."].Value, AppLabels.Employees.ToLowerInvariant()))">
+            <MudGrid Spacing="2" Class="mb-3 align-center">
+                <MudItem xs="12" md="5">
+                    <SpokesSearchInput Value="@_searchQuery"
+                                       ValueChanged="@(v => _searchQuery = v)"
+                                       Variant="Variant.Outlined"
+                                       Margin="Margin.Dense"
+                                       FullWidth="true"
+                                       DebounceInterval="150"
+                                       Placeholder="@(string.Format(Loc["Search {0}..."].Value, AppLabels.Employees.ToLowerInvariant()))" />
+                </MudItem>
+
+                <MudItem xs="12" sm="7" md="4">
+                    <MudSelect T="string"
+                               ShrinkLabel="true"
+                               Variant="Variant.Outlined"
+                               Margin="Margin.Dense"
+                               Label="@Loc["Filter by Role"]"
+                               Value="@_roleFilter"
+                               ValueChanged="OnRoleFilterChanged"
+                               ToStringFunc="GetRoleFilterDisplayText"
+                               AnchorOrigin="Origin.BottomLeft"
+                               TransformOrigin="Origin.TopLeft">
+                        <MudSelectItem Value="@FilterAll">@string.Format(Loc["All {0} ({1})"].Value, AppLabels.Employees, scopedMembers.Count)</MudSelectItem>
+                        <MudSelectItem Value="@FilterAdmins">@string.Format(Loc["Global Administrators ({0})"].Value, scopedMembers.Count(e => e.IsAdmin))</MudSelectItem>
+                        @foreach (var g in UniquePermissionGroups)
+                        {
+                            var count = scopedMembers.Count(e => !e.IsAdmin && HasRole(e, g.Id));
+                            <MudSelectItem Value="@g.Id">@($"{g.Name} ({count})")</MudSelectItem>
+                        }
+                        <MudSelectItem Value="@FilterNoRole">@string.Format(Loc["No Role Assigned ({0})"].Value, scopedMembers.Count(e => !e.IsAdmin && e.PermissionGroupIds.Count == 0))</MudSelectItem>
+                        <MudSelectItem Value="@FilterCustom">@string.Format(Loc["Custom Permissions ({0})"].Value, scopedMembers.Count(e => UserService.GetCustomDirectPermissions(e, UniquePermissionGroups).Count > 0))</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+
+                <MudItem xs="12" sm="5" md="3" Class="d-flex align-center justify-start justify-sm-end">
+                    <MudSwitch T="bool"
+                               Value="@_showInactive"
+                               ValueChanged="OnShowInactiveChanged"
+                               Color="Color.Primary"
+                               Label="@Loc["Show Inactive"]" />
+                </MudItem>
+            </MudGrid>
+
+            @if (hasActiveFilter)
+            {
+                <div class="d-flex align-center justify-space-between flex-wrap gap-2 mb-3">
+                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                        @string.Format(Loc["Showing {0} of {1} {2}"].Value, filteredMembers.Count, scopedMembers.Count, scopedMembers.Count == 1 ? AppLabels.Employee.ToLowerInvariant() : AppLabels.Employees.ToLowerInvariant())
+                    </MudText>
+                    <MudButton Variant="Variant.Text"
+                               Color="Color.Primary"
+                               Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.FilterAltOff"
+                               OnClick="ClearFilters">
+                        @Loc["Clear Filters"]
+                    </MudButton>
+                </div>
+            }
+
+            @if (filteredMembers.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Style="color: var(--mud-palette-text-secondary);" Class="py-2">
+                    @(hasActiveFilter
+                        ? string.Format(Loc["No {0} match the current filter."].Value, AppLabels.Employees.ToLowerInvariant())
+                        : string.Format(Loc["No {0} found."].Value, AppLabels.Employees.ToLowerInvariant()))
+                </MudText>
+            }
+            else
+            {
+                <MudPaper Elevation="0" Outlined="true" Class="rounded-lg overflow-hidden">
+                    @for (int i = 0; i < filteredMembers.Count; i++)
+                    {
+                        var member = filteredMembers[i];
+                        var customPerms = UserService.GetCustomDirectPermissions(member, UniquePermissionGroups);
+                        var canManageTarget = UserService.CanManageEmployeeTarget(_liveUser, member, ActiveEmployeeUi?.CanManageEmployeeDetails(_liveUser) == true);
+                        var canEditRolesInline = !member.IsAdmin && canManageTarget && !_savingEmployeeIds.Contains(member.Id);
+                        var hasRestrictedAssignedRole = !IsEffectiveAdmin && member.PermissionGroupIds.Any(gid =>
+                            UniquePermissionGroups.FirstOrDefault(g => string.Equals(g.Id, gid, StringComparison.OrdinalIgnoreCase)) is { } grp &&
+                            !UserService.CanAssignPermissionGroup(_liveUser, grp));
+                        var subtitle = GetMemberSubtitle(member);
+
+                        <div @key="member.Id"
+                             class="d-flex flex-column flex-md-row align-stretch align-md-center justify-space-between gap-3 px-3 py-3"
+                             style="@(i > 0 ? "border-top: 1px solid var(--mud-palette-lines-default);" : null)">
+                            <div class="d-flex align-center gap-3 flex-md-grow-1" style="min-width: 0;">
+                                <EmployeeAvatar Employee="@member" Size="Size.Medium" ShowPresence="false" Class="flex-shrink-0" />
+                                <div class="d-flex flex-column" style="min-width: 0; flex: 1;">
+                                    <div class="d-flex align-center flex-wrap gap-2">
+                                        <MudText Typo="Typo.body1" Style="font-weight: 600;" Class="text-truncate">@member.FullName</MudText>
+                                        @if (member.IsAdmin)
+                                        {
+                                            <MudChip T="string"
+                                                     Size="Size.Small"
+                                                     Color="Color.Error"
+                                                     Variant="Variant.Outlined"
+                                                     Icon="@Icons.Material.Filled.AdminPanelSettings"
+                                                     Class="ma-0"
+                                                     Style="height: 22px; font-size: 0.72rem;">
+                                                @Loc["Admin"]
+                                            </MudChip>
+                                        }
+                                        @if (!member.IsActive)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined" Class="ma-0" Style="height: 22px; font-size: 0.72rem;">
+                                                @Loc["Inactive"]
+                                            </MudChip>
+                                        }
+                                        else if (member.IsBanned)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined" Class="ma-0" Style="height: 22px; font-size: 0.72rem;">
+                                                @Loc["Banned"]
+                                            </MudChip>
+                                        }
+                                        else if (member.IsSuspended)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined" Class="ma-0" Style="height: 22px; font-size: 0.72rem;">
+                                                @Loc["Suspended"]
+                                            </MudChip>
+                                        }
+                                        @if (!member.IsAdmin && customPerms.Count > 0)
+                                        {
+                                            <MudTooltip Text="@FormatCustomPermissionsTooltip(customPerms)" Placement="Placement.Top">
+                                                <MudChip T="string"
+                                                         Size="Size.Small"
+                                                         Color="Color.Info"
+                                                         Variant="Variant.Outlined"
+                                                         Class="ma-0"
+                                                         Style="height: 22px; font-size: 0.72rem;">
+                                                    @string.Format(Loc["+{0} custom"].Value, customPerms.Count)
+                                                </MudChip>
+                                            </MudTooltip>
+                                        }
+                                    </div>
+                                    @if (!string.IsNullOrWhiteSpace(subtitle))
+                                    {
+                                        <MudText Typo="Typo.caption" Class="text-truncate" Style="color: var(--mud-palette-text-secondary);">
+                                            @subtitle
+                                        </MudText>
+                                    }
+                                </div>
+                            </div>
+
+                            <div class="d-flex flex-column flex-sm-row align-stretch align-sm-center gap-2 flex-shrink-0">
+                                <div class="flex-sm-grow-1" style="min-width: 220px;">
+                                    @if (member.IsAdmin)
+                                    {
+                                        <MudTooltip Text="@Loc["Global Administrators automatically hold all permissions."]" Placement="Placement.Top" Inline="false">
+                                            <MudSelect T="string"
+                                                       Dense="true"
+                                                       Margin="Margin.Dense"
+                                                       Variant="Variant.Outlined"
+                                                       Label="@Loc["Roles"]"
+                                                       ShrinkLabel="true"
+                                                       Disabled="true"
+                                                       Value="@Loc["All Permissions (Admin)"].Value">
+                                                <MudSelectItem Value="@Loc["All Permissions (Admin)"].Value">@Loc["All Permissions (Admin)"]</MudSelectItem>
+                                            </MudSelect>
+                                        </MudTooltip>
+                                    }
+                                    else
+                                    {
+                                        <MudSelect T="string"
+                                                   MultiSelection="true"
+                                                   Dense="true"
+                                                   Margin="Margin.Dense"
+                                                   Variant="Variant.Outlined"
+                                                   Label="@Loc["Roles"]"
+                                                   ShrinkLabel="true"
+                                                   Placeholder="@Loc["None (No Role)"]"
+                                                   Clearable="@(canEditRolesInline && !hasRestrictedAssignedRole)"
+                                                   Disabled="@(!canEditRolesInline)"
+                                                   SelectedValues="@GetMemberRoleSelection(member)"
+                                                   SelectedValuesChanged="@(vals => OnMemberRolesChangedAsync(member, vals))"
+                                                   MultiSelectionTextFunc="@FormatSelectedRoles"
+                                                   ToStringFunc="@GetRoleDisplayName"
+                                                   AnchorOrigin="Origin.BottomLeft"
+                                                   TransformOrigin="Origin.TopLeft">
+                                            @foreach (var g in UniquePermissionGroups)
+                                            {
+                                                bool canAssign = IsEffectiveAdmin || UserService.CanAssignPermissionGroup(_liveUser, g);
+                                                <MudSelectItem Value="@g.Id" Disabled="@(!canAssign)">@g.Name</MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                    }
+                                </div>
+
+                                <MudButton Variant="Variant.Outlined"
+                                           Color="Color.Primary"
+                                           Size="Size.Small"
+                                           StartIcon="@Icons.Material.Filled.Tune"
+                                           Disabled="@(!canManageTarget)"
+                                           Style="height: 40px; white-space: nowrap;"
+                                           title="@(canManageTarget ? string.Format(Loc["Customize permissions for {0}"].Value, member.FullName) : Loc["You cannot modify or delete an Administrator account."].Value)"
+                                           OnClick="@(() => OpenCustomizePermissionsAsync(member))">
+                                    @Loc["Customize"]
+                                </MudButton>
+                            </div>
+                        </div>
+                    }
+                </MudPaper>
+            }
+        </SettingsCard>
+    }
+</MudStack>
+
+@code {
+    private const string FilterAll = "__all__";
+    private const string FilterAdmins = "__admins__";
+    private const string FilterNoRole = "__none__";
+    private const string FilterCustom = "__custom__";
+
+    [Parameter, EditorRequired] public CompanyProfile Profile { get; set; } = default!;
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public EventCallback OnProfileSaveRequested { get; set; }
+
+    private Employee? _liveUser;
+    private List<Employee> _allMembers = [];
+    private string _searchQuery = string.Empty;
+    private string _roleFilter = FilterAll;
+    private bool _showInactive;
+    private readonly HashSet<string> _savingEmployeeIds = new(StringComparer.Ordinal);
+
+    private bool IsEffectiveAdmin => _liveUser?.IsEffectiveAdmin == true;
+    private bool CanManageUsers => _liveUser is { IsActiveUnsuspended: true } &&
+                                   (_liveUser.IsEffectiveAdmin || _liveUser.HasPermission(AppPermissions.Admin.ManageUsers));
+
+    private IEmployeeUiContributionProvider? ActiveEmployeeUi =>
+        EmployeeUiProviders.FirstOrDefault(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services));
+
+    private List<PermissionGroup> UniquePermissionGroups =>
+        (Profile?.PermissionGroups ?? []).DistinctBy(g => g.Id, StringComparer.OrdinalIgnoreCase).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _liveUser = CurrentUser ?? await UserService.GetEmployeeAsync();
+        Db.Employees.OnSaved += HandleEmployeeChanged;
+        Db.Employees.OnDeleted += HandleEmployeeChanged;
+        RefreshMembers();
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (CurrentUser != null)
+        {
+            _liveUser = CurrentUser;
+        }
+        EnsureValidRoleFilter();
+    }
+
+    public override ValueTask DisposeAsync()
+    {
+        Db.Employees.OnSaved -= HandleEmployeeChanged;
+        Db.Employees.OnDeleted -= HandleEmployeeChanged;
+        return base.DisposeAsync();
+    }
+
+    private void HandleEmployeeChanged(Employee _employee)
+    {
+        if (IsDisposed) return;
+        _ = SafeInvokeAsync(() =>
+        {
+            if (_liveUser != null)
+            {
+                _liveUser = Db.Employees.GetById(_liveUser.Id) ?? _liveUser;
+            }
+            RefreshMembers();
+        });
+    }
+
+    private void RefreshMembers()
+    {
+        _allMembers = Db.Employees.GetAll()
+            .Where(e => !e.IsSystem)
+            .OrderByDescending(e => e.IsActive)
+            .ThenByDescending(e => e.IsAdmin)
+            .ThenBy(e => e.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private void EnsureValidRoleFilter()
+    {
+        if (_roleFilter is FilterAll or FilterAdmins or FilterNoRole or FilterCustom)
+            return;
+
+        if (!UniquePermissionGroups.Any(g => string.Equals(g.Id, _roleFilter, StringComparison.OrdinalIgnoreCase)))
+        {
+            _roleFilter = FilterAll;
+        }
+    }
+
+    private List<Employee> GetActiveMembersForGroup(string groupId) =>
+        _allMembers
+            .Where(e => e.IsActive && !e.IsAdmin && HasRole(e, groupId))
+            .ToList();
+
+    private List<Employee> GetScopedMembers() =>
+        _showInactive ? _allMembers : _allMembers.Where(e => e.IsActive).ToList();
+
+    private List<Employee> GetFilteredMembers(List<Employee> scopedMembers)
+    {
+        IEnumerable<Employee> query = scopedMembers;
+
+        query = _roleFilter switch
+        {
+            FilterAll => query,
+            FilterAdmins => query.Where(e => e.IsAdmin),
+            FilterNoRole => query.Where(e => !e.IsAdmin && e.PermissionGroupIds.Count == 0),
+            FilterCustom => query.Where(e => UserService.GetCustomDirectPermissions(e, UniquePermissionGroups).Count > 0),
+            _ => query.Where(e => !e.IsAdmin && HasRole(e, _roleFilter))
+        };
+
+        if (!string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            var term = _searchQuery.Trim();
+            query = query.Where(e =>
+                e.FullName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                (PrivacyService.CanViewUserEmail(_liveUser, e) && !string.IsNullOrWhiteSpace(e.Email) && e.Email.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                (ActiveEmployeeUi?.GetEmployeeSubtitle(e.Id)?.Contains(term, StringComparison.OrdinalIgnoreCase) == true));
+        }
+
+        return query.ToList();
+    }
+
+    private static bool HasRole(Employee employee, string groupId) =>
+        employee.PermissionGroupIds.Any(id => string.Equals(id, groupId, StringComparison.OrdinalIgnoreCase));
+
+    private IReadOnlyCollection<string> GetMemberRoleSelection(Employee member)
+    {
+        var validIds = UniquePermissionGroups.Select(g => g.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return member.PermissionGroupIds
+            .Where(id => validIds.Contains(id))
+            .Select(id => UniquePermissionGroups.First(g => string.Equals(g.Id, id, StringComparison.OrdinalIgnoreCase)).Id)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private void ToggleRoleFilter(string groupId)
+    {
+        _roleFilter = string.Equals(_roleFilter, groupId, StringComparison.OrdinalIgnoreCase)
+            ? FilterAll
+            : groupId;
+    }
+
+    private void OnRoleFilterChanged(string value)
+    {
+        _roleFilter = string.IsNullOrWhiteSpace(value) ? FilterAll : value;
+    }
+
+    private void OnShowInactiveChanged(bool value)
+    {
+        _showInactive = value;
+    }
+
+    private void ClearFilters()
+    {
+        _roleFilter = FilterAll;
+        _searchQuery = string.Empty;
+    }
+
+    private string GetRoleFilterDisplayText(string? value)
+    {
+        var scoped = GetScopedMembers();
+        return value switch
+        {
+            null or "" or FilterAll => string.Format(Loc["All {0} ({1})"].Value, AppLabels.Employees, scoped.Count),
+            FilterAdmins => string.Format(Loc["Global Administrators ({0})"].Value, scoped.Count(e => e.IsAdmin)),
+            FilterNoRole => string.Format(Loc["No Role Assigned ({0})"].Value, scoped.Count(e => !e.IsAdmin && e.PermissionGroupIds.Count == 0)),
+            FilterCustom => string.Format(Loc["Custom Permissions ({0})"].Value, scoped.Count(e => UserService.GetCustomDirectPermissions(e, UniquePermissionGroups).Count > 0)),
+            _ => UniquePermissionGroups.FirstOrDefault(g => string.Equals(g.Id, value, StringComparison.OrdinalIgnoreCase)) is { } grp
+                ? $"{grp.Name} ({scoped.Count(e => !e.IsAdmin && HasRole(e, grp.Id))})"
+                : value
+        };
+    }
+
+    private string FormatMemberCount(int count) =>
+        count == 1
+            ? string.Format(Loc["1 {0}"].Value, AppLabels.Employee.ToLowerInvariant())
+            : string.Format(Loc["{0} {1}"].Value, count, AppLabels.Employees.ToLowerInvariant());
+
+    private string FormatSelectedRoles(IReadOnlyList<string> selectedValues)
+    {
+        if (selectedValues == null || selectedValues.Count == 0) return string.Empty;
+        return string.Join(", ", selectedValues.Select(GetRoleDisplayName));
+    }
+
+    private string GetRoleDisplayName(string? groupId)
+    {
+        if (string.IsNullOrWhiteSpace(groupId)) return string.Empty;
+        return UniquePermissionGroups.FirstOrDefault(g => string.Equals(g.Id, groupId, StringComparison.OrdinalIgnoreCase))?.Name ?? groupId;
+    }
+
+    private string GetMemberSubtitle(Employee member)
+    {
+        var moduleSubtitle = ActiveEmployeeUi?.GetEmployeeSubtitle(member.Id);
+        return member.GetDisplaySubtitle(PrivacyService.CanViewUserEmail(_liveUser, member), moduleSubtitle);
+    }
+
+    private string FormatCustomPermissionsTooltip(List<string> customPermissions)
+    {
+        var names = customPermissions.Select(p =>
+        {
+            var dotIdx = p.IndexOf('.');
+            return dotIdx > 0 ? $"{p[..dotIdx]}: {p[(dotIdx + 1)..]}" : p;
+        });
+        return string.Format(Loc["Custom direct permissions: {0}"].Value, string.Join(", ", names));
+    }
+
+    // --- Direct Role Assignment ---
+
+    private async Task OnMemberRolesChangedAsync(Employee member, IReadOnlyCollection<string> newRoleIds)
+    {
+        var requested = (newRoleIds ?? []).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var current = GetMemberRoleSelection(member);
+        if (requested.Count == current.Count && requested.All(id => current.Contains(id, StringComparer.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        _savingEmployeeIds.Add(member.Id);
+        try
+        {
+            _liveUser = await UserService.GetEmployeeAsync();
+            var result = await UserService.UpdateEmployeePermissionGroupsAsync(_liveUser, member.Id, requested);
+            if (!result.IsSuccess)
+            {
+                var errorMsg = result.Code switch
+                {
+                    "ACCESS_DENIED" => Loc["You do not have permission to manage user roles."].Value,
+                    "FORBIDDEN_TARGET" => Loc["You cannot modify or delete an Administrator account."].Value,
+                    "ADMIN_TARGET" => Loc["Global Administrators automatically hold all permissions."].Value,
+                    "NOT_FOUND" => string.Format(Loc["{0} was already deleted."].Value, AppLabels.Employee),
+                    _ => result.ErrorMessage ?? Loc["Failed to update roles."].Value
+                };
+                Snackbar.Add(errorMsg, Severity.Error);
+            }
+            else
+            {
+                Snackbar.Add(string.Format(Loc["Updated roles for {0}"].Value, member.FullName), Severity.Success);
+            }
+        }
+        finally
+        {
+            _savingEmployeeIds.Remove(member.Id);
+            RefreshMembers();
+            StateHasChanged();
+        }
+    }
+
+    // --- Customize Member Permissions (Reuse EmployeeDialog on Access Tab) ---
+
+    private async Task OpenCustomizePermissionsAsync(Employee member)
+    {
+        _liveUser = await UserService.GetEmployeeAsync();
+        var latestBefore = Db.Employees.GetById(member.Id) ?? member;
+        var hasModuleAccess = ActiveEmployeeUi?.CanManageEmployeeDetails(_liveUser) == true;
+        if (!CanManageUsers || !UserService.CanManageEmployeeTarget(_liveUser, latestBefore, hasModuleAccess))
+        {
+            Snackbar.Add(Loc["You cannot modify or delete an Administrator account."].Value, Severity.Error);
+            return;
+        }
+
+        var baseSnapshot = latestBefore.DeepClone()!;
+        var clone = latestBefore.DeepClone()!;
+        var allOpenIdAccounts = _liveUser?.IsEffectiveAdmin == true ? Db.OpenIdAccounts.GetAll().ToList() : new List<OpenIdAccount>();
+        var parameters = new DialogParameters
+        {
+            ["Employee"] = clone,
+            ["AllEmployees"] = _allMembers,
+            ["AllTeams"] = Db.Teams.GetAll().OrderBy(t => t.Name).ToList(),
+            ["AllOpenIdAccounts"] = allOpenIdAccounts,
+            ["InitialTab"] = EmployeeDialogTab.Access
+        };
+
+        var options = new DialogOptions { CloseButton = true, CloseOnEscapeKey = true, MaxWidth = MaxWidth.Large, FullWidth = true };
+        var dialog = await DialogService.ShowAsync<EmployeeDialog>(string.Format(Loc["Edit {0}"].Value, AppLabels.Employee), parameters, options);
+        var result = await dialog.Result;
+
+        if (result is { Canceled: false, Data: Employee updatedEmp })
+        {
+            _liveUser = await UserService.GetEmployeeAsync();
+            var saveResult = await UserService.SaveEmployeeDialogChangesAsync(
+                _liveUser,
+                baseSnapshot,
+                updatedEmp,
+                hasModuleManageEmployeesAccess: ActiveEmployeeUi?.CanManageEmployeeDetails(_liveUser) == true,
+                updatedOpenIdAccounts: _liveUser?.IsEffectiveAdmin == true ? allOpenIdAccounts : null);
+
+            if (!saveResult.IsSuccess)
+            {
+                var errorMessage = saveResult.Code switch
+                {
+                    "FORBIDDEN_TARGET" => Loc["You cannot modify or delete an Administrator account."].Value,
+                    "SOLE_ACTIVE_ADMIN" => Loc["Cannot deactivate or demote the sole active administrator account."].Value,
+                    "NOT_FOUND" => string.Format(Loc["{0} was already deleted."].Value, AppLabels.Employee),
+                    _ => saveResult.ErrorMessage ?? Loc["Failed to update user."].Value
+                };
+                Snackbar.Add(errorMessage, saveResult.Code == "NOT_FOUND" ? Severity.Warning : Severity.Error);
+                RefreshMembers();
+                return;
+            }
+
+            Snackbar.Add(string.Format(Loc["{0} updated"].Value, AppLabels.Employee), Severity.Success);
+            RefreshMembers();
+            StateHasChanged();
+        }
+    }
+
+    // --- Permission Group Definition CRUD ---
+
+    private async Task<Employee?> RequireManageSettingsAsync(bool notify = true)
+    {
+        var liveUser = await UserService.GetEmployeeAsync();
+        _liveUser = liveUser;
+        if (DomainActorGuard.HasAnyPermission(liveUser, AppPermissions.Admin.ManageSettings))
+        {
+            return liveUser;
+        }
+
+        if (notify)
+        {
+            Snackbar.Add(Loc["You do not have permission to save settings."].Value, Severity.Error);
+        }
+        return null;
+    }
+
+    private async Task AddPermissionGroup()
+    {
+        if (await RequireManageSettingsAsync(notify: false) == null)
+        {
+            return;
+        }
+
+        var group = new PermissionGroup { Name = Loc["New Group"].Value };
+        var parameters = new DialogParameters { ["Group"] = group };
+        var dialog = await DialogService.ShowAsync<PermissionGroupDialog>(Loc["Create Permission Group"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        var result = await dialog.Result;
+
+        if (result != null && !result.Canceled && result.Data is PermissionGroup newGroup)
+        {
+            var liveUser = await RequireManageSettingsAsync(notify: false);
+            if (liveUser == null)
+            {
+                return;
+            }
+            if (!liveUser.IsEffectiveAdmin)
+            {
+                newGroup.Permissions = UserService.FilterAllowedPermissions(liveUser, newGroup.Permissions);
+            }
+            Profile.PermissionGroups.Add(newGroup);
+            await OnProfileSaveRequested.InvokeAsync();
+        }
+    }
+
+    private async Task EditPermissionGroup(PermissionGroup group)
+    {
+        if (await RequireManageSettingsAsync(notify: false) == null)
+        {
+            return;
+        }
+
+        var initialPerms = group.Permissions?.ToList() ?? [];
+        var clone = new PermissionGroup
+        {
+            Id = group.Id,
+            Name = group.Name,
+            Permissions = group.Permissions?.ToList() ?? []
+        };
+        var parameters = new DialogParameters { ["Group"] = clone };
+        var dialog = await DialogService.ShowAsync<PermissionGroupDialog>(Loc["Edit Permission Group"].Value, parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        var result = await dialog.Result;
+
+        if (result != null && !result.Canceled && result.Data is PermissionGroup updatedGroup)
+        {
+            var liveUser = await RequireManageSettingsAsync(notify: false);
+            if (liveUser == null)
+            {
+                return;
+            }
+            if (!liveUser.IsEffectiveAdmin)
+            {
+                var allowed = UserService.FilterAllowedPermissions(liveUser, updatedGroup.Permissions);
+                foreach (var existing in initialPerms)
+                {
+                    if (updatedGroup.Permissions.Contains(existing) && !allowed.Contains(existing, StringComparer.OrdinalIgnoreCase))
+                    {
+                        allowed.Add(existing);
+                    }
+                }
+                updatedGroup.Permissions = allowed;
+            }
+            var index = Profile.PermissionGroups.IndexOf(group);
+            if (index == -1)
+            {
+                index = Profile.PermissionGroups.FindIndex(g => g.Id == updatedGroup.Id);
+            }
+            if (index != -1)
+            {
+                Profile.PermissionGroups[index] = updatedGroup;
+            }
+            DefaultPermissionGroups.NormalizePermissionGroups(Profile.PermissionGroups);
+            await OnProfileSaveRequested.InvokeAsync();
+        }
+    }
+
+    private async Task RemovePermissionGroup(PermissionGroup group)
+    {
+        var liveUser = await RequireManageSettingsAsync();
+        if (liveUser == null) return;
+
+        if (!liveUser.IsEffectiveAdmin && !UserService.CanAssignPermissionGroup(liveUser, group))
+        {
+            Snackbar.Add(Loc["You do not have permission to save settings."].Value, Severity.Error);
+            return;
+        }
+
+        bool hasDuplicateEntry = Profile.PermissionGroups.Count(g => g.Id == group.Id) > 1;
+
+        if (!hasDuplicateEntry)
+        {
+            var assignedActiveUsers = Db.Employees.GetAll()
+                .Where(e => e.IsActive && !e.IsSystem && !e.IsAdmin && (e.PermissionGroupIds.Contains(group.Id) || e.PermissionGroupId == group.Id))
+                .ToList();
+
+            if (assignedActiveUsers.Count > 0)
+            {
+                await DialogService.ShowMessageBoxAsync(
+                    Loc["Cannot Delete Group"].Value,
+                    string.Format(Loc["Cannot delete '{0}' because it is assigned to {1} active {2}. Please reassign them before deleting this group."].Value,
+                        group.Name, assignedActiveUsers.Count, assignedActiveUsers.Count == 1 ? AppLabels.Employee.ToLower() : AppLabels.Employees.ToLower()),
+                    yesText: Loc["OK"].Value);
+                return;
+            }
+        }
+
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            Loc["Delete Permission Group"].Value,
+            string.Format(Loc["Are you sure you want to delete {0}? Users currently having these permissions will not lose them, but this group will no longer be available for new users."].Value, group.Name),
+            yesText: Loc["Delete"].Value, cancelText: Loc["Cancel"].Value);
+        if (confirmed == true)
+        {
+            liveUser = await RequireManageSettingsAsync();
+            if (liveUser == null) return;
+            if (!liveUser.IsEffectiveAdmin && !UserService.CanAssignPermissionGroup(liveUser, group))
+            {
+                Snackbar.Add(Loc["You do not have permission to save settings."].Value, Severity.Error);
+                return;
+            }
+
+            Profile.PermissionGroups.Remove(group);
+            if (Profile.DefaultPermissionGroupId == group.Id && !Profile.PermissionGroups.Any(g => g.Id == group.Id))
+            {
+                Profile.DefaultPermissionGroupId = string.Empty;
+            }
+            if (string.Equals(_roleFilter, group.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                _roleFilter = FilterAll;
+            }
+            await OnProfileSaveRequested.InvokeAsync();
+        }
+    }
+
+    private Task LoadEditionDefaults() =>
+        LoadDefaultPermissionGroupsAsync(
+            PermissionCatalog.GetDefaultPermissionGroups(Profile?.Edition ?? "Family"),
+            Loc["Load Defaults"].Value,
+            Loc["This will append the default permission groups to your list. Proceed?"].Value);
+
+    private async Task LoadDefaultPermissionGroupsAsync(List<PermissionGroup> defaults, string dialogTitle, string dialogMessage)
+    {
+        var liveUser = await UserService.GetEmployeeAsync();
+        _liveUser = liveUser;
+        if (liveUser is not { IsActiveUnsuspended: true } ||
+            (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
+        {
+            return;
+        }
+
+        var existingIds = Profile.PermissionGroups.Select(g => g.Id).ToHashSet();
+        var existingNames = Profile.PermissionGroups.Select(g => g.Name.Trim().ToLowerInvariant()).ToHashSet();
+
+        var toAdd = defaults
+            .Where(d => !existingIds.Contains(d.Id) && !existingNames.Contains(d.Name.Trim().ToLowerInvariant()))
+            .ToList();
+
+        if (toAdd.Count == 0)
+        {
+            Snackbar.Add(Loc["All default permission groups are already present."].Value, Severity.Info);
+            return;
+        }
+
+        var confirmed = await DialogService.ShowMessageBoxAsync(
+            dialogTitle,
+            dialogMessage,
+            yesText: Loc["Load"].Value, cancelText: Loc["Cancel"].Value);
+        if (confirmed == true)
+        {
+            liveUser = await UserService.GetEmployeeAsync();
+            _liveUser = liveUser;
+            if (liveUser is not { IsActiveUnsuspended: true } ||
+                (!liveUser.IsEffectiveAdmin && !liveUser.HasPermission(AppPermissions.Admin.ManageSettings)))
+            {
+                return;
+            }
+            if (!liveUser.IsEffectiveAdmin)
+            {
+                foreach (var g in toAdd)
+                {
+                    g.Permissions = UserService.FilterAllowedPermissions(liveUser, g.Permissions);
+                }
+            }
+            Profile.PermissionGroups.AddRange(toAdd);
+            await OnProfileSaveRequested.InvokeAsync();
+            Snackbar.Add(string.Format(Loc["Added {0} default group(s)."].Value, toAdd.Count), Severity.Success);
+        }
+    }
+}

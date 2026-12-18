@@ -29,11 +29,55 @@ public class CalendarEvent : IDataEntity
     // Future-proofing
     public List<string> Attendees { get; set; } = [];
     public List<string> InvitedTeamIds { get; set; } = [];
+    /// <summary>
+    /// Chat channels where this event has been shared via #event mention.
+    /// Grants channel members view and self-RSVP access without adding the event to their personal calendar until they RSVP.
+    /// </summary>
+    public List<string> SharedWithChannelIds { get; set; } = [];
     public string Category { get; set; } = string.Empty; // Category Name
     public string CategoryId { get; set; } = string.Empty; // Creator's category ID
     public string CategoryColor { get; set; } = "Info"; // Snapshot of category color
 
     public bool IsCompanyWide { get; set; }
+
+    /// <summary>
+    /// Optional Silo scope for legacy single-silo all-member events. Preserved for backward compatibility
+    /// alongside <see cref="SharedSiloIds"/>.
+    /// </summary>
+    public string? SiloId { get; set; }
+
+    /// <summary>
+    /// Silos this event is shared directly with. Members of any listed silo see the event on their calendar.
+    /// </summary>
+    public List<string> SharedSiloIds { get; set; } = [];
+
+    /// <summary>
+    /// Returns the union of <see cref="SharedSiloIds"/> and legacy <see cref="SiloId"/>.
+    /// </summary>
+    public HashSet<string> GetEffectiveSiloIds()
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(SiloId))
+        {
+            set.Add(SiloId.Trim());
+        }
+        if (SharedSiloIds != null)
+        {
+            foreach (var id in SharedSiloIds)
+            {
+                if (!string.IsNullOrWhiteSpace(id))
+                {
+                    set.Add(id.Trim());
+                }
+            }
+        }
+        return set;
+    }
+
+    /// <summary>
+    /// True when the event is a true server-wide all-silo event (<see cref="IsCompanyWide"/> with no silo scope).
+    /// </summary>
+    public bool IsServerWideAllSilos => IsCompanyWide && GetEffectiveSiloIds().Count == 0;
 
     /// <summary>
     /// Event-level reminders set by the organizer / creator.

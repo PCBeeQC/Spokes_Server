@@ -14,6 +14,12 @@ export const voiceState = {
     isLocalSoftwareMuted: false,
     isLocalHardwareMuted: false,
     lastReportedLocalSpeaking: false,
+    inputMode: 'voiceActivity', // 'voiceActivity' | 'pushToTalk'
+    pttPressed: false,
+    pttTransmitting: false,
+    pttBindingLabel: '',
+    pttReleaseDelayMs: 200,
+    pttBridgeUnsubs: [],
     localCameraDesired: false,
     localCameraFacing: 'user',
     lastCameraResolution: 'Auto',
@@ -192,8 +198,20 @@ export function isEffectiveLocalMicMuted() {
     return voiceState.isLocalSoftwareMuted || voiceState.isLocalHardwareMuted;
 }
 
+export function isLocalMicGateOpen() {
+    if (isEffectiveLocalMicMuted()) return false;
+    if (voiceState.inputMode === 'pushToTalk') {
+        return Boolean(voiceState.pttTransmitting);
+    }
+    return true;
+}
+
+export function isLocalPttActivelyTransmitting() {
+    return !isEffectiveLocalMicMuted() && voiceState.inputMode === 'pushToTalk' && Boolean(voiceState.pttTransmitting);
+}
+
 export function reportLocalSpeakingState(isSpeaking) {
-    const next = Boolean(isSpeaking) && !isEffectiveLocalMicMuted();
+    const next = Boolean(isSpeaking) && isLocalMicGateOpen();
     if (next === voiceState.lastReportedLocalSpeaking) return;
     voiceState.lastReportedLocalSpeaking = next;
     // Instant 0ms local DOM feedback outside active 2+ Physical Room DSP isolation

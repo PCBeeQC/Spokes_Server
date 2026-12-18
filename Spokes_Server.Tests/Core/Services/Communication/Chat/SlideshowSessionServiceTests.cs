@@ -1,7 +1,18 @@
 namespace Spokes_Server.Tests.Core.Services.Communication.Chat;
 
 using System;
+using System.Collections.Generic;
+using System.IO;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Moq;
+using Spokes_Server.Core.Constants;
+using Spokes_Server.Core.Data;
+using Spokes_Server.Core.Data.Repositories.Communication;
+using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Data.Repositories.HR;
 using Spokes_Server.Core.Models.Communication;
+using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Communication.Chat;
 using Xunit;
 
@@ -452,6 +463,121 @@ public class SlideshowSessionServiceTests
         Assert.Equal("Sunrise", payload.Items[0].Title);
         Assert.Equal("Morning view", payload.Items[0].Caption);
         Assert.True(payload.Items[0].HasTitleOrCaption);
+    }
+
+    [Fact]
+    public void GetActiveSessionsForAlbum_AndNotifyPlaylistUpdated_PreserveActiveMediaIndex()
+    {
+        var session = _service.CreateDirectSession("user-1", "host-conn-live", "album-live");
+        var initialAlbum = new Album
+        {
+            Id = "album-live",
+            Title = "Party Album",
+            OwnerId = "user-1",
+            IsEncrypted = false,
+            Media =
+            [
+                new AlbumMedia { Id = "m-1", FileName = "a.jpg", FilePath = "/spokesapi/files/albums/album-live/a.jpg", ContentType = "image/jpeg" },
+                new AlbumMedia { Id = "m-2", FileName = "b.jpg", FilePath = "/spokesapi/files/albums/album-live/b.jpg", ContentType = "image/jpeg" }
+            ]
+        };
+
+        var initialPayload = SlideshowStagePayload.Create(
+            session.SessionId,
+            session.TvSecret,
+            initialAlbum,
+            initialIndex: 1,
+            SlideshowSessionService.AppendSecretQuery);
+        _service.NotifySessionStarted(session.SessionId, initialPayload);
+
+        var active = _service.GetActiveSessionsForAlbum("album-live");
+        Assert.Single(active);
+        Assert.Equal(session.SessionId, active[0].SessionId);
+
+        // Append a new photo (e.g. from an Event Album guest) and verify currently viewed item m-2 stays selected
+        initialAlbum.Media.Add(new AlbumMedia { Id = "m-3", FileName = "c.jpg", FilePath = "/spokesapi/files/albums/album-live/c.jpg", ContentType = "image/jpeg" });
+        int preservedAfterAdd = SlideshowAlbumSyncService.ResolvePreservedIndex(session, initialAlbum);
+        Assert.Equal(1, preservedAfterAdd);
+
+        SlideshowStagePayload? notified = null;
+        _service.OnPlaylistUpdated += (_, p) => notified = p;
+        var updatedPayload = SlideshowStagePayload.Create(
+            session.SessionId,
+            session.TvSecret,
+            initialAlbum,
+            preservedAfterAdd,
+            SlideshowSessionService.AppendSecretQuery);
+        _service.NotifyPlaylistUpdated(session.SessionId, updatedPayload);
+
+        Assert.NotNull(notified);
+        Assert.Equal(3, notified!.Items.Count);
+        Assert.Equal(1, session.CurrentIndex);
+
+        // Removing the first item shifts m-2 to index 0 -> ResolvePreservedIndex follows m-2 cleanly
+        initialAlbum.Media.RemoveAt(0);
+        int preservedAfterRemoveBefore = SlideshowAlbumSyncService.ResolvePreservedIndex(session, initialAlbum);
+        Assert.Equal(0, preservedAfterRemoveBefore);
+    }
+
+    [Fact]
+    public void ValidateLiveHostSessionAccess_WhenAlbumsFeatureDisabled_ReturnsFalse()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"Spokes_SlideshowKillSwitch_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var persistence = new DiskPersistenceService(Mock.Of<ILogger<DiskPersistenceService>>());
+        try
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["DataPath"] = tempDir,
+                    ["SPOKES_MASTER_PASSWORD"] = "UnitTest-Master-Password-2026!"
+                })
+                .Build();
+
+            var profileRepo = new CompanyProfileRepository(persistence, config);
+            var empRepo = new EmployeeRepository(persistence, config);
+            var albumRepo = new AlbumRepository(persistence, config);
+
+            var host = new Employee { Id = "emp-slide-host", FirstName = "Host", IsActive = true, Permissions = [AppPermissions.Albums.View] };
+            empRepo.Save(host);
+            var album = new Album { Id = "alb-slide-kill", OwnerId = host.Id, Title = "Trip" };
+            albumRepo.Save(album);
+
+            var profile = profileRepo.GetOrCreate();
+            profile.Albums.Enabled = true;
+            profileRepo.Save(profile);
+
+            Assert.True(SlideshowSessionService.ValidateLiveHostSessionAccess(
+                serviceProvider: null,
+                hostUserId: host.Id,
+                albumId: album.Id,
+                hostDeviceSessionId: null,
+                requiresUnlockedVault: false,
+                out _,
+                employeeRepo: empRepo,
+                albumRepo: albumRepo,
+                companyProfileRepo: profileRepo));
+
+            profile.Albums.Enabled = false;
+            profileRepo.Save(profile);
+
+            Assert.False(SlideshowSessionService.ValidateLiveHostSessionAccess(
+                serviceProvider: null,
+                hostUserId: host.Id,
+                albumId: album.Id,
+                hostDeviceSessionId: null,
+                requiresUnlockedVault: false,
+                out _,
+                employeeRepo: empRepo,
+                albumRepo: albumRepo,
+                companyProfileRepo: profileRepo));
+        }
+        finally
+        {
+            persistence.Dispose();
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 }
 

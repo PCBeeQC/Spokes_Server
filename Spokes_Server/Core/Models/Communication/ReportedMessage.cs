@@ -75,6 +75,12 @@ public class ReportedMessage : IDataEntity
     /// UTC timestamp when the report was dismissed or resolved.
     /// </summary>
     public DateTime? ResolvedAt { get; set; }
+
+    /// <summary>
+    /// True when this audit entry was created automatically by a moderator/silo manager
+    /// directly deleting a message in chat (rather than from a user-submitted report).
+    /// </summary>
+    public bool IsDirectModerationAction { get; set; }
 }
 
 public static class ReportedMessageStatus
@@ -88,5 +94,8 @@ public static class ReportedMessageResolution
 {
     public const string Dismissed = "Dismissed";
     public const string DeletedMessage = "Deleted Message";
+    public const string ReinstatedMessage = "Reinstated Message";
     public const string DeletedContentPlaceholder = "content deleted";
+    public const string DirectSiloManagerDeletionReason = "Deleted by Silo Manager";
+    public const string DirectModeratorDeletionReason = "Deleted by Moderator";
 }

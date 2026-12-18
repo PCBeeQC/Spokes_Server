@@ -116,11 +116,6 @@ public sealed class MeetingShareProvider : IExternalShareResourceProvider
         }
 
         // Existing Voice Channel guest invite
-        if (!creator.HasEffectivePermission(AppPermissions.Chat.CreateInviteLinks, allowSuspended: false))
-        {
-            return SpokesResult.Failure("You do not have permission to create voice channel invite links.", "FORBIDDEN");
-        }
-
         var channel = _channels.GetById(resourceId);
         if (channel == null || !channel.IsVoiceChannel || channel.IsArchived)
         {
@@ -132,8 +127,16 @@ public sealed class MeetingShareProvider : IExternalShareResourceProvider
             return SpokesResult.Failure("You do not have access to this voice channel.", "FORBIDDEN");
         }
 
+        if (!_chatAuth.CanUserCreateVoiceInviteLinks(channel, creator))
+        {
+            return SpokesResult.Failure("You do not have permission to create voice channel invite links.", "FORBIDDEN");
+        }
+
         return SpokesResult.Success();
     }
+
+    public bool CanRemovePasscode(ExternalShareLink grant) =>
+        !grant.IsShortCode || grant.GetSettings<MeetingShareSettings>().RequireLobby;
 
     public bool IsCreatorStillAuthorized(ExternalShareLink grant, Employee creator)
     {
@@ -155,18 +158,13 @@ public sealed class MeetingShareProvider : IExternalShareResourceProvider
                    ExternalShareService.CanManageServerShares(creator);
         }
 
-        if (!creator.HasEffectivePermission(AppPermissions.Chat.CreateInviteLinks, allowSuspended: false))
-        {
-            return false;
-        }
-
         var channel = _channels.GetById(grant.ResourceId);
         if (channel == null || !channel.IsVoiceChannel || channel.IsArchived)
         {
             return false;
         }
 
-        return _chatAuth.CanUserAccessChannel(channel, creator);
+        return _chatAuth.CanUserCreateVoiceInviteLinks(channel, creator);
     }
 
     public bool CanViewGrant(ExternalShareLink grant, Employee actor)
@@ -196,8 +194,7 @@ public sealed class MeetingShareProvider : IExternalShareResourceProvider
         }
 
         return string.Equals(grant.CreatedByEmployeeId, actor.Id, StringComparison.Ordinal) ||
-               actor.HasEffectivePermission(AppPermissions.Chat.ViewInviteLinks, allowSuspended: false) ||
-               actor.HasEffectivePermission(AppPermissions.Chat.Moderator, allowSuspended: false);
+               _chatAuth.CanUserViewVoiceInviteLinks(channel, actor);
     }
 
     public bool CanRevokeGrant(ExternalShareLink grant, Employee actor)
@@ -216,8 +213,7 @@ public sealed class MeetingShareProvider : IExternalShareResourceProvider
         var channel = _channels.GetById(grant.ResourceId);
         return channel != null &&
                channel.IsVoiceChannel &&
-               _chatAuth.CanUserAccessChannel(channel, actor) &&
-               actor.HasEffectivePermission(AppPermissions.Chat.Moderator, allowSuspended: false);
+               _chatAuth.CanUserRevokeVoiceInviteLinks(channel, actor);
     }
 
     public bool AuthorizeAccess(
@@ -227,21 +223,7 @@ public sealed class MeetingShareProvider : IExternalShareResourceProvider
         string targetResourceId,
         string requiredCapability)
     {
-        if (!string.Equals(grant.ResourceType, ResourceType, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(targetResourceType, ResourceType, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        // Strict anti-IDOR binding: route target ID MUST match this exact share grant ID or its bound resource ID
-        bool idMatches = string.Equals(targetResourceId, grant.Id, StringComparison.Ordinal) ||
-                         string.Equals(targetResourceId, grant.ResourceId, StringComparison.Ordinal);
-        if (!idMatches)
-        {
-            return false;
-        }
-
-        if (!string.IsNullOrWhiteSpace(requiredCapability) && !grant.Capabilities.Contains(requiredCapability))
+        if (!IExternalShareResourceProvider.MatchesGrantTargetAndCapability(grant, ResourceType, targetResourceType, targetResourceId, requiredCapability))
         {
             return false;
         }

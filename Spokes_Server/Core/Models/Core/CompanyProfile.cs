@@ -41,6 +41,10 @@ public class CompanyProfile : IDataEntity
     public MeetingConfig Meetings { get => _meetings ??= new(); set => _meetings = value ?? new(); }
     private ExternalShareConfig _externalShare = new();
     public ExternalShareConfig ExternalShare { get => _externalShare ??= new(); set => _externalShare = value ?? new(); }
+    private IntegrationsConfig _integrations = new();
+    public IntegrationsConfig Integrations { get => _integrations ??= new(); set => _integrations = value ?? new(); }
+    private ArrivalCheckInConfig _arrivalCheckIns = new();
+    public ArrivalCheckInConfig ArrivalCheckIns { get => _arrivalCheckIns ??= new(); set => _arrivalCheckIns = value ?? new(); }
     public ModerationSettings Moderation { get; set; } = new();
 
     [JsonIgnore]
@@ -58,12 +62,20 @@ public class CompanyProfile : IDataEntity
     [JsonIgnore]
     public bool IsVoiceChannelGuestInvitesEnabled => ExternalShare.Enabled && ExternalShare.AllowGuestVoiceChannelInvites;
 
+    [JsonIgnore]
+    public bool IsBotsAndIntegrationsEnabled => Integrations.Enabled;
+
+    [JsonIgnore]
+    public bool IsArrivalCheckInsEnabled => ArrivalCheckIns.Enabled;
+
     public bool IsFeatureEnabled(Spokes_Server.Core.Constants.ServerFeature feature) => feature switch
     {
         Spokes_Server.Core.Constants.ServerFeature.Calendar => IsCalendarEnabled,
         Spokes_Server.Core.Constants.ServerFeature.Albums => IsAlbumsEnabled,
         Spokes_Server.Core.Constants.ServerFeature.Meetings => IsMeetingsEnabled,
         Spokes_Server.Core.Constants.ServerFeature.ChatInviteLinks => IsVoiceChannelGuestInvitesEnabled,
+        Spokes_Server.Core.Constants.ServerFeature.BotsAndIntegrations => IsBotsAndIntegrationsEnabled,
+        Spokes_Server.Core.Constants.ServerFeature.ArrivalCheckIns => IsArrivalCheckInsEnabled,
         _ => true
     };
 
@@ -135,6 +147,9 @@ public class CompanyProfile : IDataEntity
     // Permissions & Roles
     public List<PermissionGroup> PermissionGroups { get; set; } = [];
     public string DefaultPermissionGroupId { get; set; } = string.Empty;
+
+    // Silos: null = legacy/unconfigured (falls back to bootstrapped default silo), "" = explicitly None, non-empty = silo ID
+    public string? DefaultSiloId { get; set; }
 
     public CompanyProfile()
     {

@@ -811,7 +811,7 @@ public sealed class ChatModerationVoiceCastAndCascadeSecurityTests : IDisposable
         var admin = SaveEmployee("admin-80", isAdmin: true);
         var settingsManager = SaveEmployee("mgr-settings", permissions: [AppPermissions.Chat.Use, AppPermissions.Admin.ManageSettings]);
         var moderator = SaveEmployee("mod-80", permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.Moderator]);
-        var creatorOnly = SaveEmployee("creator-80", permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.CreateChannels, AppPermissions.Chat.EditAllPublicChannels]);
+        var creatorOnly = SaveEmployee("creator-80", permissions: [AppPermissions.Chat.Use, AppPermissions.Chat.CreateChannels]);
         var alice = SaveEmployee("alice-80", permissions: AppPermissions.Chat.Use);
         var bob = SaveEmployee("bob-80", permissions: AppPermissions.Chat.Use);
         var charlie = SaveEmployee("charlie-80", permissions: AppPermissions.Chat.Use);

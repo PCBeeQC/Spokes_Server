@@ -120,72 +120,14 @@ public class VaultController : SpokesControllerBase
             return ForbiddenError("Vault persistence is not permitted while account is inactive, suspended, or banned.", "ACCOUNT_RESTRICTED");
         }
 
-        var encryptedPwd = Request.Cookies.TryGetValue(VaultCookieProtector.VaultCookieName, out var cookieVal) && !string.IsNullOrEmpty(cookieVal)
-            ? cookieVal
-            : Request.Headers["X-Chat-Vault-Key"].FirstOrDefault();
-
-        if (string.IsNullOrEmpty(encryptedPwd))
-        {
-            return UnauthorizedError("Vault key is required to renew.", "VAULT_RENEWAL_FAILED");
-        }
-
-        string? password = null;
-        string? vaultNonce = null;
-        string? promotedPendingNonce = null;
-
-        try
-        {
-            if (!string.IsNullOrEmpty(session.VaultNonce))
-            {
-                var result = VaultCookieProtector.TryUnprotectAndValidate(
-                    _dataProtection,
-                    encryptedPwd,
-                    employee.Id,
-                    session.Id,
-                    session.VaultNonce);
-                if (result == null)
-                {
-                    return UnauthorizedError("Invalid or expired vault key.", "VAULT_RENEWAL_FAILED");
-                }
-
-                password = result.Payload.Password;
-                vaultNonce = session.VaultNonce;
-            }
-            else
-            {
-                if (!string.IsNullOrEmpty(session.PendingVaultNonce))
-                {
-                    try
-                    {
-                        var pendingResult = VaultCookieProtector.TryUnprotectAndValidate(
-                            _dataProtection,
-                            encryptedPwd,
-                            employee.Id,
-                            session.Id,
-                            session.PendingVaultNonce);
-                        if (pendingResult != null)
-                        {
-                            password = pendingResult.Payload.Password;
-                            promotedPendingNonce = session.PendingVaultNonce;
-                        }
-                    }
-                    catch (Exception)
-                    {
-                        // Expected when client still holds a legacy v1 token; fall through to legacy decode.
-                    }
-                }
-
-                if (string.IsNullOrEmpty(password))
-                {
-                    password = VaultCookieProtector.TryUnprotectLegacy(_dataProtection, encryptedPwd);
-                    if (string.IsNullOrEmpty(password))
-                    {
-                        return UnauthorizedError("Invalid legacy vault key.", "VAULT_RENEWAL_FAILED");
-                    }
-                }
-            }
-        }
-        catch (Exception)
+        if (!VaultCookieProtector.TryResolveSessionVaultPassword(
+                _dataProtection,
+                Request,
+                session,
+                employee.Id,
+                out var password,
+                out var vaultNonce,
+                out var promotedPendingNonce))
         {
             return UnauthorizedError("Invalid or expired vault key.", "VAULT_RENEWAL_FAILED");
         }
@@ -254,6 +196,7 @@ public class VaultController : SpokesControllerBase
         {
             session.RotateVaultNonce(hasVaultCookie: false);
             _coreContext.DeviceSessions.Save(session);
+            _sessionService.TriggerRemoteVaultLock(session.Id);
         }
 
         var userId = !string.IsNullOrWhiteSpace(session?.EmployeeId)

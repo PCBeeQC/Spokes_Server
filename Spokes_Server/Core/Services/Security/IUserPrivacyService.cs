@@ -1,4 +1,5 @@
 using Spokes_Server.Core.Configuration;
+using Spokes_Server.Core.Helpers;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.HR;
 
@@ -30,6 +31,18 @@ public interface IUserPrivacyService
         string query,
         IEnumerable<Employee>? candidatePool = null,
         int maxResults = 20);
+    async Task<AutocompleteSearchPage<Employee>> SearchDiscoverableEmployeesPageAsync(
+        Employee? caller,
+        string query,
+        IEnumerable<Employee>? candidatePool = null,
+        int maxResults = AutocompleteSearchHelper.DefaultMaxItems,
+        bool includeInactive = false,
+        bool includeSuspended = false,
+        CancellationToken cancellationToken = default)
+    {
+        var items = (await SearchDiscoverableEmployeesAsync(caller, query, candidatePool, maxResults)).ToList();
+        return new AutocompleteSearchPage<Employee>(items, items.Count);
+    }
     bool CanCreateCompanyWideEvents(Employee? caller);
     Task<AddContactResult> AddContactByIdentifierAsync(Employee caller, string identifier);
     Task<bool> RemoveContactAsync(Employee caller, string contactUserId);
@@ -41,4 +54,12 @@ public interface IUserPrivacyService
     bool CanReactInChannel(ChatChannel? channel, Employee? employee);
     bool ShouldAnonymizeReactions(ChatChannel? channel, Employee? viewer);
     bool ShouldRestrictAlbumAudience(Album? album, Employee? viewer);
+    bool CanShareContentToChannel(
+        IEnumerable<string>? existingChannelIds,
+        string targetChannelId,
+        IEnumerable<string>? explicitContentSiloIds = null);
+    bool CanUserJoinSharedContent(
+        IEnumerable<string>? existingChannelIds,
+        string candidateUserId,
+        IEnumerable<string>? explicitContentSiloIds = null) => true;
 }

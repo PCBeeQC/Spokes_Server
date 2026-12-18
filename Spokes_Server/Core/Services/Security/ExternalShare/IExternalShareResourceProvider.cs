@@ -22,6 +22,22 @@ public interface IExternalShareResourceProvider
     string ResourceType { get; }
 
     /// <summary>
+    /// Optional human-readable toggle title rendered dynamically inside the Admin External Sharing settings card.
+    /// Leave empty when the resource type uses a bespoke toggle in <c>FeaturesSettingsSection</c>.
+    /// </summary>
+    string SettingsToggleTitle => string.Empty;
+
+    /// <summary>
+    /// Optional description shown below <see cref="SettingsToggleTitle"/> in the Admin External Sharing settings card.
+    /// </summary>
+    string SettingsToggleDescription => string.Empty;
+
+    /// <summary>
+    /// Returns <c>true</c> when this provider contributes a per-resource toggle to the Admin External Sharing card.
+    /// </summary>
+    bool ShowInExternalShareSettings => !string.IsNullOrWhiteSpace(SettingsToggleTitle);
+
+    /// <summary>
     /// Determines whether external sharing is currently enabled for a link with the given
     /// domain <paramref name="settings"/> under the active <paramref name="profile"/>.
     /// Defaults to <see cref="ExternalShareConfig.IsResourceTypeEnabled"/> for <see cref="ResourceType"/>.
@@ -41,6 +57,38 @@ public interface IExternalShareResourceProvider
         JsonObject settings,
         bool isShortCode,
         bool hasPasscode);
+
+    /// <summary>
+    /// Shared fail-closed grant/resource-type, anti-IDOR target ID, and required-capability check
+    /// reused by resource providers inside <see cref="AuthorizeAccess"/>.
+    /// </summary>
+    static bool MatchesGrantTargetAndCapability(
+        ExternalShareLink grant,
+        string expectedResourceType,
+        string targetResourceType,
+        string targetResourceId,
+        string requiredCapability)
+    {
+        if (!string.Equals(grant.ResourceType, expectedResourceType, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(targetResourceType, expectedResourceType, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        bool idMatches = string.Equals(targetResourceId, grant.Id, StringComparison.Ordinal) ||
+                         string.Equals(targetResourceId, grant.ResourceId, StringComparison.Ordinal);
+        if (!idMatches)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(requiredCapability) && !grant.Capabilities.Contains(requiredCapability))
+        {
+            return false;
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Runtime fail-closed access gate invoked by <c>ExternalShareAuthorizationHandler</c>
@@ -64,6 +112,13 @@ public interface IExternalShareResourceProvider
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Determines whether removing the passcode from <paramref name="grant"/> is permitted by this
+    /// resource provider's security invariants (for example, short-code links must retain a guard).
+    /// Defaults to allowing passcode removal only for non-short-code links.
+    /// </summary>
+    bool CanRemovePasscode(ExternalShareLink grant) => !grant.IsShortCode;
+
+    /// <summary>
     /// Validates whether the creator of <paramref name="grant"/> still retains authorization
     /// to share and keep active access to the backing resource.
     /// </summary>
@@ -82,6 +137,12 @@ public interface IExternalShareResourceProvider
     /// </summary>
     bool CanRevokeGrant(ExternalShareLink grant, Employee actor) =>
         string.Equals(grant.CreatedByEmployeeId, actor.Id, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Default lifetime for guest sessions minted when redeeming a link of this resource type
+    /// (always capped by <see cref="ExternalShareLink.ExpiresAtUtc"/> when finite).
+    /// </summary>
+    TimeSpan GetGuestSessionDuration(ExternalShareLink grant) => TimeSpan.FromHours(24);
 
     /// <summary>
     /// Executes domain-specific cleanup immediately when a share grant is revoked or expires

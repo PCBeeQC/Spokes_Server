@@ -1,3 +1,6 @@
+using System;
+using System.IO;
+using System.Threading;
 using SkiaSharp;
 
 namespace Spokes_Server.Core.Services.Content;
@@ -16,6 +19,78 @@ public class ImageProcessingService
     public const int StandardThumbQuality = 82;
     public const int SmallThumbMaxDim = 400;
     public const int SmallThumbQuality = 82;
+    public const int MaxImageDimension = 16384;
+    public const long MaxImagePixels = 100_000_000;
+    public const long MaxInputBytes = 50 * 1024 * 1024;
+
+    // Bounds concurrent SkiaSharp native image decodes to prevent multi-request memory spikes
+    private static readonly SemaphoreSlim NativeDecodeSemaphore = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
+
+    private static bool AreDimensionsWithinCeiling(int width, int height) =>
+        width > 0 && height > 0 &&
+        width <= MaxImageDimension && height <= MaxImageDimension &&
+        (long)width * height <= MaxImagePixels;
+
+    private static SKBitmap? DecodeScaledAndOriented(SKCodec codec, int targetMaxDim)
+    {
+        var rawInfo = codec.Info;
+        if (!AreDimensionsWithinCeiling(rawInfo.Width, rawInfo.Height))
+        {
+            return null;
+        }
+
+        var decodeInfo = new SKImageInfo(rawInfo.Width, rawInfo.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
+        if (targetMaxDim > 0 && (rawInfo.Width > targetMaxDim || rawInfo.Height > targetMaxDim))
+        {
+            var (fitW, fitH) = CalculateFitDimensions(rawInfo.Width, rawInfo.Height, targetMaxDim);
+            var scaled = codec.GetScaledDimensions(Math.Min(1.0f, Math.Max((float)fitW / rawInfo.Width, (float)fitH / rawInfo.Height) * 1.25f));
+            if (scaled.Width >= fitW && scaled.Height >= fitH && (scaled.Width < rawInfo.Width || scaled.Height < rawInfo.Height))
+            {
+                decodeInfo = new SKImageInfo(scaled.Width, scaled.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
+            }
+        }
+
+        SKBitmap decoded = new(decodeInfo);
+        var result = codec.GetPixels(decodeInfo, decoded.GetPixels());
+        if (result != SKCodecResult.Success && result != SKCodecResult.IncompleteInput)
+        {
+            decoded.Dispose();
+            decodeInfo = new SKImageInfo(rawInfo.Width, rawInfo.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
+            decoded = new SKBitmap(decodeInfo);
+            result = codec.GetPixels(decodeInfo, decoded.GetPixels());
+            if (result != SKCodecResult.Success && result != SKCodecResult.IncompleteInput)
+            {
+                decoded.Dispose();
+                return null;
+            }
+        }
+
+        if (codec.EncodedOrigin is not (SKEncodedOrigin.TopLeft or SKEncodedOrigin.Default))
+        {
+            var oriented = AutoOrientBitmap(decoded, codec.EncodedOrigin);
+            if (!ReferenceEquals(oriented, decoded))
+            {
+                decoded.Dispose();
+                decoded = oriented;
+            }
+        }
+
+        if (targetMaxDim > 0)
+        {
+            var (fitW, fitH) = CalculateFitDimensions(decoded.Width, decoded.Height, targetMaxDim);
+            if (fitW != decoded.Width || fitH != decoded.Height)
+            {
+                var resized = decoded.Resize(new SKImageInfo(fitW, fitH), new SKSamplingOptions(new SKCubicResampler(1 / 3.0f, 1 / 3.0f)));
+                if (resized != null)
+                {
+                    decoded.Dispose();
+                    decoded = resized;
+                }
+            }
+        }
+
+        return decoded;
+    }
 
     public bool TryGenerateThumbnail(
         Stream inputStream,
@@ -24,83 +99,73 @@ public class ImageProcessingService
         int quality = StandardThumbQuality)
     {
         thumbnailData = null;
+        if (inputStream == null || !inputStream.CanRead)
+        {
+            return false;
+        }
+
+        if (inputStream.CanSeek && inputStream.Length > MaxInputBytes)
+        {
+            return false;
+        }
+
+        NativeDecodeSemaphore.Wait();
         try
         {
             using var skStream = new SKManagedStream(inputStream, disposeManagedStream: false);
             using var codec = SKCodec.Create(skStream);
-            if (codec != null)
+            if (codec == null || !AreDimensionsWithinCeiling(codec.Info.Width, codec.Info.Height))
             {
-                if (codec.Info.Width > 16384 || codec.Info.Height > 16384 || (long)codec.Info.Width * codec.Info.Height > 100_000_000)
-                {
-                    return false;
-                }
-            }
-            inputStream.Position = 0;
-
-            using var bitmap = SKBitmap.Decode(inputStream);
-            if (bitmap == null) return false;
-
-            var orientedBitmap = bitmap;
-            if (codec != null && codec.EncodedOrigin != SKEncodedOrigin.TopLeft && codec.EncodedOrigin != SKEncodedOrigin.Default)
-            {
-                orientedBitmap = AutoOrientBitmap(bitmap, codec.EncodedOrigin);
+                return false;
             }
 
-            try
+            using var thumbBitmap = DecodeScaledAndOriented(codec, maxDim);
+            if (thumbBitmap == null) return false;
+
+            var ms = new MemoryStream();
+            using var encoded = thumbBitmap.Encode(SKEncodedImageFormat.Jpeg, Math.Clamp(quality, 1, 100));
+            if (encoded == null)
             {
-                var (thumbWidth, thumbHeight) = CalculateFitDimensions(orientedBitmap.Width, orientedBitmap.Height, maxDim);
-                using var thumbBitmap = (thumbWidth != orientedBitmap.Width || thumbHeight != orientedBitmap.Height)
-                    ? orientedBitmap.Resize(new SKImageInfo(thumbWidth, thumbHeight), new SKSamplingOptions(new SKCubicResampler(1 / 3.0f, 1 / 3.0f)))
-                    : null;
-                var ms = new MemoryStream();
-                using var encoded = (thumbBitmap ?? orientedBitmap).Encode(SKEncodedImageFormat.Jpeg, Math.Clamp(quality, 1, 100));
-                if (encoded == null)
-                {
-                    ms.Dispose();
-                    return false;
-                }
-                encoded.SaveTo(ms);
-                ms.Position = 0;
-                thumbnailData = ms;
-                return true;
+                ms.Dispose();
+                return false;
             }
-            finally
-            {
-                if (!ReferenceEquals(orientedBitmap, bitmap))
-                {
-                    orientedBitmap.Dispose();
-                }
-            }
+            encoded.SaveTo(ms);
+            ms.Position = 0;
+            thumbnailData = ms;
+            return true;
         }
         catch
         {
             return false;
         }
+        finally
+        {
+            NativeDecodeSemaphore.Release();
+        }
     }
 
     public OptimizedImageResult OptimizeImage(byte[] inputBytes, int maxDimension)
     {
+        if (inputBytes == null || inputBytes.Length == 0 || inputBytes.Length > MaxInputBytes)
+        {
+            return new OptimizedImageResult(inputBytes ?? [], "image/png");
+        }
+
+        NativeDecodeSemaphore.Wait();
         try
         {
-            using var inputStream = new MemoryStream(inputBytes);
-            using var bitmap = SKBitmap.Decode(inputStream);
-            if (bitmap == null)
+            using var inputStream = new MemoryStream(inputBytes, writable: false);
+            using var skStream = new SKManagedStream(inputStream, disposeManagedStream: false);
+            using var codec = SKCodec.Create(skStream);
+            if (codec == null || !AreDimensionsWithinCeiling(codec.Info.Width, codec.Info.Height))
             {
                 return new OptimizedImageResult(inputBytes, "image/png");
             }
 
-            var (width, height) = CalculateFitDimensions(bitmap.Width, bitmap.Height, maxDimension);
-            SKBitmap workingBitmap = bitmap;
-            bool wasResized = false;
-
-            if (width != bitmap.Width || height != bitmap.Height)
+            using var workingBitmap = DecodeScaledAndOriented(codec, maxDimension);
+            if (workingBitmap == null)
             {
-                var resized = bitmap.Resize(new SKImageInfo(width, height), new SKSamplingOptions(new SKCubicResampler(1/3.0f, 1/3.0f)));
-                if (resized != null)
-                {
-                    workingBitmap = resized;
-                    wasResized = true;
-                }
+                return new OptimizedImageResult(inputBytes, "image/png");
             }
 
             bool isJpeg = inputBytes is [0xFF, 0xD8, ..];
@@ -112,16 +177,15 @@ public class ImageProcessingService
             using var data = image.Encode(format, quality);
             var resultBytes = data.ToArray();
 
-            if (wasResized)
-            {
-                workingBitmap.Dispose();
-            }
-
             return new OptimizedImageResult(resultBytes, mimeType);
         }
         catch
         {
             return new OptimizedImageResult(inputBytes, "image/png");
+        }
+        finally
+        {
+            NativeDecodeSemaphore.Release();
         }
     }
 
@@ -141,11 +205,12 @@ public class ImageProcessingService
         }
 
         // Mitigate memory exhaustion from huge "image bombs"
-        if (fileLength > 50 * 1024 * 1024)
+        if (fileLength > MaxInputBytes)
         {
             return false;
         }
 
+        NativeDecodeSemaphore.Wait();
         try
         {
             using var skStream = new SKManagedStream(inputStream, disposeManagedStream: false);
@@ -156,71 +221,70 @@ public class ImageProcessingService
                 return false;
             }
 
-            int imageWidth = codec.Info.Width;
-            int imageHeight = codec.Info.Height;
+            int rawWidth = codec.Info.Width;
+            int rawHeight = codec.Info.Height;
 
-            if (imageWidth > 16384 || imageHeight > 16384 || (long)imageWidth * imageHeight > 100_000_000)
+            if (!AreDimensionsWithinCeiling(rawWidth, rawHeight))
             {
                 if (inputStream.CanSeek) inputStream.Position = 0;
                 return false;
             }
 
-            using var bitmap = SKBitmap.Decode(codec);
-            if (bitmap == null)
+            bool needsOrientation = codec.EncodedOrigin != SKEncodedOrigin.TopLeft &&
+                                    codec.EncodedOrigin != SKEncodedOrigin.Default;
+            bool isRotated90 = codec.EncodedOrigin is SKEncodedOrigin.LeftTop
+                or SKEncodedOrigin.RightTop
+                or SKEncodedOrigin.RightBottom
+                or SKEncodedOrigin.LeftBottom;
+            int orientedRawWidth = isRotated90 ? rawHeight : rawWidth;
+            int orientedRawHeight = isRotated90 ? rawWidth : rawHeight;
+
+            bool needsMainDownscale = maxMainDim > 0 && (orientedRawWidth > maxMainDim || orientedRawHeight > maxMainDim);
+            bool modifiedMainImage = needsOrientation || needsMainDownscale;
+
+            // Decode at the smallest dimension required:
+            // - If the original stream is kept unmodified (pass-through), decode directly at StandardThumbMaxDim!
+            // - If re-encoding the main image, decode directly at maxMainDim via SKCodec.GetScaledDimensions.
+            int decodeTargetDim = modifiedMainImage
+                ? (maxMainDim > 0 ? maxMainDim : 0)
+                : StandardThumbMaxDim;
+
+            using var workingBitmap = DecodeScaledAndOriented(codec, decodeTargetDim);
+            if (workingBitmap == null)
             {
                 if (inputStream.CanSeek) inputStream.Position = 0;
                 return false;
-            }
-
-            var orientedBitmap = bitmap;
-            bool modifiedMainImage = false;
-
-            if (codec.EncodedOrigin != SKEncodedOrigin.TopLeft && codec.EncodedOrigin != SKEncodedOrigin.Default)
-            {
-                orientedBitmap = AutoOrientBitmap(bitmap, codec.EncodedOrigin);
-                modifiedMainImage = true;
-            }
-
-            // Check if main image needs downscaling (maxMainDim > 0; 0 = original/pass-through)
-            var (mainWidth, mainHeight) = maxMainDim > 0
-                ? CalculateFitDimensions(orientedBitmap.Width, orientedBitmap.Height, maxMainDim)
-                : (orientedBitmap.Width, orientedBitmap.Height);
-
-            if (mainWidth != orientedBitmap.Width || mainHeight != orientedBitmap.Height)
-            {
-                var resizedBitmap = orientedBitmap.Resize(new SKImageInfo(mainWidth, mainHeight), new SKSamplingOptions(SKFilterMode.Linear));
-                if (orientedBitmap != bitmap) orientedBitmap.Dispose();
-                orientedBitmap = resizedBitmap;
-                modifiedMainImage = true;
             }
 
             Stream processedStream = inputStream;
+            int finalWidth;
+            int finalHeight;
             if (modifiedMainImage)
             {
                 var ms = new MemoryStream();
                 var format = contentType.Contains("png", StringComparison.OrdinalIgnoreCase) ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg;
                 int encodeQuality = Math.Clamp(quality, 1, 100);
-                orientedBitmap.Encode(ms, format, encodeQuality);
+                workingBitmap.Encode(ms, format, encodeQuality);
                 ms.Position = 0;
                 processedStream = ms;
-                imageWidth = orientedBitmap.Width;
-                imageHeight = orientedBitmap.Height;
+                finalWidth = workingBitmap.Width;
+                finalHeight = workingBitmap.Height;
             }
             else
             {
-                imageWidth = orientedBitmap.Width;
-                imageHeight = orientedBitmap.Height;
+                finalWidth = orientedRawWidth;
+                finalHeight = orientedRawHeight;
                 if (inputStream.CanSeek) inputStream.Position = 0;
             }
 
-            // GENERATE STANDARD (1280px q88) & SMALL GRID (400px q82) THUMBNAILS IN ONE PASS
-            var (thumbWidth, thumbHeight) = CalculateFitDimensions(orientedBitmap.Width, orientedBitmap.Height, StandardThumbMaxDim);
+            // GENERATE STANDARD (1280px q82) & SMALL GRID (400px q82) THUMBNAILS IN ONE PASS
+            var (thumbWidth, thumbHeight) = CalculateFitDimensions(workingBitmap.Width, workingBitmap.Height, StandardThumbMaxDim);
 
             bool didResize = false;
-            SKBitmap thumbBitmap = orientedBitmap;
-            if (thumbWidth != orientedBitmap.Width || thumbHeight != orientedBitmap.Height)
+            SKBitmap thumbBitmap = workingBitmap;
+            if (thumbWidth != workingBitmap.Width || thumbHeight != workingBitmap.Height)
             {
-                var resizedThumb = orientedBitmap.Resize(new SKImageInfo(thumbWidth, thumbHeight), new SKSamplingOptions(new SKCubicResampler(1/3.0f, 1/3.0f)));
+                var resizedThumb = workingBitmap.Resize(new SKImageInfo(thumbWidth, thumbHeight), new SKSamplingOptions(new SKCubicResampler(1 / 3.0f, 1 / 3.0f)));
                 if (resizedThumb != null)
                 {
                     thumbBitmap = resizedThumb;
@@ -230,7 +294,7 @@ public class ImageProcessingService
 
             byte[]? thumbBytes = null;
             byte[]? smallThumbBytes = null;
-            if (thumbBitmap != null)
+            try
             {
                 using var thumbData = thumbBitmap.Encode(SKEncodedImageFormat.Jpeg, StandardThumbQuality);
                 thumbBytes = thumbData?.ToArray();
@@ -238,7 +302,7 @@ public class ImageProcessingService
                 var (smWidth, smHeight) = CalculateFitDimensions(thumbBitmap.Width, thumbBitmap.Height, SmallThumbMaxDim);
                 if (smWidth != thumbBitmap.Width || smHeight != thumbBitmap.Height)
                 {
-                    using var smallBitmap = thumbBitmap.Resize(new SKImageInfo(smWidth, smHeight), new SKSamplingOptions(new SKCubicResampler(1/3.0f, 1/3.0f)));
+                    using var smallBitmap = thumbBitmap.Resize(new SKImageInfo(smWidth, smHeight), new SKSamplingOptions(new SKCubicResampler(1 / 3.0f, 1 / 3.0f)));
                     if (smallBitmap != null)
                     {
                         using var smallData = smallBitmap.Encode(SKEncodedImageFormat.Jpeg, SmallThumbQuality);
@@ -250,25 +314,26 @@ public class ImageProcessingService
                     using var smallData = thumbBitmap.Encode(SKEncodedImageFormat.Jpeg, SmallThumbQuality);
                     smallThumbBytes = smallData?.ToArray();
                 }
-
-                if (didResize && thumbBitmap != orientedBitmap)
+            }
+            finally
+            {
+                if (didResize && !ReferenceEquals(thumbBitmap, workingBitmap))
                 {
                     thumbBitmap.Dispose();
                 }
             }
 
-            if (orientedBitmap != bitmap)
-            {
-                orientedBitmap.Dispose();
-            }
-
-            result = new ProcessedUploadImage(processedStream, imageWidth, imageHeight, thumbBytes, smallThumbBytes);
+            result = new ProcessedUploadImage(processedStream, finalWidth, finalHeight, thumbBytes, smallThumbBytes);
             return true;
         }
         catch
         {
             if (inputStream.CanSeek) inputStream.Position = 0;
             return false;
+        }
+        finally
+        {
+            NativeDecodeSemaphore.Release();
         }
     }
 

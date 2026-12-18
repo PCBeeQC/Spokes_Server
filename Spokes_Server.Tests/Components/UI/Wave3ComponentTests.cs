@@ -103,6 +103,7 @@ public class Wave3ComponentTests : BunitContext
         Services.AddLogging();
         Services.AddMemoryCache();
         Services.AddDataProtection();
+        Services.AddSingleton(new Mock<Database>().Object);
         Services.AddSingleton<MarkdownSanitizerService>();
         Services.AddSingleton(new LinkPreviewService(httpFactoryMock.Object));
         Services.AddSingleton<FileTokenService>();

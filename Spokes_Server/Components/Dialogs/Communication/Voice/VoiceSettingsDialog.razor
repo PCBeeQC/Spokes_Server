@@ -360,28 +360,203 @@
 
                         <MudDivider Class="my-1" />
 
-                        @* Voice Detection Sensitivity *@
-                        <div>
-                            <div class="d-flex justify-space-between align-center mb-1">
-                                <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Voice Detection Sensitivity"]</MudText>
-                                <div class="d-flex align-center gap-2">
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; min-width: 40px; text-align: right;">
-                                        @($"{Math.Round(_voiceSettings.VoiceSensitivity)}%")
-                                    </MudText>
-                                    @if (Math.Abs(_voiceSettings.VoiceSensitivity - 50.0) > 0.1)
-                                    {
-                                        <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" Class="pa-0 text-caption" OnClick="ResetVoiceSensitivity">
-                                            @Loc["Reset"]
-                                        </MudButton>
-                                    }
+                        @* Input Mode (Voice Activity vs Desktop Push-to-Talk) *@
+                        @if (VoiceService.IsDesktopClient)
+                        {
+                            <div class="d-flex flex-column gap-3" data-testid="voice-input-mode-section">
+                                <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                                    <div class="d-flex flex-column">
+                                        <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Input Mode"]</MudText>
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                            @(VoiceService.IsPushToTalkMode
+                                                ? Loc["Hold your keybind to transmit audio."].Value
+                                                : Loc["Transmits automatically when speech is detected."].Value)
+                                        </MudText>
+                                    </div>
+                                    <MudToggleGroup T="string"
+                                                    Value="@VoiceService.VoiceInputMode"
+                                                    ValueChanged="OnVoiceInputModeChanged"
+                                                    SelectionMode="SelectionMode.SingleSelection"
+                                                    Outlined="true"
+                                                    Delimiters="true"
+                                                    CheckMark="false"
+                                                    Color="Color.Primary"
+                                                    Size="Size.Small">
+                                        <MudToggleItem Value="@("voiceActivity")" Text="@Loc["Voice Activity"]" />
+                                        <MudToggleItem Value="@("pushToTalk")" Text="@Loc["Push-to-Talk"]" />
+                                    </MudToggleGroup>
                                 </div>
+
+                                @if (VoiceService.IsPushToTalkMode)
+                                {
+                                    @if (string.Equals(VoiceService.DesktopPttState?.WarningCode, "macos-input-monitoring", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="py-2">
+                                            <div class="d-flex flex-column gap-2">
+                                                <MudText Typo="Typo.caption">
+                                                    @Loc["macOS Input Monitoring permission is required for global Push-to-Talk while other apps are focused."]
+                                                </MudText>
+                                                <div class="d-flex align-center gap-2 flex-wrap">
+                                                    <MudButton Variant="Variant.Filled" Color="Color.Warning" Size="Size.Small" OnClick="RequestPttPermissionAsync">
+                                                        @Loc["Grant Permission"]
+                                                    </MudButton>
+                                                    <MudButton Variant="Variant.Outlined" Color="Color.Default" Size="Size.Small" OnClick="OpenPttPermissionSettingsAsync">
+                                                        @Loc["Open System Settings"]
+                                                    </MudButton>
+                                                </div>
+                                            </div>
+                                        </MudAlert>
+                                    }
+                                    else if (string.Equals(VoiceService.DesktopPttState?.WarningCode, "wayland-global-input", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="py-2">
+                                            <MudText Typo="Typo.caption">
+                                                @Loc["Wayland restricts global keyboard and mouse hooks for native Wayland windows. Push-to-Talk works best under X11 or XWayland apps."]
+                                            </MudText>
+                                        </MudAlert>
+                                    }
+                                    else if (VoiceService.DesktopPttState != null && !VoiceService.DesktopPttState.Supported)
+                                    {
+                                        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="py-2">
+                                            <MudText Typo="Typo.caption">
+                                                @Loc["Global Push-to-Talk input monitoring is unavailable on this desktop session."]
+                                            </MudText>
+                                        </MudAlert>
+                                    }
+
+                                    @* Push-to-Talk Keybind Recorder *@
+                                    <div class="d-flex flex-column gap-2 pa-3 rounded-lg"
+                                         style="background: var(--mud-palette-background-grey); border: 1px solid var(--mud-palette-lines-default);">
+                                        <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                                            <div class="d-flex flex-column">
+                                                <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Push-to-Talk Keybind"]</MudText>
+                                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                                    @(_isRecordingKeybind
+                                                        ? Loc["Press any key, modifier, combo, or Mouse 4 / Mouse 5 / Middle Click. Press Esc to cancel."].Value
+                                                        : Loc["Supports single keys, modifiers, key combos, and mouse side or middle buttons."].Value)
+                                                </MudText>
+                                            </div>
+                                            <div class="d-flex align-center gap-2 flex-wrap">
+                                                @{
+                                                    var activeKeybindDisplay = _isRecordingKeybind
+                                                        ? (!string.IsNullOrWhiteSpace(_recordingPreviewLabel) ? _recordingPreviewLabel : Loc["Listening..."].Value)
+                                                        : (!string.IsNullOrWhiteSpace(VoiceService.PttKeybindLabel) ? VoiceService.PttKeybindLabel : Loc["Not Set"].Value);
+                                                    var chipColor = _isRecordingKeybind
+                                                        ? Color.Warning
+                                                        : (!string.IsNullOrWhiteSpace(VoiceService.PttKeybindLabel) ? Color.Primary : Color.Default);
+                                                }
+                                                <MudChip T="string"
+                                                         Size="Size.Small"
+                                                         Color="@chipColor"
+                                                         Variant="@(_isRecordingKeybind || !string.IsNullOrWhiteSpace(VoiceService.PttKeybindLabel) ? Variant.Filled : Variant.Outlined)"
+                                                         Class="ma-0"
+                                                         Style="font-weight: 600;">
+                                                    @activeKeybindDisplay
+                                                </MudChip>
+                                                @if (!_isRecordingKeybind)
+                                                {
+                                                    <MudButton Variant="Variant.Outlined"
+                                                               Color="Color.Primary"
+                                                               Size="Size.Small"
+                                                               StartIcon="@Icons.Material.Filled.Keyboard"
+                                                               OnClick="StartKeybindCaptureAsync">
+                                                        @Loc["Record Keybind"]
+                                                    </MudButton>
+                                                }
+                                                else
+                                                {
+                                                    <MudButton Variant="Variant.Filled"
+                                                               Color="Color.Error"
+                                                               Size="Size.Small"
+                                                               StartIcon="@Icons.Material.Filled.Stop"
+                                                               OnClick="StopKeybindCaptureAsync">
+                                                        @Loc["Cancel"]
+                                                    </MudButton>
+                                                }
+                                                @if (!_isRecordingKeybind && !string.IsNullOrWhiteSpace(VoiceService.PttKeybindLabel))
+                                                {
+                                                    <MudIconButton Icon="@Icons.Material.Filled.Clear"
+                                                                   Size="Size.Small"
+                                                                   Color="Color.Default"
+                                                                   title="@Loc["Clear keybind"]"
+                                                                   aria-label="@Loc["Clear keybind"]"
+                                                                   OnClick="ClearKeybindAsync" />
+                                                }
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    @* Push-to-Talk Release Delay *@
+                                    <div>
+                                        <div class="d-flex justify-space-between align-center mb-1">
+                                            <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Release Delay"]</MudText>
+                                            <div class="d-flex align-center gap-2">
+                                                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600; min-width: 52px; text-align: right;">
+                                                    @($"{VoiceService.PttReleaseDelayMs} ms")
+                                                </MudText>
+                                                @if (VoiceService.PttReleaseDelayMs != 200)
+                                                {
+                                                    <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" Class="pa-0 text-caption" OnClick="ResetPttReleaseDelayAsync">
+                                                        @Loc["Reset"]
+                                                    </MudButton>
+                                                }
+                                            </div>
+                                        </div>
+                                        <MudSlider T="int"
+                                                   Value="@VoiceService.PttReleaseDelayMs"
+                                                   ValueChanged="OnPttReleaseDelayChangedAsync"
+                                                   Min="0"
+                                                   Max="1000"
+                                                   Step="20"
+                                                   Color="Color.Primary"
+                                                   Class="ma-0" />
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                            @Loc["Keeps your microphone open briefly after releasing Push-to-Talk so the end of your sentence is not clipped."]
+                                        </MudText>
+                                    </div>
+                                }
                             </div>
-                            <MudSlider T="double" Value="@_voiceSettings.VoiceSensitivity" ValueChanged="OnVoiceSensitivityChanged"
-                                       Min="0" Max="100" Step="1" Color="Color.Primary" Class="ma-0" />
-                            <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                @Loc["Adjusts background noise rejection. Lower values filter out quiet background noise, while higher values capture softer speech."]
-                            </MudText>
-                        </div>
+                        }
+                        else if (!VoiceService.IsNativePlatform)
+                        {
+                            <div class="d-flex align-center justify-space-between flex-wrap gap-2" data-testid="voice-input-mode-web-note">
+                                <div class="d-flex flex-column">
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Input Mode"]</MudText>
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                        @Loc["Push-to-Talk requires the Spokes Desktop app for reliable global keybinds in games and fullscreen apps."]
+                                    </MudText>
+                                </div>
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default" Class="ma-0">
+                                    @Loc["Voice Activity"]
+                                </MudChip>
+                            </div>
+                        }
+
+                        @* Voice Detection Sensitivity (active in Voice Activity mode) *@
+                        @if (!VoiceService.IsPushToTalkMode)
+                        {
+                            <div>
+                                <div class="d-flex justify-space-between align-center mb-1">
+                                    <MudText Typo="Typo.body2" Style="font-weight: 500;">@Loc["Voice Detection Sensitivity"]</MudText>
+                                    <div class="d-flex align-center gap-2">
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="font-weight: 600; min-width: 40px; text-align: right;">
+                                            @($"{Math.Round(_voiceSettings.VoiceSensitivity)}%")
+                                        </MudText>
+                                        @if (Math.Abs(_voiceSettings.VoiceSensitivity - 50.0) > 0.1)
+                                        {
+                                            <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Primary" Class="pa-0 text-caption" OnClick="ResetVoiceSensitivity">
+                                                @Loc["Reset"]
+                                            </MudButton>
+                                        }
+                                    </div>
+                                </div>
+                                <MudSlider T="double" Value="@_voiceSettings.VoiceSensitivity" ValueChanged="OnVoiceSensitivityChanged"
+                                           Min="0" Max="100" Step="1" Color="Color.Primary" Class="ma-0" />
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                    @Loc["Adjusts background noise rejection. Lower values filter out quiet background noise, while higher values capture softer speech."]
+                                </MudText>
+                            </div>
+                        }
                     </div>
                 </MudPaper>
 
@@ -412,6 +587,10 @@
     private DateTime _testStartTime;
     private string _testDurationText = "0:00";
 
+    // Desktop Push-to-Talk keybind capture state
+    private bool _isRecordingKeybind = false;
+    private string _recordingPreviewLabel = string.Empty;
+
     protected override void OnInitialized()
     {
         _currentUser = Employee ?? (!string.IsNullOrEmpty(VoiceService.CurrentUserId) ? Db.Employees.GetById(VoiceService.CurrentUserId) : null);
@@ -422,6 +601,7 @@
         RefreshSavedOverrides();
         VoiceService.OnChange += OnVoiceServiceChanged;
         VoiceService.OnDiagnosticsOrSettingsChanged += OnVoiceServiceChanged;
+        VoiceService.OnDesktopPttKeybindCapturedEvent += OnDesktopPttKeybindCaptured;
         VoiceDeviceService.OnAudioDevicesChanged += OnAudioDevicesChanged;
     }
 
@@ -441,8 +621,9 @@
 
             var settingsTask = HydrateSavedVoiceSettingsAsync();
             var devicesTask = RefreshAudioHardwareSafeAsync();
+            var pttTask = RefreshDesktopPttSafeAsync();
 
-            await Task.WhenAll(settingsTask, devicesTask);
+            await Task.WhenAll(settingsTask, devicesTask, pttTask);
             StateHasChanged();
         }
     }
@@ -695,6 +876,93 @@
         await PersistSettingsAsync();
     }
 
+    private async Task RefreshDesktopPttSafeAsync()
+    {
+        try
+        {
+            await VoiceService.RefreshDesktopPttStateAsync();
+        }
+        catch { }
+    }
+
+    private async Task OnVoiceInputModeChanged(string? mode)
+    {
+        if (string.IsNullOrWhiteSpace(mode)) return;
+        if (_isRecordingKeybind)
+        {
+            await StopKeybindCaptureAsync();
+        }
+        await VoiceService.SetDesktopPttInputModeAsync(mode);
+        await VoiceService.RefreshDesktopPttStateAsync();
+        StateHasChanged();
+    }
+
+    private async Task StartKeybindCaptureAsync()
+    {
+        _recordingPreviewLabel = string.Empty;
+        _isRecordingKeybind = await VoiceService.StartDesktopPttKeybindCaptureAsync();
+        if (!_isRecordingKeybind)
+        {
+            Snackbar.Add(Loc["Could not start keybind recording. Check desktop input permissions."].Value, Severity.Warning);
+        }
+        StateHasChanged();
+    }
+
+    private async Task StopKeybindCaptureAsync()
+    {
+        _isRecordingKeybind = false;
+        _recordingPreviewLabel = string.Empty;
+        await VoiceService.StopDesktopPttKeybindCaptureAsync();
+        StateHasChanged();
+    }
+
+    private async Task ClearKeybindAsync()
+    {
+        await VoiceService.ClearDesktopPttBindingAsync();
+        StateHasChanged();
+    }
+
+    private async Task OnPttReleaseDelayChangedAsync(int delayMs)
+    {
+        await VoiceService.SetDesktopPttReleaseDelayAsync(delayMs);
+    }
+
+    private async Task ResetPttReleaseDelayAsync()
+    {
+        await VoiceService.SetDesktopPttReleaseDelayAsync(200);
+    }
+
+    private async Task RequestPttPermissionAsync()
+    {
+        var granted = await VoiceService.RequestDesktopPttPermissionAsync();
+        if (!granted)
+        {
+            await VoiceService.OpenDesktopPttPermissionSettingsAsync();
+        }
+        StateHasChanged();
+    }
+
+    private async Task OpenPttPermissionSettingsAsync()
+    {
+        await VoiceService.OpenDesktopPttPermissionSettingsAsync();
+    }
+
+    private void OnDesktopPttKeybindCaptured(DesktopPttCaptureEventDto ev)
+    {
+        _ = SafeInvokeAsync(() =>
+        {
+            if (string.Equals(ev.Status, "preview", StringComparison.OrdinalIgnoreCase))
+            {
+                _recordingPreviewLabel = ev.Binding?.DisplayLabel ?? string.Empty;
+            }
+            else
+            {
+                _isRecordingKeybind = false;
+                _recordingPreviewLabel = string.Empty;
+            }
+        });
+    }
+
     private Task TestSpeaker() => VoiceUiState.PlayTestSpeakerSoundAsync(VoiceUiState.ActiveSpeakerDeviceId);
 
     private async Task PersistSettingsAsync()
@@ -729,7 +997,13 @@
     {
         VoiceService.OnChange -= OnVoiceServiceChanged;
         VoiceService.OnDiagnosticsOrSettingsChanged -= OnVoiceServiceChanged;
+        VoiceService.OnDesktopPttKeybindCapturedEvent -= OnDesktopPttKeybindCaptured;
         VoiceDeviceService.OnAudioDevicesChanged -= OnAudioDevicesChanged;
+        if (_isRecordingKeybind)
+        {
+            _isRecordingKeybind = false;
+            try { await VoiceService.StopDesktopPttKeybindCaptureAsync(); } catch { }
+        }
         if (_isTestingMic)
         {
             _ = await JS.InvokeSafeAsync<string?>("spokesMicDiagnostic.stop", null);

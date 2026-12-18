@@ -22,6 +22,7 @@ public sealed class ModerationReportItem
     public required string LocalizedSnapshotContent { get; init; }
     public bool IsOpen { get; init; }
     public bool CanAct { get; init; } = true;
+    public bool CanReinstateMessage { get; init; }
 
     public bool CanModerateReportedUser =>
         !Identity.UserService.IsProtectedModerationTarget(ReportedUser);
@@ -44,7 +45,8 @@ public static class ModerationReportFilterHelper
         Func<string, string>? localize = null,
         bool sortByReportedAtDescending = true,
         Func<ReportedMessage, Employee?, bool>? canActPredicate = null,
-        Func<ReportedMessage, string>? resolveByName = null)
+        Func<ReportedMessage, string>? resolveByName = null,
+        Func<ReportedMessage, bool>? canReinstatePredicate = null)
     {
         ArgumentNullException.ThrowIfNull(reports);
         ArgumentNullException.ThrowIfNull(resolveEmployee);
@@ -74,6 +76,7 @@ public static class ModerationReportFilterHelper
             {
                 ReportedMessageResolution.Dismissed => LocalizeOrFallback(ReportedMessageResolution.Dismissed, localize),
                 ReportedMessageResolution.DeletedMessage => LocalizeOrFallback(ReportedMessageResolution.DeletedMessage, localize),
+                ReportedMessageResolution.ReinstatedMessage => LocalizeOrFallback(ReportedMessageResolution.ReinstatedMessage, localize),
                 _ => report.ResolutionAction ?? string.Empty
             };
 
@@ -94,7 +97,8 @@ public static class ModerationReportFilterHelper
                 LocalizedResolutionAction = localizedResolutionAction,
                 LocalizedSnapshotContent = localizedSnapshot,
                 IsOpen = isOpen,
-                CanAct = canActPredicate == null || canActPredicate(report, reportedUser)
+                CanAct = canActPredicate == null || canActPredicate(report, reportedUser),
+                CanReinstateMessage = canReinstatePredicate != null && canReinstatePredicate(report)
             });
         }
 

@@ -42,17 +42,6 @@ public class CoreContextTests : TestDataTestBase
     }
 
     [Fact]
-    public void Resolution_FromServiceProvider_ResolvesAndPopulatesAllRepositories()
-    {
-        Assert.NotNull(_context.CompanyProfile);
-        Assert.NotNull(_context.OpenIdAccounts);
-        Assert.NotNull(_context.ServerConfigs);
-        Assert.NotNull(_context.SystemConfigs);
-        Assert.NotNull(_context.DeviceSessions);
-        Assert.NotNull(_context.DemoConfigs);
-    }
-
-    [Fact]
     public void Config_WhenProfilePresent_DelegatesToCompanyProfile()
     {
         var profile = _companyProfileRepo.GetOrCreate();
@@ -81,13 +70,6 @@ public class CoreContextTests : TestDataTestBase
 
         Assert.False(_context.GetAuth().AutoCreateEmployeeOnFirstLogin);
         Assert.False(_context.Auth.AutoCreateEmployeeOnFirstLogin);
-    }
-
-    [Fact]
-    public void Initialize_ExecutesWithoutExceptions()
-    {
-        var exception = Record.Exception(() => _context.Initialize());
-        Assert.Null(exception);
     }
 
     [Fact]

@@ -76,8 +76,6 @@ public class StartupTimingService
 
     private string? _pendingRouteGate;
     private bool _routeSettled;
-    private string? _settledRouteName;
-    private long? _routeSettledTimestampMs;
 
     public bool HasPendingRouteGate
     {
@@ -97,28 +95,6 @@ public class StartupTimingService
             lock (_lock)
             {
                 return _routeSettled;
-            }
-        }
-    }
-
-    public string? SettledRouteName
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _settledRouteName;
-            }
-        }
-    }
-
-    public long? RouteSettledTimestampMs
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _routeSettledTimestampMs;
             }
         }
     }
@@ -149,8 +125,6 @@ public class StartupTimingService
             if (_routeSettled) return false;
             _routeSettled = true;
             _pendingRouteGate = null;
-            _settledRouteName = routeName;
-            _routeSettledTimestampMs = ts;
             _timings.Add(new StartupTiming { Name = $"Server: Route Settled ({routeName})", Timestamp = ts });
         }
         if (_isChatProfilerEnabled)

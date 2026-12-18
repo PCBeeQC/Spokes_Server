@@ -1,84 +1,394 @@
 @page "/session-expired"
-@using Spokes_Server.Components.Layout
-@using Microsoft.AspNetCore.Authorization
-@using Microsoft.AspNetCore.Components.Authorization
-@using Microsoft.Extensions.Localization
-@using Spokes_Server.Resources
 @layout LoginLayout
+@using Microsoft.AspNetCore.Authorization
+@using Spokes_Server.Components.Layout
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Security
 @attribute [AllowAnonymous]
 @inject NavigationManager Nav
-@inject IJSRuntime JSRuntime
-@inject AuthenticationStateProvider AuthStateProvider
-@inject IStringLocalizer<AppResources> Loc
+@inject Database Db
 
-<PageTitle>@Loc["Session Expired"]</PageTitle>
+<PageTitle>@($"{ServerDisplayName} — {HeadingText}")</PageTitle>
 
-<MudContainer MaxWidth="MaxWidth.False" Class="d-flex align-center justify-center mud-width-full"
-    Style="height: 100vh; background-color: var(--mud-palette-background-grey);">
+<div id="spokes-recovery-root"
+     data-return-url="@SafeReturnUrl"
+     data-reason="@NormalizedReason"
+     class="spokes-recovery-shell">
+    <div class="spokes-recovery-card">
+        <div class="spokes-recovery-header">
+            @if (_profile?.HasCustomLogo == true)
+            {
+                <img src="@($"/spokesapi/Media/Logo?v={_profile.LogoVersion}")"
+                     alt="@ServerDisplayName"
+                     class="spokes-recovery-logo" />
+            }
+            else if (_profile?.HasCustomIcon == true)
+            {
+                <img src="@($"/spokesapi/Media/Icon?v={_profile.IconVersion}")"
+                     alt="@ServerDisplayName"
+                     class="spokes-recovery-icon" />
+            }
 
-    <MudPaper Elevation="3" Class="pa-8 d-flex flex-column align-center" Width="100%" MaxWidth="500px">
-        
-        <MudIcon Icon="@Icons.Material.Filled.Autorenew" Color="Color.Primary" Style="font-size: 5rem;" Class="mb-4" />
-        
-        <MudText Typo="Typo.h4" Align="Align.Center" GutterBottom="true">@Loc["Session Expired"]</MudText>
-        
-        <MudText Typo="Typo.body1" Align="Align.Center" Color="Color.Secondary" Class="mb-8">
-            @Loc["Your login session has expired or could not automatically resume. Please click the button below to sign in again."]
-        </MudText>
+            <div class="spokes-recovery-badge @(IsDiagnosticError ? "spokes-recovery-badge-warn" : "spokes-recovery-badge-info")" aria-hidden="true">
+                @if (NormalizedReason == AuthRecoveryDiagnostics.ReasonHttpRequired)
+                {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                    </svg>
+                }
+                else if (IsDiagnosticError)
+                {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                        <line x1="12" y1="9" x2="12" y2="13"></line>
+                        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                    </svg>
+                }
+                else
+                {
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="23 4 23 10 17 10"></polyline>
+                        <polyline points="1 20 1 14 7 14"></polyline>
+                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                    </svg>
+                }
+            </div>
 
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large" FullWidth="true"
-            StartIcon="@Icons.Material.Filled.Login" OnClick="GoLogin" Class="py-3">
-            @Loc["Sign In Again"]
-        </MudButton>
+            <h1 class="spokes-recovery-title">@HeadingText</h1>
+            <p class="spokes-recovery-description">@SummaryText</p>
+        </div>
 
-    </MudPaper>
-</MudContainer>
+        @if (_diagnosticHints.Count > 0)
+        {
+            <div class="spokes-recovery-hints" role="note">
+                <div class="spokes-recovery-hints-title">@Loc["How to fix this"]</div>
+                <ul>
+                    @foreach (var hint in _diagnosticHints)
+                    {
+                        <li>@hint</li>
+                    }
+                </ul>
+                @if (NormalizedReason == AuthRecoveryDiagnostics.ReasonHttpRequired && !string.IsNullOrEmpty(_httpsUpgradeUrl))
+                {
+                    <div class="spokes-recovery-url-box">
+                        <span class="spokes-recovery-url-label">@Loc["Configured HTTPS address:"]</span>
+                        <code>@_httpsUpgradeUrl</code>
+                    </div>
+                }
+            </div>
+        }
+
+        <div class="spokes-recovery-actions">
+            @if (NormalizedReason == AuthRecoveryDiagnostics.ReasonHttpRequired && !string.IsNullOrEmpty(_httpsUpgradeUrl))
+            {
+                <a id="spokes-open-https-btn"
+                   href="@_httpsUpgradeUrl"
+                   rel="noopener"
+                   class="spokes-btn spokes-btn-primary">
+                    @Loc["Open over HTTPS"]
+                </a>
+            }
+
+            <form id="spokes-recovery-signin-form"
+                  method="get"
+                  action="/sso/login/auto"
+                  data-enhance-nav="false"
+                  class="spokes-recovery-signin-form">
+                <input type="hidden" name="deviceId" value="" />
+                <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
+                <button id="spokes-recovery-signin-btn"
+                        type="submit"
+                        class="spokes-btn @(NormalizedReason == AuthRecoveryDiagnostics.ReasonHttpRequired && !string.IsNullOrEmpty(_httpsUpgradeUrl) ? "spokes-btn-secondary-full" : "spokes-btn-primary")">
+                    @Loc["Sign In Again"]
+                </button>
+            </form>
+        </div>
+
+        <div class="spokes-recovery-footer">
+            @ServerDisplayName
+            @if (IsDiagnosticError)
+            {
+                <span> · <code>@NormalizedReason</code></span>
+            }
+        </div>
+    </div>
+</div>
+
+<style>
+    .spokes-recovery-shell {
+        min-height: 100vh;
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px 16px;
+        box-sizing: border-box;
+        overflow-y: auto;
+        background: radial-gradient(circle at top, rgba(126, 111, 255, 0.14), transparent 55%), #f4f6f8;
+        color: #1e293b;
+        font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .spokes-recovery-card {
+        width: 100%;
+        max-width: 480px;
+        background: #ffffff;
+        border: 1px solid rgba(15, 23, 42, 0.08);
+        border-radius: 18px;
+        padding: 34px 28px 26px 28px;
+        box-shadow: 0 18px 48px rgba(15, 23, 42, 0.08);
+        box-sizing: border-box;
+    }
+    .spokes-recovery-header {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        margin-bottom: 22px;
+    }
+    .spokes-recovery-logo { max-height: 52px; max-width: 220px; object-fit: contain; margin-bottom: 14px; }
+    .spokes-recovery-icon { height: 52px; width: 52px; border-radius: 14px; object-fit: contain; margin-bottom: 14px; }
+    .spokes-recovery-badge {
+        width: 56px;
+        height: 56px;
+        border-radius: 16px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 16px;
+    }
+    .spokes-recovery-badge svg { width: 28px; height: 28px; display: block; }
+    .spokes-recovery-badge-info {
+        background: rgba(89, 74, 226, 0.12);
+        color: #594ae2;
+    }
+    .spokes-recovery-badge-warn {
+        background: rgba(245, 158, 11, 0.14);
+        color: #d97706;
+    }
+    .spokes-recovery-title {
+        margin: 0 0 8px 0;
+        font-size: 1.45rem;
+        font-weight: 700;
+        line-height: 1.25;
+    }
+    .spokes-recovery-description {
+        margin: 0;
+        font-size: 0.94rem;
+        color: #475569;
+        line-height: 1.5;
+    }
+    .spokes-recovery-hints {
+        margin-bottom: 22px;
+        padding: 14px 16px;
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.04);
+        border: 1px solid rgba(15, 23, 42, 0.1);
+        font-size: 0.87rem;
+        color: #334155;
+        line-height: 1.5;
+    }
+    .spokes-recovery-hints-title {
+        font-weight: 700;
+        font-size: 0.84rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #1e293b;
+        margin-bottom: 8px;
+    }
+    .spokes-recovery-hints ul {
+        margin: 0;
+        padding-left: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .spokes-recovery-url-box {
+        margin-top: 12px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: rgba(89, 74, 226, 0.08);
+        border: 1px solid rgba(89, 74, 226, 0.2);
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        word-break: break-all;
+    }
+    .spokes-recovery-url-label { font-size: 0.78rem; font-weight: 600; color: #4f46e5; }
+    .spokes-recovery-url-box code { font-size: 0.84rem; color: #1e293b; }
+    .spokes-recovery-actions {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+    .spokes-btn {
+        width: 100%;
+        box-sizing: border-box;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 12px 16px;
+        border-radius: 10px;
+        font-size: 0.95rem;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+        border: 1px solid transparent;
+        transition: background-color 0.15s ease, border-color 0.15s ease, filter 0.15s ease;
+    }
+    .spokes-btn-primary {
+        background: var(--mud-palette-primary, #594ae2);
+        color: #ffffff;
+    }
+    .spokes-btn-primary:hover { filter: brightness(1.06); }
+    .spokes-btn-secondary-full {
+        background: transparent;
+        color: #334155;
+        border-color: rgba(15, 23, 42, 0.18);
+    }
+    .spokes-btn-secondary-full:hover { background: rgba(15, 23, 42, 0.04); }
+    .spokes-recovery-footer {
+        margin-top: 22px;
+        text-align: center;
+        font-size: 0.78rem;
+        color: #94a3b8;
+    }
+    .spokes-recovery-footer code { font-size: 0.75rem; opacity: 0.85; }
+
+    @@media (prefers-color-scheme: dark) {
+        .spokes-recovery-shell {
+            background: radial-gradient(circle at top, rgba(126, 111, 255, 0.18), transparent 58%), #13131f;
+            color: #f1f5f9;
+        }
+        .spokes-recovery-card {
+            background: #1e1e2d;
+            border-color: rgba(255, 255, 255, 0.1);
+            box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
+        }
+        .spokes-recovery-badge-info {
+            background: rgba(126, 111, 255, 0.2);
+            color: #a78bfa;
+        }
+        .spokes-recovery-badge-warn {
+            background: rgba(245, 158, 11, 0.18);
+            color: #fbbf24;
+        }
+        .spokes-recovery-description { color: rgba(241, 245, 249, 0.72); }
+        .spokes-recovery-hints {
+            background: rgba(255, 255, 255, 0.05);
+            border-color: rgba(255, 255, 255, 0.12);
+            color: rgba(241, 245, 249, 0.82);
+        }
+        .spokes-recovery-hints-title { color: #f8fafc; }
+        .spokes-recovery-url-box {
+            background: rgba(126, 111, 255, 0.14);
+            border-color: rgba(126, 111, 255, 0.35);
+        }
+        .spokes-recovery-url-label { color: #c4b5fd; }
+        .spokes-recovery-url-box code { color: #f8fafc; }
+        .spokes-btn-secondary-full {
+            color: #e2e8f0;
+            border-color: rgba(255, 255, 255, 0.18);
+        }
+        .spokes-btn-secondary-full:hover { background: rgba(255, 255, 255, 0.06); }
+    }
+</style>
+
+<script src="@Assets["js/spokes-login.js"]" defer></script>
 
 @code {
-    [SupplyParameterFromQuery(Name = "returnUrl")]
-    public string? ReturnUrl { get; set; }
+    [SupplyParameterFromQuery(Name = "returnUrl")] public string? ReturnUrl { get; set; }
+    [SupplyParameterFromQuery(Name = "reason")] public string? Reason { get; set; }
 
-    private string GetSafeReturnUrl()
-    {
-        var expectedHost = Uri.TryCreate(Nav.BaseUri, UriKind.Absolute, out var baseUri) ? baseUri.Host : "localhost";
-        return Spokes_Server.Core.Security.RedirectHelper.GetSafeRedirectUrl(ReturnUrl, expectedHost, "/");
-    }
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    private CompanyProfile? _profile;
+    private SystemConfig? _sysConfig;
+    private string? _httpsUpgradeUrl;
+    private readonly List<string> _diagnosticHints = [];
+
+    private string NormalizedReason => AuthRecoveryDiagnostics.NormalizeReason(Reason);
+    private bool IsDiagnosticError => AuthRecoveryDiagnostics.IsDiagnosticErrorReason(NormalizedReason);
+
+    private string ServerDisplayName =>
+        string.IsNullOrWhiteSpace(_profile?.CompanyName) ? "Spokes" : _profile.CompanyName;
+
+    private string SafeReturnUrl
     {
-        if (firstRender)
+        get
         {
-            var authState = await AuthStateProvider.GetAuthenticationStateAsync();
-            if (authState.User.Identity?.IsAuthenticated == true)
+            if (HttpContext != null)
             {
-                Nav.NavigateTo(GetSafeReturnUrl(), forceLoad: true);
+                return RedirectHelper.GetSafeRedirectUrl(ReturnUrl, HttpContext, "/");
             }
+
+            var expectedHost = Uri.TryCreate(Nav.BaseUri, UriKind.Absolute, out var baseUri) ? baseUri.Host : "localhost";
+            return RedirectHelper.GetSafeRedirectUrl(ReturnUrl, expectedHost, "/");
         }
     }
 
-    private async Task GoLogin()
+    private string HeadingText => NormalizedReason switch
     {
-        bool isNative = await JSRuntime.InvokeSafeAsync("window.checkIsCapacitorNative", false);
-        string deviceId = await JSRuntime.InvokeSafeAsync("pushNotifications.getDeviceId", "");
+        AuthRecoveryDiagnostics.ReasonHttpRequired => Loc["HTTPS Connection Required"].Value,
+        AuthRecoveryDiagnostics.ReasonWsAuthMissing => Loc["Real-Time Session Rejected"].Value,
+        AuthRecoveryDiagnostics.ReasonCookieLoop => Loc["Sign-In Redirect Loop Detected"].Value,
+        AuthRecoveryDiagnostics.ReasonSsoError => Loc["Sign-In Failed"].Value,
+        _ => Loc["Session Expired"].Value
+    };
 
-        var returnUrlParam = Uri.EscapeDataString(GetSafeReturnUrl());
-        var url = $"/sso/login/auto?deviceId={Uri.EscapeDataString(deviceId)}&returnUrl={returnUrlParam}";
-        if (isNative)
+    private string SummaryText => NormalizedReason switch
+    {
+        AuthRecoveryDiagnostics.ReasonHttpRequired =>
+            Loc["This server is configured for HTTPS, so your browser or app cannot keep secure sign-in cookies over a plain HTTP connection."].Value,
+        AuthRecoveryDiagnostics.ReasonWsAuthMissing =>
+            Loc["Your browser is signed in over HTTP, but the real-time connection (/_blazor) did not receive your session cookie."].Value,
+        AuthRecoveryDiagnostics.ReasonCookieLoop =>
+            Loc["Sign-in redirected repeatedly without establishing a valid session cookie, so automatic login was paused to prevent an infinite refresh loop."].Value,
+        AuthRecoveryDiagnostics.ReasonSsoError =>
+            Loc["Authentication with the identity provider failed. Please try signing in again or check your server's SSO configuration."].Value,
+        _ =>
+            Loc["Your login session has expired or could not automatically resume. Please click the button below to sign in again."].Value
+    };
+
+    protected override void OnInitialized()
+    {
+        _profile = Db.CompanyProfile.Get();
+        _sysConfig = Db.SystemConfigs.Get();
+
+        // Only auto-redirect back to the app on standard session_expired when already authenticated.
+        // Never bounce away from active diagnostic errors (ws_auth_missing, http_required, cookie_loop, sso_error).
+        if (!IsDiagnosticError &&
+            HttpContext?.User?.Identity?.IsAuthenticated == true &&
+            HttpContext.User.HasClaim(c => c.Type == "EmployeeId"))
         {
-            // Use SsoAuthPlugin (ASWebAuthenticationSession/AuthTabIntent) with fallback
-            var hasSsoAuth = await JSRuntime.InvokeSafeAsync("window.spokesAuth.hasOpenSsoAuth", false);
-            if (hasSsoAuth)
-            {
-                await JSRuntime.InvokeVoidSafeAsync("openSsoAuth", url);
-            }
-            else
-            {
-                Nav.NavigateTo(url, forceLoad: true);
-            }
+            Nav.NavigateTo(SafeReturnUrl, forceLoad: true);
+            return;
         }
-        else
+
+        if (NormalizedReason == AuthRecoveryDiagnostics.ReasonHttpRequired)
         {
-            Nav.NavigateTo(url, forceLoad: true);
+            _httpsUpgradeUrl = AuthRecoveryDiagnostics.BuildHttpsUpgradeUrl(_sysConfig, SafeReturnUrl);
+            _diagnosticHints.Add(Loc["Open this server using its https:// address instead of http://."].Value);
+            _diagnosticHints.Add(Loc["In Spokes Desktop, remove this server and add it again with the https:// URL."].Value);
+            _diagnosticHints.Add(Loc["If you are behind a reverse proxy, make sure it forwards the X-Forwarded-Proto: https header."].Value);
+        }
+        else if (NormalizedReason == AuthRecoveryDiagnostics.ReasonWsAuthMissing)
+        {
+            _diagnosticHints.Add(Loc["Check your reverse proxy configuration to ensure WebSocket upgrades to /_blazor forward Cookie headers."].Value);
+            _diagnosticHints.Add(Loc["Verify your reverse proxy sends X-Forwarded-Proto: https and matches the server's Public URL."].Value);
+            _diagnosticHints.Add(Loc["In Spokes Desktop, try removing and re-adding the server if it works in a browser Incognito window."].Value);
+        }
+        else if (NormalizedReason == AuthRecoveryDiagnostics.ReasonCookieLoop)
+        {
+            _diagnosticHints.Add(Loc["Make sure you are connecting over the same https:// URL configured as the server's Public URL."].Value);
+            _diagnosticHints.Add(Loc["If using a reverse proxy, verify Set-Cookie and X-Forwarded-Proto: https headers are preserved."].Value);
+            _diagnosticHints.Add(Loc["In Spokes Desktop, remove and re-add the server to reset its local session cookies, then sign in again."].Value);
+        }
+        else if (NormalizedReason == AuthRecoveryDiagnostics.ReasonSsoError)
+        {
+            _diagnosticHints.Add(Loc["Verify that the server's Public URL and identity provider callback URL match exactly."].Value);
+            _diagnosticHints.Add(Loc["Check the Spokes server logs for OIDC or SSL certificate errors during sign-in."].Value);
         }
     }
 }

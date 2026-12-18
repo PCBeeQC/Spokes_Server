@@ -96,6 +96,11 @@ public static class ChatChannelFormatter
                     return $"{name} {effectiveYouSuffix}".Trim();
                 }
 
+                if (channel.IsBotDirectChannel)
+                {
+                    return !string.IsNullOrWhiteSpace(channel.Name) ? channel.Name : "Bot";
+                }
+
                 var otherUserId = GetDirectMessageParticipantId(channel, currentUserId);
 
                 if (otherUserId != null)

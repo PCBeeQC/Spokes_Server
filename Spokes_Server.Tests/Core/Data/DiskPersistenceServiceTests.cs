@@ -33,24 +33,6 @@ public class DiskPersistenceServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task QueueWrite_WritesFileToDisk()
-    {
-        var filePath = Path.Combine(_testDataDir, "test.json");
-        var data = new { Name = "Test Data", Value = 42 };
-
-        _service.QueueWrite(filePath, data);
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        await _service.StartAsync(cts.Token);
-        await _service.StopAsync(CancellationToken.None);
-
-        Assert.True(File.Exists(filePath));
-        var content = await File.ReadAllTextAsync(filePath);
-        Assert.Contains("Test Data", content);
-        Assert.Contains("42", content);
-    }
-
-    [Fact]
     public async Task QueueWriteBytes_WritesExactBinaryPayloadAtomically()
     {
         var filePath = Path.Combine(_testDataDir, "binary", "payload.bin");

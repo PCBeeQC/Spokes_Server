@@ -133,17 +133,7 @@ public class ChatMessageIndexService
                 if (entry != null)
                 {
                     var cachedMsg = _messageLookup?.Invoke(entry.Id);
-                    return new ChannelPreviewSummary
-                    {
-                        MessageId = entry.Id,
-                        ChannelId = channelId,
-                        SenderId = entry.SenderId,
-                        SentAt = entry.SentAt,
-                        PreviewText = entry.PreviewText ?? (entry.IsEncrypted ? null : entry.SearchText),
-                        IsEncrypted = entry.IsEncrypted,
-                        EncryptedContent = entry.IsEncrypted ? cachedMsg?.Content : null,
-                        Attachments = cachedMsg?.Attachments
-                    };
+                    return BuildPreviewSummary(channelId, entry, cachedMsg);
                 }
             }
         }
@@ -169,17 +159,7 @@ public class ChatMessageIndexService
                         cachedMsg = _messageLookup(latestEntry.Id);
                     }
 
-                    _channelPreviews[channelId] = new ChannelPreviewSummary
-                    {
-                        MessageId = latestEntry.Id,
-                        ChannelId = channelId,
-                        SenderId = latestEntry.SenderId,
-                        SentAt = latestEntry.SentAt,
-                        PreviewText = latestEntry.PreviewText ?? (latestEntry.IsEncrypted ? null : latestEntry.SearchText),
-                        IsEncrypted = latestEntry.IsEncrypted,
-                        EncryptedContent = latestEntry.IsEncrypted ? cachedMsg?.Content : null,
-                        Attachments = cachedMsg?.Attachments
-                    };
+                    _channelPreviews[channelId] = BuildPreviewSummary(channelId, latestEntry, cachedMsg);
                 }
                 else
                 {
@@ -193,23 +173,27 @@ public class ChatMessageIndexService
         }
     }
 
+    private static ChannelPreviewSummary BuildPreviewSummary(string channelId, ChatIndexEntry entry, ChatMessage? cachedMsg) =>
+        new()
+        {
+            MessageId = entry.Id,
+            ChannelId = channelId,
+            SenderId = entry.SenderId,
+            SenderDisplayName = entry.SenderDisplayName ?? cachedMsg?.IntegrationSenderName ?? cachedMsg?.GuestSenderName,
+            SentAt = entry.SentAt,
+            PreviewText = entry.PreviewText ?? (entry.IsEncrypted ? null : entry.SearchText),
+            IsEncrypted = entry.IsEncrypted,
+            EncryptedContent = entry.IsEncrypted ? cachedMsg?.Content : null,
+            Attachments = cachedMsg?.Attachments
+        };
+
     private void ApplyIndexUpdate(ChatMessage item, ChatMessage? cachedMsg = null)
     {
         var channelIndex = _channelIndexes.GetOrAdd(item.ChannelId, _ => new List<ChatIndexEntry>());
         var existing = channelIndex.FirstOrDefault(x => x.Id == item.Id);
         if (existing != null)
         {
-            existing.SentAt = item.SentAt;
-            existing.IsDeleted = item.IsDeleted;
-            existing.IsEncrypted = item.IsEncrypted;
-            existing.SearchText = item.IsEncrypted ? null : item.Content?.ToLowerInvariant();
-            existing.ReplyToId = item.ReplyToId;
-            existing.PreviewText = item.IsEncrypted ? null : ChatPreviewFormatter.FormatAndTruncatePreview(item.Content, item.Attachments, 30);
-            existing.MentionedAlbumIds = item.MentionedAlbumIds != null && item.MentionedAlbumIds.Count > 0 ? item.MentionedAlbumIds.ToList() : new List<string>();
-            existing.MentionedPollIds = item.MentionedPollIds != null && item.MentionedPollIds.Count > 0 ? item.MentionedPollIds.ToList() : new List<string>();
-            existing.HasImages = HasImageContent(item);
-            existing.HasFiles = HasFileContent(item);
-            existing.HasLinks = HasLinkContent(item);
+            PopulateIndexEntry(existing, item);
         }
         else
         {
@@ -388,7 +372,6 @@ public class ChatMessageIndexService
             if (!IsChannelDirectory(channelDir)) continue;
 
             var channelId = Path.GetFileName(channelDir);
-            var messagesDir = Path.Combine(channelDir, "messages");
 
             var deserializedMessages = new Dictionary<string, ChatMessage>();
             var channelIndexList = LoadIndexEntriesFromDisk(channelId, deserializedMessages);
@@ -419,23 +402,36 @@ public class ChatMessageIndexService
 
     private static ChatIndexEntry CreateChatIndexEntry(ChatMessage item)
     {
-        return new ChatIndexEntry
+        var entry = new ChatIndexEntry
         {
             Id = item.Id,
-            ChannelId = item.ChannelId,
-            SenderId = item.SenderId,
-            SentAt = item.SentAt,
-            IsDeleted = item.IsDeleted,
-            IsEncrypted = item.IsEncrypted,
-            SearchText = item.IsEncrypted ? null : item.Content?.ToLowerInvariant(),
-            ReplyToId = item.ReplyToId,
-            PreviewText = item.IsEncrypted ? null : ChatPreviewFormatter.FormatAndTruncatePreview(item.Content, item.Attachments, 30),
-            MentionedAlbumIds = item.MentionedAlbumIds != null && item.MentionedAlbumIds.Count > 0 ? item.MentionedAlbumIds.ToList() : [],
-            MentionedPollIds = item.MentionedPollIds != null && item.MentionedPollIds.Count > 0 ? item.MentionedPollIds.ToList() : [],
-            HasImages = HasImageContent(item),
-            HasFiles = HasFileContent(item),
-            HasLinks = HasLinkContent(item)
+            ChannelId = item.ChannelId
         };
+        PopulateIndexEntry(entry, item);
+        return entry;
+    }
+
+    private static void PopulateIndexEntry(ChatIndexEntry target, ChatMessage item)
+    {
+        target.SenderId = item.SenderId;
+        target.SenderDisplayName = item.IntegrationSenderName ?? item.GuestSenderName;
+        target.SentAt = item.SentAt;
+        target.IsDeleted = item.IsDeleted;
+        target.IsModerationDeleted = item.IsModerationDeleted;
+        target.IsEncrypted = item.IsEncrypted;
+        target.SearchText = (item.IsEncrypted || item.IsDeleted) ? null : item.Content?.ToLowerInvariant();
+        target.ReplyToId = item.ReplyToId;
+        target.PreviewText = (item.IsEncrypted || item.IsDeleted)
+            ? null
+            : (!string.IsNullOrWhiteSpace(item.ArrivalCheckInId)
+                ? (item.MessageType == ChatMessageType.ArrivalConfirmation ? "Made it home safely" : "Home Safe check-in")
+                : ChatPreviewFormatter.FormatAndTruncatePreview(item.Content, item.Attachments, 30, item.Embeds));
+        target.MentionedAlbumIds = item.IsDeleted ? [] : (item.MentionedAlbumIds is { Count: > 0 } ? item.MentionedAlbumIds.ToList() : []);
+        target.MentionedPollIds = item.IsDeleted ? [] : (item.MentionedPollIds is { Count: > 0 } ? item.MentionedPollIds.ToList() : []);
+        target.MentionedEventIds = item.IsDeleted ? [] : (item.MentionedEventIds is { Count: > 0 } ? item.MentionedEventIds.ToList() : []);
+        target.HasImages = !item.IsDeleted && HasImageContent(item);
+        target.HasFiles = !item.IsDeleted && HasFileContent(item);
+        target.HasLinks = !item.IsDeleted && HasLinkContent(item);
     }
 
     public static bool HasImageContent(ChatMessage item)
@@ -556,7 +552,7 @@ public class ChatMessageIndexService
                     var msg = diskMessageLoader(channelId, entryId);
                     if (msg != null)
                     {
-                        var preview = ChatPreviewFormatter.FormatAndTruncatePreview(msg.Content, msg.Attachments, 30);
+                        var preview = ChatPreviewFormatter.FormatAndTruncatePreview(msg.Content, msg.Attachments, 30, msg.Embeds);
                         lock (_indexLock)
                         {
                             if (_channelIndexes.TryGetValue(channelId, out var channelIndex))

@@ -50,7 +50,7 @@ public sealed class ExternalShareAuthorizationHandler : AuthorizationHandler<Ext
             return Task.CompletedTask;
         }
 
-        var (grant, session) = validated.Value;
+        var (grant, _) = validated.Value;
 
         if (!string.IsNullOrWhiteSpace(requirement.RequiredCapability) &&
             !grant.Capabilities.Contains(requirement.RequiredCapability))

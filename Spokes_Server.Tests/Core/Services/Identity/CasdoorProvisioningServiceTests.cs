@@ -177,13 +177,13 @@ public class CasdoorProvisioningServiceTests : TestDataTestBase
                 Assert.Equal(1, reader.GetInt32(2));
             }
 
-            // Check spokes application
+            // Check spokes application (migration preserves init_data.json enable_sign_up = 1 instead of flipping to 0)
             using (var cmd = connection.CreateCommand())
             {
                 cmd.CommandText = "SELECT enable_sign_up, display_name, enable_auto_signin, client_id, client_secret FROM application WHERE name = 'spokes'";
                 using var reader = await cmd.ExecuteReaderAsync();
                 Assert.True(await reader.ReadAsync());
-                Assert.Equal(0, reader.GetInt32(0));
+                Assert.Equal(1, reader.GetInt32(0));
                 Assert.Equal("AcmeDemo", reader.GetString(1));
                 Assert.Equal(1, reader.GetInt32(2));
                 Assert.Equal(result.ClientId, reader.GetString(3));
@@ -325,7 +325,8 @@ public class CasdoorProvisioningServiceTests : TestDataTestBase
                 cmd.CommandText = "SELECT enable_sign_up FROM application WHERE name = 'spokes'";
                 using var reader = await cmd.ExecuteReaderAsync();
                 Assert.True(await reader.ReadAsync());
-                Assert.Equal(1, reader.GetInt32(0));
+                // SanitizeOrganizationAsync no longer blindly flips enable_sign_up to 1
+                Assert.Equal(0, reader.GetInt32(0));
             }
         }
     }
@@ -367,6 +368,119 @@ public class CasdoorProvisioningServiceTests : TestDataTestBase
         // Assert
         var appConfPath = Path.Combine(_testDataPath, "casdoor", "conf", "app.conf");
         Assert.False(File.Exists(appConfPath), "app.conf should not be written when ServerPublicUrl is empty");
+    }
+
+    [Fact]
+    public async Task ProvisionAsync_WhenSupervisorAvailable_StopsArchivesStaleDbRestartsAndPersistsOnlyAfterVerification()
+    {
+        // Arrange: create a stale pre-setup casdoor.db without spokes rows (simulating leftover DB)
+        var dbPath = Path.Combine(_testDataPath, "casdoor.db");
+        await File.WriteAllTextAsync(dbPath, "stale-pre-setup-db-bytes");
+
+        var events = new List<string>();
+        var fakeController = new Mock<ICasdoorProcessController>();
+        fakeController.SetupGet(c => c.IsAvailable).Returns(true);
+        fakeController.Setup(c => c.StopAsync(It.IsAny<CancellationToken>()))
+            .Callback(() => events.Add("stop"))
+            .ReturnsAsync(true);
+        fakeController.Setup(c => c.RestartAsync(It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                events.Add("restart");
+                // Stale DB must already be archived before restart, and setup must NOT be complete yet
+                Assert.False(File.Exists(dbPath));
+                Assert.False(_db.SystemConfigs.Get().IsSetupComplete);
+                Assert.False(File.Exists(Path.Combine(_testDataPath, "casdoor.enabled")));
+
+                // Simulate Casdoor initializing fresh casdoor.db from init_data.json
+                await CreateCasdoorDbForProvisioningAsync(dbPath);
+                return true;
+            });
+        fakeController.Setup(c => c.WaitForOidcReadyAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Callback(() =>
+            {
+                events.Add("oidc");
+                Assert.False(_db.SystemConfigs.Get().IsSetupComplete);
+            })
+            .ReturnsAsync(true);
+
+        var svc = new CasdoorProvisioningService(
+            _db.CoreContext.CompanyProfile,
+            _db.CoreContext.SystemConfigs,
+            _mockConfig.Object,
+            processController: fakeController.Object,
+            migrationTimeout: TimeSpan.FromSeconds(5),
+            oidcReadyTimeout: TimeSpan.FromSeconds(5));
+
+        // Act
+        var result = await svc.ProvisionAsync(
+            "https://spokes.example.com",
+            "AdminUser",
+            "StrongAdmin!2026",
+            "SpokesUser",
+            "StrongSpokes!2026");
+
+        // Assert - lifecycle order & stale DB archived
+        Assert.Equal(["stop", "restart", "oidc"], events);
+        var backupRoot = Path.Combine(_testDataPath, "casdoor", "pre-setup-backups");
+        Assert.True(Directory.Exists(backupRoot));
+        Assert.NotEmpty(Directory.GetFiles(backupRoot, "casdoor.db", SearchOption.AllDirectories));
+
+        // Assert - persisted ONLY after verification
+        Assert.True(_db.SystemConfigs.Get().IsSetupComplete);
+        Assert.Equal(result.ClientId, _db.SystemConfigs.Get().ClientId);
+        Assert.True(File.Exists(Path.Combine(_testDataPath, "casdoor.enabled")));
+
+        // Assert - built-in/admin password updated in fresh DB
+        using var connection = new SqliteConnection($"Data Source={dbPath}");
+        await connection.OpenAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT password FROM user WHERE name = 'adminuser' AND owner = 'built-in'";
+        var hash = (string?)await cmd.ExecuteScalarAsync();
+        Assert.NotNull(hash);
+        Assert.True(BCrypt.Net.BCrypt.Verify("StrongAdmin!2026", hash));
+    }
+
+    [Theory]
+    [InlineData("restart_failed")]
+    [InlineData("migration_timeout")]
+    [InlineData("oidc_timeout")]
+    public async Task ProvisionAsync_WhenSupervisorStepFails_ThrowsAndDoesNotFinalizeSetup(string failureMode)
+    {
+        var dbPath = Path.Combine(_testDataPath, "casdoor.db");
+        var fakeController = new Mock<ICasdoorProcessController>();
+        fakeController.SetupGet(c => c.IsAvailable).Returns(true);
+        fakeController.Setup(c => c.StopAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        fakeController.Setup(c => c.RestartAsync(It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                if (failureMode == "restart_failed") return false;
+                if (failureMode == "oidc_timeout")
+                {
+                    await CreateCasdoorDbForProvisioningAsync(dbPath);
+                }
+                return true;
+            });
+        fakeController.Setup(c => c.WaitForOidcReadyAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(failureMode != "oidc_timeout");
+
+        var svc = new CasdoorProvisioningService(
+            _db.CoreContext.CompanyProfile,
+            _db.CoreContext.SystemConfigs,
+            _mockConfig.Object,
+            processController: fakeController.Object,
+            migrationTimeout: TimeSpan.FromMilliseconds(400),
+            oidcReadyTimeout: TimeSpan.FromMilliseconds(400));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => svc.ProvisionAsync(
+            "https://spokes.example.com",
+            "AdminUser",
+            "StrongAdmin!2026",
+            "SpokesUser",
+            "StrongSpokes!2026"));
+
+        Assert.False(_db.SystemConfigs.Get().IsSetupComplete);
+        Assert.False(File.Exists(Path.Combine(_testDataPath, "casdoor.enabled")));
     }
 
     private static async Task CreateCasdoorDbForProvisioningAsync(string dbPath)

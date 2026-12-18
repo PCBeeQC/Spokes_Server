@@ -1308,4 +1308,29 @@ public class ScopedKeystoreServiceTests : TestDataTestBase
         proc.WaitForExit();
         Assert.True(proc.ExitCode == 0, $"Node test failed (exit {proc.ExitCode}): {stderr}\n{stdout}");
     }
+
+    [Fact]
+    public void SessionVaultRevocationAndUserVaultLock_ImmediatelyWipeOpenScopedCircuitPrivateKey()
+    {
+        var sessionsRepo = new DeviceSessionRepository(_persistence, _config);
+        var empRepo = new Spokes_Server.Core.Data.Repositories.HR.EmployeeRepository(_persistence, _config);
+        var sessionService = new SessionService(sessionsRepo, empRepo);
+
+        using var circuitA = new ScopedKeystoreService(_dataProtection, _crypto, deviceSessions: sessionsRepo, sessionService: sessionService);
+        using var circuitB = new ScopedKeystoreService(_dataProtection, _crypto, deviceSessions: sessionsRepo, sessionService: sessionService);
+
+        circuitA.Unlock("plain-key-A", employeeId: "emp-lock-1", sessionId: "sess-A");
+        circuitB.Unlock("plain-key-B", employeeId: "emp-lock-1", sessionId: "sess-B");
+
+        // 1. Per-session vault logout wipes ONLY matching circuitA
+        sessionService.TriggerRemoteVaultLock("sess-A");
+        Assert.False(circuitA.IsUnlocked);
+        Assert.Null(circuitA.GetPrivateKey());
+        Assert.True(circuitB.IsUnlocked);
+
+        // 2. User-wide vault lock (password change / ban / revoke-all) wipes remaining circuitB
+        sessionService.RevokeUserTransientSecurityState("emp-lock-1");
+        Assert.False(circuitB.IsUnlocked);
+        Assert.Null(circuitB.GetPrivateKey());
+    }
 }

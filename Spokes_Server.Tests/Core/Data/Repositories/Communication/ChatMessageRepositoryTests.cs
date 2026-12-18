@@ -74,7 +74,7 @@ public class ChatMessageRepositoryTests : RepositoryTestFixture<ChatMessageRepos
     }
 
     [Fact]
-    public void GetByChannelBefore_DynamicallyLoadsIndexedMessages()
+    public async Task GetByChannelBeforeWithStatsAsync_DynamicallyLoadsIndexedMessages()
     {
         var channelDir = Path.Combine(_testDataDir, "chat", "c3", "messages");
         Directory.CreateDirectory(channelDir);
@@ -88,10 +88,10 @@ public class ChatMessageRepositoryTests : RepositoryTestFixture<ChatMessageRepos
         Assert.Empty(_repo.GetByChannel("c3"));
 
         // Request messages before 10 days ago (forces dynamic lazy loading of indexed message)
-        var msgs = _repo.GetByChannelBefore("c3", DateTime.UtcNow.AddDays(-10), 10);
+        var page = await _repo.GetByChannelBeforeWithStatsAsync("c3", DateTime.UtcNow.AddDays(-10), 10);
 
-        Assert.Single(msgs);
-        Assert.Equal("Text", msgs.First().Content);
+        Assert.Single(page.Messages);
+        Assert.Equal("Text", page.Messages.First().Content);
     }
 
     [Fact]
@@ -465,8 +465,8 @@ public class ChatMessageRepositoryTests : RepositoryTestFixture<ChatMessageRepos
         Assert.NotNull(retrieved);
         Assert.Equal("In memory", retrieved.Content);
 
-        // Also verify single-argument overload
-        var retrievedByMessageIdOnly = _repo.GetByIdOrLoad("msg_cached");
+        // Also verify GetById lookup by message ID alone
+        var retrievedByMessageIdOnly = _repo.GetById("msg_cached");
         Assert.NotNull(retrievedByMessageIdOnly);
         Assert.Equal("In memory", retrievedByMessageIdOnly.Content);
     }
@@ -696,7 +696,7 @@ public class ChatMessageRepositoryTests : RepositoryTestFixture<ChatMessageRepos
         Assert.Equal(2, latestTwo.Count);
         var oldestInStage1 = latestTwo.MinBy(m => m.SentAt)!;
 
-        var olderBatch = await _repo.GetByChannelBeforeAsync("c_page_async", oldestInStage1.SentAt, 3);
+        var olderBatch = (await _repo.GetByChannelBeforeWithStatsAsync("c_page_async", oldestInStage1.SentAt, 3)).Messages;
         Assert.Equal(3, olderBatch.Count);
         Assert.All(olderBatch, m => Assert.True(m.SentAt < oldestInStage1.SentAt));
         Assert.DoesNotContain(olderBatch, m => m.Id == latestTwo[0].Id || m.Id == latestTwo[1].Id);

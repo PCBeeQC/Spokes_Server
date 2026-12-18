@@ -211,6 +211,7 @@ public class VoiceVideoLifecycleTests : IAsyncDisposable
                     else { pipTracks.delete(`${id}:camera`); pipTracks.delete(`${id}:screenshare`); }
                 }
                 export function updatePipSpeakingParticipants() {}
+                export function setPipLocalPttTransmitting() {}
                 export function updatePipCallState(patch) { Object.assign(pipState, patch); }
                 export function resetPipOnCallEnd() { pipTracks.clear(); }
                 export function setInAppPipActive() {}
@@ -810,6 +811,7 @@ public class VoiceVideoLifecycleTests : IAsyncDisposable
                 export function registerPipVideoTrack() {}
                 export function unregisterPipVideoTrack() {}
                 export function updatePipSpeakingParticipants() {}
+                export function setPipLocalPttTransmitting() {}
                 export function updatePipCallState() {}
                 export function resetPipOnCallEnd() {}
                 export function setInAppPipActive() {}
@@ -2442,6 +2444,7 @@ public class VoiceVideoLifecycleTests : IAsyncDisposable
                 export function registerPipVideoTrack() {}
                 export function unregisterPipVideoTrack() {}
                 export function updatePipSpeakingParticipants() {}
+                export function setPipLocalPttTransmitting() {}
                 export function updatePipCallState() {}
                 export function resetPipOnCallEnd() {}
                 export function setInAppPipActive() {}
@@ -3289,6 +3292,7 @@ public class VoiceVideoLifecycleTests : IAsyncDisposable
                 export function registerPipVideoTrack() {}
                 export function unregisterPipVideoTrack() {}
                 export function updatePipSpeakingParticipants() {}
+                export function setPipLocalPttTransmitting() {}
                 export function updatePipCallState() {}
                 export function resetPipOnCallEnd() {}
                 export function setInAppPipActive() {}
@@ -5295,11 +5299,20 @@ public class VoiceVideoLifecycleTests : IAsyncDisposable
                 assert.equal(stateMod.voiceState.isLocalHardwareMuted, false);
                 assert.equal(hwMuteEvents.at(-1), false);
 
-                // 3. Mute then unmute -> MUST re-open mic-b, NOT OS default / mic-a!
+                // 3. Instant Live Mute then unmute -> keeps switched mic-b live without redundant getUserMedia churn!
                 await interop.setMicrophoneEnabled(false);
+                assert.equal(activePubs.get('mic-pub').track.mediaStreamTrack.enabled, false, 'Instant live mute must disable rawTrack');
                 await interop.setMicrophoneEnabled(true);
-                assert.equal(createdTrackOpts.at(-1).deviceId, 'mic-b', 'Unmute after switching devices must open the selected mic-b');
+                assert.equal(activePubs.get('mic-pub').track.mediaStreamTrack.getSettings().deviceId, 'mic-b', 'Instant live unmute must preserve switched mic-b');
+                assert.equal(activePubs.get('mic-pub').track.mediaStreamTrack.enabled, true, 'Instant live unmute must re-enable mic-b');
                 assert.equal(stateMod.voiceState.isLocalHardwareMuted, false, 'Selected mic-b must not report hardware mute');
+
+                // 3b. If the underlying hardware track ends while muted (e.g. USB unplug/sleep), unmute must rebuild mic-b (NOT mic-a!)
+                await interop.setMicrophoneEnabled(false);
+                activePubs.get('mic-pub').track.mediaStreamTrack.stop();
+                await interop.setMicrophoneEnabled(true);
+                assert.equal(createdTrackOpts.at(-1).deviceId, 'mic-b', 'Recovery unmute after ended track must open the selected mic-b');
+                assert.equal(stateMod.voiceState.isLocalHardwareMuted, false, 'Recovered mic-b must not report hardware mute');
 
                 // 4. Switching away from a hardware-muted mic while software-muted clears stale hardware mute
                 await interop.switchActiveMicrophone('mic-a');
@@ -5315,6 +5328,354 @@ public class VoiceVideoLifecycleTests : IAsyncDisposable
             await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_mic_switch.mjs"), runnerScript, Encoding.UTF8);
             var stdout = await RunNodeRunnerAsync(tempDir, "runner_mic_switch.mjs");
             Assert.Contains("VOICE_MIC_SWITCH_UNMUTE_OK", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task VoiceSpeakingDom_LocalPttTransmittingOverride_SurvivesServerSpeakerSync_AndClearsOnReleaseOrMute()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_ptt_dom_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var baseDir = AppContext.BaseDirectory;
+            var repoRoot = Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", ".."));
+            var speakingDomPath = Path.Combine(repoRoot, "Spokes_Server", "wwwroot", "js", "voiceSpeakingDom.js");
+            var speakingDomSource = await File.ReadAllTextAsync(speakingDomPath, Encoding.UTF8);
+
+            var runnerScript = $$"""
+                import assert from 'node:assert/strict';
+                import vm from 'node:vm';
+
+                function makeEl(attrs = {}) {
+                    const map = new Map(Object.entries(attrs));
+                    return {
+                        nodeType: 1,
+                        textContent: '',
+                        getAttribute: (k) => map.has(k) ? map.get(k) : null,
+                        setAttribute: (k, v) => map.set(k, String(v)),
+                        removeAttribute: (k) => map.delete(k),
+                        hasAttribute: (k) => map.has(k)
+                    };
+                }
+
+                const localTile = makeEl({ 'data-voice-speaker-channel': 'ch-1', 'data-voice-speaker-user': 'u-local' });
+                const remoteTile = makeEl({ 'data-voice-speaker-channel': 'ch-1', 'data-voice-speaker-user': 'u-remote' });
+                const countNode = makeEl({ 'data-voice-speaker-count': 'ch-1' });
+                const allNodes = [localTile, remoteTile, countNode];
+
+                const sandbox = {
+                    window: {},
+                    document: {
+                        readyState: 'complete',
+                        body: {},
+                        querySelectorAll: (selector) => {
+                            if (selector.includes('data-voice-speaker-user')) return [localTile, remoteTile];
+                            if (selector.startsWith('[data-voice-channel-any-speaking')) return [];
+                            if (selector.startsWith('[data-voice-speaker-count')) return [countNode];
+                            return allNodes;
+                        }
+                    },
+                    CSS: { escape: (v) => String(v) },
+                    queueMicrotask
+                };
+                sandbox.globalThis = sandbox;
+                vm.runInNewContext({{JsonSerializer.Serialize(speakingDomSource)}}, sandbox);
+
+                const api = sandbox.window.spokesVoiceSpeaking;
+                assert.ok(api && typeof api.setLocalPttTransmitting === 'function');
+
+                // 1. Holding PTT turns local tile green immediately even when server active speakers are empty
+                api.setLocalPttTransmitting('ch-1', 'u-local', true);
+                assert.equal(localTile.getAttribute('data-voice-speaking'), 'true');
+                assert.equal(remoteTile.getAttribute('data-voice-speaking'), null);
+                assert.equal(countNode.textContent, '1');
+
+                // 2. Incoming server syncChannel for remote speaker MUST NOT erase local PTT green outline
+                api.syncChannel('ch-1', ['u-remote']);
+                assert.equal(localTile.getAttribute('data-voice-speaking'), 'true', 'Server speaker sync must not overwrite local PTT highlight');
+                assert.equal(remoteTile.getAttribute('data-voice-speaking'), 'true');
+                assert.equal(countNode.textContent, '2');
+
+                // 3. Hard-muting local tile suppresses green highlight even if PTT state lags
+                localTile.setAttribute('data-voice-muted', 'true');
+                api.applyAll();
+                assert.equal(localTile.getAttribute('data-voice-speaking'), null, 'Muted local tile must never display green outline');
+
+                // 4. Unmuting restores green while PTT is still held; releasing PTT clears it while preserving remote speaker
+                localTile.removeAttribute('data-voice-muted');
+                api.applyAll();
+                assert.equal(localTile.getAttribute('data-voice-speaking'), 'true');
+                api.setLocalPttTransmitting('ch-1', 'u-local', false);
+                assert.equal(localTile.getAttribute('data-voice-speaking'), null);
+                assert.equal(remoteTile.getAttribute('data-voice-speaking'), 'true');
+                assert.equal(countNode.textContent, '1');
+
+                console.log('VOICE_SPEAKING_DOM_PTT_OK');
+                """;
+
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_ptt_dom.mjs"), runnerScript, Encoding.UTF8);
+            var stdout = await RunNodeRunnerAsync(tempDir, "runner_ptt_dom.mjs");
+            Assert.Contains("VOICE_SPEAKING_DOM_PTT_OK", stdout);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task VoiceInteropJs_InstantLiveMute_AndDesktopPushToTalkHotStandbyGate_PreserveTrackAndDriveLocalGreenOutline()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"spokes_ptt_gate_{Guid.NewGuid():N}");
+        try
+        {
+            await VoiceJsTestModuleLoader.StageStandaloneAsync(tempDir, """
+                export function configureVoicePip() {}
+                export function registerPipVideoTrack() {}
+                export function unregisterPipVideoTrack() {}
+                export function updatePipSpeakingParticipants() {}
+                export function setPipLocalPttTransmitting(val) { globalThis.__pipPttStates.push(Boolean(val)); }
+                export function updatePipCallState() {}
+                export function resetPipOnCallEnd() {}
+                export function setInAppPipActive() {}
+                export function syncInAppPipElements() {}
+                export function toggleOsPip() { return false; }
+                export function closeOsPip() {}
+                export function isOsPipSupported() { return false; }
+                export function isNativeMobilePipActive() { return false; }
+                export function isStageSuppressedByExternalPip() { return false; }
+                """);
+
+            var runnerScript = """
+                import assert from 'node:assert/strict';
+
+                globalThis.__pipPttStates = [];
+                const domPttCalls = [];
+                const directControlUpdates = [];
+                let pttStateListener = null;
+                let pttConfigListener = null;
+                let createMicCount = 0;
+                let unpublishCount = 0;
+                let trackMuteCalls = 0;
+                let trackUnmuteCalls = 0;
+
+                const storage = new Map();
+                globalThis.localStorage = {
+                    getItem: (k) => storage.has(k) ? storage.get(k) : null,
+                    setItem: (k, v) => storage.set(k, String(v)),
+                    removeItem: (k) => storage.delete(k)
+                };
+
+                function makeProcessedTrack(rawTrack) {
+                    return {
+                        kind: 'audio',
+                        readyState: 'live',
+                        enabled: true,
+                        muted: false,
+                        stop() { this.readyState = 'ended'; }
+                    };
+                }
+
+                const activePubs = new Map();
+                const fakeRoom = {
+                    name: 'channel-ptt',
+                    state: 'connected',
+                    localParticipant: {
+                        identity: 'u-local',
+                        audioTrackPublications: activePubs,
+                        videoTrackPublications: new Map(),
+                        trackPublications: activePubs,
+                        publishTrack: async (track) => {
+                            activePubs.set('mic-1', { source: 'microphone', kind: 'audio', track, audioTrack: track, isMuted: false });
+                        },
+                        unpublishTrack: async () => {
+                            unpublishCount++;
+                            activePubs.clear();
+                        },
+                        setMicrophoneEnabled: async () => {}
+                    },
+                    remoteParticipants: new Map(),
+                    disconnect: async () => {}
+                };
+
+                globalThis.document = {
+                    getElementById: () => null,
+                    querySelector: () => null,
+                    querySelectorAll: () => [],
+                    addEventListener: () => {},
+                    removeEventListener: () => {}
+                };
+                Object.defineProperty(globalThis, 'navigator', {
+                    configurable: true,
+                    value: { userAgent: 'SpokesDesktop/1.0', mediaDevices: { enumerateDevices: async () => [] } }
+                });
+                globalThis.window = {
+                    navigator: globalThis.navigator,
+                    localStorage: globalThis.localStorage,
+                    isSpokesDesktop: true,
+                    addEventListener: () => {},
+                    removeEventListener: () => {},
+                    dispatchEvent: () => {},
+                    spokesVoiceSpeaking: {
+                        setLocalPttTransmitting: (ch, uid, active) => domPttCalls.push({ ch, uid, active }),
+                        setUserSpeaking: () => {},
+                        clearChannel: () => {}
+                    },
+                    SpokesBridge: {
+                        platform: 'desktop',
+                        isDesktop: true,
+                        setVoiceCallState: () => {},
+                        directRoomAudio: {
+                            updateControls: async (payload) => { directControlUpdates.push(payload); },
+                            setCaptureSource: async () => true
+                        },
+                        pushToTalk: {
+                            getConfig: async () => ({
+                                inputMode: 'pushToTalk',
+                                binding: { codes: ['Mouse4'], displayLabel: 'Mouse 4' },
+                                releaseDelayMs: 200
+                            }),
+                            setConfig: async (patch) => ({
+                                inputMode: patch.inputMode || 'pushToTalk',
+                                binding: patch.binding === undefined ? { codes: ['Mouse4'], displayLabel: 'Mouse 4' } : patch.binding,
+                                releaseDelayMs: patch.releaseDelayMs ?? 200
+                            }),
+                            getCapabilities: async () => ({
+                                supported: true,
+                                platform: 'win32',
+                                backend: 'raw-input',
+                                permissionStatus: 'granted',
+                                warningCode: null
+                            }),
+                            onStateChanged: (cb) => { pttStateListener = cb; return () => {}; },
+                            onConfigChanged: (cb) => { pttConfigListener = cb; return () => {}; },
+                            onKeybindCaptured: () => () => {}
+                        }
+                    },
+                    LivekitClient: {
+                        Track: {
+                            Kind: { Audio: 'audio', Video: 'video' },
+                            Source: { Microphone: 'microphone', ScreenShareAudio: 'screen_share_audio', Unknown: 'unknown' }
+                        },
+                        TrackEvent: {},
+                        createLocalAudioTrack: async () => {
+                            createMicCount++;
+                            const rawTrack = {
+                                kind: 'audio',
+                                readyState: 'live',
+                                enabled: true,
+                                muted: false,
+                                addEventListener: () => {},
+                                removeEventListener: () => {},
+                                stop() { this.readyState = 'ended'; }
+                            };
+                            return {
+                                kind: 'audio',
+                                source: 'microphone',
+                                mediaStreamTrack: rawTrack,
+                                _mediaStreamTrack: rawTrack,
+                                isMuted: false,
+                                processor: null,
+                                async setProcessor(proc) {
+                                    proc.originalTrack = rawTrack;
+                                    proc.processedTrack = makeProcessedTrack(rawTrack);
+                                    this.processor = proc;
+                                },
+                                async mute() {
+                                    trackMuteCalls++;
+                                    this.isMuted = true;
+                                    const pub = activePubs.get('mic-1');
+                                    if (pub) pub.isMuted = true;
+                                },
+                                async unmute() {
+                                    trackUnmuteCalls++;
+                                    this.isMuted = false;
+                                    const pub = activePubs.get('mic-1');
+                                    if (pub) pub.isMuted = false;
+                                },
+                                stop() { rawTrack.stop(); },
+                                detach: () => []
+                            };
+                        }
+                    }
+                };
+
+                const interop = await import('./voiceInterop.js');
+                const stateMod = await import('./voice/voiceState.js');
+
+                stateMod.voiceState.currentRoom = fakeRoom;
+                stateMod.voiceState.activeVoiceChannelId = 'ptt';
+                stateMod.voiceState.currentNoiseSuppression = 'rnnoise';
+                stateMod.voiceState.directSessionActive = true;
+
+                // 1. Bootstrap hydrates Desktop PTT mode; enabling mic starts in hot-standby (gate closed, track NOT muted)
+                const boot = await interop.getClientVoiceBootstrap();
+                assert.equal(boot.voiceInputMode, 'pushToTalk');
+                assert.equal(boot.pttKeybindLabel, 'Mouse 4');
+                assert.ok(pttStateListener, 'PTT state listener must be subscribed');
+
+                await interop.setMicrophoneEnabled(true);
+                assert.equal(createMicCount, 1);
+                assert.equal(activePubs.size, 1);
+                const proc = stateMod.voiceState.activeLocalAudioProcessor;
+                assert.ok(proc, 'AI denoiser processor must be attached');
+                assert.equal(proc.transmitGateOpen, false, 'PTT standby must close post-denoiser transmit gate on join');
+                assert.equal(proc.muted, false, 'PTT standby must keep AI denoiser warm (not hard-muted)');
+                assert.equal(trackMuteCalls, 0, 'PTT standby must NOT broadcast LiveKit track.mute() red badge');
+                assert.equal(directControlUpdates.at(-1).isMuted, true, 'Direct LAN must be muted during PTT standby');
+
+                // 2. Press Mouse4 -> gate opens, Direct LAN unmutes atomically, local green outline turns ON
+                pttStateListener({ pressed: true, transmitting: true });
+                assert.equal(proc.transmitGateOpen, true, 'Holding PTT must open transmit gate');
+                assert.equal(directControlUpdates.at(-1).isMuted, false, 'Holding PTT must unmute Direct LAN');
+                assert.deepEqual(domPttCalls.at(-1), { ch: 'ptt', uid: 'u-local', active: true });
+                assert.equal(globalThis.__pipPttStates.at(-1), true);
+
+                // 3. Release Mouse4 -> gate closes, local green outline turns OFF, 0 unpublish/republish churn!
+                pttStateListener({ pressed: false, transmitting: false });
+                assert.equal(proc.transmitGateOpen, false);
+                assert.equal(directControlUpdates.at(-1).isMuted, true);
+                assert.deepEqual(domPttCalls.at(-1), { ch: 'ptt', uid: 'u-local', active: false });
+                assert.equal(unpublishCount, 0);
+                assert.equal(trackMuteCalls, 0);
+
+                // 4. Manual Hard Mute -> Instant Live Mute (track.mute(), rawTrack disabled, WASM muted, 0 unpublish!)
+                await interop.setMicrophoneEnabled(false);
+                assert.equal(unpublishCount, 0, 'Instant Live Mute must NOT unpublish live mic track');
+                assert.equal(trackMuteCalls, 1, 'Instant Live Mute must signal LiveKit track.mute()');
+                assert.equal(proc.muted, true, 'Instant Live Mute must pause WASM denoiser inference');
+                assert.equal(activePubs.get('mic-1').track._mediaStreamTrack.enabled, false, 'Instant Live Mute must disable rawTrack');
+
+                // Pressing PTT while manually hard-muted MUST NOT open gate or light green outline!
+                pttStateListener({ pressed: true, transmitting: true });
+                assert.equal(proc.transmitGateOpen, false, 'Hard mute must block PTT transmission');
+                assert.equal(domPttCalls.at(-1).active, false, 'Hard mute must block local green PTT outline');
+
+                // 5. Manual Unmute -> Instant Live Unmute (<5ms fast path, 0 createLocalAudioTrack rebuilds!)
+                pttStateListener({ pressed: false, transmitting: false });
+                await interop.setMicrophoneEnabled(true);
+                assert.equal(createMicCount, 1, 'Instant Live Unmute must reuse live track without calling createLocalAudioTrack again');
+                assert.equal(trackUnmuteCalls, 1, 'Instant Live Unmute must call LiveKit track.unmute()');
+                assert.equal(proc.muted, false, 'Instant Live Unmute must resume WASM denoiser');
+                assert.equal(proc.transmitGateOpen, false, 'Unmuting in PTT mode with key released must stay in PTT standby');
+
+                console.log('VOICE_PTT_AND_LIVE_MUTE_OK');
+                """;
+
+            await File.WriteAllTextAsync(Path.Combine(tempDir, "runner_ptt_gate.mjs"), runnerScript, Encoding.UTF8);
+            var stdout = await RunNodeRunnerAsync(tempDir, "runner_ptt_gate.mjs");
+            Assert.Contains("VOICE_PTT_AND_LIVE_MUTE_OK", stdout);
         }
         finally
         {

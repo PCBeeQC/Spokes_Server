@@ -48,7 +48,7 @@ public class NotificationContentDecryptor
                         if (channelKey != null)
                         {
                             var decrypted = _crypto.DecryptAes(message.Content, channelKey);
-                            rawContent = ChatPreviewFormatter.FormatPreviewContent(decrypted, message.Attachments);
+                            rawContent = ChatPreviewFormatter.FormatPreviewContent(decrypted, message.Attachments, message.Embeds);
                         }
                     }
                     catch (Exception ex)
@@ -56,7 +56,7 @@ public class NotificationContentDecryptor
                         _logger?.LogWarning(ex, "Failed to decrypt message body for user {UserId} in notification routing", userId);
                         if (!string.IsNullOrEmpty(message.Content) && !ChatSecurityService.IsPotentialBase64Cipher(message.Content))
                         {
-                            rawContent = ChatPreviewFormatter.FormatPreviewContent(message.Content, message.Attachments);
+                            rawContent = ChatPreviewFormatter.FormatPreviewContent(message.Content, message.Attachments, message.Embeds);
                         }
                     }
                 }
@@ -64,7 +64,7 @@ public class NotificationContentDecryptor
         }
         else
         {
-            rawContent = ChatPreviewFormatter.FormatPreviewContent(rawContent, message.Attachments);
+            rawContent = ChatPreviewFormatter.FormatPreviewContent(rawContent, message.Attachments, message.Embeds);
         }
 
         if (string.IsNullOrEmpty(rawContent))

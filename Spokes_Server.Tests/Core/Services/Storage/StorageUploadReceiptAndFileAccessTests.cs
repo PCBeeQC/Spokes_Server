@@ -129,7 +129,6 @@ public class StorageUploadReceiptAndFileAccessTests : TestDataTestBase
             mockFileAuth.Object,
             _fileTokens,
             fileService,
-            _systemConfigs,
             NullLogger<UploadCompletionVerifier>.Instance);
 
         var validReceipt = _fileTokens.GenerateUploadReceiptToken("albums", "alb-1", "photo_safe.jpg", "emp-1");
@@ -193,7 +192,6 @@ public class StorageUploadReceiptAndFileAccessTests : TestDataTestBase
             mockFileAuth.Object,
             _fileTokens,
             fileService,
-            _systemConfigs,
             NullLogger<UploadCompletionVerifier>.Instance);
 
         // Pre-setup backup restores use the dedicated chunked /setup/api/restore-upload endpoints;
@@ -201,8 +199,7 @@ public class StorageUploadReceiptAndFileAccessTests : TestDataTestBase
         var preSetup = await verifier.VerifyAndNormalizeAsync(
             [new ApiFileUpload.UploadResult { FilePath = "/spokesapi/files/setup/restore/backup.spkbackup" }],
             "setup",
-            "restore",
-            "/setup/api/restore-upload/init");
+            "restore");
         Assert.False(preSetup.IsSuccess);
 
         cfg.IsSetupComplete = true;
@@ -211,8 +208,7 @@ public class StorageUploadReceiptAndFileAccessTests : TestDataTestBase
         var postSetup = await verifier.VerifyAndNormalizeAsync(
             [new ApiFileUpload.UploadResult { FilePath = "/spokesapi/files/setup/restore/backup.spkbackup" }],
             "setup",
-            "restore",
-            "/setup/api/restore-upload/init");
+            "restore");
         Assert.False(postSetup.IsSuccess);
     }
 

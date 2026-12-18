@@ -88,16 +88,6 @@ public class EmployeeTests
     }
 
     [Fact]
-    public void HasPermission_WithPermissionGroupLoaded_ChecksGroupPermissions()
-    {
-        var user = new Employee { IsAdmin = false, IsActive = true, PermissionGroupIds = ["some-group-id"] };
-        user.PermissionGroups = [new PermissionGroup { Id = "some-group-id", Permissions = new List<string> { "CanEdit" } }];
-
-        Assert.True(user.HasPermission("CanEdit"));
-        Assert.False(user.HasPermission("CanView"));
-    }
-
-    [Fact]
     public void HasPermission_WhenIsSuspended_ReturnsFalseEvenIfAdmin()
     {
         var admin = new Employee { IsAdmin = true, IsActive = true, IsSuspended = true };

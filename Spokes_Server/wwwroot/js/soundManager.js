@@ -9,7 +9,110 @@ window.SoundManager = (function() {
     let currentSinkId = '';
     let hasAppliedNonDefaultSink = false;
 
+    // Canonical Desktop/Web notification loudness calibration (must match Spokes_Desktop notification-sound-policy.ts):
+    // -10 dB ceiling at 100%, perceptual v^1.5 curve, default 60%, per-sound active-RMS trims (-19.0 dBFS reference).
+    const DEFAULT_NOTIFICATION_VOLUME = 60;
+    const NOTIFICATION_VOLUME_STORAGE_KEY = 'spokes_notification_volume_v1';
+    const NOTIFICATION_REFERENCE_CEILING_DB = -10;
+    const NOTIFICATION_VOLUME_EXPONENT = 1.5;
+    const REFERENCE_CEILING_GAIN = Math.pow(10, NOTIFICATION_REFERENCE_CEILING_DB / 20);
+    const SOUND_TRIM_DB_BY_KEY = Object.freeze({
+        spokesnotif1: 0.0,
+        mixkit_alert_quick_chime_766: -5.8,
+        mixkit_cowbell_sharp_hit_1743: -2.0,
+        mixkit_happy_bell_alert_601: 8.2,
+        mixkit_long_pop_2358: -0.5,
+        mixkit_marimba_ringtone_1359: 2.4,
+        mixkit_on_hold_ringtone_1361: -3.6,
+        mixkit_uplifting_bells_notification_938: -1.5,
+        mixkit_vintage_telephone_ringtone_1356: -8.3,
+        channel_join: -3.2,
+        channel_leave: -2.7
+    });
+
+    let notificationVolumePercent = DEFAULT_NOTIFICATION_VOLUME;
+    let desktopVolumeSyncPromise = null;
+    let desktopVolumeSubscribed = false;
+
     const SYNTHETIC_MOBILE_ROUTES = new Set(['earpiece', 'speaker', 'speakerphone', 'headset', 'bluetooth']);
+
+    function normalizeVolumePercent(raw) {
+        const num = typeof raw === 'number' ? raw : Number(raw);
+        if (!Number.isFinite(num)) return DEFAULT_NOTIFICATION_VOLUME;
+        const rounded = Math.round(num);
+        if (rounded < 0) return 0;
+        if (rounded > 100) return 100;
+        return rounded;
+    }
+
+    function isDesktopBridgeAvailable() {
+        return typeof window !== 'undefined' && Boolean(
+            window.SpokesBridge &&
+            window.SpokesBridge.isDesktop &&
+            typeof window.SpokesBridge.getNotificationVolume === 'function'
+        );
+    }
+
+    function getSoundTrimDb(soundName) {
+        const key = sanitizeSoundName(soundName).toLowerCase();
+        if (!key) return 0;
+        const trim = SOUND_TRIM_DB_BY_KEY[key];
+        return typeof trim === 'number' && Number.isFinite(trim) ? trim : 0;
+    }
+
+    function computeGain(soundName, volumeOverride) {
+        const vol = volumeOverride !== undefined
+            ? normalizeVolumePercent(volumeOverride)
+            : notificationVolumePercent;
+        if (vol <= 0) return 0;
+        const sliderFactor = Math.pow(vol / 100, NOTIFICATION_VOLUME_EXPONENT);
+        const trimGain = Math.pow(10, getSoundTrimDb(soundName) / 20);
+        const gain = REFERENCE_CEILING_GAIN * sliderFactor * trimGain;
+        if (!Number.isFinite(gain) || gain <= 0) return 0;
+        return Math.min(1.0, gain);
+    }
+
+    function loadWebStoredVolume() {
+        try {
+            if (isNativeMobilePlatform() || isDesktopBridgeAvailable()) return;
+            const raw = localStorage.getItem(NOTIFICATION_VOLUME_STORAGE_KEY);
+            if (raw !== null && raw !== '') {
+                notificationVolumePercent = normalizeVolumePercent(raw);
+            }
+        } catch (e) {}
+    }
+
+    function ensureDesktopVolumeSynced() {
+        if (!isDesktopBridgeAvailable()) {
+            return Promise.resolve(notificationVolumePercent);
+        }
+        if (!desktopVolumeSubscribed && typeof window.SpokesBridge.onNotificationVolumeChanged === 'function') {
+            desktopVolumeSubscribed = true;
+            try {
+                window.SpokesBridge.onNotificationVolumeChanged(function (nextVolume) {
+                    notificationVolumePercent = normalizeVolumePercent(nextVolume);
+                });
+            } catch (e) {}
+        }
+        if (!desktopVolumeSyncPromise) {
+            desktopVolumeSyncPromise = Promise.resolve(window.SpokesBridge.getNotificationVolume())
+                .then(function (vol) {
+                    if (vol !== null && vol !== undefined) {
+                        notificationVolumePercent = normalizeVolumePercent(vol);
+                    }
+                    return notificationVolumePercent;
+                })
+                .catch(function () {
+                    return notificationVolumePercent;
+                });
+        }
+        return desktopVolumeSyncPromise;
+    }
+
+    loadWebStoredVolume();
+    if (isDesktopBridgeAvailable()) {
+        ensureDesktopVolumeSynced();
+    }
 
     function isNativeMobilePlatform() {
         if (typeof window === 'undefined') return false;
@@ -158,8 +261,12 @@ window.SoundManager = (function() {
 
     function sanitizeSoundName(soundName) {
         if (!soundName) return '';
-        let clean = soundName.trim();
-        if (clean.endsWith('.wav')) {
+        let clean = String(soundName).trim();
+        const slashIdx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+        if (slashIdx >= 0) {
+            clean = clean.substring(slashIdx + 1);
+        }
+        if (clean.toLowerCase().endsWith('.wav')) {
             clean = clean.substring(0, clean.length - 4);
         }
         return clean;
@@ -220,10 +327,13 @@ window.SoundManager = (function() {
         }
     }
 
-    async function playViaHtmlAudio(key, isPreview) {
+    async function playViaHtmlAudio(key, isPreview, gain) {
         try {
             stopPreview();
             const audio = new Audio(`/sounds/${key}.wav`);
+            if (typeof gain === 'number' && Number.isFinite(gain)) {
+                audio.volume = Math.max(0, Math.min(1.0, gain));
+            }
             if (isPreview) {
                 previewAudio = audio;
                 audio.onended = function() {
@@ -282,6 +392,24 @@ window.SoundManager = (function() {
                     return;
                 }
 
+                if (isDesktopBridgeAvailable()) {
+                    await ensureDesktopVolumeSynced();
+                }
+
+                // Compute calibrated playback gain on Desktop/Web (Native Mobile uses OS hardware volume)
+                let playbackGain = 1.0;
+                if (!isNativeMobile) {
+                    playbackGain = isChannelLeave
+                        ? computeGain(key, 100)
+                        : computeGain(key);
+                    if (playbackGain <= 0) {
+                        if (isPreview) {
+                            stopPreview();
+                        }
+                        return;
+                    }
+                }
+
                 if (!isInitialized || !audioCtx) {
                     await init();
                 }
@@ -312,7 +440,14 @@ window.SoundManager = (function() {
                         try {
                             const source = audioCtx.createBufferSource();
                             source.buffer = buffer;
-                            source.connect(audioCtx.destination);
+                            if (typeof audioCtx.createGain === 'function') {
+                                const gainNode = audioCtx.createGain();
+                                gainNode.gain.value = playbackGain;
+                                source.connect(gainNode);
+                                gainNode.connect(audioCtx.destination);
+                            } else {
+                                source.connect(audioCtx.destination);
+                            }
 
                             if (isPreview) {
                                 activePreviewSource = source;
@@ -339,7 +474,7 @@ window.SoundManager = (function() {
                 }
 
                 // Fallback for iOS / suspended AudioContext / missing buffer / preview
-                await playViaHtmlAudio(key, isPreview);
+                await playViaHtmlAudio(key, isPreview, playbackGain);
 
             } catch (e) {
                 console.warn("[SoundManager] Failed to play sound", e);
@@ -356,6 +491,24 @@ window.SoundManager = (function() {
 
         setSinkId: async function(deviceId) {
             await setSinkId(deviceId);
+        },
+
+        getVolume: function() {
+            return notificationVolumePercent;
+        },
+
+        setVolume: function(volumePercent) {
+            notificationVolumePercent = normalizeVolumePercent(volumePercent);
+            if (!isNativeMobilePlatform() && !isDesktopBridgeAvailable()) {
+                try {
+                    localStorage.setItem(NOTIFICATION_VOLUME_STORAGE_KEY, String(notificationVolumePercent));
+                } catch (e) {}
+            }
+            return notificationVolumePercent;
+        },
+
+        computeGain: function(soundName, volumeOverride) {
+            return computeGain(soundName, volumeOverride);
         }
     };
 })();

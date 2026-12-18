@@ -14,6 +14,8 @@ public class NullUiNotificationPresenter : IUiNotificationPresenter
 
     public void ShowChatNotification(InAppNotification notification) { }
     public void ShowModerationAlert(string reporterName, string reason) { }
+    public void ShowJoinRequestAlert(string requesterName, string targetName, string? siloId = null) { }
+    public void ShowSiloCreationRequestAlert(string requesterName, string requestedSiloName) { }
     public void ShowCalendarNotification(CalendarNotificationModel notification) { }
     public void ShowComponentNotification<TComponent>(
         Dictionary<string, object> parameters,

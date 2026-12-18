@@ -5,112 +5,67 @@ namespace Spokes_Server.Tests.Core.Helpers;
 public class FileHelperTests
 {
     [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    public void IsImageFile_WhenFileNameIsNullOrEmpty_ReturnsFalse(string? fileName)
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("photo.jpg", true)]
+    [InlineData("PHOTO.JPEG", true)]
+    [InlineData("pic.Png", true)]
+    [InlineData("test.gif", true)]
+    [InlineData("graphic.WEBP", true)]
+    [InlineData("image.Bmp", true)]
+    [InlineData("path/to/nested/file.jpg", true)]
+    [InlineData("document.pdf", false)]
+    [InlineData("notes.txt", false)]
+    [InlineData("video.mp4", false)]
+    [InlineData("audio.mp3", false)]
+    [InlineData("archive.zip", false)]
+    [InlineData("fileWithoutExtension", false)]
+    public void IsImageFile_ReturnsExpected(string? fileName, bool expected)
     {
-        var result = FileHelper.IsImageFile(fileName!);
-        Assert.False(result);
+        Assert.Equal(expected, FileHelper.IsImageFile(fileName!));
     }
 
     [Theory]
-    [InlineData("photo.jpg")]
-    [InlineData("PHOTO.JPEG")]
-    [InlineData("pic.Png")]
-    [InlineData("test.gif")]
-    [InlineData("graphic.WEBP")]
-    [InlineData("image.Bmp")]
-    [InlineData("path/to/nested/file.jpg")]
-    public void IsImageFile_WhenExtensionIsValidImage_ReturnsTrue(string fileName)
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("clip.mp4", true)]
+    [InlineData("clip.MP4", true)]
+    [InlineData("movie.webm", true)]
+    [InlineData("stream.mov", true)]
+    [InlineData("video.ogg", true)]
+    [InlineData("sample.avi", true)]
+    [InlineData("recording.mkv", true)]
+    [InlineData("path/to/movie.MKV", true)]
+    [InlineData("document.pdf", false)]
+    [InlineData("photo.jpg", false)]
+    [InlineData("audio.mp3", false)]
+    [InlineData("notes.txt", false)]
+    [InlineData("fileWithoutExtension", false)]
+    public void IsVideoFile_ReturnsExpected(string? fileName, bool expected)
     {
-        var result = FileHelper.IsImageFile(fileName);
-        Assert.True(result);
+        Assert.Equal(expected, FileHelper.IsVideoFile(fileName!));
     }
 
     [Theory]
-    [InlineData("document.pdf")]
-    [InlineData("notes.txt")]
-    [InlineData("video.mp4")]
-    [InlineData("audio.mp3")]
-    [InlineData("archive.zip")]
-    [InlineData("fileWithoutExtension")]
-    public void IsImageFile_WhenExtensionIsNotImage_ReturnsFalse(string fileName)
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("song.mp3", true)]
+    [InlineData("audio.WAV", true)]
+    [InlineData("sound.webm", true)]
+    [InlineData("track.weba", true)]
+    [InlineData("podcast.ogg", true)]
+    [InlineData("voice.m4a", true)]
+    [InlineData("music.aac", true)]
+    [InlineData("path/to/track.AAC", true)]
+    [InlineData("document.pdf", false)]
+    [InlineData("photo.jpg", false)]
+    [InlineData("video.mp4", false)]
+    [InlineData("notes.txt", false)]
+    [InlineData("archive.zip", false)]
+    [InlineData("fileWithoutExtension", false)]
+    public void IsAudioFile_ReturnsExpected(string? fileName, bool expected)
     {
-        var result = FileHelper.IsImageFile(fileName);
-        Assert.False(result);
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    public void IsVideoFile_WhenFileNameIsNullOrEmpty_ReturnsFalse(string? fileName)
-    {
-        var result = FileHelper.IsVideoFile(fileName!);
-        Assert.False(result);
-    }
-
-    [Theory]
-    [InlineData("clip.mp4")]
-    [InlineData("clip.MP4")]
-    [InlineData("movie.webm")]
-    [InlineData("stream.mov")]
-    [InlineData("video.ogg")]
-    [InlineData("sample.avi")]
-    [InlineData("recording.mkv")]
-    [InlineData("path/to/movie.MKV")]
-    public void IsVideoFile_WhenExtensionIsValidVideo_ReturnsTrue(string fileName)
-    {
-        var result = FileHelper.IsVideoFile(fileName);
-        Assert.True(result);
-    }
-
-    [Theory]
-    [InlineData("document.pdf")]
-    [InlineData("photo.jpg")]
-    [InlineData("audio.mp3")]
-    [InlineData("notes.txt")]
-    [InlineData("fileWithoutExtension")]
-    public void IsVideoFile_WhenExtensionIsNotVideo_ReturnsFalse(string fileName)
-    {
-        var result = FileHelper.IsVideoFile(fileName);
-        Assert.False(result);
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    public void IsAudioFile_WhenFileNameIsNullOrEmpty_ReturnsFalse(string? fileName)
-    {
-        var result = FileHelper.IsAudioFile(fileName!);
-        Assert.False(result);
-    }
-
-    [Theory]
-    [InlineData("song.mp3")]
-    [InlineData("audio.WAV")]
-    [InlineData("sound.webm")]
-    [InlineData("track.weba")]
-    [InlineData("podcast.ogg")]
-    [InlineData("voice.m4a")]
-    [InlineData("music.aac")]
-    [InlineData("path/to/track.AAC")]
-    public void IsAudioFile_WhenExtensionIsValidAudio_ReturnsTrue(string fileName)
-    {
-        var result = FileHelper.IsAudioFile(fileName);
-        Assert.True(result);
-    }
-
-    [Theory]
-    [InlineData("document.pdf")]
-    [InlineData("photo.jpg")]
-    [InlineData("video.mp4")]
-    [InlineData("notes.txt")]
-    [InlineData("archive.zip")]
-    [InlineData("fileWithoutExtension")]
-    public void IsAudioFile_WhenExtensionIsNotAudio_ReturnsFalse(string fileName)
-    {
-        var result = FileHelper.IsAudioFile(fileName);
-        Assert.False(result);
+        Assert.Equal(expected, FileHelper.IsAudioFile(fileName!));
     }
 
     [Theory]

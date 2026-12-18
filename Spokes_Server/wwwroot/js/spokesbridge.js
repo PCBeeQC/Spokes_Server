@@ -1,7 +1,7 @@
 // spokesbridge.js - Unified client bridge for Spokes (Desktop, Mobile, Web)
 // Provides a single extensible entry point for native capabilities across platforms.
 (function () {
-    const existing = window.SpokesBridge || {};
+    const existing = Object.assign({}, window.SpokesDesktopNative || {}, window.SpokesBridge || {});
 
     function detectIsMobile() {
         return Boolean(
@@ -48,6 +48,15 @@
         getPlatform: function () {
             refreshPlatformFlags();
             return this.platform;
+        },
+
+        // Canonical Desktop RFC 8252 system-browser external-auth resolver (handles preload/defer order)
+        getExternalAuth: function () {
+            const candidate = (this && this.externalAuth) || (window.SpokesDesktopNative && window.SpokesDesktopNative.externalAuth);
+            if (candidate && typeof candidate.beginSession === 'function' && typeof candidate.launchAndAwait === 'function') {
+                return candidate;
+            }
+            return null;
         },
 
         // Device identification
@@ -192,6 +201,29 @@
                     silent: payload.silent
                 });
             }
+        },
+
+        // Desktop notification volume (0-100; null on non-desktop platforms)
+        getNotificationVolume: async function () {
+            if (typeof existing.getNotificationVolume === 'function') {
+                try {
+                    return await existing.getNotificationVolume();
+                } catch (e) {
+                    console.warn('[SpokesBridge] Error calling existing.getNotificationVolume():', e);
+                }
+            }
+            return null;
+        },
+
+        onNotificationVolumeChanged: function (callback) {
+            if (typeof existing.onNotificationVolumeChanged === 'function') {
+                try {
+                    return existing.onNotificationVolumeChanged(callback);
+                } catch (e) {
+                    console.warn('[SpokesBridge] Error calling existing.onNotificationVolumeChanged():', e);
+                }
+            }
+            return function () {};
         },
 
         // FCM / NativeRelay push subscription token
@@ -351,6 +383,7 @@
                 platform: window.SpokesBridge.platform,
                 isCapacitorApp: isCapacitorApp,
                 isDesktopApp: isDesktopApp,
+                supportsDesktopExternalAuth: Boolean(window.SpokesBridge.getExternalAuth && window.SpokesBridge.getExternalAuth()),
                 deviceType: deviceType,
                 isFocused: typeof window.isSpokesWindowFocused === 'function' ? Boolean(window.isSpokesWindowFocused()) : (document.visibilityState === 'visible'),
                 existingSubscription: null,
@@ -426,6 +459,59 @@
                 }
             } catch (e) {}
             try { window.spokesEmojiPicker?.close?.(); } catch (e) {}
+        },
+
+        // Unified logout / ban client-state cleanup across Web, Desktop, and Mobile (Android/iOS).
+        clearAccountStateOnLogout: async function (options) {
+            options = options || {};
+            const preserveTheme = localStorage.getItem('spokes_is_dark_mode');
+            const currentOrigin = (window.spokesAuth && typeof window.spokesAuth.getCanonicalOrigin === 'function')
+                ? window.spokesAuth.getCanonicalOrigin()
+                : (window.location && window.location.origin ? window.location.origin.toLowerCase() : '');
+
+            try { await window.spokesMediaLoader?.clearEncryptedCache?.(); } catch (e) {}
+            try { await window.spokesMediaLoader?.clearAllCache?.(); } catch (e) {}
+
+            try { sessionStorage.clear(); } catch (e) {}
+            try {
+                localStorage.clear();
+                if (preserveTheme !== null && preserveTheme !== undefined) {
+                    localStorage.setItem('spokes_is_dark_mode', preserveTheme);
+                }
+                if (options.markExplicitLogout) {
+                    localStorage.setItem('spokes_explicit_logout', 'true');
+                }
+            } catch (e) {}
+
+            try {
+                const prefs = window.Capacitor?.Plugins?.Preferences;
+                if (prefs && currentOrigin) {
+                    const prefKeys = [
+                        'debug_logs::' + currentOrigin,
+                        'debug_logs',
+                        'chat_vault_key::' + currentOrigin,
+                        'chat_vault_key'
+                    ];
+                    if (window.location && window.location.hostname) {
+                        prefKeys.push('chat_vault_key_' + window.location.hostname);
+                    }
+                    for (const k of prefKeys) {
+                        try { await prefs.remove({ key: k }); } catch (e) {}
+                    }
+                }
+            } catch (e) {}
+
+            try {
+                if (window.Capacitor?.Plugins?.BridgeManager?.clearOriginAccountState && currentOrigin) {
+                    await window.Capacitor.Plugins.BridgeManager.clearOriginAccountState({ origin: currentOrigin });
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof navigator !== 'undefined' && typeof navigator.clearAppBadge === 'function') {
+                    await navigator.clearAppBadge();
+                }
+            } catch (e) {}
         },
 
         // Unified LIFO Back-Dismissal Stack (Android Capacitor backButton + Web/iOS popstate)
@@ -1444,17 +1530,7 @@
         function printConsoleCommandsHelp() {
             if (typeof window.__spokesPrintConsoleCommands === 'function') {
                 window.__spokesPrintConsoleCommands();
-                return;
             }
-            console.log([
-                '[Spokes] Console Commands (wire profiler OFF by default; resets on page refresh):',
-                '  spokesPerf.summary()                — Print session TTI & media baseline summary',
-                '  spokesPerf.exportBaseline()         — Export structured JSON baseline metrics',
-                '  spokesPerf.enableChatDiagnostics()  — Enable live UI, chat & wire profiler',
-                '  spokesPerf.disableChatDiagnostics() — Disable UI, chat & wire profiler',
-                '  spokesPerf.reset()                  — Clear session performance counters',
-                '  spokesPerf.help()                   — Show this command list again'
-            ].join('\n'));
         }
 
         window.spokesChatDiagnostics = {
@@ -1567,46 +1643,245 @@
         });
     })();
 
-    // Reusable container-scoped infinite scroll sentinel observer (keyed per component instance, zero eval).
-    window.spokesInfiniteScroll = (function () {
-        const observers = new Map();
+    // Zero-Tracking Safe Arrival native bridge (wraps Capacitor SpokesArrival plugin on Android/iOS,
+    // with safe manual-mode fallback on Web & Desktop).
+    window.SpokesBridge.arrival = (function () {
+        function getPlugin() {
+            return window.Capacitor?.Plugins?.SpokesArrival || null;
+        }
 
-        function disconnect(key) {
-            if (!key) return;
-            const existing = observers.get(key);
-            if (existing) {
-                existing.observer.disconnect();
-                observers.delete(key);
+        async function getCapabilities() {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.getCapabilities !== 'function') {
+                return {
+                    isNativeSupported: false,
+                    platform: window.SpokesBridge?.platform || 'web',
+                    hasLocationPermission: false,
+                    hasAlwaysLocationPermission: false,
+                    hasWifiSupport: false
+                };
+            }
+            try {
+                const res = await plugin.getCapabilities();
+                return Object.assign({
+                    isNativeSupported: true,
+                    platform: window.Capacitor?.getPlatform?.() || 'mobile',
+                    hasLocationPermission: false,
+                    hasAlwaysLocationPermission: false,
+                    hasWifiSupport: false
+                }, res || {});
+            } catch (e) {
+                console.warn('[SpokesBridge.arrival] getCapabilities failed:', e);
+                return {
+                    isNativeSupported: false,
+                    platform: window.SpokesBridge?.platform || 'mobile',
+                    hasLocationPermission: false,
+                    hasAlwaysLocationPermission: false,
+                    hasWifiSupport: false
+                };
             }
         }
 
-        function observe(key, scrollContainer, sentinel, dotNetHelper, methodName, rootMargin) {
-            if (!key || !sentinel || !dotNetHelper) return;
+        async function requestPermissions() {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.requestPermissions !== 'function') {
+                return { granted: false, alwaysGranted: false };
+            }
+            return await plugin.requestPermissions();
+        }
 
-            const rootEl = scrollContainer || null;
-            const existing = observers.get(key);
-            if (existing && existing.sentinel === sentinel && existing.root === rootEl) {
+        let _pendingCaptureDraft = null;
+
+        function summarizePlace(p) {
+            if (!p) return null;
+            return {
+                id: String(p.id || ''),
+                name: String(p.name || 'Home'),
+                hasWifi: Boolean(p.wifiSsid && String(p.wifiSsid).trim().length > 0),
+                hasGeofence: typeof p.latitude === 'number' && typeof p.longitude === 'number',
+                radiusMeters: typeof p.radiusMeters === 'number' ? p.radiusMeters : 150,
+                isDefault: Boolean(p.isDefault)
+            };
+        }
+
+        async function getPlaces() {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.getPlaces !== 'function') {
+                return [];
+            }
+            const res = await plugin.getPlaces();
+            return Array.isArray(res?.places) ? res.places : [];
+        }
+
+        // Sanitized summary list for Blazor Server UI: strips latitude, longitude, wifiSsid, and wifiBssid
+        // so sensitive coordinates/Wi-Fi identifiers never even cross the SignalR WebSocket.
+        async function getPlaceSummaries() {
+            const places = await getPlaces();
+            return places.map(summarizePlace).filter(Boolean);
+        }
+
+        async function captureCurrentPlace() {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.captureCurrentPlace !== 'function') {
+                return null;
+            }
+            return await plugin.captureCurrentPlace();
+        }
+
+        // Captures Wi-Fi + GPS strictly in local JS memory and returns only boolean presence flags to Blazor Server.
+        async function captureCurrentPlaceDraft() {
+            _pendingCaptureDraft = null;
+            const raw = await captureCurrentPlace();
+            if (!raw) return { hasWifi: false, hasGeofence: false, error: 'Device capture unavailable.' };
+            const hasWifi = Boolean(raw.wifiSsid && String(raw.wifiSsid).trim().length > 0);
+            const hasGeofence = typeof raw.latitude === 'number' && typeof raw.longitude === 'number';
+            if (hasWifi || hasGeofence) {
+                _pendingCaptureDraft = raw;
+            }
+            return {
+                hasWifi,
+                hasGeofence,
+                error: raw.error || null
+            };
+        }
+
+        function clearCapturedPlaceDraft() {
+            _pendingCaptureDraft = null;
+        }
+
+        async function saveCapturedPlaceDraft(name, isDefault, radiusMeters) {
+            const trimmed = (name || '').trim();
+            if (!_pendingCaptureDraft || !trimmed) {
+                return null;
+            }
+            const draft = _pendingCaptureDraft;
+            const place = {
+                id: `plc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+                name: trimmed,
+                wifiSsid: draft.wifiSsid || null,
+                wifiBssid: draft.wifiBssid || null,
+                latitude: typeof draft.latitude === 'number' ? draft.latitude : null,
+                longitude: typeof draft.longitude === 'number' ? draft.longitude : null,
+                radiusMeters: typeof radiusMeters === 'number' ? radiusMeters : 150,
+                isDefault: Boolean(isDefault)
+            };
+            const saved = await savePlace(place);
+            _pendingCaptureDraft = null;
+            return summarizePlace(saved || place);
+        }
+
+        async function setDefaultPlace(placeId) {
+            if (!placeId) return false;
+            const places = await getPlaces();
+            const target = places.find((p) => p && p.id === placeId);
+            if (!target) return false;
+            await savePlace(Object.assign({}, target, { isDefault: true }));
+            return true;
+        }
+
+        async function savePlace(place) {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.savePlace !== 'function') {
+                return null;
+            }
+            const res = await plugin.savePlace(place);
+            return res?.place || res || null;
+        }
+
+        async function deletePlace(placeId) {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.deletePlace !== 'function') {
+                return false;
+            }
+            await plugin.deletePlace({ placeId });
+            return true;
+        }
+
+        async function checkAtPlace(placeId) {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.checkAtPlace !== 'function') {
+                return { isAtPlace: false, matchedWifi: false, matchedGeofence: false };
+            }
+            return await plugin.checkAtPlace({ placeId });
+        }
+
+        async function armCheckIn(payload) {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.armCheckIn !== 'function') {
+                return { armed: false };
+            }
+            return await plugin.armCheckIn(payload);
+        }
+
+        async function disarmCheckIn(checkInId) {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.disarmCheckIn !== 'function') {
+                return { disarmed: false };
+            }
+            try {
+                return await plugin.disarmCheckIn({ checkInId });
+            } catch (e) {
+                console.warn('[SpokesBridge.arrival] disarmCheckIn failed:', e);
+                return { disarmed: false };
+            }
+        }
+
+        async function reconcileActiveCheckIns(activeCheckInIds) {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.reconcileActiveCheckIns !== 'function') {
                 return;
             }
-
-            disconnect(key);
-
-            let inFlight = false;
-            const observer = new IntersectionObserver((entries) => {
-                if (inFlight || !entries.some((e) => e.isIntersecting)) return;
-                inFlight = true;
-                Promise.resolve(dotNetHelper.invokeMethodAsync(methodName || 'LoadMore'))
-                    .catch(() => { })
-                    .finally(() => { inFlight = false; });
-            }, {
-                root: rootEl,
-                rootMargin: rootMargin || '200px'
-            });
-
-            observer.observe(sentinel);
-            observers.set(key, { observer, sentinel, root: rootEl });
+            try {
+                await plugin.reconcileActiveCheckIns({ activeCheckInIds: Array.isArray(activeCheckInIds) ? activeCheckInIds : [] });
+            } catch (e) {
+                console.warn('[SpokesBridge.arrival] reconcileActiveCheckIns failed:', e);
+            }
         }
 
-        return { observe, disconnect };
+        async function reconcileFromServer() {
+            const plugin = getPlugin();
+            if (!plugin || typeof plugin.reconcileActiveCheckIns !== 'function') {
+                return;
+            }
+            try {
+                const resp = await fetch('/spokesapi/arrival/active', { credentials: 'same-origin' });
+                if (!resp.ok) return;
+                const data = await resp.json();
+                const ids = Array.isArray(data?.checkIns) ? data.checkIns.map((c) => c.id).filter(Boolean) : [];
+                await reconcileActiveCheckIns(ids);
+            } catch {
+                // Offline or unauthenticated; safe no-op
+            }
+        }
+
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible' && getPlugin()) {
+                    reconcileFromServer();
+                }
+            });
+            setTimeout(() => {
+                if (getPlugin()) reconcileFromServer();
+            }, 3500);
+        }
+
+        return {
+            getCapabilities,
+            requestPermissions,
+            getPlaces,
+            getPlaceSummaries,
+            captureCurrentPlace,
+            captureCurrentPlaceDraft,
+            clearCapturedPlaceDraft,
+            saveCapturedPlaceDraft,
+            setDefaultPlace,
+            savePlace,
+            deletePlace,
+            checkAtPlace,
+            armCheckIn,
+            disarmCheckIn,
+            reconcileActiveCheckIns,
+            reconcileFromServer
+        };
     })();
 })();

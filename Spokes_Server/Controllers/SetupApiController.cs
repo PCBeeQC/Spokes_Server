@@ -45,12 +45,8 @@ public class SetupApiController : SpokesControllerBase
     {
         var setupError = EnsureSetupIncomplete();
         if (setupError != null) return setupError;
-        if (request == null) return BadRequestError("Upload initialization payload is required.");
 
-        var result = _uploadService.InitSession(request.FileName, request.TotalBytes, request.ChunkSizeBytes, BackupUploadScope.Setup, null);
-        if (!result.Success) return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
-
-        return Ok(new BackupUploadInitResponse(result.UploadId, result.ChunkSizeBytes, result.TotalChunks));
+        return ExecuteInitRestoreUpload(_uploadService, request, BackupUploadScope.Setup, null);
     }
 
     [HttpPut("restore-upload/{uploadId}/chunks/{chunkIndex:int}")]
@@ -60,22 +56,14 @@ public class SetupApiController : SpokesControllerBase
         var setupError = EnsureSetupIncomplete();
         if (setupError != null) return setupError;
 
-        var result = await _uploadService.AppendChunkAsync(
+        return await ExecuteUploadRestoreChunkAsync(
+            _uploadService,
             uploadId,
             chunkIndex,
-            Request.Body,
-            Request.ContentLength,
             BackupUploadScope.Setup,
             null,
-            ct);
-
-        if (!result.Success)
-        {
-            _logger.LogWarning("Setup chunked restore upload {UploadId} chunk {ChunkIndex} rejected: {Error}", uploadId, chunkIndex, result.ErrorMessage);
-            return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
-        }
-
-        return Ok(new BackupUploadChunkResponse(result.ChunkIndex, result.BytesReceived, result.ExpectedTotalBytes));
+            ct,
+            error => _logger.LogWarning("Setup chunked restore upload {UploadId} chunk {ChunkIndex} rejected: {Error}", uploadId, chunkIndex, error));
     }
 
     [HttpPost("restore-upload/{uploadId}/complete")]
@@ -84,10 +72,7 @@ public class SetupApiController : SpokesControllerBase
         var setupError = EnsureSetupIncomplete();
         if (setupError != null) return setupError;
 
-        var result = await _uploadService.CompleteSessionAsync(uploadId, BackupUploadScope.Setup, null, ct);
-        if (!result.Success) return MapBackupUploadError(result.ErrorMessage, result.ErrorCode);
-
-        return Ok(new BackupUploadCompleteResponse(result.UploadId, result.FileName, result.FileSizeBytes));
+        return await ExecuteCompleteRestoreUploadAsync(_uploadService, uploadId, BackupUploadScope.Setup, null, ct);
     }
 
     [HttpDelete("restore-upload/{uploadId}")]

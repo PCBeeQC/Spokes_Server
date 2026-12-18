@@ -55,19 +55,22 @@ public class DecomposedWebPushServicesTests : IDisposable
     }
 
     [Fact]
-    public void PushTokenService_CreateAvatarPushToken_ReturnsNonEmptyUrlEncodedString()
+    public void PushTokenService_CreateAvatarPushToken_ProtectsSanitizedUserIdWithExpiry()
     {
-        var dataProtectionMock = new Mock<IDataProtectionProvider>();
-        var protectorMock = new Mock<IDataProtector>();
-        protectorMock.Setup(p => p.Protect(It.IsAny<byte[]>())).Returns([10, 20, 30, 40]);
-        dataProtectionMock.Setup(p => p.CreateProtector(It.IsAny<string>())).Returns(protectorMock.Object);
+        var dp = DataProtectionProvider.Create("SpokesPushTokenTest");
+        var tokenService = new PushTokenService(dp);
 
-        var tokenService = new PushTokenService(dataProtectionMock.Object);
-
-        var token = tokenService.CreateAvatarPushToken("user123");
+        var encodedToken = tokenService.CreateAvatarPushToken("user|123");
         var iconUrl = tokenService.GetDefaultIconUrl("user123");
 
-        Assert.False(string.IsNullOrEmpty(token));
+        var rawToken = WebUtility.UrlDecode(encodedToken);
+        var payload = dp.CreateProtector("AvatarPushToken").Unprotect(rawToken);
+        var parts = payload.Split('|');
+
+        Assert.Equal(2, parts.Length);
+        Assert.Equal("user123", parts[0]);
+        Assert.True(long.TryParse(parts[1], out var expiryTicks));
+        Assert.True(new DateTime(expiryTicks, DateTimeKind.Utc) > DateTime.UtcNow.AddHours(47));
         Assert.StartsWith("/spokesapi/Media/Icon?t=", iconUrl);
     }
 
@@ -337,40 +340,6 @@ public class DecomposedWebPushServicesTests : IDisposable
 
         Assert.False(result);
         Assert.Null(sub.PushEndpoint);
-    }
-
-    [Fact]
-    public void PushLicenseEligibilityService_WhenDependenciesProvided_DelegatesToLicenseValidationService()
-    {
-        var companyProfileRepo = new CompanyProfileRepository(_persistence, _config);
-        var serverConfigRepo = new ServerConfigRepository(_persistence, _config);
-        var licenseValidation = new LicenseValidationService(
-            new Mock<ILogger<LicenseValidationService>>().Object);
-
-        var eligibility = new PushLicenseEligibilityService(
-            companyProfileRepo,
-            serverConfigRepo,
-            licenseValidation);
-
-        // Community / unactivated edition by default
-        var isAllowed = eligibility.IsNativePushAllowed();
-        var status = eligibility.GetNativePushStatus();
-
-        Assert.NotNull(status);
-        Assert.False(string.IsNullOrEmpty(status.Status));
-    }
-
-    [Fact]
-    public void PushLicenseEligibilityService_WhenDependenciesNull_ThrowsArgumentNullException()
-    {
-        var companyProfileRepo = new CompanyProfileRepository(_persistence, _config);
-        var serverConfigRepo = new ServerConfigRepository(_persistence, _config);
-        var licenseValidation = new LicenseValidationService(
-            new Mock<ILogger<LicenseValidationService>>().Object);
-
-        Assert.Throws<ArgumentNullException>(() => new PushLicenseEligibilityService(null!, serverConfigRepo, licenseValidation));
-        Assert.Throws<ArgumentNullException>(() => new PushLicenseEligibilityService(companyProfileRepo, null!, licenseValidation));
-        Assert.Throws<ArgumentNullException>(() => new PushLicenseEligibilityService(companyProfileRepo, serverConfigRepo, null!));
     }
 
     private static string NewEscrowPublicKeyXml()

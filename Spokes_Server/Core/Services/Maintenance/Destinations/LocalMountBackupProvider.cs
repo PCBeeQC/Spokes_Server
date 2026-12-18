@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Core.Data.Repositories.Core;
+using Spokes_Server.Core.Helpers;
 
 namespace Spokes_Server.Core.Services.Maintenance.Destinations;
 
@@ -38,8 +39,9 @@ public class LocalMountBackupProvider : IBackupDestinationProvider
         try
         {
             Directory.CreateDirectory(config.MountPath);
-            var destPath = Path.Combine(config.MountPath, remoteFileName);
-            tempPath = destPath + ".tmp";
+            var safeFileName = Path.GetFileName(remoteFileName);
+            var destPath = Path.Combine(config.MountPath, safeFileName);
+            tempPath = Path.Combine(config.MountPath, $"{safeFileName}.{Guid.NewGuid():N}.tmp");
 
             var fileInfo = new FileInfo(localBackupPath);
             var totalBytes = fileInfo.Length;
@@ -48,8 +50,9 @@ public class LocalMountBackupProvider : IBackupDestinationProvider
             progress?.Report(new BackupUploadProgress(0, totalBytes, 0));
 
             await using (var sourceStream = new FileStream(localBackupPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
-            await using (var destStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            await using (var destStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
+                FileHelper.SetOwnerOnlyPermissions(tempPath, isDirectory: false);
                 var buffer = new byte[81920];
                 int read;
                 while ((read = await sourceStream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)

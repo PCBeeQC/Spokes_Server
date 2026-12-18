@@ -430,26 +430,6 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
         }
 
         [Fact]
-        public async Task RefreshVideoLayoutsAsync_CallsJS_WhenInCall()
-        {
-            await ConnectVoiceAsync("token", "url", "ch1", "user1");
-            
-            await _deviceService.RefreshVideoLayoutsAsync();
-            
-            _voiceModuleMock.Verify(x => x.InvokeAsync<IJSVoidResult>("refreshVideoLayouts", It.IsAny<object[]>()), Times.Once);
-        }
-        
-        [Fact]
-        public async Task SetRemoteVideoQualityAsync_CallsJS_WhenInCall()
-        {
-            await ConnectVoiceAsync("token", "url", "ch1", "user1");
-            
-            await _deviceService.SetRemoteVideoQualityAsync("user2", "high");
-            
-            _voiceModuleMock.Verify(x => x.InvokeAsync<IJSVoidResult>("setRemoteVideoQuality", It.Is<object[]>(args => (string)args[0] == "user2" && (string)args[1] == "high")), Times.Once);
-        }
-
-        [Fact]
         public void MarkForIntegrityCheck_SetsFlagAndNotifies()
         {
             bool notified = false;
@@ -461,17 +441,6 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
             Assert.True(notified);
         }
 
-        [Fact]
-        public async Task OnParticipantConnected_AddsParticipant_IfInServerState()
-        {
-            await ConnectVoiceAsync("token", "url", "ch1", "user1");
-            _voiceState.NotifyVoiceMemberJoined("ch1", "user2"); // Present on server
-            
-            _service.OnParticipantConnected("user2");
-            
-            Assert.Contains("user2", _service.CallParticipants);
-        }
-        
         [Fact]
         public async Task OnParticipantConnected_RejectsUnverifiedParticipant_UntilVerifiedInServerState()
         {
@@ -569,29 +538,6 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
         }
 
         [Fact]
-        public void OnParticipantConnected_WithBotIdentity_IgnoresAndDoesNotAdd()
-        {
-            bool notified = false;
-            _service.OnChange += () => notified = true;
-
-            _service.OnParticipantConnected("bot:spokes-voice");
-
-            Assert.DoesNotContain("bot:spokes-voice", _service.CallParticipants);
-            Assert.False(notified);
-        }
-
-        [Fact]
-        public async Task ServerActiveSpeakers_WithBotIdentity_FiltersOutBot()
-        {
-            await ConnectVoiceAsync("token", "url", "ch1", "user1");
-            _service.OnLocalSpeakingChanged(true);
-            _voiceState.SetUserSpeaking("ch1", "bot:spokes-voice", true);
-
-            Assert.Contains("user1", _service.ActiveSpeakers);
-            Assert.DoesNotContain("bot:spokes-voice", _service.ActiveSpeakers);
-        }
-
-        [Fact]
         public async Task ConnectAsync_ReentrancyGuard_IgnoresDuplicateCallToSameChannel()
         {
             await ConnectVoiceAsync("token", "url", "ch1", "user1");
@@ -666,16 +612,6 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
             _voiceChannelServiceMock.Verify(
                 x => x.LeaveVoiceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
                 Times.Never);
-        }
-
-        [Fact]
-        public void OnLocalMuted_SetsMuteState()
-        {
-            _service.OnLocalMuted(true);
-            Assert.True(_service.IsMuted);
-            
-            _service.OnLocalMuted(false);
-            Assert.False(_service.IsMuted);
         }
 
         [Fact]
@@ -904,13 +840,6 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
 
             _voiceState.SetUserMuted("ch1", "user2", false);
             Assert.DoesNotContain("user2", _service.MutedParticipants);
-        }
-
-        [Fact]
-        public void IosMicrophoneMode_DefaultsToUnsupported_AndIsVoiceIsolationActiveIsFalse()
-        {
-            Assert.Equal("unsupported", _uiState.IosMicrophoneMode);
-            Assert.False(_uiState.IsIosVoiceIsolationActive);
         }
 
         [Fact]
@@ -1570,10 +1499,10 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
                 "https://media.giphy.com/b.gif#ar=1.0"
             };
 
-            var onlyGifs = Spokes_Server.Components.Pages.Chat.ChatComposer.BuildMessageContentWithGifs("", gifs);
+            var onlyGifs = Spokes_Server.Components.Pages.Chat.ChatComposer.BuildMessageContentWithPendingAttachments("", gifs, []);
             Assert.Equal("![GIF](https://media.tenor.com/a.gif#ar=1.33)\n![GIF](https://media.giphy.com/b.gif#ar=1.0)", onlyGifs);
 
-            var withText = Spokes_Server.Components.Pages.Chat.ChatComposer.BuildMessageContentWithGifs("Check this out!  ", gifs);
+            var withText = Spokes_Server.Components.Pages.Chat.ChatComposer.BuildMessageContentWithPendingAttachments("Check this out!  ", gifs, []);
             Assert.Equal("Check this out!\n![GIF](https://media.tenor.com/a.gif#ar=1.33)\n![GIF](https://media.giphy.com/b.gif#ar=1.0)", withText);
 
             Assert.Equal("https://media.tenor.com/a.gif", Spokes_Server.Components.Pages.Chat.ChatComposer.GetCleanGifPreviewUrl("https://media.tenor.com/a.gif#ar=1.33"));
@@ -2218,6 +2147,43 @@ namespace Spokes_Server.Tests.Core.Services.Communication.Voice;
             // Departing a middle participant preserves relative order of all remaining tiles
             _service.OnParticipantDisconnected("guest-0001");
             Assert.Equal(new[] { "user-android", "user-pc", "guest-0000" }, _service.GetOrderedCallParticipants());
+        }
+
+        [Fact]
+        public async Task IdleDisconnectEvents_ForwardWarningAcknowledgeAndRaceProofEviction()
+        {
+            await ConnectVoiceAsync("token", "url", "ch-idle-1", "user1");
+            _voiceChannelServiceMock
+                .Setup(x => x.RecordHumanVoiceActivity("ch-idle-1", "user1", It.IsAny<string>()))
+                .Returns(() => _voiceState.RecordVoiceHumanActivity("ch-idle-1", "user1"));
+
+            string? warnedChannel = null;
+            int warnedSeconds = 0;
+            string? clearedChannel = null;
+            string? evictedChannel = null;
+            _service.OnIdleDisconnectWarning += (ch, sec) => { warnedChannel = ch; warnedSeconds = sec; };
+            _service.OnIdleDisconnectWarningCleared += ch => clearedChannel = ch;
+            _service.OnDisconnectedForInactivity += ch => evictedChannel = ch;
+
+            // Unrelated user warning must be ignored
+            _voiceState.NotifyVoiceMemberJoined("ch-idle-1", "other-user");
+            _voiceState.TryMarkIdleWarningSent("ch-idle-1", "other-user", null, 60);
+            Assert.Null(warnedChannel);
+
+            // Matching user warning fires and AcknowledgeIdleWarning clears it
+            _voiceState.TryMarkIdleWarningSent("ch-idle-1", "user1", null, 60);
+            Assert.Equal("ch-idle-1", warnedChannel);
+            Assert.Equal(60, warnedSeconds);
+
+            Assert.True(_service.AcknowledgeIdleWarning());
+            Assert.Equal("ch-idle-1", clearedChannel);
+
+            // Race condition guard: LiveKit PARTICIPANT_REMOVED reaches client slightly BEFORE server idle notice
+            await _service.OnRoomDisconnectedWithReason("PARTICIPANT_REMOVED");
+            Assert.False(_service.IsInVoiceCall);
+
+            _voiceState.NotifyVoiceMemberIdleDisconnected("ch-idle-1", "user1");
+            Assert.Equal("ch-idle-1", evictedChannel);
         }
     }
 

@@ -302,12 +302,6 @@ public class VoiceJsInteropService : JsModuleBase, IVoiceJsInteropService
         await SafeInvokeVoidAsync("setInAppPipActive", active);
     }
 
-    public async Task RefreshInAppPipAsync()
-    {
-        if (!IsModuleLoaded) return;
-        await SafeInvokeVoidAsync("refreshInAppPip");
-    }
-
     public async Task<bool> ToggleOsPipAsync()
     {
         if (!IsModuleLoaded) return false;
@@ -348,5 +342,41 @@ public class VoiceJsInteropService : JsModuleBase, IVoiceJsInteropService
     {
         if (!IsModuleLoaded || string.IsNullOrWhiteSpace(text)) return false;
         return await SafeInvokeAsync<bool>("sendMeetingChat", text, senderName ?? string.Empty);
+    }
+
+    public async Task<DesktopPttStateDto?> GetDesktopPttStateAsync()
+    {
+        if (!IsModuleLoaded) return null;
+        return await SafeInvokeAsync<DesktopPttStateDto?>("getDesktopPttState");
+    }
+
+    public async Task<DesktopPttConfigDto?> SetDesktopPttConfigAsync(object patch)
+    {
+        if (!IsModuleLoaded || patch == null) return null;
+        return await SafeInvokeAsync<DesktopPttConfigDto?>("setDesktopPttConfig", patch);
+    }
+
+    public async Task<bool> RequestDesktopPttPermissionAsync()
+    {
+        if (!IsModuleLoaded) return false;
+        return await SafeInvokeAsync<bool>("requestDesktopPttPermission");
+    }
+
+    public async Task<bool> OpenDesktopPttPermissionSettingsAsync()
+    {
+        if (!IsModuleLoaded) return false;
+        return await SafeInvokeAsync<bool>("openDesktopPttPermissionSettings");
+    }
+
+    public async Task<bool> StartDesktopPttKeybindCaptureAsync()
+    {
+        if (!IsModuleLoaded) return false;
+        return await SafeInvokeAsync<bool>("startDesktopPttKeybindCapture");
+    }
+
+    public async Task StopDesktopPttKeybindCaptureAsync()
+    {
+        if (!IsModuleLoaded) return;
+        await SafeInvokeVoidAsync("stopDesktopPttKeybindCapture");
     }
 }

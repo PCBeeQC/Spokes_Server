@@ -13,6 +13,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Helpers;
+using Spokes_Server.Core.Security;
 using Spokes_Server.Core.Services.Security;
 
 namespace Spokes_Server.Core.Services.Maintenance.Destinations;
@@ -60,6 +61,11 @@ public class WebDavBackupProvider : IBackupDestinationProvider
         }
 
         if (!string.IsNullOrEmpty(parsed.UserInfo))
+        {
+            return false;
+        }
+
+        if (!SafeExternalHttpHandler.IsSafeUriForPolicy(parsed, requireHttps: false, SafeExternalHttpPolicy.AllowPrivateLanNoLoopback))
         {
             return false;
         }

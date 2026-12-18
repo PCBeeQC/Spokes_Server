@@ -1,5 +1,6 @@
 using System;
 using System.Text.Json;
+using Spokes_Server.Core.Security;
 
 namespace Spokes_Server.Core.Services.Identity;
 
@@ -21,6 +22,12 @@ public class CasdoorConfigTemplateGenerator
 {
     public string GenerateAppConf(string publicUrl, string dataPath, string runmode = "prod")
     {
+        var safeOrigin = ValidateSafePublicUrl(publicUrl);
+        if (string.IsNullOrWhiteSpace(runmode) || runmode.IndexOfAny(['\r', '\n', '"']) >= 0)
+        {
+            throw new ArgumentException("Invalid Casdoor runmode.", nameof(runmode));
+        }
+
         var dbPath = System.IO.Path.Combine(dataPath, "casdoor.db");
         return $@"appname = casdoor
 httpaddr = 127.0.0.1
@@ -41,7 +48,7 @@ socks5Proxy = ""127.0.0.1:10808""
 verificationCodeTimeout = 10
 initScore = 2000
 logPostOnly = true
-origin = ""{publicUrl}""
+origin = ""{safeOrigin}""
 staticBaseUrl = ""https://cdn.casbin.org""
 isDemoMode = false
 batchSize = 100
@@ -57,9 +64,10 @@ isUsernameLowered = true
 
     public string GenerateInitDataJson(CasdoorInitDataParameters parameters)
     {
-        var signinRedirectUri = parameters.PublicUrl.TrimEnd('/') + "/signin-oidc";
-        var signoutRedirectUri = parameters.PublicUrl.TrimEnd('/') + "/signout-callback-oidc";
-        var mobileLogoutRedirectUri = parameters.PublicUrl.TrimEnd('/') + "/sso/mobile-logout-complete";
+        var safePublicUrl = ValidateSafePublicUrl(parameters.PublicUrl);
+        var signinRedirectUri = safePublicUrl + "/signin-oidc";
+        var signoutRedirectUri = safePublicUrl + "/signout-callback-oidc";
+        var mobileLogoutRedirectUri = safePublicUrl + "/sso/mobile-logout-complete";
 
         var emptySalt = string.Empty;
 
@@ -139,7 +147,7 @@ isUsernameLowered = true
                         new { name = "Username", visible = true, required = true, prompted = false, rule = "None" },
                         new { name = "Password", visible = true, required = true, prompted = false, rule = "None" }
                     },
-                    grantTypes = new[] { "authorization_code", "password", "client_credentials", "token", "id_token", "refresh_token" },
+                    grantTypes = new[] { "authorization_code" },
                     tokenFormat = "JWT",
                     tokenFields = new string[] { },
                     redirectUris = new string[] { },
@@ -172,7 +180,7 @@ isUsernameLowered = true
                         new { name = "Password", visible = true, required = true, prompted = false, rule = "None" },
                         new { name = "Invitation code", visible = true, required = true, prompted = false, rule = "None" }
                     },
-                    grantTypes = new[] { "authorization_code", "password", "client_credentials", "token", "id_token", "refresh_token" },
+                    grantTypes = new[] { "authorization_code" },
                     tokenFormat = "JWT",
                     tokenFields = new string[] { },
                     redirectUris = new[] { signinRedirectUri, signoutRedirectUri, mobileLogoutRedirectUri, "spokes://auth-callback" },
@@ -184,5 +192,21 @@ isUsernameLowered = true
         };
 
         return JsonSerializer.Serialize(initData, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    private static string ValidateSafePublicUrl(string publicUrl)
+    {
+        if (string.IsNullOrWhiteSpace(publicUrl) || publicUrl.IndexOfAny(['\r', '\n', '"']) >= 0)
+        {
+            throw new ArgumentException("PublicUrl must be a valid single-line HTTP(S) URL.", nameof(publicUrl));
+        }
+
+        var parsed = ServerUrlResolver.TryParseHttpAuthorityUri(publicUrl);
+        if (parsed == null)
+        {
+            throw new ArgumentException("PublicUrl must be a valid HTTP(S) origin.", nameof(publicUrl));
+        }
+
+        return parsed.GetLeftPart(UriPartial.Authority).TrimEnd('/');
     }
 }

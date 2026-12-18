@@ -27,6 +27,7 @@
         && Db.DeviceSessions.GetById(currentSessionIdClaim)?.HasVaultCookie == true;
     var isStaticLoginRoute = HttpContext != null &&
         Spokes_Server.Core.Extensions.SpokesRequestClassifier.IsStaticSsrRoute(HttpContext.Request.Path);
+    var httpsRequiredMismatch = Spokes_Server.Core.Security.AuthRecoveryDiagnostics.IsHttpsTransportMismatch(HttpContext, Db.SystemConfigs.Get());
     var isExternalShareAppRoute = HttpContext != null &&
         Spokes_Server.Core.Extensions.SpokesRequestClassifier.IsExternalShareAppRoute(HttpContext.Request.Path);
     var blazorHubPath = isExternalShareAppRoute ? "/_blazor?extshare=1" : "/_blazor";
@@ -73,7 +74,8 @@
             authenticated = isAuthenticated,
             expiresAt = sessionExpiresAtMs,
             userScope = string.IsNullOrEmpty(userMediaScope) ? null : userMediaScope,
-            hasVaultKey
+            hasVaultKey,
+            httpsRequiredMismatch
         },
         assets = assetMap,
         emojiPicker = isAuthenticated && !isStaticLoginRoute
@@ -181,6 +183,15 @@
         };
     </script>
     <link href="@Assets["css/app.css"]" rel="stylesheet" />
+    @if (isStaticLoginRoute)
+    {
+        <link href="@Assets["css/spokes-auth-pages.css"]" rel="stylesheet" />
+    }
+    else
+    {
+        <link href="@Assets["css/spokes-auth-pages.css"]" rel="stylesheet" media="print" onload="this.media='all'" />
+        <noscript><link href="@Assets["css/spokes-auth-pages.css"]" rel="stylesheet" /></noscript>
+    }
     @if (isInitialChatRoute)
     {
         <link href="@Assets["css/chat.css"]" rel="stylesheet" />
@@ -231,6 +242,7 @@
     <!-- Non-critical scripts (upload, download, livekit, quill, cropperjs) and Capacitor-only share scripts
          are loaded post-interactive or on demand so they never block DOMContentLoaded or Web Desktop cold start. -->
     <script src="@Assets["js/spokes-app.js"]" defer></script>
+    <script src="@Assets["js/spokes-collab.js"]" defer></script>
 </body>
 
 </html>

@@ -573,20 +573,11 @@
             return null;
         }
 
-        if (_fallbackPort < Spokes_Server.Core.Services.Communication.Voice.LiveKitService.MinValidPort ||
-            _fallbackPort > Spokes_Server.Core.Services.Communication.Voice.LiveKitService.MaxValidPort)
-        {
-            return Loc["TCP Fallback Port must be between 1024 and 65535."].Value;
-        }
-
-        return Spokes_Server.Core.Services.Communication.Voice.LiveKitService.ValidateUdpMuxRange(_udpStartPort, _udpEndPort) switch
-        {
-            Spokes_Server.Core.Services.Communication.Voice.UdpPortRangeValidationError.InvalidStartPort => Loc["UDP Start Port must be between 1024 and 65535."].Value,
-            Spokes_Server.Core.Services.Communication.Voice.UdpPortRangeValidationError.InvalidEndPort => Loc["UDP End Port must be between 1024 and 65535."].Value,
-            Spokes_Server.Core.Services.Communication.Voice.UdpPortRangeValidationError.EndBeforeStart => Loc["UDP End Port must be greater than or equal to UDP Start Port."].Value,
-            Spokes_Server.Core.Services.Communication.Voice.UdpPortRangeValidationError.ExceedsMaxMuxPorts => string.Format(Loc["UDP Mux supports between 1 and {0} ports."].Value, Spokes_Server.Core.Services.Communication.Voice.LiveKitService.MaxUdpMuxPortCount),
-            _ => null
-        };
+        return Spokes_Server.Core.Services.Communication.Voice.LiveKitService.ValidateLocalizedPorts(
+            _fallbackPort,
+            _udpStartPort,
+            _udpEndPort,
+            Loc);
     }
 
     private string _authority = "";
@@ -598,8 +589,6 @@
 
     private string _spokesAdminUsername = "admin";
     private string _spokesAdminPassword = "";
-
-    private bool IsFriendEdition => Db.CompanyProfile.Get()?.Edition == "Family";
 
     private string? ValidateServerUrl(string url)
     {
@@ -865,12 +854,6 @@
     private void SaveLicenseConfig()
     {
         if (RejectIfPostSetup()) return;
-        if (string.IsNullOrEmpty(_licensePayload))
-        {
-            // Optionally allow skipping or force licensing
-            // For now let's just proceed or require it. Let's let them proceed in case they are doing Family Edition without a file?
-            // Actually, Family Edition doesn't strictly need a payload if it's the default, but let's just save whatever is there.
-        }
 
         var profile = Db.CompanyProfile.Get();
         profile.LicensePayload = _licensePayload;
@@ -958,6 +941,10 @@
             var result = await CasdoorService.ProvisionAsync(_serverPublicUrl, _casdoorUsername, _casdoorPassword, _spokesAdminUsername, _spokesAdminPassword);
             _completedInCurrentCircuit = true;
             _step = 8;
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.Format(Loc["Built-in identity provisioning failed: {0}"].Value, ex.Message), Severity.Error);
         }
         finally
         {

@@ -1,0 +1,731 @@
+@using Spokes_Server.Components.Shared
+@using Spokes_Server.Core.Configuration
+@using Spokes_Server.Core.Models.Core
+@using Spokes_Server.Core.Models.HR
+@using Spokes_Server.Core.Services.Licensing
+@using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Services.Silos
+@inject Database Db
+@inject UserService UserService
+@inject SocialAuthService SocialAuthService
+@inject ISiloJoinService SiloJoinService
+@inject LicenseValidationService LicenseValidationService
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<MudStack Spacing="4">
+    @* --- Card 1: Primary Identity Provider (moved from System Setup for single-source-of-truth) --- *@
+    <SettingsCard Title="@Loc["Primary Identity Provider"]"
+                  Icon="@Icons.Material.Filled.Key"
+                  Description="@Loc["Configure the server's primary identity provider. This provider always remains available as your core authentication method."]">
+        <MudSelect @key="_providerSelectKey"
+                   T="IdpType"
+                   ShrinkLabel="true"
+                   Value="SystemConfig.ProviderType"
+                   ValueChanged="@((IdpType v) => HandleProviderTypeChangedAsync(v))"
+                   Label="@Loc["Identity Provider Type"]"
+                   Variant="Variant.Outlined"
+                   Margin="Margin.Dense"
+                   Class="mb-3">
+            <MudSelectItem Value="@IdpType.BuiltInCasdoor">@Loc["Built-in Casdoor"]</MudSelectItem>
+            <MudSelectItem Value="@IdpType.External">@Loc["External Provider (OIDC)"]</MudSelectItem>
+        </MudSelect>
+
+        @if (SystemConfig.ProviderType == IdpType.External)
+        {
+            <MudDivider Class="my-3" />
+            <MudText Typo="Typo.subtitle2" Class="mb-3">@Loc["External Provider Configuration"]</MudText>
+            <MudStack Spacing="3">
+                <MudTextField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense" @bind-Value="SystemConfig.Authority" Label="@Loc["Issuer / Authority URL"]" Required="true" />
+                <MudTextField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense" @bind-Value="SystemConfig.ClientId" Label="@Loc["Client ID"]" Required="true" />
+                <MudTextField ShrinkLabel="true" Variant="Variant.Outlined" Margin="Margin.Dense" @bind-Value="SystemConfig.ClientSecret" Label="@Loc["Client Secret"]" InputType="InputType.Password" Required="true" />
+            </MudStack>
+        }
+    </SettingsCard>
+
+    @* --- Card 2: Server Landing Page & Top Primary Button --- *@
+    <SettingsCard Title="@Loc["Login Page"]"
+                  Icon="@Icons.Material.Filled.Web"
+                  Description="@Loc["Customize the sign-in landing page headline and the primary button displayed at the top of the login screen."]">
+        <MudGrid Spacing="3">
+            <MudItem xs="12" sm="6">
+                <MudTextField ShrinkLabel="true"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              @bind-Value="Profile.Auth.LandingPage.PrimaryButtonLabel"
+                              Label="@Loc["Primary Button Text"]"
+                              Placeholder="@Loc["Connect with SSO"]"
+                              HelperText="@Loc["Leave blank to use the default localized label."]" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="PrimaryLoginButtonMode"
+                           ShrinkLabel="true"
+                           Variant="Variant.Outlined"
+                           Margin="Margin.Dense"
+                           Disabled="@(!IsSocialEffectivelyEnabled)"
+                           HelperText="@(!IsSocialEffectivelyEnabled ? Loc["Enable Social Identity Providers below to change primary button placement."].Value : null)"
+                           @bind-Value="Profile.Auth.LandingPage.PrimaryButtonMode"
+                           Label="@Loc["Primary Button Behavior"]">
+                    <MudSelectItem Value="@PrimaryLoginButtonMode.PrimaryIdp">@Loc["Launch Primary IdP (Casdoor / OIDC)"]</MudSelectItem>
+                    <MudSelectItem Value="@PrimaryLoginButtonMode.DemotedLink">@Loc["Move Primary IdP to Footer Link (Social First)"]</MudSelectItem>
+                    <MudSelectItem Value="@PrimaryLoginButtonMode.Hidden">@Loc["Hide Primary Button (Social Only)"]</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            @if (Profile.Auth.LandingPage.PrimaryButtonMode == PrimaryLoginButtonMode.Hidden)
+            {
+                <MudItem xs="12">
+                    <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+                        @Loc["The primary button only hides while at least one Social Login provider is active. Administrators can always reach the primary IdP directly at /authentication/login?admin_sso=1."]
+                    </MudAlert>
+                </MudItem>
+            }
+            <MudItem xs="12">
+                <MudTextField ShrinkLabel="true"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              @bind-Value="Profile.Auth.LandingPage.WelcomeSubtitle"
+                              Label="@Loc["Welcome Subtitle (optional)"]"
+                              Placeholder="@Loc["Please sign in to continue."]" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField ShrinkLabel="true"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              MaxLength="160"
+                              @bind-Value="Profile.Auth.LandingPage.FooterText"
+                              Label="@Loc["Login Page Footer Text (optional)"]"
+                              Placeholder="@($"© {DateTime.Now.Year} {(string.IsNullOrWhiteSpace(Profile.CompanyName) ? "Spokes" : Profile.CompanyName)}")"
+                              HelperText="@Loc["Optional plain-text footer shown at the bottom of the sign-in screen. Leave blank to show the default copyright line."]" />
+            </MudItem>
+            <MudItem xs="12">
+                <SettingsSwitchRow Title="@Loc["Auto-Redirect to Primary IdP When Social Login Is Off"]"
+                                   Description="@Loc["Skip the login page on desktop browsers and jump straight to Casdoor/OIDC whenever Social Login and Local Turnstile are disabled (mobile apps and direct ?no_auto=1 links still show the login page)."]"
+                                   @bind-Value="Profile.Auth.LandingPage.AutoRedirectWhenSocialDisabled" />
+            </MudItem>
+        </MudGrid>
+    </SettingsCard>
+
+    @* --- Card 3: Social Login Providers (Spokes Pass) --- *@
+    <FeatureSettingsCard Title="@Loc["Social Identity Providers (Spokes Pass Feature)"]"
+                         Icon="@Icons.Material.Filled.AccountCircle"
+                         Description="@Loc["Let users sign in with Google, Apple, Facebook, Discord, or Microsoft."]"
+                         IsEnabled="@IsSocialEffectivelyEnabled"
+                         IsEnabledChanged="HandleSocialEnabledChanged"
+                         SwitchDisabled="@(!_isLicensed)"
+                         AllowExpandWhenDisabled="@(!_isLicensed)">
+        <MudStack Spacing="3">
+
+            @if (!_isLicensed)
+            {
+                <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined">
+                    @Loc["An active Spokes Pass (or 2-month free trial) is required for Relayed Social Login. Your primary IdP (Casdoor / OIDC) always continues working without a pass."]
+                </MudAlert>
+            }
+            else if (string.IsNullOrWhiteSpace(Profile.LicensePayload))
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+                    @Loc["Included in your 2-month free Spokes Relay trial. Upgrade to a Spokes Pass anytime at spokes.sh."]
+                </MudAlert>
+            }
+
+            <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Text">
+                @Loc["New social logins never auto-create accounts. They land on /access-pending with zero server access and notify administrators in Silo Admin, where you can Approve & Create User, Approve & Link to an Existing User, or Reject."]
+            </MudAlert>
+
+            @if (_relayCapabilities is { Reachable: false })
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">
+                    @Loc["Could not reach Spokes Relay to verify configured social providers. Social login buttons stay hidden on the login page until the relay responds."]
+                </MudAlert>
+            }
+            else if (_relayCapabilities is { Reachable: true, Providers.Count: 0 })
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+                    @Loc["No social login providers are configured on the Spokes Relay yet. Providers will appear automatically on your login page once configured on the relay."]
+                </MudAlert>
+            }
+
+            <MudText Typo="Typo.subtitle2">@Loc["Enabled Sign-In Providers"]</MudText>
+            <MudGrid Spacing="2">
+                @foreach (var provider in SocialAuthProviders.Catalog)
+                {
+                    var providerId = provider.Id;
+                    var isChecked = Profile.Auth.SocialAuth.IsProviderEnabled(providerId);
+                    var isRelayConfigured = _relayCapabilities is { Reachable: true } &&
+                                            _relayCapabilities.Providers.Any(p => string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase));
+                    var relayCheckedAndUnavailable = _relayCapabilities != null && !isRelayConfigured;
+                    var isProviderSwitchDisabled = !_isLicensed || relayCheckedAndUnavailable;
+
+                    <MudItem xs="12" sm="6">
+                        <MudPaper Outlined="true" Class="pa-3 rounded-lg d-flex align-center justify-space-between gap-2"
+                                  Style="@(isProviderSwitchDisabled ? "opacity: 0.72;" : null)">
+                            <div>
+                                <MudText Typo="Typo.subtitle2" Style="font-weight: 600;">@provider.DisplayName</MudText>
+                                @if (_relayCapabilities is { Reachable: false })
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Warning">@Loc["Relay unreachable — hidden on login page"]</MudText>
+                                }
+                                else if (_relayCapabilities is { Reachable: true } && !isRelayConfigured)
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Warning">@Loc["Not configured on relay — hidden on login page"]</MudText>
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">@Loc["Relayed via Spokes Pass"]</MudText>
+                                }
+                            </div>
+                            <MudSwitch T="bool"
+                                       Color="Color.Primary"
+                                       Disabled="@isProviderSwitchDisabled"
+                                       Value="@(_isLicensed && isChecked && !relayCheckedAndUnavailable)"
+                                       ValueChanged="@(v => ToggleProvider(providerId, v))" />
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+
+            <MudDivider />
+
+            <div style="@(!_isLicensed ? "opacity: 0.72;" : null)">
+                <SettingsSwitchRow Title="@Loc["Allow Members to Link Social Accounts in User Settings"]"
+                                   Description="@Loc["Let signed-in members link additional enabled social providers (and unlink their own social providers) from User Settings without needing an administrator. Primary Casdoor/OIDC accounts remain admin-managed."]"
+                                   Disabled="@(!_isLicensed)"
+                                   Value="@(_isLicensed && Profile.Auth.SocialAuth.AllowUserSelfLinking)"
+                                   ValueChanged="HandleAllowUserSelfLinkingChanged" />
+            </div>
+
+            
+        </MudStack>
+    </FeatureSettingsCard>
+
+    @* --- Card 4: Social Access Gating (only shown when Social Login is enabled) --- *@
+    @if (IsSocialEffectivelyEnabled)
+    {
+        <SettingsCard Title="@Loc["Social Access Gating"]"
+                      Icon="@Icons.Material.Filled.Shield"
+                      Description="@Loc["Protect your server against random login spam by gating social sign-in behind invite links and sign-in passcodes."]">
+            <MudStack Spacing="4">
+                <MudGrid Spacing="3">
+                    <MudItem xs="12" sm="6">
+                        <MudSelect T="SocialAuthGateMode"
+                                   ShrinkLabel="true"
+                                   Variant="Variant.Outlined"
+                                   Margin="Margin.Dense"
+                                   @bind-Value="Profile.Auth.SocialAuth.GateMode"
+                                   Label="@Loc["Social Login Visibility Gate"]">
+                            <MudSelectItem Value="@SocialAuthGateMode.Open">@Loc["Open (Anyone sees buttons; new users still require approval)"]</MudSelectItem>
+                            <MudSelectItem Value="@SocialAuthGateMode.CodeRequired">@Loc["Sign-In Passcode Required"]</MudSelectItem>
+                            <MudSelectItem Value="@SocialAuthGateMode.InviteLinkRequired">@Loc["Invite Link Only"]</MudSelectItem>
+                            <MudSelectItem Value="@SocialAuthGateMode.InviteLinkOrCode">@Loc["Invite Link or Sign-In Passcode"]</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" sm="6" Class="d-flex align-center">
+                        <MudSwitch T="bool"
+                                   Color="Color.Primary"
+                                   @bind-Value="Profile.Auth.SocialAuth.AllowReturningMembersBypassGate"
+                                   Disabled="@(Profile.Auth.SocialAuth.GateMode == SocialAuthGateMode.Open)"
+                                   Label="@Loc["Allow returning linked members to sign in without re-entering a passcode or link"]" />
+                    </MudItem>
+                </MudGrid>
+
+                <MudDivider />
+
+                @* Reusable Sign-In Passcodes *@
+                @{
+                    var isAccessCodeGateActive = Profile.Auth.SocialAuth.IsAccessCodeGateActive;
+                }
+                <div>
+                    <div style="@(!isAccessCodeGateActive ? "opacity: 0.6;" : null)">
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">@Loc["Reusable Sign-In Passcodes"]</MudText>
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);" Class="mb-2 d-block">
+                            @Loc["Create reusable passphrases (e.g. FAMILY-2026) that trusted people enter on the sign-in page to unlock social login. These are separate from Invite Links and App Join Codes."]
+                        </MudText>
+                        @if (!isAccessCodeGateActive)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Warning" Class="mb-3 d-block">
+                                @Loc["Disabled while Visibility Gate is set to Open or Invite Link Only. Your saved sign-in passcodes are preserved and can still be viewed or deleted below."]
+                            </MudText>
+                        }
+                    </div>
+
+                    <div class="d-flex flex-wrap align-center justify-space-between gap-2 mb-3">
+                        <div class="d-flex flex-wrap align-center gap-2" style="flex: 1 1 320px; max-width: 480px; min-width: 0;">
+                            <div style="flex: 1 1 150px; min-width: 0;">
+                                <MudTextField ShrinkLabel="true"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense"
+                                              Disabled="@(!isAccessCodeGateActive)"
+                                              @bind-Value="_newAccessCodeLabel"
+                                              Label="@Loc["Label (optional)"]"
+                                              Placeholder="@Loc["e.g. Parents, Cousins"]"
+                                              MaxLength="80" />
+                            </div>
+                            <div style="flex: 1 1 150px; min-width: 0;">
+                                <MudTextField ShrinkLabel="true"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense"
+                                              Disabled="@(!isAccessCodeGateActive)"
+                                              @bind-Value="_newAccessCodeInput"
+                                              Label="@Loc["Sign-In Passcode"]"
+                                              Placeholder="@Loc["e.g. FAMILY-2026"]"
+                                              MaxLength="64" />
+                            </div>
+                        </div>
+                        <div class="d-flex align-center gap-2 flex-shrink-0" style="margin-left: auto;">
+                            <MudButton Variant="Variant.Outlined"
+                                       Size="Size.Small"
+                                       Disabled="@(!isAccessCodeGateActive)"
+                                       StartIcon="@Icons.Material.Filled.Casino"
+                                       OnClick="GenerateServerAccessCode">
+                                @Loc["Generate"]
+                            </MudButton>
+                            <MudButton Variant="Variant.Filled"
+                                       Color="Color.Primary"
+                                       Size="Size.Small"
+                                       Disabled="@(!isAccessCodeGateActive || string.IsNullOrWhiteSpace(_newAccessCodeInput))"
+                                       StartIcon="@Icons.Material.Filled.Add"
+                                       OnClick="AddServerAccessCodeAsync">
+                                @Loc["Add Passcode"]
+                            </MudButton>
+                        </div>
+                    </div>
+
+                    @if (_serverAccessCodes.Count > 0)
+                    {
+                        <MudStack Spacing="2">
+                            @foreach (var entry in _serverAccessCodes)
+                            {
+                                var decrypted = SocialAuthService.TryDecryptServerAccessCode(entry);
+                                <MudPaper Outlined="true" Class="pa-2 px-3 d-flex flex-wrap align-center justify-space-between gap-2" Style="border-radius: 10px;">
+                                    <div class="d-flex flex-wrap align-center gap-2">
+                                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); font-weight: 600;">
+                                            @Loc["Code:"]
+                                        </MudText>
+                                        @if (!string.IsNullOrWhiteSpace(decrypted))
+                                        {
+                                            <MudChip T="string"
+                                                     Size="Size.Small"
+                                                     Color="Color.Primary"
+                                                     Variant="Variant.Outlined"
+                                                     Style="font-family: monospace; font-weight: 600; letter-spacing: 0.04em;">
+                                                @decrypted
+                                            </MudChip>
+                                        }
+                                        else
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                                                @Loc["Saved passcode"]
+                                            </MudChip>
+                                        }
+
+                                        @if (!string.IsNullOrWhiteSpace(entry.Label))
+                                        {
+                                            <MudText Typo="Typo.body2" Style="font-weight: 500;">@entry.Label</MudText>
+                                        }
+
+                                        @if (entry.CreatedAtUtc > DateTime.MinValue)
+                                        {
+                                            <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                                                @entry.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd")
+                                            </MudText>
+                                        }
+                                    </div>
+
+                                    <div class="d-flex align-center gap-1">
+                                        @if (!string.IsNullOrWhiteSpace(decrypted))
+                                        {
+                                            <MudTooltip Text="@Loc["Copy"]">
+                                                <MudIconButton Icon="@Icons.Material.Filled.ContentCopy"
+                                                               Size="Size.Small"
+                                                               aria-label="@Loc["Copy"]"
+                                                               OnClick="@(() => CopyTextAsync(decrypted))" />
+                                            </MudTooltip>
+                                        }
+                                        <MudTooltip Text="@Loc["Delete"]">
+                                            <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline"
+                                                           Size="Size.Small"
+                                                           Color="Color.Error"
+                                                           aria-label="@Loc["Delete"]"
+                                                           OnClick="@(() => DeleteServerAccessCodeAsync(entry))" />
+                                        </MudTooltip>
+                                    </div>
+                                </MudPaper>
+                            }
+                        </MudStack>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                            @Loc["No reusable sign-in passcodes configured yet."]
+                        </MudText>
+                    }
+                </div>
+            </MudStack>
+        </SettingsCard>
+    }
+
+    @* --- Card 5: Server-Wide Invite Links (always visible — works with Primary IdP, Open Social Login, and gated modes) --- *@
+    <SettingsCard Title="@Loc["Server-Wide Invite Links"]"
+                  Icon="@Icons.Material.Filled.Link"
+                  Description="@Loc["Generate shareable links, QR cards, and app join codes to invite new members to this server. Silo-specific invite links can also be managed in Silo Admin -> Invite Links."]">
+        <MudStack Spacing="3">
+            @if (IsSocialEffectivelyEnabled && Profile.Auth.SocialAuth.GateMode == SocialAuthGateMode.CodeRequired)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+                    @Loc["Social Login Visibility Gate is set to Sign-In Passcode Required. These invite links still work for mobile onboarding and primary SSO; new users signing in with social accounts can also enter a Sign-In Passcode or an active App Join Code."]
+                </MudAlert>
+            }
+
+            <InviteLinkCreatorCard CurrentUser="@CurrentUser"
+                                   TargetSilo="null"
+                                   OnCreated="HandleServerInviteCreatedAsync" />
+
+            @if (_serverInvites.Count > 0)
+            {
+                <MudStack Spacing="2">
+                    @foreach (var link in _serverInvites)
+                    {
+                        <InviteLinkListItem Link="@link"
+                                            QrTitle="@(string.IsNullOrWhiteSpace(Profile.CompanyName) ? "Spokes" : Profile.CompanyName)"
+                                            ShowApprovalChip="false"
+                                            ShowQr="@(_expandedServerInviteQrId == link.Id)"
+                                            OnToggleQr="ToggleServerInviteQr"
+                                            OnRevoke="RevokeServerInviteAsync"
+                                            OnDelete="DeleteServerInviteAsync" />
+                    }
+                </MudStack>
+            }
+            else
+            {
+                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary);">
+                    @Loc["No server-wide invite links created yet."]
+                </MudText>
+            }
+        </MudStack>
+    </SettingsCard>
+
+    @* --- Card 6: Bot Protection (Cloudflare Turnstile — always visible so Local Turnstile can protect Primary IdP even when Social Login is OFF) --- *@
+    <SettingsCard Title="@Loc["Bot Protection (Cloudflare Turnstile)"]"
+                  Icon="@Icons.Material.Filled.VerifiedUser"
+                  Description="@Loc["Protect sign-in flows against automated bot traffic with Cloudflare Turnstile."]">
+        <MudStack Spacing="2">
+            <SettingsSwitchRow Title="@Loc["Protect Local Login Page with Cloudflare Turnstile"]"
+                               Description="@Loc["Use your own Cloudflare Turnstile widget keys bound to this server's domain to gate the entire local login page (primary SSO, access codes, and social logins). Toggling off preserves your saved keys."]"
+                               @bind-Value="Profile.Auth.SocialAuth.IsLocalTurnstileEnabled" />
+
+            @if (Profile.Auth.SocialAuth.IsLocalTurnstileEnabled)
+            {
+                @if (!Profile.Auth.SocialAuth.HasLocalTurnstileConfigured && string.IsNullOrWhiteSpace(_localTurnstileSecretInput))
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+                        @Loc["Enter and save both a Turnstile Site Key and Secret Key below to activate Turnstile on your local login page."]
+                    </MudAlert>
+                }
+
+                <MudGrid Spacing="2" Class="mt-1">
+                    <MudItem xs="12" sm="6">
+                        <MudTextField ShrinkLabel="true"
+                                      Variant="Variant.Outlined"
+                                      Margin="Margin.Dense"
+                                      @bind-Value="Profile.Auth.SocialAuth.LocalTurnstileSiteKey"
+                                      Label="@Loc["Turnstile Site Key"]"
+                                      Placeholder="0x4AAAAAAA..." />
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudTextField ShrinkLabel="true"
+                                      Variant="Variant.Outlined"
+                                      Margin="Margin.Dense"
+                                      @bind-Value="_localTurnstileSecretInput"
+                                      InputType="InputType.Password"
+                                      Label="@Loc["Turnstile Secret Key"]"
+                                      Placeholder="@(Profile.Auth.SocialAuth.HasLocalTurnstileConfigured ? Loc["Saved (enter new value to replace)"].Value : "0x4AAAAAAA...")" />
+                    </MudItem>
+                </MudGrid>
+
+                @if (Profile.Auth.SocialAuth.HasLocalTurnstileConfigured || !string.IsNullOrWhiteSpace(Profile.Auth.SocialAuth.LocalTurnstileSiteKey))
+                {
+                    <div class="d-flex justify-end">
+                        <MudButton Variant="Variant.Text"
+                                   Color="Color.Error"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.DeleteOutline"
+                                   OnClick="ClearLocalTurnstileKeys">
+                            @Loc["Clear Saved Keys"]
+                        </MudButton>
+                    </div>
+                }
+            }
+        </MudStack>
+    </SettingsCard>
+</MudStack>
+
+@code {
+    [Parameter] public CompanyProfile Profile { get; set; } = new();
+    [Parameter] public SystemConfig SystemConfig { get; set; } = new();
+    [Parameter] public Employee? CurrentUser { get; set; }
+    [Parameter] public EventCallback<IdpType> OnProviderTypeChanged { get; set; }
+    [Parameter] public Action<Action>? RunIsolatedProfileSubSave { get; set; }
+
+    private int _providerSelectKey;
+    private bool _isLicensed;
+    private bool IsSocialEffectivelyEnabled => _isLicensed && Profile.Auth.SocialAuth.Enabled;
+    private RelayCapabilitiesSnapshot? _relayCapabilities;
+    private string _newAccessCodeLabel = string.Empty;
+    private string _newAccessCodeInput = string.Empty;
+    private List<ServerAccessCode> _serverAccessCodes = [];
+    private string _localTurnstileSecretInput = string.Empty;
+
+    private string? _expandedServerInviteQrId;
+    private List<SiloInviteLink> _serverInvites = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        CurrentUser = await UserService.GetEmployeeAsync();
+        if (!Spokes_Server.Core.Services.Security.DomainActorGuard.IsEffectiveAdmin(CurrentUser))
+        {
+            _serverInvites = [];
+            _serverAccessCodes = [];
+            return;
+        }
+
+        var serverConfig = Db.ServerConfigs.GetOrCreateGlobalConfig();
+        var lic = LicenseValidationService.ValidateLicense(Profile.LicensePayload, serverConfig);
+        _isLicensed = LicenseValidationService.IsLicenseActive(lic.Status);
+
+        LoadServerAccessCodes();
+        LoadServerInvites();
+        _relayCapabilities = await SocialAuthService.GetRelayCapabilitiesAsync();
+    }
+
+    /// <summary>
+    /// Applies pending encrypted secrets (optional local Turnstile secret)
+    /// into <see cref="Profile"/> right before <c>CompanySettings</c> persists to disk.
+    /// </summary>
+    public void ApplyPendingSecretsToProfile()
+    {
+        if (!string.IsNullOrWhiteSpace(_localTurnstileSecretInput))
+        {
+            SocialAuthService.SetLocalTurnstileSecret(Profile.Auth.SocialAuth, _localTurnstileSecretInput);
+            _localTurnstileSecretInput = string.Empty;
+        }
+    }
+
+    private void ClearLocalTurnstileKeys()
+    {
+        SocialAuthService.ClearLocalTurnstileCredentials(Profile.Auth.SocialAuth);
+        _localTurnstileSecretInput = string.Empty;
+    }
+
+    private async Task HandleProviderTypeChangedAsync(IdpType newType)
+    {
+        try
+        {
+            await OnProviderTypeChanged.InvokeAsync(newType);
+        }
+        finally
+        {
+            if (SystemConfig.ProviderType != newType)
+            {
+                _providerSelectKey++;
+            }
+        }
+    }
+
+    private void HandleSocialEnabledChanged(bool enabled)
+    {
+        if (!_isLicensed) return;
+        Profile.Auth.SocialAuth.Enabled = enabled;
+    }
+
+    private void HandleAllowUserSelfLinkingChanged(bool enabled)
+    {
+        if (!_isLicensed) return;
+        Profile.Auth.SocialAuth.AllowUserSelfLinking = enabled;
+    }
+
+    private void ToggleProvider(string providerId, bool enabled)
+    {
+        if (!_isLicensed) return;
+        Profile.Auth.SocialAuth.EnabledProviders ??= [];
+        Profile.Auth.SocialAuth.EnabledProviders.RemoveAll(p => string.Equals(p, providerId, StringComparison.OrdinalIgnoreCase));
+        if (enabled)
+        {
+            Profile.Auth.SocialAuth.EnabledProviders.Add(providerId);
+        }
+    }
+
+    private void LoadServerAccessCodes()
+    {
+        _serverAccessCodes = SocialAuthService.GetServerAccessCodes()
+            .OrderByDescending(c => c.CreatedAtUtc)
+            .ToList();
+    }
+
+    private void GenerateServerAccessCode()
+    {
+        _newAccessCodeInput = Spokes_Server.Core.Services.Silos.SiloJoinService.GenerateFriendlyAccessCode();
+    }
+
+    private async Task AddServerAccessCodeAsync()
+    {
+        var liveUser = await UserService.GetEmployeeAsync();
+        CurrentUser = liveUser;
+        if (!Spokes_Server.Core.Services.Security.DomainActorGuard.IsEffectiveAdmin(liveUser))
+        {
+            Snackbar.Add(Loc["Only active global administrators can perform this action."].Value, Severity.Error);
+            return;
+        }
+
+        Spokes_Server.Core.Helpers.SpokesResult<ServerAccessCode>? res = null;
+        void Persist() => res = SocialAuthService.AddServerAccessCode(_newAccessCodeLabel, _newAccessCodeInput);
+
+        if (RunIsolatedProfileSubSave != null)
+        {
+            RunIsolatedProfileSubSave(Persist);
+        }
+        else
+        {
+            Persist();
+            SyncServerAccessCodesOntoDraft();
+        }
+
+        if (res is not { IsSuccess: true })
+        {
+            Snackbar.Add(res?.ErrorMessage ?? Loc["Failed to add server access code."].Value, Severity.Error);
+            return;
+        }
+
+        _newAccessCodeLabel = string.Empty;
+        _newAccessCodeInput = string.Empty;
+        LoadServerAccessCodes();
+        Snackbar.Add(Loc["Server access code added."].Value, Severity.Success);
+    }
+
+    private async Task DeleteServerAccessCodeAsync(ServerAccessCode entry)
+    {
+        var liveUser = await UserService.GetEmployeeAsync();
+        CurrentUser = liveUser;
+        if (!Spokes_Server.Core.Services.Security.DomainActorGuard.IsEffectiveAdmin(liveUser))
+        {
+            Snackbar.Add(Loc["Only active global administrators can perform this action."].Value, Severity.Error);
+            return;
+        }
+
+        Spokes_Server.Core.Helpers.SpokesResult? res = null;
+        void Persist() => res = SocialAuthService.DeleteServerAccessCode(entry.Id);
+
+        if (RunIsolatedProfileSubSave != null)
+        {
+            RunIsolatedProfileSubSave(Persist);
+        }
+        else
+        {
+            Persist();
+            SyncServerAccessCodesOntoDraft();
+        }
+
+        if (res is not { IsSuccess: true })
+        {
+            Snackbar.Add(res?.ErrorMessage ?? Loc["Failed to delete server access code."].Value, Severity.Error);
+            return;
+        }
+
+        LoadServerAccessCodes();
+        Snackbar.Add(Loc["Server access code deleted."].Value, Severity.Info);
+    }
+
+    private void SyncServerAccessCodesOntoDraft()
+    {
+        var persistedSocial = Db.CompanyProfile.Get().Auth.SocialAuth;
+        Profile.Auth.SocialAuth.ServerAccessCodes = persistedSocial.ServerAccessCodes
+            .Select(c => new ServerAccessCode
+            {
+                Id = c.Id,
+                Label = c.Label,
+                CodeHash = c.CodeHash,
+                EncryptedCode = c.EncryptedCode,
+                CreatedAtUtc = c.CreatedAtUtc
+            })
+            .ToList();
+        Profile.Auth.SocialAuth.ServerAccessCodeHash = persistedSocial.ServerAccessCodeHash;
+        Profile.Auth.SocialAuth.EncryptedServerAccessCode = persistedSocial.EncryptedServerAccessCode;
+    }
+
+    private void LoadServerInvites()
+    {
+        if (CurrentUser == null)
+        {
+            _serverInvites = [];
+            return;
+        }
+        _serverInvites = SiloJoinService.GetServerWideInviteLinks(CurrentUser.Id);
+    }
+
+    private Task HandleServerInviteCreatedAsync()
+    {
+        LoadServerInvites();
+        return Task.CompletedTask;
+    }
+
+    private void ToggleServerInviteQr(string linkId)
+    {
+        _expandedServerInviteQrId = _expandedServerInviteQrId == linkId ? null : linkId;
+    }
+
+    private async Task RevokeServerInviteAsync(SiloInviteLink link)
+    {
+        var liveUser = await UserService.GetEmployeeAsync();
+        CurrentUser = liveUser;
+        if (!Spokes_Server.Core.Services.Security.DomainActorGuard.IsEffectiveAdmin(liveUser))
+        {
+            Snackbar.Add(Loc["Only active global administrators can perform this action."].Value, Severity.Error);
+            return;
+        }
+
+        var res = SiloJoinService.RevokeInviteLink(link.Id, liveUser!.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to revoke invite link."].Value, Severity.Error);
+            return;
+        }
+
+        if (_expandedServerInviteQrId == link.Id) _expandedServerInviteQrId = null;
+        Snackbar.Add(Loc["Invite link revoked."].Value, Severity.Info);
+        LoadServerInvites();
+    }
+
+    private async Task DeleteServerInviteAsync(SiloInviteLink link)
+    {
+        var liveUser = await UserService.GetEmployeeAsync();
+        CurrentUser = liveUser;
+        if (!Spokes_Server.Core.Services.Security.DomainActorGuard.IsEffectiveAdmin(liveUser))
+        {
+            Snackbar.Add(Loc["Only active global administrators can perform this action."].Value, Severity.Error);
+            return;
+        }
+
+        var res = SiloJoinService.DeleteInviteLink(link.Id, liveUser!.Id);
+        if (!res.IsSuccess)
+        {
+            Snackbar.Add(res.ErrorMessage ?? Loc["Failed to delete invite link."].Value, Severity.Error);
+            return;
+        }
+
+        if (_expandedServerInviteQrId == link.Id) _expandedServerInviteQrId = null;
+        Snackbar.Add(Loc["Invite link permanently deleted."].Value, Severity.Info);
+        LoadServerInvites();
+    }
+
+    private async Task CopyTextAsync(string text)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            Snackbar.Add(Loc["Copied to clipboard"].Value, Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add(text, Severity.Info);
+        }
+    }
+}

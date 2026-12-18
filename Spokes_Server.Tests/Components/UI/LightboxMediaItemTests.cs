@@ -34,40 +34,19 @@ public class LightboxMediaItemTests
         Assert.Equal(filePath, item.ThumbnailUrl);
     }
 
-    [Fact]
-    public void ThumbnailUrl_WhenHasServerThumbnailIsTrue_AndFilePathStartsWithSpokesApiFiles_ReturnsThumbnailPath()
+    [Theory]
+    [InlineData("/spokesapi/files/photo.jpg", "/spokesapi/files/thumb/photo.jpg")]
+    [InlineData("/internal/attachments/doc.pdf", "/internal/attachments/thumb/doc.pdf")]
+    [InlineData("/spokesapi/attachments/chan/photo.png", "/spokesapi/attachments/thumb/chan/photo.png")]
+    public void ThumbnailUrl_WhenHasServerThumbnailIsTrue_RewritesSupportedPrefixesToThumbPath(string filePath, string expectedThumbnailUrl)
     {
         var item = new LightboxMediaItem
         {
             HasServerThumbnail = true,
-            FilePath = "/spokesapi/files/photo.jpg"
+            FilePath = filePath
         };
 
-        Assert.Equal("/spokesapi/files/thumb/photo.jpg", item.ThumbnailUrl);
-    }
-
-    [Fact]
-    public void ThumbnailUrl_WhenHasServerThumbnailIsTrue_AndFilePathStartsWithInternalAttachments_ReturnsThumbUrl()
-    {
-        var item = new LightboxMediaItem
-        {
-            HasServerThumbnail = true,
-            FilePath = "/internal/attachments/doc.pdf"
-        };
-
-        Assert.Equal("/internal/attachments/thumb/doc.pdf", item.ThumbnailUrl);
-    }
-
-    [Fact]
-    public void ThumbnailUrl_WhenHasServerThumbnailIsTrue_AndFilePathStartsWithSpokesApiAttachments_ReturnsThumbUrl()
-    {
-        var item = new LightboxMediaItem
-        {
-            HasServerThumbnail = true,
-            FilePath = "/spokesapi/attachments/chan/photo.png"
-        };
-
-        Assert.Equal("/spokesapi/attachments/thumb/chan/photo.png", item.ThumbnailUrl);
+        Assert.Equal(expectedThumbnailUrl, item.ThumbnailUrl);
     }
 
     [Theory]

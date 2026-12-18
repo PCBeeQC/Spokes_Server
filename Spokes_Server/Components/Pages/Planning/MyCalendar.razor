@@ -5,6 +5,7 @@
 @using Spokes_Server.Components.Dialogs
 @using Spokes_Server.Core.Services.Communication.Chat
 @using Spokes_Server.Core.Services.Security
+@using Spokes_Server.Core.Modules
 @inherits SpokesComponentBase
 @inject Database Db
 @inject UserService UserService
@@ -15,6 +16,10 @@
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject UserCircuitContext CircuitContext
+@inject NavigationManager Nav
+@inject ISpokesModuleRegistry ModuleRegistry
+@inject IServiceProvider Services
+@inject IEnumerable<ICalendarOverlayProvider> OverlayProviders
 
 <PageTitle>@Loc["My Calendar"]</PageTitle>
 
@@ -44,8 +49,8 @@
                 }
             </div>
 
-            <!-- Category Filters -->
-            @if (DynamicCategories.Any())
+            <!-- Category Filters & Optional Module Overlay Toggles -->
+            @if (DynamicCategories.Any() || _availableOverlayProviders.Count > 0)
             {
                 <div class="d-flex flex-wrap gap-2 mb-4">
                     @foreach (var cat in DynamicCategories)
@@ -55,6 +60,15 @@
                         <MudChip T="string" Color="@cat.Color" Variant="@(isSelected ? Variant.Filled : Variant.Outlined)"
                             OnClick="@(() => ToggleCategoryFilter(cat.FilterKey))" Size="Size.Small">
                             @cat.DisplayName
+                        </MudChip>
+                    }
+                    @foreach (var overlay in _availableOverlayProviders)
+                    {
+                        bool isActive = _enabledOverlayKeys.Contains(overlay.LayerKey);
+                        <MudChip T="string" Color="Color.Secondary" Variant="@(isActive ? Variant.Filled : Variant.Outlined)"
+                                 Icon="@Icons.Material.Outlined.Layers"
+                                 OnClick="@(() => ToggleOverlayLayer(overlay.LayerKey))" Size="Size.Small">
+                            @overlay.LayerLabel
                         </MudChip>
                     }
                 </div>
@@ -508,6 +522,15 @@ else
                                 }
                             </div>
                         }
+                        @foreach (var ov in GetOverlayItemsForDate(day.Date))
+                        {
+                            <div class="calendar-event"
+                                 style="background-color: @ov.ColorHex; cursor: pointer;"
+                                 title="@(string.IsNullOrEmpty(ov.Subtitle) ? ov.Title : $"{ov.Title} ({ov.Subtitle})")"
+                                 @onclick="@(() => Nav.NavigateTo(ov.TargetUrl))" @onclick:stopPropagation="true">
+                                <span>@ov.Title</span>
+                            </div>
+                        }
                     </div>
                 </div>
             }
@@ -570,33 +593,60 @@ else
 
     protected override async Task OnInitializedAsync()
     {
-        var emp = await UserService.GetEmployeeAsync();
+        var emp = await UserService.GetEmployeeAsync(allowSuspended: true);
         _currentUser = emp;
-        if (emp == null)
-        {
-            emp = await UserService.GetEmployeeAsync(allowSuspended: true);
-            _currentUser = emp;
-        }
         if (emp != null)
         {
             CurrentUserId = emp.Id;
-            CurrentUserTeamIds.Clear();
-            if (!string.IsNullOrEmpty(emp.TeamId))
-                CurrentUserTeamIds.Add(emp.TeamId);
-            foreach (var t in Db.Teams.GetAll().Where(t => t.LeaderId == emp.Id))
-                CurrentUserTeamIds.Add(t.Id);
-
-            var serverProfile = Db.CompanyProfile.Get();
-            Categories = emp.EnsureCalendarCategories(serverProfile);
         }
 
         ChatState.CalendarEventUpdated += HandleCalendarEventChanged;
         ChatState.CalendarEventDeleted += HandleCalendarEventDeleted;
         CircuitContext.OnDeviceTypeChanged += HandleDeviceTypeChanged;
 
-        // Go to first of month
-        CurrentMonth = new DateOnly(CurrentMonth.Year, CurrentMonth.Month, 1);
+        InitializeOverlayProviders();
         LoadData();
+    }
+
+    private List<ICalendarOverlayProvider> _availableOverlayProviders = [];
+    private HashSet<string> _enabledOverlayKeys = new(StringComparer.Ordinal);
+    private List<CalendarOverlayItem> _overlayItems = [];
+
+    private void InitializeOverlayProviders()
+    {
+        _availableOverlayProviders = OverlayProviders
+            .Where(p => ModuleRegistry.IsModuleActive(p.ModuleId, Services) && p.CanView(_currentUser))
+            .ToList();
+    }
+
+    private void ToggleOverlayLayer(string layerKey)
+    {
+        if (!_enabledOverlayKeys.Remove(layerKey))
+        {
+            _enabledOverlayKeys.Add(layerKey);
+        }
+        RefreshOverlayItems();
+    }
+
+    private void RefreshOverlayItems()
+    {
+        _overlayItems.Clear();
+        if (_currentUser == null || _enabledOverlayKeys.Count == 0) return;
+
+        var rangeStart = CurrentMonth.AddMonths(-1).ToDateTime(TimeOnly.MinValue);
+        var rangeEnd = CurrentMonth.AddMonths(2).ToDateTime(TimeOnly.MaxValue);
+        foreach (var provider in _availableOverlayProviders)
+        {
+            if (!_enabledOverlayKeys.Contains(provider.LayerKey)) continue;
+            _overlayItems.AddRange(provider.GetOverlayItems(_currentUser, rangeStart, rangeEnd));
+        }
+    }
+
+    private IEnumerable<CalendarOverlayItem> GetOverlayItemsForDate(DateOnly date)
+    {
+        if (_overlayItems.Count == 0) return [];
+        var dt = date.ToDateTime(TimeOnly.MinValue).Date;
+        return _overlayItems.Where(o => dt >= o.StartLocal.Date && dt <= o.EndLocal.Date);
     }
 
     protected override void OnParametersSet()

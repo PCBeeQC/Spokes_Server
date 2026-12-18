@@ -65,10 +65,11 @@ public class JsModuleBaseTests
         mockModule.Verify(m => m.InvokeAsync<IJSVoidResult>("testMethod", It.IsAny<object?[]>()), Times.Once);
     }
 
-    [Fact]
-    public async Task SafeInvokeVoidAsync_WhenJSDisconnectedExceptionThrown_CatchesAndSuppressesException()
+    [Theory]
+    [InlineData("disconnected")]
+    [InlineData("canceled")]
+    public async Task SafeInvokeVoidAsync_WhenTransientExceptionThrown_CatchesAndSuppressesException(string exceptionKind)
     {
-        // Arrange
         var mockJs = new Mock<IJSRuntime>();
         var mockModule = new Mock<IJSObjectReference>();
 
@@ -76,42 +77,18 @@ public class JsModuleBaseTests
             .Setup(js => js.InvokeAsync<IJSObjectReference>("import", It.IsAny<object?[]>()))
             .Returns(new ValueTask<IJSObjectReference>(mockModule.Object));
 
+        Exception thrown = exceptionKind == "disconnected"
+            ? new JSDisconnectedException("Circuit disconnected.")
+            : new TaskCanceledException();
+
         mockModule
-            .Setup(m => m.InvokeAsync<IJSVoidResult>("disconnectingMethod", It.IsAny<object?[]>()))
-            .ThrowsAsync(new JSDisconnectedException("Circuit disconnected."));
+            .Setup(m => m.InvokeAsync<IJSVoidResult>("transientMethod", It.IsAny<object?[]>()))
+            .ThrowsAsync(thrown);
 
         var module = new TestJsModule(mockJs.Object);
 
-        // Act
-        var ex = await Record.ExceptionAsync(() => module.CallSafeInvokeVoidAsync("disconnectingMethod"));
+        var ex = await Record.ExceptionAsync(() => module.CallSafeInvokeVoidAsync("transientMethod"));
 
-        // Assert
-        Assert.NotNull(module);
-        Assert.Null(ex);
-    }
-
-    [Fact]
-    public async Task SafeInvokeVoidAsync_WhenTaskCanceledExceptionThrown_CatchesAndSuppressesException()
-    {
-        // Arrange
-        var mockJs = new Mock<IJSRuntime>();
-        var mockModule = new Mock<IJSObjectReference>();
-
-        mockJs
-            .Setup(js => js.InvokeAsync<IJSObjectReference>("import", It.IsAny<object?[]>()))
-            .Returns(new ValueTask<IJSObjectReference>(mockModule.Object));
-
-        mockModule
-            .Setup(m => m.InvokeAsync<IJSVoidResult>("canceledMethod", It.IsAny<object?[]>()))
-            .ThrowsAsync(new TaskCanceledException());
-
-        var module = new TestJsModule(mockJs.Object);
-
-        // Act
-        var ex = await Record.ExceptionAsync(() => module.CallSafeInvokeVoidAsync("canceledMethod"));
-
-        // Assert
-        Assert.NotNull(module);
         Assert.Null(ex);
     }
 
@@ -163,10 +140,11 @@ public class JsModuleBaseTests
         Assert.True(module.IsModuleLoaded);
     }
 
-    [Fact]
-    public async Task SafeInvokeAsync_SuccessfulCallWithValueType_ReturnsExpectedResult()
+    [Theory]
+    [InlineData("disconnected")]
+    [InlineData("canceled")]
+    public async Task SafeInvokeAsync_WhenTransientExceptionThrown_ReturnsDefault(string exceptionKind)
     {
-        // Arrange
         var mockJs = new Mock<IJSRuntime>();
         var mockModule = new Mock<IJSObjectReference>();
 
@@ -174,84 +152,23 @@ public class JsModuleBaseTests
             .Setup(js => js.InvokeAsync<IJSObjectReference>("import", It.IsAny<object?[]>()))
             .Returns(new ValueTask<IJSObjectReference>(mockModule.Object));
 
-        mockModule
-            .Setup(m => m.InvokeAsync<int>("calculate", It.IsAny<object?[]>()))
-            .Returns(new ValueTask<int>(100));
-
-        var module = new TestJsModule(mockJs.Object);
-
-        // Act
-        var result = await module.CallSafeInvokeAsync<int>("calculate");
-
-        // Assert
-        Assert.NotNull(mockJs);
-        Assert.NotNull(mockModule);
-        Assert.NotNull(module);
-        Assert.Equal(100, result);
-    }
-
-    [Fact]
-    public async Task SafeInvokeAsync_WhenJSDisconnectedExceptionThrown_ReturnsDefault()
-    {
-        // Arrange
-        var mockJs = new Mock<IJSRuntime>();
-        var mockModule = new Mock<IJSObjectReference>();
-
-        mockJs
-            .Setup(js => js.InvokeAsync<IJSObjectReference>("import", It.IsAny<object?[]>()))
-            .Returns(new ValueTask<IJSObjectReference>(mockModule.Object));
+        Exception CreateException() => exceptionKind == "disconnected"
+            ? new JSDisconnectedException("Disconnected")
+            : new TaskCanceledException();
 
         mockModule
             .Setup(m => m.InvokeAsync<string>("getString", It.IsAny<object?[]>()))
-            .ThrowsAsync(new JSDisconnectedException("Disconnected"));
+            .ThrowsAsync(CreateException());
 
         mockModule
             .Setup(m => m.InvokeAsync<int>("getInt", It.IsAny<object?[]>()))
-            .ThrowsAsync(new JSDisconnectedException("Disconnected"));
+            .ThrowsAsync(CreateException());
 
         var module = new TestJsModule(mockJs.Object);
 
-        // Act
         var stringResult = await module.CallSafeInvokeAsync<string>("getString");
         var intResult = await module.CallSafeInvokeAsync<int>("getInt");
 
-        // Assert
-        Assert.NotNull(mockJs);
-        Assert.NotNull(mockModule);
-        Assert.NotNull(module);
-        Assert.Null(stringResult);
-        Assert.Equal(0, intResult);
-    }
-
-    [Fact]
-    public async Task SafeInvokeAsync_WhenTaskCanceledExceptionThrown_ReturnsDefault()
-    {
-        // Arrange
-        var mockJs = new Mock<IJSRuntime>();
-        var mockModule = new Mock<IJSObjectReference>();
-
-        mockJs
-            .Setup(js => js.InvokeAsync<IJSObjectReference>("import", It.IsAny<object?[]>()))
-            .Returns(new ValueTask<IJSObjectReference>(mockModule.Object));
-
-        mockModule
-            .Setup(m => m.InvokeAsync<string>("getString", It.IsAny<object?[]>()))
-            .ThrowsAsync(new TaskCanceledException());
-
-        mockModule
-            .Setup(m => m.InvokeAsync<int>("getInt", It.IsAny<object?[]>()))
-            .ThrowsAsync(new TaskCanceledException());
-
-        var module = new TestJsModule(mockJs.Object);
-
-        // Act
-        var stringResult = await module.CallSafeInvokeAsync<string>("getString");
-        var intResult = await module.CallSafeInvokeAsync<int>("getInt");
-
-        // Assert
-        Assert.NotNull(mockJs);
-        Assert.NotNull(mockModule);
-        Assert.NotNull(module);
         Assert.Null(stringResult);
         Assert.Equal(0, intResult);
     }

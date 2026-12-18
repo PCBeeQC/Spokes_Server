@@ -248,7 +248,7 @@
                         <div class="participant-large-avatar">
                             <div class="participant-avatar-wrap">
                                 <MudAvatar Size="Size.Large" Color="@(p.IsGuest ? Color.Info : Color.Primary)" Class="participant-tile-avatar" Style="font-size: 1.75rem; font-weight: 700; position: relative; overflow: hidden;">
-                                    <span>@GetInitials(p.DisplayName)</span>
+                                    <span>@VoiceUiHelper.GetInitials(p.DisplayName)</span>
                                     @if (!p.IsGuest && !string.IsNullOrWhiteSpace(ShareId))
                                     {
                                         <img src="@GetParticipantAvatarUrl(p.Identity)" alt="@p.DisplayName"
@@ -302,7 +302,7 @@
                         <div class="participant-small-overlay">
                             <div class="participant-overlay-avatar-wrap">
                                 <MudAvatar Size="Size.Small" Color="@(p.IsGuest ? Color.Info : Color.Primary)" Class="participant-overlay-avatar" Style="font-size: 0.75rem; font-weight: 700; position: relative; overflow: hidden;">
-                                    <span>@GetInitials(p.DisplayName)</span>
+                                    <span>@VoiceUiHelper.GetInitials(p.DisplayName)</span>
                                     @if (!p.IsGuest && !string.IsNullOrWhiteSpace(ShareId))
                                     {
                                         <img src="@GetParticipantAvatarUrl(p.Identity)" alt="@p.DisplayName"
@@ -355,7 +355,7 @@
                                 <div class="participant-fullscreen-hud-pill">
                                     <div style="position: relative; display: inline-flex;">
                                         <MudAvatar Size="Size.Small" Color="@(p.IsGuest ? Color.Info : Color.Primary)" Style="height: 26px; width: 26px; font-size: 0.72rem; font-weight: 700; position: relative; overflow: hidden;">
-                                            <span>@GetInitials(p.DisplayName)</span>
+                                            <span>@VoiceUiHelper.GetInitials(p.DisplayName)</span>
                                             @if (!p.IsGuest && !string.IsNullOrWhiteSpace(ShareId))
                                             {
                                                 <img src="@GetParticipantAvatarUrl(p.Identity)" alt="@p.DisplayName"
@@ -1055,8 +1055,6 @@
 
     private static string ResolveDeviceLabel(IReadOnlyList<GuestMediaDeviceItem> devices, string? deviceId, string fallback) =>
         VoiceUiHelper.ResolveDeviceLabel(devices, static d => d.DeviceId, static d => d.Label, deviceId, fallback);
-
-    public static string GetInitials(string? name) => VoiceUiHelper.GetInitials(name);
 
     public override async ValueTask DisposeAsync()
     {

@@ -11,7 +11,6 @@ using Microsoft.Extensions.Logging;
 using Spokes_Server.Core.Configuration;
 using Spokes_Server.Core.Models.Communication;
 using Spokes_Server.Core.Models.Core;
-using Spokes_Server.Core.Models.HR;
 using Spokes_Server.Core.Services.Security;
 
 namespace Spokes_Server.Core.Data.Repositories.Core;
@@ -205,8 +204,5 @@ public class CompanyProfileRepository : JsonRepository<CompanyProfile>
     public LicensingConfig GetLicensing() => Get().Licensing;
     public StorageConfig GetStorage() => Get().Storage;
     public AuthConfig GetAuth() => Get().Auth;
-    public CalendarConfig GetCalendar() => Get().Calendar;
-    public AlbumConfig GetAlbums() => Get().Albums;
-    public MeetingConfig GetMeetings() => Get().Meetings;
     public ExternalShareConfig GetExternalShare() => Get().ExternalShare;
 }
