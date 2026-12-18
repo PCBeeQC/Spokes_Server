@@ -363,6 +363,7 @@
                         @* Input Mode (Voice Activity vs Desktop Push-to-Talk) *@
                         @if (VoiceService.IsDesktopClient)
                         {
+                            var desktopUpdateRequired = string.Equals(VoiceService.DesktopPttState?.WarningCode, "desktop-update-required", StringComparison.OrdinalIgnoreCase);
                             <div class="d-flex flex-column gap-3" data-testid="voice-input-mode-section">
                                 <div class="d-flex align-center justify-space-between flex-wrap gap-2">
                                     <div class="d-flex flex-column">
@@ -376,6 +377,7 @@
                                     <MudToggleGroup T="string"
                                                     Value="@VoiceService.VoiceInputMode"
                                                     ValueChanged="OnVoiceInputModeChanged"
+                                                    Disabled="@desktopUpdateRequired"
                                                     SelectionMode="SelectionMode.SingleSelection"
                                                     Outlined="true"
                                                     Delimiters="true"
@@ -387,7 +389,16 @@
                                     </MudToggleGroup>
                                 </div>
 
-                                @if (VoiceService.IsPushToTalkMode)
+                                @if (desktopUpdateRequired)
+                                {
+                                    <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="py-2" data-testid="voice-ptt-desktop-update-required">
+                                        <MudText Typo="Typo.caption">
+                                            @Loc["Your Spokes Desktop app needs an update to support Push-to-Talk. Open Desktop Settings to check for updates or download the latest release."]
+                                        </MudText>
+                                    </MudAlert>
+                                }
+
+                                @if (!desktopUpdateRequired && VoiceService.IsPushToTalkMode)
                                 {
                                     @if (string.Equals(VoiceService.DesktopPttState?.WarningCode, "macos-input-monitoring", StringComparison.OrdinalIgnoreCase))
                                     {

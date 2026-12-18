@@ -908,6 +908,7 @@ public class GlobalVoiceService : IAsyncDisposable
                 IsAndroid = await _jsInterop.IsAndroidDeviceAsync();
                 IsNativePlatform = await _jsInterop.IsNativePlatformAsync();
                 IsDesktopDirectRoomSupported = await _jsInterop.IsDesktopDirectRoomSupportedAsync();
+                IsDesktopClient = IsDesktopDirectRoomSupported;
                 _checkedDesktopDirectSupport = true;
             }
         }

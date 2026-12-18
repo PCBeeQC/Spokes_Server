@@ -1010,5 +1010,42 @@ public class BackupServiceTests : IDisposable
             Assert.False(File.Exists(orphanTmpZip));
             Assert.True(File.Exists(validArchive));
         }
+
+        [Fact]
+        public async Task RestoreBackupLimits_DefaultToHighSafeCeiling_AndRespectConfiguredOverrides()
+        {
+            var defaultLimits = BackupService.ResolveRestoreLimits(new ConfigurationBuilder().Build());
+            Assert.Equal(500_000, defaultLimits.MaxEntries);
+            Assert.Equal(100L * 1024 * 1024 * 1024, defaultLimits.MaxUncompressedBytes);
+
+            var customConfig = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["DataPath"] = _testDataDir,
+                    ["SPOKES_MAX_RESTORE_ENTRIES"] = "2",
+                    ["SPOKES_MAX_RESTORE_GB"] = "250"
+                })
+                .Build();
+            var customLimits = BackupService.ResolveRestoreLimits(customConfig);
+            Assert.Equal(2, customLimits.MaxEntries);
+            Assert.Equal(250L * 1024 * 1024 * 1024, customLimits.MaxUncompressedBytes);
+
+            // Verify RestoreBackupAsync enforces the configured entry ceiling (3 entries > limit 2)
+            var zipPath = Path.Combine(_testDataDir, "three_entries.zip");
+            using (var fs = new FileStream(zipPath, FileMode.Create))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    using var w = new StreamWriter(zip.CreateEntry($"file{i}.txt").Open());
+                    w.Write("ok");
+                }
+            }
+
+            var service = new BackupService(_mockLogger.Object, _db.CompanyProfile, customConfig, _persistence, _db);
+            var blocked = await service.RestoreBackupAsync(zipPath, null);
+            Assert.False(blocked.Success);
+            Assert.Contains("maximum allowed entry count", blocked.ErrorMessage ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        }
     }
 

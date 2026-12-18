@@ -384,6 +384,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IMigrationStep, PushSubscriptionsCaseFixMigrationStep>();
         services.AddSingleton<IMigrationStep, LiveKitUdpMuxMigrationStep>();
         services.AddSingleton<IMigrationStep, CalendarEventChannelShareMigrationStep>();
+        services.AddSingleton<IMigrationStep, LegacyChatEditAllPublicChannelsMigrationStep>();
 
         services.AddSingleton<IMigrationRunner>(sp =>
             new MigrationRunnerService(

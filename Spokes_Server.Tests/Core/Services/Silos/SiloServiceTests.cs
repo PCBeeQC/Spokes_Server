@@ -936,4 +936,146 @@ public sealed class SiloServiceTests : IDisposable
         Assert.True(chatAuth.CanUserPostToChannel(channelA, _bob));
         Assert.True(_privacy.CanReactInChannel(channelA, _bob));
     }
+
+    [Fact]
+    public async Task EnsureDefaultSiloAndMigrate_LegacyTeamSiloIsolation_PromotesTeamsToDedicatedSilosAndPreservesIsolation()
+    {
+        // Simulate a legacy v2026.12.0 company.json saved with TeamSilo (Preset = 1, BaseScope = SameTeam = 1)
+        // where AllowCrossSiloSharedContent was absent on disk (so it deserialized with default true).
+        var profile = _companyProfile.Get()!;
+        profile.Privacy = new PrivacyConfig
+        {
+            Preset = PrivacyPreset.SiloIsolated,
+            BaseScope = NetworkScope.SameSilo,
+            DiscoveryMethod = UserDiscoveryMethod.None,
+            AllowCrossSiloSharedContent = true
+        };
+        _companyProfile.Save(profile);
+
+        // Two isolated teams: Alpha (Alice via Team.MemberIds) and Beta (Bob via legacy Employee.TeamId);
+        // Carol belongs to no team; Dave is temporarily deactivated in Beta; Eve is banned.
+        var teamAlpha = new Team { Id = "team-alpha", Name = "Alpha Family", MemberIds = [_alice.Id] };
+        var teamBeta = new Team { Id = "team-beta", Name = "Beta Friends", MemberIds = [] };
+        _teams.Save(teamAlpha);
+        _teams.Save(teamBeta);
+
+        _bob.TeamId = teamBeta.Id;
+        _employees.Save(_bob);
+
+        var deactivatedDave = new Employee
+        {
+            Id = "emp-dave-inactive",
+            FirstName = "Dave",
+            LastName = "Inactive",
+            Email = "dave@acme.test",
+            IsActive = false,
+            TeamId = teamBeta.Id
+        };
+        var bannedEve = new Employee
+        {
+            Id = "emp-eve-banned",
+            FirstName = "Eve",
+            LastName = "Banned",
+            Email = "eve@acme.test",
+            IsActive = true,
+            IsBanned = true,
+            TeamId = teamAlpha.Id
+        };
+        _employees.Save(deactivatedDave);
+        _employees.Save(bannedEve);
+
+        var alphaChannel = new ChatChannel { Id = "ch-alpha", Name = "Alpha Chat", ChannelType = ChatChannelType.Team, LinkedEntityId = teamAlpha.Id };
+        var betaChannel = new ChatChannel { Id = "ch-beta", Name = "Beta Chat", ChannelType = ChatChannelType.Team, LinkedEntityId = teamBeta.Id };
+        _channels.Save(alphaChannel);
+        _channels.Save(betaChannel);
+
+        // First boot migration
+        _siloService.EnsureDefaultSiloAndMigrate();
+
+        // Reload from disk to verify persistence
+        await _disk.FlushAllAsync();
+        var reloadedProfile = new CompanyProfileRepository(_disk, _config);
+        reloadedProfile.LoadFromDisk();
+        var reloadedSilos = new SiloRepository(_disk, _config);
+        reloadedSilos.LoadFromDisk();
+        var reloadedTeams = new TeamRepository(_disk, _config);
+        reloadedTeams.LoadFromDisk();
+        var reloadedChannels = new ChatChannelRepository(_disk, _config);
+        reloadedChannels.LoadFromDisk();
+
+        // Legacy isolated preset normalized AllowCrossSiloSharedContent = false
+        Assert.False(reloadedProfile.Get()!.Privacy.AllowCrossSiloSharedContent);
+        Assert.Equal(PrivacyPreset.SiloIsolated, reloadedProfile.Get()!.Privacy.DetectMatchingPreset());
+
+        // 3 silos exist: default + Alpha + Beta
+        Assert.Equal(3, reloadedSilos.GetAll().Count);
+        var defaultSilo = reloadedSilos.GetById(SiloConstants.DefaultSiloId)!;
+        var alphaSilo = reloadedSilos.GetById("silo_team_team-alpha")!;
+        var betaSilo = reloadedSilos.GetById("silo_team_team-beta")!;
+        Assert.NotNull(alphaSilo);
+        Assert.NotNull(betaSilo);
+        Assert.NotEqual(SiloConstants.DefaultIcon, SiloConstants.ResolveIcon(alphaSilo.Icon));
+        Assert.NotEqual(SiloConstants.DefaultIcon, SiloConstants.ResolveIcon(betaSilo.Icon));
+        Assert.NotEqual(alphaSilo.Icon, betaSilo.Icon);
+
+        // Cross-team isolation preserved: Alice only in Alpha, Bob & deactivated Dave only in Beta, Carol in default, banned Eve in none
+        Assert.Contains(_alice.Id, alphaSilo.MemberIds);
+        Assert.DoesNotContain(_bob.Id, alphaSilo.MemberIds);
+        Assert.DoesNotContain(bannedEve.Id, alphaSilo.MemberIds);
+
+        Assert.Contains(_bob.Id, betaSilo.MemberIds);
+        Assert.Contains(deactivatedDave.Id, betaSilo.MemberIds);
+        Assert.DoesNotContain(_alice.Id, betaSilo.MemberIds);
+
+        Assert.Contains(_carol.Id, defaultSilo.MemberIds);
+        Assert.DoesNotContain(_alice.Id, defaultSilo.MemberIds);
+        Assert.DoesNotContain(_bob.Id, defaultSilo.MemberIds);
+
+        // Team & channel SiloIds mapped to their promoted team silos
+        Assert.Equal(alphaSilo.Id, reloadedTeams.GetById(teamAlpha.Id)!.SiloId);
+        Assert.Equal(betaSilo.Id, reloadedTeams.GetById(teamBeta.Id)!.SiloId);
+        Assert.Equal(alphaSilo.Id, reloadedChannels.GetById(alphaChannel.Id)!.SiloId);
+        Assert.Equal(betaSilo.Id, reloadedChannels.GetById(betaChannel.Id)!.SiloId);
+
+        // UserPrivacyService enforces strict isolation between Alpha and Beta
+        Assert.False(_privacy.CanDiscoverUser(_alice, _bob));
+        Assert.False(_privacy.CanDiscoverUser(_bob, _alice));
+        Assert.Single(_privacy.FilterDiscoverableTeams(_alice, _teams.GetAll()));
+        Assert.Equal(teamAlpha.Id, _privacy.FilterDiscoverableTeams(_alice, _teams.GetAll())[0].Id);
+
+        // Idempotent on second boot
+        _siloService.EnsureDefaultSiloAndMigrate();
+        Assert.Equal(3, _silos.GetAll().Count);
+    }
+
+    [Fact]
+    public void EnsureDefaultSiloAndMigrate_OpenServer_IncludesNonBannedDeactivatedUsersAndExcludesBanned()
+    {
+        var deactivatedUser = new Employee
+        {
+            Id = "emp-open-inactive",
+            FirstName = "Inactive",
+            LastName = "Member",
+            Email = "inactive@acme.test",
+            IsActive = false,
+            IsBanned = false
+        };
+        var bannedUser = new Employee
+        {
+            Id = "emp-open-banned",
+            FirstName = "Banned",
+            LastName = "Member",
+            Email = "banned@acme.test",
+            IsActive = true,
+            IsBanned = true
+        };
+        _employees.Save(deactivatedUser);
+        _employees.Save(bannedUser);
+
+        _siloService.EnsureDefaultSiloAndMigrate();
+
+        var defaultSilo = _silos.GetById(SiloConstants.DefaultSiloId)!;
+        Assert.Contains(deactivatedUser.Id, defaultSilo.MemberIds);
+        Assert.DoesNotContain(bannedUser.Id, defaultSilo.MemberIds);
+    }
 }

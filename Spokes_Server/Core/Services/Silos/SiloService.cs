@@ -116,13 +116,133 @@ public class SiloService : ISiloService
                 ? profile.CompanyName.Trim()
                 : "General";
 
+            var allEmployees = _employees.GetAll().Where(e => !e.IsSystem).ToList();
+            var eligibleEmployees = allEmployees.Where(e => !e.IsBanned).ToList();
+            var eligibleEmployeeIds = eligibleEmployees
+                .Select(e => e.Id)
+                .ToHashSet(StringComparer.Ordinal);
+
+            // Always sync legacy Employee.TeamId into Team.MemberIds before deciding silo bootstrap
+            // membership so team-based isolation migrations see every team's full roster.
+            var allTeams = _teams.GetAll().ToList();
+            foreach (var team in allTeams)
+            {
+                bool teamRosterChanged = false;
+                team.MemberIds ??= [];
+                foreach (var emp in allEmployees)
+                {
+                    if (string.Equals(emp.TeamId, team.Id, StringComparison.OrdinalIgnoreCase) &&
+                        !team.MemberIds.Contains(emp.Id, StringComparer.Ordinal))
+                    {
+                        team.MemberIds.Add(emp.Id);
+                        teamRosterChanged = true;
+                    }
+                }
+
+                if (teamRosterChanged)
+                {
+                    _teams.Save(team);
+                }
+            }
+
             var bootstrapSilo = _silos.GetById(SiloConstants.DefaultSiloId);
             if (isInitialBootstrap)
             {
-                var initialMemberIds = _employees.GetAll()
-                    .Where(e => !e.IsSystem && e.IsActive)
-                    .Select(e => e.Id)
-                    .ToList();
+                // Normalize legacy isolated presets (pre-Silo TeamSilo / TeamAndExactDiscovery) whose
+                // company.json lacked AllowCrossSiloSharedContent so they stay matched to their isolated preset.
+                if (profile?.Privacy != null &&
+                    profile.Privacy.Preset is PrivacyPreset.SiloIsolated or PrivacyPreset.SiloAndExactDiscovery &&
+                    profile.Privacy.AllowCrossSiloSharedContent)
+                {
+                    profile.Privacy.AllowCrossSiloSharedContent = false;
+                    _companyProfile.Save(profile);
+                }
+
+                bool promoteTeamsToSilos = profile?.Privacy?.BaseScope == NetworkScope.SameSilo && allTeams.Count > 0;
+                List<string> defaultSiloMemberIds;
+
+                if (promoteTeamsToSilos)
+                {
+                    var assignedToTeamSilo = new HashSet<string>(StringComparer.Ordinal);
+                    var orderedTeams = allTeams
+                        .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(t => t.Id, StringComparer.Ordinal)
+                        .ToList();
+
+                    var teamChannelsByTeamId = _channels.GetAll()
+                        .Where(ch => ch.ChannelType == ChatChannelType.Team &&
+                                     !string.IsNullOrWhiteSpace(ch.LinkedEntityId) &&
+                                     string.IsNullOrWhiteSpace(ch.SiloId))
+                        .GroupBy(ch => ch.LinkedEntityId!, StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
+                    for (int i = 0; i < orderedTeams.Count; i++)
+                    {
+                        var team = orderedTeams[i];
+                        var teamSiloId = !string.IsNullOrWhiteSpace(team.Id)
+                            ? $"silo_team_{team.Id.Trim()}"
+                            : Guid.NewGuid().ToString();
+                        if (_silos.GetById(teamSiloId) != null)
+                        {
+                            teamSiloId = Guid.NewGuid().ToString();
+                        }
+
+                        var teamMemberIds = (team.MemberIds ?? [])
+                            .Where(id => eligibleEmployeeIds.Contains(id))
+                            .Distinct(StringComparer.Ordinal)
+                            .ToList();
+
+                        foreach (var memberId in teamMemberIds)
+                        {
+                            assignedToTeamSilo.Add(memberId);
+                        }
+
+                        var teamSilo = new Silo
+                        {
+                            Id = teamSiloId,
+                            Name = !string.IsNullOrWhiteSpace(team.Name) ? team.Name.Trim() : $"Team {i + 1}",
+                            Description = team.Description ?? string.Empty,
+                            Icon = SiloConstants.SuggestedIcons[(i + 1) % SiloConstants.SuggestedIcons.Count],
+                            Color = SiloConstants.ColorPalette[(i + 1) % SiloConstants.ColorPalette.Count],
+                            IsDefault = false,
+                            DefaultCategoryId = SiloConstants.GetDefaultCategoryId(teamSiloId),
+                            DisplayOrder = i + 1,
+                            MemberIds = teamMemberIds,
+                            ManagerIds = [],
+                            CreatedAtUtc = DateTime.UtcNow
+                        };
+                        teamSilo.Normalize();
+                        _silos.Save(teamSilo);
+
+                        team.SiloId = teamSilo.Id;
+                        _teams.Save(team);
+
+                        if (teamChannelsByTeamId.TryGetValue(team.Id, out var teamChannels))
+                        {
+                            foreach (var ch in teamChannels)
+                            {
+                                ch.SiloId = teamSilo.Id;
+                                _channels.Save(ch);
+                            }
+                        }
+                    }
+
+                    // Keep only unassigned non-banned users in the default silo so cross-team users never share it.
+                    defaultSiloMemberIds = eligibleEmployees
+                        .Where(e => !assignedToTeamSilo.Contains(e.Id))
+                        .Select(e => e.Id)
+                        .ToList();
+
+                    _logger?.LogInformation(
+                        "[Silos] Promoted {TeamCount} legacy isolated teams into dedicated silos during initial upgrade.",
+                        orderedTeams.Count);
+                }
+                else
+                {
+                    defaultSiloMemberIds = eligibleEmployees
+                        .Select(e => e.Id)
+                        .ToList();
+                }
 
                 bootstrapSilo = new Silo
                 {
@@ -133,7 +253,7 @@ public class SiloService : ISiloService
                     IsDefault = true,
                     DefaultCategoryId = SiloConstants.DefaultSiloCategoryId,
                     DisplayOrder = 0,
-                    MemberIds = initialMemberIds,
+                    MemberIds = defaultSiloMemberIds,
                     ManagerIds = [],
                     CreatedAtUtc = DateTime.UtcNow
                 };
@@ -183,30 +303,12 @@ public class SiloService : ISiloService
                 }
             }
 
-            // Backfill legacy Teams (Groups) without SiloId -> legacy anchor silo, and sync Employee.TeamId into Team.MemberIds
-            var allEmployees = _employees.GetAll().Where(e => !e.IsSystem).ToList();
-            foreach (var team in _teams.GetAll())
+            // Backfill any remaining legacy Teams (Groups) without SiloId -> legacy anchor silo
+            foreach (var team in allTeams)
             {
-                bool changed = false;
                 if (legacyTargetSilo != null && string.IsNullOrWhiteSpace(team.SiloId))
                 {
                     team.SiloId = legacyTargetSilo.Id;
-                    changed = true;
-                }
-
-                team.MemberIds ??= [];
-                foreach (var emp in allEmployees)
-                {
-                    if (string.Equals(emp.TeamId, team.Id, StringComparison.OrdinalIgnoreCase) &&
-                        !team.MemberIds.Contains(emp.Id, StringComparer.Ordinal))
-                    {
-                        team.MemberIds.Add(emp.Id);
-                        changed = true;
-                    }
-                }
-
-                if (changed)
-                {
                     _teams.Save(team);
                 }
             }

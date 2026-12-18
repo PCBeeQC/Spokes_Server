@@ -113,8 +113,15 @@ window.spokesVault = {
             if (data && data.vaultKey) {
                 await this.storeVaultKey(data.vaultKey);
             }
-            if (markMediaPersisted && data && data.success !== false && window.spokesMediaLoader && typeof window.spokesMediaLoader.setVaultPersisted === 'function') {
-                window.spokesMediaLoader.setVaultPersisted(true);
+            if (markMediaPersisted && data && data.success !== false) {
+                if (window.spokesMediaLoader && typeof window.spokesMediaLoader.setVaultPersisted === 'function') {
+                    window.spokesMediaLoader.setVaultPersisted(true);
+                }
+                if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                    try {
+                        window.dispatchEvent(new CustomEvent('spokes:vault-unlocked'));
+                    } catch (e) {}
+                }
             }
             return data;
         } catch (e) {

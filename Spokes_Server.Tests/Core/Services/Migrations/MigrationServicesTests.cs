@@ -4,6 +4,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Spokes_Server.Aggregate;
+using Spokes_Server.Aggregate.Contexts;
+using Spokes_Server.Core.Constants;
 using Spokes_Server.Core.Data;
 using Spokes_Server.Core.Data.Repositories.Communication;
 using Spokes_Server.Core.Data.Repositories.Core;
@@ -356,11 +358,104 @@ public class MigrationServicesTests : TestDataTestBase
                 "CalendarEventChannelShareMigrationStep",
                 "EmployeeChannelOrderMigrationStep",
                 "LegacyChatAttachmentRouteMigrationStep",
+                "LegacyChatEditAllPublicChannelsMigrationStep",
                 "LegacyOidcSubMigrationStep",
                 "LiveKitUdpMuxMigrationStep",
                 "PushDeviceSessionMigrationStep",
                 "PushSubscriptionsCaseFixMigrationStep"
             ],
             migrationStepTypes);
+    }
+
+    [Fact]
+    public async Task LegacyChatEditAllPublicChannelsMigrationStep_MigratesGroupsAndEmployeesToSilosManageAllAndPersists()
+    {
+        var companyProfiles = new CompanyProfileRepository(_persistence, _configMock.Object);
+        var employees = new EmployeeRepository(_persistence, _configMock.Object);
+
+        var profile = new CompanyProfile
+        {
+            CompanyName = "Acme Demo",
+            PermissionGroups =
+            [
+                new PermissionGroup
+                {
+                    Id = "pg-mod",
+                    Name = "Moderator",
+                    Permissions = [AppPermissions.Chat.Use, LegacyChatEditAllPublicChannelsMigrationStep.LegacyEditAllPublicChannelsPermission, AppPermissions.Chat.Moderator]
+                },
+                new PermissionGroup
+                {
+                    Id = "pg-already",
+                    Name = "Silo Admin",
+                    Permissions = [LegacyChatEditAllPublicChannelsMigrationStep.LegacyEditAllPublicChannelsPermission, AppPermissions.Silos.ManageAll]
+                }
+            ]
+        };
+        companyProfiles.Save(profile);
+
+        var legacyEmp = new Employee
+        {
+            Id = "emp-legacy-mod",
+            FirstName = "Alex",
+            LastName = "Moderator",
+            Permissions = [AppPermissions.Chat.Use, LegacyChatEditAllPublicChannelsMigrationStep.LegacyEditAllPublicChannelsPermission]
+        };
+        var untouchedEmp = new Employee
+        {
+            Id = "emp-regular",
+            FirstName = "Sam",
+            LastName = "Member",
+            Permissions = [AppPermissions.Chat.Use]
+        };
+        employees.Save(legacyEmp);
+        employees.Save(untouchedEmp);
+
+        var coreContext = new CoreContext(
+            companyProfiles,
+            new OpenIdAccountRepository(_persistence, _configMock.Object),
+            new ServerConfigRepository(_persistence, _configMock.Object),
+            new SystemConfigRepository(_persistence, _configMock.Object),
+            new DeviceSessionRepository(_persistence, _configMock.Object),
+            new DemoConfigRepository(_persistence, _configMock.Object),
+            new ExternalShareLinkRepository(_persistence, _configMock.Object),
+            new ExternalGuestSessionRepository(_persistence, _configMock.Object),
+            new SiloRepository(_persistence, _configMock.Object),
+            new SiloInviteLinkRepository(_persistence, _configMock.Object),
+            new SiloJoinRequestRepository(_persistence, _configMock.Object),
+            new SiloCreationRequestRepository(_persistence, _configMock.Object));
+        var hrContext = new HrContext(
+            employees,
+            new TeamRepository(_persistence, _configMock.Object),
+            new CalendarEventRepository(_persistence, _configMock.Object));
+
+        var step = new LegacyChatEditAllPublicChannelsMigrationStep(coreContext, hrContext);
+        await step.ExecuteAsync();
+        await _persistence.FlushAllAsync();
+
+        // Reload from disk to verify persistence
+        var reloadedProfiles = new CompanyProfileRepository(_persistence, _configMock.Object);
+        reloadedProfiles.LoadFromDisk();
+        var reloadedEmployees = new EmployeeRepository(_persistence, _configMock.Object);
+        reloadedEmployees.LoadFromDisk();
+
+        var modGroup = reloadedProfiles.Get()!.PermissionGroups.First(g => g.Id == "pg-mod");
+        Assert.DoesNotContain(LegacyChatEditAllPublicChannelsMigrationStep.LegacyEditAllPublicChannelsPermission, modGroup.Permissions);
+        Assert.Contains(AppPermissions.Silos.ManageAll, modGroup.Permissions);
+
+        var alreadyGroup = reloadedProfiles.Get()!.PermissionGroups.First(g => g.Id == "pg-already");
+        Assert.DoesNotContain(LegacyChatEditAllPublicChannelsMigrationStep.LegacyEditAllPublicChannelsPermission, alreadyGroup.Permissions);
+        Assert.Single(alreadyGroup.Permissions, p => p == AppPermissions.Silos.ManageAll);
+
+        var reloadedLegacyEmp = reloadedEmployees.GetById(legacyEmp.Id)!;
+        Assert.DoesNotContain(LegacyChatEditAllPublicChannelsMigrationStep.LegacyEditAllPublicChannelsPermission, reloadedLegacyEmp.Permissions);
+        Assert.Contains(AppPermissions.Silos.ManageAll, reloadedLegacyEmp.Permissions);
+
+        var reloadedUntouched = reloadedEmployees.GetById(untouchedEmp.Id)!;
+        Assert.DoesNotContain(AppPermissions.Silos.ManageAll, reloadedUntouched.Permissions);
+
+        // Idempotent second execution
+        await step.ExecuteAsync();
+        Assert.Single(employees.GetById(legacyEmp.Id)!.Permissions, p => p == AppPermissions.Silos.ManageAll);
     }
 }

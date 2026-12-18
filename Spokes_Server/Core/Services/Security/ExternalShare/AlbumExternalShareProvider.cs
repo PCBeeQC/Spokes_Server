@@ -58,20 +58,12 @@ public sealed class AlbumExternalShareProvider : IExternalShareResourceProvider
 
     public bool IsShareEnabled(CompanyProfile profile, JsonObject? settings)
     {
-        if (profile == null || !profile.ExternalShare.Enabled || !profile.Albums.Enabled)
+        if (profile == null || !profile.Albums.Enabled)
         {
             return false;
         }
 
-        // Default to enabled when upgrading an existing company.json that predates the "album" key,
-        // while strictly honoring an explicit admin opt-out (false).
-        if (profile.ExternalShare.EnabledResourceTypes != null &&
-            profile.ExternalShare.EnabledResourceTypes.TryGetValue(ResourceType, out var enabled))
-        {
-            return enabled;
-        }
-
-        return true;
+        return profile.ExternalShare.IsResourceTypeEnabled(ResourceType);
     }
 
     /// <summary>

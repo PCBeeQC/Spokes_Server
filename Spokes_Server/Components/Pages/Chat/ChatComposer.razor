@@ -65,15 +65,15 @@ else
         @* Editing Message Strip (Mobile Discord-style bottom composer edit mode) *@
         @if (EditingMessage != null)
         {
-            <div class="d-flex align-center gap-2 mb-2 pa-2 rounded chat-editing-banner">
-                <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" Color="Color.Primary" />
-                <MudText Typo="Typo.caption" Style="font-weight: 600; color: var(--mud-palette-primary); white-space: nowrap;">
+            <div class="d-flex align-center gap-2 mb-2 pa-2 rounded chat-composer-context-banner chat-editing-banner">
+                <MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" Color="Color.Primary" Class="chat-composer-context-icon" />
+                <MudText Typo="Typo.caption" Class="chat-composer-context-label">
                     @Loc["Editing message"]
                 </MudText>
-                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;">
-                    @TruncateContent(DecryptedEditingContent ?? EditingMessage.Content ?? "", 80)
+                <MudText Typo="Typo.caption" Class="chat-composer-context-preview">
+                    @ChatUiHelper.FormatSingleLinePreview(DecryptedEditingContent ?? EditingMessage.Content)
                 </MudText>
-                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
+                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Class="flex-shrink-0"
                                title="@Loc["Cancel"]"
                                aria-label="@Loc["Cancel"]"
                                OnClick="CancelEdit" />
@@ -82,16 +82,17 @@ else
         @* Reply Preview Strip *@
         else if (ReplyingTo != null)
         {
-            <div class="d-flex align-center gap-2 mb-2 pa-2 rounded" 
-                 style="background: var(--mud-palette-background-grey); border-left: 3px solid var(--mud-palette-primary);">
-                <MudIcon Icon="@Icons.Material.Filled.Reply" Size="Size.Small" Color="Color.Primary" Style="transform: scaleX(-1);" />
-                <MudText Typo="Typo.caption" Style="font-weight: 600; color: var(--mud-palette-primary);">
+            <div class="d-flex align-center gap-2 mb-2 pa-2 rounded chat-composer-context-banner chat-reply-banner">
+                <MudIcon Icon="@Icons.Material.Filled.Reply" Size="Size.Small" Color="Color.Primary" Class="chat-composer-context-icon icon-flip-x" />
+                <MudText Typo="Typo.caption" Class="chat-composer-context-label">
                     @string.Format(Loc["Replying to {0}"].Value, ReplyToSenderName ?? Loc["Unknown"].Value)
                 </MudText>
-                <MudText Typo="Typo.caption" Style="color: var(--mud-palette-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;">
-                    @TruncateContent(DecryptedReplyContent ?? ReplyingTo?.Content ?? "", 80)
+                <MudText Typo="Typo.caption" Class="chat-composer-context-preview">
+                    @ChatUiHelper.FormatSingleLinePreview(DecryptedReplyContent ?? ReplyingTo?.Content)
                 </MudText>
-                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" 
+                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Class="flex-shrink-0"
+                               title="@Loc["Cancel"]"
+                               aria-label="@Loc["Cancel"]"
                                OnClick="@(() => OnCancelReply.InvokeAsync())" />
             </div>
         }
@@ -1924,13 +1925,6 @@ else
         {
             await FileService.DeleteAsync(file.Attachment.FilePath);
         }
-    }
-
-    private string TruncateContent(string content, int maxLength)
-    {
-        if (string.IsNullOrEmpty(content)) return "";
-        var clean = System.Text.RegularExpressions.Regex.Replace(content, @"@\[([^\]]+)\]", "@$1");
-        return clean.Length <= maxLength ? clean : clean[..maxLength] + "…";
     }
 
     public async Task FocusInputAsync()

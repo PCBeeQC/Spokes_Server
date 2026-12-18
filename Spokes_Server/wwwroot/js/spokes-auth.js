@@ -129,7 +129,9 @@ window.spokesAuth.setRefreshToken = async function(token, targetOrigin) {
         if (window.location && window.location.hostname) {
             await window.Capacitor.Plugins.Preferences.remove({ key: 'spokes_refresh_' + window.location.hostname }).catch(() => {});
         }
-        await window.Capacitor.Plugins.Preferences.remove({ key: 'spokes_refresh' }).catch(() => {});
+        // Intentionally preserve the unscoped legacy global 'spokes_refresh' key:
+        // _getOriginPrefAsync never reads it, and older multi-server mobile builds without
+        // OriginPreferencesPlugin share Preferences across servers.
     } else {
         await window.Capacitor.Plugins.Preferences.set({ key, value: token });
     }

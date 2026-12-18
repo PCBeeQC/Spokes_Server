@@ -321,29 +321,7 @@ public class UserService
                     _openIdAccounts.Save(openIdAccount);
 
                     // Add standard auto-provisioned users to the configured Default Silo (if any)
-                    Silo? defaultSilo = null;
-                    if (_silos != null)
-                    {
-                        if (profile?.DefaultSiloId != null)
-                        {
-                            if (!string.IsNullOrWhiteSpace(profile.DefaultSiloId))
-                            {
-                                defaultSilo = _silos.GetById(profile.DefaultSiloId.Trim());
-                            }
-                        }
-                        else
-                        {
-                            defaultSilo = _silos.GetAll().FirstOrDefault(s => s.IsDefault)
-                                ?? _silos.GetById(SiloConstants.DefaultSiloId);
-                        }
-                    }
-
-                    if (defaultSilo != null && !defaultSilo.IsMember(newEmp.Id))
-                    {
-                        defaultSilo.MemberIds.Add(newEmp.Id);
-                        defaultSilo.Normalize();
-                        _silos!.Save(defaultSilo);
-                    }
+                    EnsureUserAssignedToDefaultSiloIfNone(newEmp.Id);
                 }
             }
             else if (string.IsNullOrEmpty(existingUser.Email) && !string.IsNullOrEmpty(email))
@@ -484,6 +462,45 @@ public class UserService
     /// Updates the active status of an employee and immediately revokes all active device sessions,
     /// file tokens, and cached keystore state when deactivated.
     /// </summary>
+    /// <summary>
+    /// Ensures <paramref name="employeeId"/> belongs to the configured Default Silo when silos exist
+    /// and the user is not currently a member of any silo. Respects an explicit "None" (<c>""</c>) default silo.
+    /// </summary>
+    private void EnsureUserAssignedToDefaultSiloIfNone(string employeeId)
+    {
+        if (_silos == null || string.IsNullOrWhiteSpace(employeeId) || !_silos.HasAnySilos())
+        {
+            return;
+        }
+
+        if (_silos.GetAll().Any(s => s.IsMember(employeeId)))
+        {
+            return;
+        }
+
+        var profile = _companyProfiles?.Get();
+        Silo? defaultSilo = null;
+        if (profile?.DefaultSiloId != null)
+        {
+            if (!string.IsNullOrWhiteSpace(profile.DefaultSiloId))
+            {
+                defaultSilo = _silos.GetById(profile.DefaultSiloId.Trim());
+            }
+        }
+        else
+        {
+            defaultSilo = _silos.GetAll().FirstOrDefault(s => s.IsDefault)
+                ?? _silos.GetById(SiloConstants.DefaultSiloId);
+        }
+
+        if (defaultSilo != null && !defaultSilo.IsMember(employeeId))
+        {
+            defaultSilo.MemberIds.Add(employeeId);
+            defaultSilo.Normalize();
+            _silos.Save(defaultSilo);
+        }
+    }
+
     public void SetUserActiveState(string employeeId, bool isActive)
     {
         var emp = _employees.GetById(employeeId);
@@ -494,6 +511,7 @@ public class UserService
             throw new InvalidOperationException("Cannot deactivate the sole active administrator account.");
         }
 
+        bool wasActive = emp.IsActive;
         emp.IsActive = isActive;
         _employees.Save(emp);
 
@@ -501,6 +519,10 @@ public class UserService
         {
             _sessionService?.RevokeAllUserSessions(employeeId);
             RevokeActiveChannelAndShareAccess(employeeId, "CreatorDeactivated");
+        }
+        else if (!wasActive && !emp.IsBanned && !emp.IsSystem)
+        {
+            EnsureUserAssignedToDefaultSiloIfNone(employeeId);
         }
     }
 
@@ -1014,6 +1036,7 @@ public class UserService
             return SpokesResult<Employee>.Failure("Cannot deactivate or demote the sole active administrator account.", "SOLE_ACTIVE_ADMIN");
         }
 
+        bool wasActive = latestTarget.IsActive;
         bool suspensionChanged = latestTarget.IsSuspended != updatedEmployee.IsSuspended;
         _employees.SaveWithMerge(baseSnapshot, updatedEmployee, out var empMerge, actorEmployeeId: liveCaller.Id);
         if (empMerge.SkippedDeleted)
@@ -1023,6 +1046,11 @@ public class UserService
 
         var merged = empMerge.MergedEntity;
         HydratePermissionGroups(merged, allGroups);
+
+        if (!wasActive && merged.IsActive && !merged.IsBanned && !merged.IsSystem)
+        {
+            EnsureUserAssignedToDefaultSiloIfNone(merged.Id);
+        }
 
         if (!merged.IsActive)
         {

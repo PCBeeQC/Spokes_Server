@@ -280,19 +280,32 @@ public class ExternalShareConfig
     public int MaxConcurrentExternalCircuits { get; set; } = 50;
 
     /// <summary>
-    /// Returns true if external sharing is globally enabled and the specified resource type is permitted.
+    /// Returns true if the specified resource type switch is enabled (ignoring the global <see cref="Enabled"/> master switch).
+    /// Defaults <c>"album"</c> to enabled when upgrading a legacy <c>company.json</c> that predates the key,
+    /// while strictly honoring an explicit <c>false</c>.
     /// </summary>
-    public bool IsResourceTypeEnabled(string? resourceType)
+    public bool IsResourceTypeSwitchEnabled(string? resourceType)
     {
-        if (!Enabled || string.IsNullOrWhiteSpace(resourceType))
+        if (string.IsNullOrWhiteSpace(resourceType))
         {
             return false;
         }
 
-        return EnabledResourceTypes != null
-            && EnabledResourceTypes.TryGetValue(resourceType.Trim(), out var enabled)
-            && enabled;
+        var normalized = resourceType.Trim();
+        if (EnabledResourceTypes != null &&
+            EnabledResourceTypes.TryGetValue(normalized, out var enabled))
+        {
+            return enabled;
+        }
+
+        return string.Equals(normalized, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// Returns true if external sharing is globally enabled and the specified resource type is permitted.
+    /// </summary>
+    public bool IsResourceTypeEnabled(string? resourceType) =>
+        Enabled && IsResourceTypeSwitchEnabled(resourceType);
 }
 
 /// <summary>

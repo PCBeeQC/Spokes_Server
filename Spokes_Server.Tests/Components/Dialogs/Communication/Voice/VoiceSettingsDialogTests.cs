@@ -290,4 +290,35 @@ public class VoiceSettingsDialogTests : BunitContext
             Assert.DoesNotContain("Voice Detection Sensitivity", provider.Markup, StringComparison.Ordinal);
         });
     }
+
+    [Fact]
+    public async Task OutdatedDesktopClient_ShowsDesktopUpdateRequiredNotice_AndDisablesPushToTalkSwitch()
+    {
+        var outdatedPttState = new DesktopPttStateDto
+        {
+            Supported = false,
+            Platform = "desktop",
+            Backend = "unsupported",
+            PermissionStatus = "unknown",
+            WarningCode = "desktop-update-required",
+            InputMode = "voiceActivity",
+            Binding = null,
+            ReleaseDelayMs = 200
+        };
+        _voiceModuleMock
+            .Setup(x => x.InvokeAsync<DesktopPttStateDto?>("getDesktopPttState", It.IsAny<object[]>()))
+            .Returns(() => new ValueTask<DesktopPttStateDto?>(outdatedPttState));
+
+        var provider = await ConnectAndOpenDialogAsync(isNativeMobile: false);
+
+        provider.WaitForAssertion(() =>
+        {
+            var alert = provider.Find("[data-testid='voice-ptt-desktop-update-required']");
+            Assert.Contains("Your Spokes Desktop app needs an update to support Push-to-Talk", alert.TextContent, StringComparison.Ordinal);
+            var pttToggle = provider.FindAll("button").First(b => b.TextContent.Contains("Push-to-Talk", StringComparison.Ordinal));
+            Assert.True(pttToggle.HasAttribute("disabled"));
+        });
+
+        Assert.False(_voiceService.IsPushToTalkMode);
+    }
 }

@@ -76,13 +76,6 @@
             .Where(p => p.ShowInExternalShareSettings && !string.Equals(p.ResourceType, ExternalShareCapabilities.ResourceTypeMeeting, StringComparison.OrdinalIgnoreCase))
             .OrderBy(p => p.ResourceType, StringComparer.OrdinalIgnoreCase);
 
-    private bool IsResourceTypeEnabled(string resourceType)
-    {
-        if (Profile.ExternalShare.EnabledResourceTypes.TryGetValue(resourceType, out var enabled))
-        {
-            return enabled;
-        }
-
-        return string.Equals(resourceType, ExternalShareCapabilities.ResourceTypeAlbum, StringComparison.OrdinalIgnoreCase);
-    }
+    private bool IsResourceTypeEnabled(string resourceType) =>
+        Profile.ExternalShare.IsResourceTypeSwitchEnabled(resourceType);
 }

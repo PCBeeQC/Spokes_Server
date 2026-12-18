@@ -9639,4 +9639,10 @@
   <data name="You do not have permission to manage user roles." xml:space="preserve">
     <value>You do not have permission to manage user roles.</value>
   </data>
+  <data name="Unlock your Secure Chat vault to finish updating push notifications on this device." xml:space="preserve">
+    <value>Unlock your Secure Chat vault to finish updating push notifications on this device.</value>
+  </data>
+  <data name="Your Spokes Desktop app needs an update to support Push-to-Talk. Open Desktop Settings to check for updates or download the latest release." xml:space="preserve">
+    <value>Your Spokes Desktop app needs an update to support Push-to-Talk. Open Desktop Settings to check for updates or download the latest release.</value>
+  </data>
 </root>

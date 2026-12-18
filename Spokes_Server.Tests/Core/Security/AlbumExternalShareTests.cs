@@ -1157,4 +1157,26 @@ public sealed class AlbumExternalShareTests : IDisposable
         Assert.Equal("EVIL (2).jpg", EventAlbumMediaService.BuildUniqueZipEntryName("EVIL.jpg", 2, used));
         Assert.Equal("evil (3).jpg", EventAlbumMediaService.BuildUniqueZipEntryName("evil.jpg", 3, used));
     }
+
+    [Fact]
+    public void ExternalShareConfig_LegacyCompanyJsonWithoutAlbumKey_DefaultsAlbumEnabledAndHonorsExplicitDisable()
+    {
+        var legacyJson = """{"Enabled":true,"EnabledResourceTypes":{"meeting":true}}""";
+        var config = System.Text.Json.JsonSerializer.Deserialize<ExternalShareConfig>(legacyJson)!;
+
+        Assert.True(config.IsResourceTypeSwitchEnabled(ExternalShareCapabilities.ResourceTypeAlbum));
+        Assert.True(config.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeAlbum));
+        Assert.True(config.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeMeeting));
+
+        // Explicit opt-out is strictly honored
+        config.EnabledResourceTypes[ExternalShareCapabilities.ResourceTypeAlbum] = false;
+        Assert.False(config.IsResourceTypeSwitchEnabled(ExternalShareCapabilities.ResourceTypeAlbum));
+        Assert.False(config.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeAlbum));
+
+        // Global kill switch disables IsResourceTypeEnabled while preserving per-resource switch state
+        config.EnabledResourceTypes[ExternalShareCapabilities.ResourceTypeAlbum] = true;
+        config.Enabled = false;
+        Assert.True(config.IsResourceTypeSwitchEnabled(ExternalShareCapabilities.ResourceTypeAlbum));
+        Assert.False(config.IsResourceTypeEnabled(ExternalShareCapabilities.ResourceTypeAlbum));
+    }
 }

@@ -309,6 +309,7 @@ public class SessionService
         if (issueCookie)
         {
             VaultCookieProtector.AppendRefreshCookie(context, refreshToken);
+            AppendDeviceCookie(context, deviceSession.DeviceId);
         }
 
         return (deviceSession, rawToken);
@@ -318,6 +319,28 @@ public class SessionService
     /// Returns true if the referenced <see cref="DeviceSession"/> exists, is neither revoked nor expired,
     /// and (when <paramref name="employeeId"/> is provided) belongs to that employee.
     /// </summary>
+    /// <summary>
+    /// Appends the 90-day <c>Spokes_Device</c> binding cookie so subsequent cookie-bound
+    /// <c>/sso/login/auto</c> renewals can verify <see cref="DeviceSession.DeviceId"/> without
+    /// trusting query-string parameters.
+    /// </summary>
+    internal static void AppendDeviceCookie(HttpContext context, string? deviceId)
+    {
+        if (string.IsNullOrEmpty(deviceId))
+        {
+            return;
+        }
+
+        context.Response.Cookies.Append("Spokes_Device", deviceId, new CookieOptions
+        {
+            HttpOnly = false, // Accessible to native plugins via WebView cookie sync
+            Secure = context.Request.IsHttps,
+            SameSite = SameSiteMode.Lax,
+            Path = "/",
+            Expires = DateTimeOffset.UtcNow.AddDays(90)
+        });
+    }
+
     public bool IsSessionActive(string? sessionId, string? employeeId = null)
     {
         if (string.IsNullOrWhiteSpace(sessionId)) return false;
@@ -811,17 +834,7 @@ public class SessionService
                 ExpiresUtc = DateTimeOffset.UtcNow.AddDays(90)
             });
 
-        if (!string.IsNullOrEmpty(session.DeviceId))
-        {
-            context.Response.Cookies.Append("Spokes_Device", session.DeviceId, new CookieOptions
-            {
-                HttpOnly = false, // Accessible to native plugins via WebView cookie sync
-                Secure = context.Request.IsHttps,
-                SameSite = SameSiteMode.Lax,
-                Path = "/",
-                Expires = DateTimeOffset.UtcNow.AddDays(90)
-            });
-        }
+        AppendDeviceCookie(context, session.DeviceId);
 
         if (!string.IsNullOrWhiteSpace(employee.PreferredLanguage))
         {

@@ -2,12 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Renci.SshNet;
+using Renci.SshNet.Common;
 using Renci.SshNet.Sftp;
 using Spokes_Server.Core.Data.Repositories.Core;
 using Spokes_Server.Core.Security;
@@ -38,7 +41,7 @@ public class SftpBackupProvider : IBackupDestinationProvider
     private string ResolveCredential(string? value) =>
         BackupDestinationPruneHelper.ResolveCredential(_encryptionService, value);
 
-    private sealed class HostKeyVerificationState
+    internal sealed class HostKeyVerificationState
     {
         public string? MismatchError { get; set; }
     }
@@ -178,7 +181,89 @@ public class SftpBackupProvider : IBackupDestinationProvider
         return true;
     }
 
-    private (SftpClient Client, HostKeyVerificationState HostKeyState) CreateClient()
+    internal static IReadOnlyList<IPAddress> OrderAddressesForConnect(IReadOnlyList<IPAddress> addresses)
+    {
+        if (addresses.Count <= 1)
+        {
+            return addresses;
+        }
+
+        // Preserve DNS order within each family while trying IPv4 before IPv6 so standard IPv4-only
+        // Docker bridges avoid unnecessary IPv6 connect failures on dual-stack hosts, while still
+        // falling back to IPv6 if IPv4 is unavailable.
+        var ordered = new List<IPAddress>(addresses.Count);
+        foreach (var addr in addresses)
+        {
+            if (addr.AddressFamily == AddressFamily.InterNetwork)
+            {
+                ordered.Add(addr);
+            }
+        }
+        foreach (var addr in addresses)
+        {
+            if (addr.AddressFamily != AddressFamily.InterNetwork)
+            {
+                ordered.Add(addr);
+            }
+        }
+        return ordered;
+    }
+
+    internal static TClient ConnectAcrossAddresses<TClient>(
+        IReadOnlyList<IPAddress> addresses,
+        Func<IPAddress, (TClient Client, HostKeyVerificationState HostKeyState)> createClient,
+        Action<TClient> connect,
+        Action<TClient> disposeClient,
+        ILogger? logger = null)
+    {
+        if (addresses == null || addresses.Count == 0)
+        {
+            throw new InvalidOperationException("SFTP host resolved to no permitted IP addresses.");
+        }
+
+        var orderedAddresses = OrderAddressesForConnect(addresses);
+        Exception? lastNetworkError = null;
+
+        for (int i = 0; i < orderedAddresses.Count; i++)
+        {
+            var address = orderedAddresses[i];
+            var (client, state) = createClient(address);
+            try
+            {
+                connect(client);
+                return client;
+            }
+            catch (Exception ex) when (!string.IsNullOrEmpty(state.MismatchError))
+            {
+                disposeClient(client);
+                throw new InvalidOperationException(state.MismatchError, ex);
+            }
+            catch (SshAuthenticationException)
+            {
+                disposeClient(client);
+                throw;
+            }
+            catch (Exception ex) when (IsRetryableConnectException(ex) && i + 1 < orderedAddresses.Count)
+            {
+                disposeClient(client);
+                lastNetworkError = ex;
+                logger?.LogDebug(ex, "[SftpBackup] Connect attempt to {Address} failed; trying next resolved address.", address);
+            }
+            catch
+            {
+                disposeClient(client);
+                throw;
+            }
+        }
+
+        throw lastNetworkError ?? new InvalidOperationException("Failed to connect to any resolved SFTP address.");
+    }
+
+    private static bool IsRetryableConnectException(Exception ex) =>
+        ex is SocketException or SshOperationTimeoutException ||
+        ex.InnerException is SocketException or SshOperationTimeoutException;
+
+    private SftpClient ConnectVerifiedClient()
     {
         var config = _profiles.Get()?.Backup.Sftp ?? throw new InvalidOperationException("SFTP is not configured.");
         if (!IsSafeTargetHost(config.Host))
@@ -190,40 +275,36 @@ public class SftpBackupProvider : IBackupDestinationProvider
             .ResolveSafeExternalAddressesAsync(config.Host, SafeExternalHttpPolicy.AllowPrivateLanNoLoopback)
             .GetAwaiter()
             .GetResult();
-        var connectHost = resolvedAddresses[0].ToString();
 
+        var port = config.Port > 0 ? config.Port : 22;
         var username = ResolveCredential(config.Username);
         var password = ResolveCredential(config.Password);
-        var authMethod = new PasswordAuthenticationMethod(username, password);
-        var connectionInfo = new Renci.SshNet.ConnectionInfo(connectHost, config.Port > 0 ? config.Port : 22, username, authMethod)
-        {
-            Timeout = TimeSpan.FromSeconds(30)
-        };
 
-        var state = new HostKeyVerificationState();
-        var client = new SftpClient(connectionInfo);
-        client.HostKeyReceived += (_, e) =>
-        {
-            e.CanTrust = VerifyOrPinHostKey(e.HostKey, out var mismatchError);
-            if (!e.CanTrust && !string.IsNullOrEmpty(mismatchError))
+        return ConnectAcrossAddresses(
+            resolvedAddresses,
+            address =>
             {
-                state.MismatchError = mismatchError;
-            }
-        };
+                var authMethod = new PasswordAuthenticationMethod(username, password);
+                var connectionInfo = new Renci.SshNet.ConnectionInfo(address.ToString(), port, username, authMethod)
+                {
+                    Timeout = TimeSpan.FromSeconds(30)
+                };
 
-        return (client, state);
-    }
-
-    private static void ConnectVerified(SftpClient client, HostKeyVerificationState state)
-    {
-        try
-        {
-            client.Connect();
-        }
-        catch (Exception ex) when (!string.IsNullOrEmpty(state.MismatchError))
-        {
-            throw new InvalidOperationException(state.MismatchError, ex);
-        }
+                var state = new HostKeyVerificationState();
+                var client = new SftpClient(connectionInfo);
+                client.HostKeyReceived += (_, e) =>
+                {
+                    e.CanTrust = VerifyOrPinHostKey(e.HostKey, out var mismatchError);
+                    if (!e.CanTrust && !string.IsNullOrEmpty(mismatchError))
+                    {
+                        state.MismatchError = mismatchError;
+                    }
+                };
+                return (client, state);
+            },
+            client => client.Connect(),
+            client => client.Dispose(),
+            _logger);
     }
 
     internal static string NormalizeRemoteDirectory(string? remotePath)
@@ -243,14 +324,10 @@ public class SftpBackupProvider : IBackupDestinationProvider
 
     private T ExecuteWithClient<T>(Func<SftpClient, T> action)
     {
-        var (client, hostKeyState) = CreateClient();
-        using (client)
-        {
-            ConnectVerified(client, hostKeyState);
-            var result = action(client);
-            client.Disconnect();
-            return result;
-        }
+        using var client = ConnectVerifiedClient();
+        var result = action(client);
+        client.Disconnect();
+        return result;
     }
 
     private void ExecuteWithClient(Action<SftpClient> action) =>

@@ -190,10 +190,38 @@ public class BackupService : BackgroundService
     private static bool IsCompletedBackupArchive(FileInfo f) =>
         BackupFileScanner.IsCompletedBackupArchiveFileName(f.Name);
 
-    private const int MaxRestoreArchiveEntries = 50_000;
-    private const long MaxRestoreUncompressedBytes = 20L * 1024 * 1024 * 1024; // 20 GB safety ceiling
+    internal const int DefaultMaxRestoreArchiveEntries = 500_000;
+    internal const long DefaultMaxRestoreUncompressedGb = 100L;
+    private const long BytesPerGb = 1024L * 1024L * 1024L;
     private const long ZipBombRatioMinEntryBytes = 1024 * 1024; // Only enforce ratio check on entries > 1 MB
     private const double MaxCompressionRatio = 100.0;
+
+    internal static (int MaxEntries, long MaxUncompressedBytes) ResolveRestoreLimits(IConfiguration? config)
+    {
+        int maxEntries = DefaultMaxRestoreArchiveEntries;
+        var entriesRaw = config?["SPOKES_MAX_RESTORE_ENTRIES"]
+            ?? config?["Backup:MaxRestoreArchiveEntries"]
+            ?? Environment.GetEnvironmentVariable("SPOKES_MAX_RESTORE_ENTRIES");
+        if (int.TryParse(entriesRaw, out var parsedEntries) && parsedEntries > 0)
+        {
+            maxEntries = parsedEntries;
+        }
+
+        long maxGb = DefaultMaxRestoreUncompressedGb;
+        var gbRaw = config?["SPOKES_MAX_RESTORE_GB"]
+            ?? config?["Backup:MaxRestoreUncompressedGb"]
+            ?? Environment.GetEnvironmentVariable("SPOKES_MAX_RESTORE_GB");
+        if (long.TryParse(gbRaw, out var parsedGb) && parsedGb > 0)
+        {
+            maxGb = parsedGb;
+        }
+
+        long maxBytes = maxGb >= long.MaxValue / BytesPerGb
+            ? long.MaxValue
+            : maxGb * BytesPerGb;
+
+        return (maxEntries, maxBytes);
+    }
 
     private static void CreateRestrictedStagingDirectory(string dirPath, ILogger logger)
     {
@@ -578,15 +606,17 @@ public class BackupService : BackgroundService
                 effectiveZipPath = tempDecryptedZip;
             }
 
+            var (maxRestoreEntries, maxRestoreUncompressedBytes) = ResolveRestoreLimits(_config);
+
             // 1. Validate it's a valid zip and pre-validate all entries against Zip Slip path traversal
             // BEFORE deleting any existing database files to prevent data loss on invalid or malicious archives.
             progress?.Report(new BackupRestoreProgress("Validating archive integrity...", 20));
             try
             {
                 using var zip = ZipFile.OpenRead(effectiveZipPath);
-                if (zip.Entries.Count > MaxRestoreArchiveEntries)
+                if (zip.Entries.Count > maxRestoreEntries)
                 {
-                    targetLogger.LogError("RestoreBackupAsync failed: archive exceeds max entry count ({Count} > {Limit})", zip.Entries.Count, MaxRestoreArchiveEntries);
+                    targetLogger.LogError("RestoreBackupAsync failed: archive exceeds max entry count ({Count} > {Limit})", zip.Entries.Count, maxRestoreEntries);
                     return BackupRestoreResult.Failed("Backup archive exceeds maximum allowed entry count.", exception: new IOException("Backup archive exceeds maximum allowed entry count."));
                 }
 
@@ -601,7 +631,7 @@ public class BackupService : BackgroundService
                     }
 
                     declaredTotalBytes += Math.Max(0L, entry.Length);
-                    if (declaredTotalBytes > MaxRestoreUncompressedBytes)
+                    if (declaredTotalBytes > maxRestoreUncompressedBytes)
                     {
                         targetLogger.LogError("RestoreBackupAsync failed: archive declared uncompressed size exceeds safety cap");
                         return BackupRestoreResult.Failed("Backup archive exceeds maximum allowed uncompressed size.", exception: new IOException("Backup archive exceeds maximum allowed uncompressed size."));
@@ -690,7 +720,7 @@ public class BackupService : BackgroundService
                                 {
                                     entryExtractedBytes += read;
                                     totalExtractedBytes += read;
-                                    if (totalExtractedBytes > MaxRestoreUncompressedBytes ||
+                                    if (totalExtractedBytes > maxRestoreUncompressedBytes ||
                                         (entryExtractedBytes >= ZipBombRatioMinEntryBytes &&
                                          entry.CompressedLength > 0 &&
                                          (double)entryExtractedBytes / entry.CompressedLength > MaxCompressionRatio))

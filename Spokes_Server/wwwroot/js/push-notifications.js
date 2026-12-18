@@ -1142,8 +1142,22 @@ window.pushNotifications = {
                 const errMsg = errPayload?.error || errPayload?.message || `Server returned ${response.status}`;
                 console.warn(`[Push] Failed to register subscription on server (HTTP ${response.status}):`, errCode ? `${errCode} - ${errMsg}` : errMsg);
                 this._lastSubscriptionError = { status: response.status, code: errCode, message: errMsg };
+                if (response.status === 403 && errCode === 'VAULT_VERIFICATION_REQUIRED') {
+                    this._pendingVaultPushSync = { subscription, deviceType, deviceName };
+                    this._ensureVaultUnlockRetryListener();
+                    if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                        try {
+                            window.dispatchEvent(new CustomEvent('spokes:push-vault-verification-required', {
+                                detail: { code: errCode, message: errMsg }
+                            }));
+                        } catch (e) {}
+                    }
+                }
                 return false;
             }
+
+            this._pendingVaultPushSync = null;
+            this._lastSubscriptionError = null;
 
             const contentType = response.headers.get("content-type");
             if (contentType && contentType.includes("application/json")) {
@@ -1368,6 +1382,27 @@ window.pushNotifications = {
             headers: hdrs
         });
         return res.ok;
+    },
+
+    _ensureVaultUnlockRetryListener: function () {
+        if (this._vaultUnlockRetryListenerBound || typeof window.addEventListener !== 'function') {
+            return;
+        }
+        this._vaultUnlockRetryListenerBound = true;
+        window.addEventListener('spokes:vault-unlocked', async () => {
+            const pending = this._pendingVaultPushSync;
+            if (!pending || this._retryingVaultPushSync) {
+                return;
+            }
+            this._retryingVaultPushSync = true;
+            try {
+                await this.sendSubscriptionToServer(pending.subscription, pending.deviceType, pending.deviceName);
+            } catch (e) {
+                console.warn('[Push] Vault unlock retry failed:', e);
+            } finally {
+                this._retryingVaultPushSync = false;
+            }
+        });
     },
 
     testDevice: async function (deviceId) {

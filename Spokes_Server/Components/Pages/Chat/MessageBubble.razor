@@ -54,7 +54,7 @@
             @(ReplyToSender?.FullName ?? ReplyToMessage.IntegrationSenderName ?? ReplyToMessage.GuestSenderName ?? Loc["Unknown"].Value)
         </span>
         <span class="mud-typography mud-typography-caption reply-text mt-1">
-            @(ReplyToMessage.IsDeleted ? Loc["Original message was deleted."].Value : GetReplyPreview(EffectiveDecryptedReplyContent ?? ReplyToMessage.Content))
+            @(ReplyToMessage.IsDeleted ? Loc["Original message was deleted."].Value : ChatUiHelper.FormatSingleLinePreview(EffectiveDecryptedReplyContent ?? ReplyToMessage.Content))
         </span>
     </div>
 }
@@ -1067,15 +1067,6 @@
 
         if (names.Count <= 3) return string.Format(Loc["Reacted by {0}"].Value, string.Join(", ", names));
         return string.Format(Loc["Reacted by {0} and {1} others"].Value, string.Join(", ", names.Take(3)), names.Count - 3);
-    }
-
-    private string GetReplyPreview(string content)
-    {
-        if (string.IsNullOrEmpty(content)) return "";
-        // Collapse newlines into spaces for clean single-line previewing
-        var singleLine = content.Replace("\r\n", " ").Replace("\n", " ").Replace("\r", " ");
-        // Clean database-specific brackets so @[John Doe] displays cleanly as @John Doe (preserving the name)
-        return System.Text.RegularExpressions.Regex.Replace(singleLine, @"@\[([^\]]+)\]", "@$1");
     }
 
     protected override void OnInitialized()

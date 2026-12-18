@@ -913,12 +913,13 @@ export async function getDesktopPttState() {
     ensureDesktopPttBridgeSubscriptions();
     const bridge = getDesktopPttBridge();
     if (!bridge) {
+        const desktop = isDesktopClient();
         return {
             supported: false,
-            platform: 'web',
+            platform: desktop ? 'desktop' : 'web',
             backend: 'unsupported',
             permissionStatus: 'unknown',
-            warningCode: null,
+            warningCode: desktop ? 'desktop-update-required' : null,
             inputMode: 'voiceActivity',
             binding: null,
             releaseDelayMs: 200

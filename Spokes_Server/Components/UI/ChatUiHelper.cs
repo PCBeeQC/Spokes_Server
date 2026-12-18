@@ -1,14 +1,48 @@
+using System.Text.RegularExpressions;
 using MudBlazor;
 using Spokes_Server.Core.Models.Communication;
 
 namespace Spokes_Server.Components.UI;
 
 /// <summary>
-/// Shared UI presentation mappings for Chat channels.
+/// Shared UI presentation mappings for Chat channels and message previews.
 /// </summary>
-public static class ChatUiHelper
+public static partial class ChatUiHelper
 {
+    public const int DefaultPreviewMaxLength = 500;
+
+    [GeneratedRegex(@"@\[([^\]]+)\]")]
+    private static partial Regex MentionDisplayRegex();
+
     public static readonly string[] DefaultQuickReactEmojis = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
+
+    /// <summary>
+    /// Formats a chat message into a clean single-line preview by collapsing line breaks,
+    /// unwrapping stored <c>@[Display Name]</c> mention tokens to <c>@Display Name</c>, and
+    /// applying a high payload safety cap so CSS <c>text-overflow: ellipsis</c> owns visual
+    /// truncation across desktop and mobile widths without shipping multi-KB text over SignalR.
+    /// </summary>
+    public static string FormatSingleLinePreview(string? content, int maxLength = DefaultPreviewMaxLength)
+    {
+        if (string.IsNullOrEmpty(content))
+            return string.Empty;
+
+        var singleLine = content
+            .Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace('\n', ' ')
+            .Replace('\r', ' ');
+
+        var clean = MentionDisplayRegex().Replace(singleLine, "@$1");
+
+        if (maxLength <= 0 || clean.Length <= maxLength)
+            return clean;
+
+        var cutLength = maxLength;
+        if (cutLength > 1 && char.IsHighSurrogate(clean[cutLength - 1]))
+            cutLength--;
+
+        return string.Concat(clean.AsSpan(0, cutLength), "…");
+    }
 
     /// <summary>
     /// Returns up to <paramref name="count"/> unique quick-reaction emojis, prioritizing the user's

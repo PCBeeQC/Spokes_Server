@@ -5670,6 +5670,25 @@ public class VoiceVideoLifecycleTests : IAsyncDisposable
                 assert.equal(proc.muted, false, 'Instant Live Unmute must resume WASM denoiser');
                 assert.equal(proc.transmitGateOpen, false, 'Unmuting in PTT mode with key released must stay in PTT standby');
 
+                // 6. Outdated Desktop client (isDesktop=true without pushToTalk bridge) vs web browser
+                const savedPttBridge = window.SpokesBridge.pushToTalk;
+                delete window.SpokesBridge.pushToTalk;
+                const outdatedDesktopState = await interop.getDesktopPttState();
+                assert.equal(outdatedDesktopState.supported, false);
+                assert.equal(outdatedDesktopState.platform, 'desktop');
+                assert.equal(outdatedDesktopState.warningCode, 'desktop-update-required');
+
+                window.SpokesBridge = {};
+                window.isSpokesDesktop = false;
+                const savedUserAgent = globalThis.navigator.userAgent;
+                globalThis.navigator.userAgent = 'Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36';
+                const webState = await interop.getDesktopPttState();
+                assert.equal(webState.supported, false);
+                assert.equal(webState.platform, 'web');
+                assert.equal(webState.warningCode, null);
+                globalThis.navigator.userAgent = savedUserAgent;
+                window.SpokesBridge.pushToTalk = savedPttBridge;
+
                 console.log('VOICE_PTT_AND_LIVE_MUTE_OK');
                 """;
 

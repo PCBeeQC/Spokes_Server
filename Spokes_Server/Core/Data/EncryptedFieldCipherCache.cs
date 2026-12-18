@@ -18,6 +18,7 @@ public sealed class EncryptedFieldCipherCache
 
     private readonly EncryptionService _encryptionService;
     private readonly ConcurrentDictionary<string, (string Plaintext, string Ciphertext)> _cache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _undecryptableRaw = new(StringComparer.Ordinal);
 
     public EncryptedFieldCipherCache(EncryptionService encryptionService)
     {
@@ -26,10 +27,17 @@ public sealed class EncryptedFieldCipherCache
 
     public EncryptionService EncryptionService => _encryptionService;
 
-    public void Remove(string cacheKey) => _cache.TryRemove(cacheKey, out _);
+    public void Remove(string cacheKey)
+    {
+        _cache.TryRemove(cacheKey, out _);
+        _undecryptableRaw.TryRemove(cacheKey, out _);
+    }
 
-    public void SetCached(string cacheKey, string plaintext, string ciphertext) =>
+    public void SetCached(string cacheKey, string plaintext, string ciphertext)
+    {
+        _undecryptableRaw.TryRemove(cacheKey, out _);
         _cache[cacheKey] = (plaintext, ciphertext);
+    }
 
     /// <summary>
     /// Decrypts a raw persisted string field loaded from disk, populating the cipher cache on <c>v2:</c> hits
@@ -43,11 +51,13 @@ public sealed class EncryptedFieldCipherCache
         if (string.IsNullOrEmpty(raw))
         {
             _cache.TryRemove(cacheKey, out _);
+            _undecryptableRaw.TryRemove(cacheKey, out _);
             return false;
         }
 
         if (_encryptionService.TryDecrypt(raw, out var plain))
         {
+            _undecryptableRaw.TryRemove(cacheKey, out _);
             decrypted = plain;
             if (raw.StartsWith(EncryptedV2Prefix, StringComparison.Ordinal))
             {
@@ -60,8 +70,13 @@ public sealed class EncryptedFieldCipherCache
             return true;
         }
 
-        if (!raw.StartsWith(EncryptedV2Prefix, StringComparison.Ordinal))
+        if (raw.StartsWith(EncryptedV2Prefix, StringComparison.Ordinal))
         {
+            _undecryptableRaw[cacheKey] = raw;
+        }
+        else
+        {
+            _undecryptableRaw.TryRemove(cacheKey, out _);
             needsMigrationWrite = true;
         }
 
@@ -113,13 +128,21 @@ public sealed class EncryptedFieldCipherCache
         if (string.IsNullOrEmpty(value))
         {
             _cache.TryRemove(cacheKey, out _);
+            _undecryptableRaw.TryRemove(cacheKey, out _);
             return string.Empty;
         }
 
         if (value.StartsWith(EncryptedV2Prefix, StringComparison.Ordinal) &&
             _encryptionService.TryDecrypt(value, out var decrypted))
         {
+            _undecryptableRaw.TryRemove(cacheKey, out _);
             _cache[cacheKey] = (decrypted, value);
+            return value;
+        }
+
+        if (_undecryptableRaw.TryGetValue(cacheKey, out var preservedRaw) &&
+            string.Equals(preservedRaw, value, StringComparison.Ordinal))
+        {
             return value;
         }
 
@@ -129,6 +152,7 @@ public sealed class EncryptedFieldCipherCache
             return cached.Ciphertext;
         }
 
+        _undecryptableRaw.TryRemove(cacheKey, out _);
         var encrypted = _encryptionService.Encrypt(value);
         _cache[cacheKey] = (value, encrypted);
         return encrypted;

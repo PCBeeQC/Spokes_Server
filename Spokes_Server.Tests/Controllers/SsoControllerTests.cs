@@ -622,5 +622,51 @@ public class SsoControllerTests : TestDataTestBase
         Assert.Equal(std.Id, sessions.First().EmployeeId);
     }
 
+    [Fact]
+    public async Task LoginAuto_AfterOidcCreateSessionWithCookies_SilentlyRenewsUsingIssuedDeviceCookie()
+    {
+        var employee = new Employee
+        {
+            Id = "emp-oidc-renew",
+            FirstName = "Alex",
+            LastName = "Tremblay",
+            Email = "alex@acme.test",
+            IsActive = true
+        };
+        _db.Employees.Save(employee);
+
+        // Simulate initial Web/Desktop OIDC login (AuthenticationExtensions.OnTokenValidated)
+        var loginCtx = new DefaultHttpContext();
+        loginCtx.Request.IsHttps = true;
+        var (_, _) = _sessionService.CreateSession(loginCtx, employee.Id, "desktop-dev-90d", issueCookie: true);
+
+        var issuedCookies = loginCtx.Response.Headers.SetCookie
+            .Select(h => h!.Split(';')[0])
+            .Select(kv =>
+            {
+                var idx = kv.IndexOf('=');
+                return (Name: kv[..idx], Value: Uri.UnescapeDataString(kv[(idx + 1)..]));
+            })
+            .ToDictionary(x => x.Name, x => x.Value, StringComparer.Ordinal);
+
+        Assert.True(issuedCookies.ContainsKey("Spokes_Refresh"));
+        Assert.Equal("desktop-dev-90d", issuedCookies["Spokes_Device"]);
+
+        // Simulate 24h later when Spokes_Session_v3 expires and browser visits /sso/login/auto with cookies only (no ?deviceId)
+        var renewCtx = new DefaultHttpContext();
+        renewCtx.RequestServices = _serviceProvider;
+        renewCtx.Request.Scheme = "https";
+        renewCtx.Request.Host = new HostString("spokes.acme.test");
+        renewCtx.Request.Headers.Cookie = $"Spokes_Refresh={Uri.EscapeDataString(issuedCookies["Spokes_Refresh"])}; Spokes_Device={Uri.EscapeDataString(issuedCookies["Spokes_Device"])}";
+
+        var controller = CreateController(httpContext: renewCtx);
+        var result = await controller.LoginAuto("/chat", deviceId: null, sso_error: null);
+
+        var redirect = Assert.IsType<RedirectResult>(result);
+        Assert.Equal("/chat", redirect.Url);
+        Assert.Contains("Spokes_Refresh=", renewCtx.Response.Headers.SetCookie.ToString());
+        Assert.DoesNotContain("Spokes_Refresh=;", renewCtx.Response.Headers.SetCookie.ToString());
+    }
+
     #endregion
 }

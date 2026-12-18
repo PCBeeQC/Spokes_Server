@@ -337,6 +337,7 @@
     private string? _currentPresenceToken;
     private string? _currentSessionId;
     private bool _pushPromptEvaluated = false;
+    private bool _vaultPushWarningShown = false;
     private bool _isChatPage;
     private bool _isChatChannelOpen;
     private bool _isStandalonePage;
@@ -1667,7 +1668,11 @@
             {
                 try
                 {
-                    await JS.InvokeAsync<bool>("pushNotifications.sendSubscriptionToServer", existingSub, deviceType, "");
+                    var syncSucceeded = await JS.InvokeAsync<bool>("pushNotifications.sendSubscriptionToServer", existingSub, deviceType, "");
+                    if (!syncSucceeded && !_isDisposed)
+                    {
+                        await HandlePushSubscriptionFailureAsync();
+                    }
                 }
                 catch { /* Ignore */ }
             }
@@ -1941,16 +1946,7 @@
                         }
                         else
                         {
-                            try
-                            {
-                                var lastErr = await JS.InvokeAsync<Dictionary<string, object>?>("pushNotifications.getLastSubscriptionError");
-                                var errCode = ExtractDictString(lastErr, "code");
-                                if (errCode == "PASS_EXPIRED")
-                                {
-                                    Snackbar.Add(Loc["Native push notifications require an active Spokes Pass."].Value, Severity.Warning);
-                                }
-                            }
-                            catch { }
+                            await HandlePushSubscriptionFailureAsync();
                         }
                     }
                 }
@@ -1960,6 +1956,38 @@
         {
             Logger.LogWarning(ex, "Error auto-registering push notifications");
         }
+    }
+
+    private async Task HandlePushSubscriptionFailureAsync()
+    {
+        try
+        {
+            var lastErr = await JS.InvokeAsync<Dictionary<string, object>?>("pushNotifications.getLastSubscriptionError");
+            var errCode = ExtractDictString(lastErr, "code");
+            if (errCode == "PASS_EXPIRED")
+            {
+                Snackbar.Add(Loc["Native push notifications require an active Spokes Pass."].Value, Severity.Warning);
+            }
+            else if (errCode == "VAULT_VERIFICATION_REQUIRED" && !_vaultPushWarningShown)
+            {
+                _vaultPushWarningShown = true;
+                Snackbar.Add(
+                    Loc["Unlock your Secure Chat vault to finish updating push notifications on this device."].Value,
+                    Severity.Warning,
+                    config =>
+                    {
+                        config.Action = Loc["Open Chat"].Value;
+                        config.ActionColor = Color.Warning;
+                        config.OnClick = _ =>
+                        {
+                            Nav.NavigateTo("/chat");
+                            return Task.CompletedTask;
+                        };
+                        config.VisibleStateDuration = 10000;
+                    });
+            }
+        }
+        catch { }
     }
 
     [JSInvokable]

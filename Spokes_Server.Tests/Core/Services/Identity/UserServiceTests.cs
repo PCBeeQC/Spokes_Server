@@ -999,4 +999,50 @@ public class UserServiceTests : IDisposable
             var admin = new Employee { Id = "emp-admin-custom", IsActive = true, IsAdmin = true, Permissions = [AppPermissions.Silos.Request] };
             Assert.Empty(UserService.GetCustomDirectPermissions(admin, groups));
         }
+
+        [Fact]
+        public async Task ReactivatingSiloLessUser_AssignsConfiguredDefaultSilo_AndRespectsNoneSetting()
+        {
+            var silos = new SiloRepository(_persistence, _config);
+            var hrCtx = new HrContext(_employees, _teams, null!);
+            var coreCtx = new CoreContext(_companyProfiles, _openIdAccounts, null!, null!, null!, null!, null, null, silos);
+            var service = new UserService(_mockAuth.Object, hrCtx, coreCtx);
+
+            var admin = new Employee { Id = "emp-react-admin", FirstName = "Alex", LastName = "Admin", IsActive = true, IsAdmin = true };
+            var inactiveViaToggle = new Employee { Id = "emp-react-1", FirstName = "Sam", LastName = "One", IsActive = false };
+            var inactiveViaDialog = new Employee { Id = "emp-react-2", FirstName = "Pat", LastName = "Two", IsActive = false };
+            var inactiveNoneDefault = new Employee { Id = "emp-react-3", FirstName = "Lee", LastName = "Three", IsActive = false };
+            _employees.Save(admin);
+            _employees.Save(inactiveViaToggle);
+            _employees.Save(inactiveViaDialog);
+            _employees.Save(inactiveNoneDefault);
+
+            var defaultSilo = new Silo
+            {
+                Id = SiloConstants.DefaultSiloId,
+                Name = "Default",
+                IsDefault = true,
+                MemberIds = [admin.Id]
+            };
+            silos.Save(defaultSilo);
+
+            // 1. SetUserActiveState(true) adds silo-less user to default silo
+            service.SetUserActiveState(inactiveViaToggle.Id, isActive: true);
+            Assert.Contains(inactiveViaToggle.Id, silos.GetById(SiloConstants.DefaultSiloId)!.MemberIds);
+
+            // 2. SaveEmployeeDialogChangesAsync reactivation adds silo-less user to default silo
+            var snapshot = new Employee { Id = inactiveViaDialog.Id, FirstName = "Pat", LastName = "Two", IsActive = false };
+            var updated = new Employee { Id = inactiveViaDialog.Id, FirstName = "Pat", LastName = "Two", IsActive = true };
+            var saveRes = await service.SaveEmployeeDialogChangesAsync(admin, snapshot, updated);
+            Assert.True(saveRes.IsSuccess);
+            Assert.Contains(inactiveViaDialog.Id, silos.GetById(SiloConstants.DefaultSiloId)!.MemberIds);
+
+            // 3. When DefaultSiloId is explicitly "" ("None"), reactivation leaves user unassigned
+            var profile = _companyProfiles.GetOrCreate();
+            profile.DefaultSiloId = "";
+            _companyProfiles.Save(profile);
+
+            service.SetUserActiveState(inactiveNoneDefault.Id, isActive: true);
+            Assert.DoesNotContain(inactiveNoneDefault.Id, silos.GetById(SiloConstants.DefaultSiloId)!.MemberIds);
+        }
     }

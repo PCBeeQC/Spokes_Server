@@ -8,9 +8,12 @@
 .reply-preview-row {
     position: relative;
     width: 100%;
+    min-width: 0;
     padding-left: 64px; /* Align with message text (8px + 40px avatar + 16px gap) */
+    padding-right: 8px;
     padding-top: 2px;
     padding-bottom: 2px;
+    box-sizing: border-box;
     display: flex;
     font-family: inherit;
     align-items: center;
@@ -40,6 +43,10 @@
     font-weight: 600;
     color: var(--mud-palette-text-secondary);
     white-space: nowrap;
+    flex-shrink: 0;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     margin-right: 4px;
 }
 
@@ -53,7 +60,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 0.75rem;
-    max-width: calc(100% - 150px);
+    flex: 1 1 0;
+    min-width: 0;
     opacity: 0.9;
 }
 
@@ -4134,9 +4142,41 @@ html.spokes-native-video-underlay .participant-rect.is-fullscreen-stage .partici
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--mud-palette-primary) 25%, transparent);
 }
 
+.chat-composer-context-banner {
+    width: 100%;
+    min-width: 0;
+    border-left: 3px solid var(--mud-palette-primary);
+}
+
+.chat-reply-banner {
+    background: var(--mud-palette-background-grey);
+}
+
 .chat-editing-banner {
     background: color-mix(in srgb, var(--mud-palette-primary) 10%, var(--mud-palette-background-grey));
-    border-left: 3px solid var(--mud-palette-primary);
+}
+
+.chat-composer-context-icon {
+    flex-shrink: 0;
+}
+
+.chat-composer-context-label {
+    font-weight: 600;
+    color: var(--mud-palette-primary);
+    white-space: nowrap;
+    flex-shrink: 0;
+    max-width: 55%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.chat-composer-context-preview {
+    color: var(--mud-palette-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1 1 0;
+    min-width: 0;
 }
 
 /* ─── Compact Channel Info Tabs & Discord-Style Member Rows ─────────────── */

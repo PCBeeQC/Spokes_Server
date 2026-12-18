@@ -359,6 +359,7 @@ public class SessionServiceTests : IDisposable
         Assert.NotNull(rawToken1);
         Assert.Equal("dev_cs_1", session1.DeviceId);
         Assert.DoesNotContain("Spokes_Refresh=", context1.Response.Headers.SetCookie.ToString());
+        Assert.DoesNotContain("Spokes_Device=", context1.Response.Headers.SetCookie.ToString());
 
         // 2. Validate the newly created session
         var validated = _service.ValidateToken(rawToken1, "dev_cs_1");
@@ -371,7 +372,9 @@ public class SessionServiceTests : IDisposable
         Assert.NotEqual(session1.Id, session2.Id);
         Assert.NotNull(_sessionRepo.GetById(session1.Id)!.RevokedAt);
         Assert.Null(rawToken2); // When issueCookie is true, rawToken is null and cookie is set
-        Assert.Contains("Spokes_Refresh=", context2.Response.Headers.SetCookie.ToString());
+        var cookies2 = context2.Response.Headers.SetCookie.ToString();
+        Assert.Contains("Spokes_Refresh=", cookies2);
+        Assert.Contains("Spokes_Device=dev_cs_1", cookies2);
     }
 
     [Theory]

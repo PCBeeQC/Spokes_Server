@@ -158,4 +158,56 @@ public class SftpBackupProviderTests : IDisposable
         Assert.False(provider.VerifyOrPinHostKey(hostKey, out var invalidPinErr));
         Assert.NotNull(invalidPinErr);
     }
+
+    [Fact]
+    public void ConnectAcrossAddresses_PrefersIpv4_FallsBackOnSocketError_AndFailsFastOnHostKeyMismatch()
+    {
+        var ipv6 = System.Net.IPAddress.Parse("2001:db8::10");
+        var ipv4First = System.Net.IPAddress.Parse("198.51.100.10");
+        var ipv4Second = System.Net.IPAddress.Parse("198.51.100.11");
+
+        // 1. OrderAddressesForConnect places IPv4 ahead of IPv6 while preserving relative order
+        var ordered = SftpBackupProvider.OrderAddressesForConnect([ipv6, ipv4First, ipv4Second]);
+        Assert.Equal([ipv4First, ipv4Second, ipv6], ordered);
+
+        // 2. Falls back to next address on SocketException and disposes failed attempt
+        var attempted = new List<System.Net.IPAddress>();
+        var disposed = new List<string>();
+        var connected = SftpBackupProvider.ConnectAcrossAddresses(
+            [ipv6, ipv4First],
+            addr => (addr.ToString(), new SftpBackupProvider.HostKeyVerificationState()),
+            client =>
+            {
+                attempted.Add(System.Net.IPAddress.Parse(client));
+                if (client == ipv4First.ToString())
+                {
+                    throw new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.NetworkUnreachable);
+                }
+            },
+            client => disposed.Add(client));
+
+        Assert.Equal(ipv6.ToString(), connected);
+        Assert.Equal([ipv4First, ipv6], attempted);
+        Assert.Equal([ipv4First.ToString()], disposed);
+
+        // 3. Fails fast without trying subsequent addresses on SSH host-key mismatch
+        var mitmAttempted = new List<System.Net.IPAddress>();
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            SftpBackupProvider.ConnectAcrossAddresses(
+                [ipv4First, ipv4Second],
+                addr =>
+                {
+                    var state = new SftpBackupProvider.HostKeyVerificationState { MismatchError = "MITM host key mismatch" };
+                    return (addr.ToString(), state);
+                },
+                client =>
+                {
+                    mitmAttempted.Add(System.Net.IPAddress.Parse(client));
+                    throw new Renci.SshNet.Common.SshConnectionException("Key exchange failed");
+                },
+                _ => { }));
+
+        Assert.Contains("MITM host key mismatch", ex.Message);
+        Assert.Single(mitmAttempted);
+    }
 }
