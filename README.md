@@ -33,28 +33,33 @@ Spokes is a self-hosted Discord alternative for friends, families, and small tea
 Most self-hosted chat platforms either take 4 to 6 containers to get voice working, or fall short on phones because Apple and Google require private developer signing keys for push notifications. Spokes handles those parts out of the box:
 
 - **One Docker container, no external database.** The chat server, embedded LiveKit voice/video server, built-in Casdoor OIDC identity provider, and file-based JSON storage all run in a single container. Backing up or moving your server is copying one `/data` folder.
-- **Official mobile apps with working push notifications.** Friends and family can install Spokes straight from the [App Store](https://apps.apple.com/us/app/spokes/id6763387907) or [Google Play](https://play.google.com/store/apps/details?id=com.pcbee.spokes) and get reliable notifications through the Spokes Push Relay. Your server encrypts notification payloads locally before sending them, and the phone decrypts them on arrival, so neither the relay nor Apple or Google can read them. Standard Web Push and Unified Push is also supported.
-- **Simple channel encryption (Secure Chat).** Sensitive channels and DMs can be protected with a separate user-chosen Chat Password that unlocks a personal key vault. Messages stay unreadable on disk to a curious admin or leaked backup.
-- **Flat per-server pricing, never per-user.** The server is free to self-host forever with unlimited users. Only features that require external infrastructure require a paid Spokes Pass (Ex: Mobile push notifications through Apple or Google).
+- **Official mobile apps with working push notifications.** Friends and family can install Spokes straight from the [App Store](https://apps.apple.com/us/app/spokes/id6763387907) or [Google Play](https://play.google.com/store/apps/details?id=com.pcbee.spokes) and get reliable notifications through the Spokes Push Relay. Your server encrypts notification payloads locally before sending them, and the phone decrypts them on arrival, so neither the relay nor Apple or Google can read them. Standard Web Push and encrypted Android UnifiedPush are also supported.
+- **Simple channel encryption ([Secure Chat](https://spokes.sh/features/secure-chat/)).** Sensitive channels, DMs, attachments, and linked albums can be protected with a separate user-chosen Vault Password that unlocks a personal key vault. Messages stay unreadable on disk to a curious admin or leaked backup.
+- **Flat per-server pricing, never per-user.** The server is free to self-host forever with unlimited users. Only features that require external relay infrastructure (such as native mobile push notifications, Zero-Config Social Sign-In, and mobile join links) require an optional [Spokes Pass](https://spokes.sh/pricing/).
 
-If you want to see if Spokes fits your needs, you can try the [comparaison tool](https://spokes.sh/compare/) on our website.
+If you want to see if Spokes fits your needs, you can try the [comparison tool](https://spokes.sh/compare/) on our website.
 
 ## What's Included
 
-**Chat, Media & Group Tools**
-- Discord-style server layout with categories, text channels, private DMs, group chats, reactions, replies, polls and built-in GIF support.
-- Shared photo albums and a built-in group event calendar with RSVPs so your group does not need separate apps for pictures and planning.
-- Per-user display language preferences across [18 supported languages](https://spokes.sh/information/localization/).
+**Chat, Silos, Media & Group Tools**
+- Discord-style server layout with categories, text channels, private DMs, group chats, reactions, replies, polls, and built-in GIF support.
+- [Silos](https://spokes.sh/administration/silos-and-privacy/) for hosting multiple separate groups (such as family, gaming friends, and a local club) on one server with configurable privacy walls (from cross-silo sharing to full isolation) and delegated Silo Managers.
+- Shared [photo albums](https://spokes.sh/features/photo-albums/) (including guest QR event upload links and TV slideshows), a built-in [group event calendar](https://spokes.sh/features/event-calendar/) with RSVPs, and privacy-first [Home Safe](https://spokes.sh/features/home-safe/) arrival check-ins on mobile without sending GPS coordinates to your server.
+- Per-user display language preferences across [18 supported languages](https://spokes.sh/features/user-settings-and-localization/).
 
 **Voice, Video & Physical Rooms**
-- Persistent drop-in voice and video rooms plus screen sharing, powered by an embedded LiveKit server.
+- Persistent drop-in [voice and video rooms](https://spokes.sh/features/voice-and-video/) plus screen sharing, standalone [Meetings](https://spokes.sh/features/meetings/), and browser-based [guest invite links](https://spokes.sh/administration/external-sharing-and-guest-links/) with optional passcodes and Waiting Rooms, all powered by an embedded LiveKit server.
 - Built-in local noise cancellation.
-- [Physical Rooms](https://spokes.sh/information/physical-rooms/) for two or more people in the same physical room: removes cross-microphone echo and bleed, and sets up a direct LAN voice link (typically under 20 ms latency on the desktop client).
+- [Physical Rooms](https://spokes.sh/features/physical-rooms/) for two or more people in the same physical room: removes cross-microphone echo and bleed, and sets up a direct LAN voice link (typically under 20 ms latency on the desktop client).
 
-**Clients & Hosting**
+**Bots & Webhooks**
+- Built-in [Bots and Webhooks](https://spokes.sh/administration/bots-and-webhooks/) for unencrypted channels (disabled by default): incoming webhooks with drop-in Discord, Slack, and GitHub/Gitea URLs, plus HMAC-signed outgoing event webhooks with built-in SSRF protection and an optional allowlist for LAN and Docker targets like n8n or Home Assistant.
+- Interactive bots through a scoped Matrix Bot API (`/_matrix/client/v3` for existing bots like Home Assistant, n8n, or Arr-Bot) and the [Native Spokes Bot API](https://spokes.sh/reference/native-bot-api/) (REST + real-time SSE).
+
+**Clients, Sign-In & Hosting**
 - Official [iOS](https://apps.apple.com/us/app/spokes/id6763387907) and [Android](https://play.google.com/store/apps/details?id=com.pcbee.spokes) apps (plus direct Android APK), native Windows, macOS, and Linux [desktop apps](https://spokes.sh/download/), and Web/PWA.
-- Runs on a 1 GB RAM VPS, mini PC, or NAS (adjustable chat memory cache from 10 MB to 5,000 MB, default 500 MB).
-- Uses the bundled Casdoor OIDC provider out of the box, or connects to your existing OIDC provider (Authentik, Authelia, Keycloak, Pocket ID).
+- Flexible sign-in: uses the bundled Casdoor OIDC provider out of the box, connects to your existing OIDC provider (Authentik, Authelia, Keycloak, Pocket ID), or enables optional [Zero-Config Social Sign-In](https://spokes.sh/administration/social-sign-in/) (Google, Apple, Facebook, Discord, and Microsoft) with invite-link or passcode gating, admin approval, and optional Cloudflare Turnstile protection.
+- Runs on a 1 GB RAM VPS, mini PC, or NAS (adjustable chat memory cache from 10 MB to 5,000 MB, default 500 MB), with built-in scheduled encrypted backups to Local/NAS, S3, GitHub, WebDAV, SFTP, or Google Drive.
 
 ## What Spokes is NOT
 
@@ -62,8 +67,8 @@ Every self-hosted chat platform makes trade-offs. Spokes is probably not the rig
 
 - **OSI open-source licensing or community PRs.** Spokes is source-available under [BSL 1.1](https://github.com/PCBeeQC/Spokes_Server/blob/main/LICENSE.md) (converting to Apache 2.0 after 4 years) so you can inspect, audit, and build the code yourself, but it does not accept external pull requests.
 - **Federation across servers.** Each Spokes instance is standalone. If you want federated rooms across independent servers, look at [Matrix + Element](https://spokes.sh/compare/matrix-element/).
-- **Full protocol-level per-device E2EE.** Spokes uses TLS in transit, end-to-end encrypted push payloads, and optional at-rest encryption via Secure Chat. 
-- **Bots, DevOps webhooks, or large public communities.** Spokes, currently, has no public bot API or external chat bridges (Coming soon). It is built for private groups and small teams rather than large online communities.
+- **Full protocol-level per-device E2EE.** Spokes uses TLS in transit, end-to-end encrypted push payloads, and optional at-rest encryption via [Secure Chat](https://spokes.sh/features/secure-chat/).
+- **Large public communities or external chat bridges.** Spokes is built for private groups, families, and small teams rather than large open communities. It includes built-in webhooks and bot APIs for unencrypted channels, but it does not include cross-platform chat bridges (like WhatsApp or Telegram) or a plugin marketplace.
 
 ## Quick Start
 
@@ -126,10 +131,10 @@ For platform-specific guides (Unraid, TrueNAS, CasaOS, Portainer, Coolify, Digit
 
 Spokes Server is source-available under the [Business Source License 1.1](https://github.com/PCBeeQC/Spokes_Server/blob/main/LICENSE.md), converting to Apache 2.0 four years after each release.
 
-- **Free self-hosted server forever:** Unlimited users, unlimited channels, desktop and mobile apps, and every server feature are free to self-host on your own hardware.
-- **Free Web Push and Unified Push:** Browser and desktop PWA notifications are built into the server with no relay required. The Android app also supports Unified Push.
-- **2-month free mobile push trial:** Every new server deployment includes a 2 months Spokes Pass free trial. 
-- **Optional [Spokes Pass](https://spokes.sh/pricing/):** The Pass supports the project and pays for the external infrastructure. 
+- **Free self-hosted server forever:** Unlimited users, unlimited channels, silos, bots & webhooks, desktop and mobile apps, and every self-hosted server feature are free to run on your own hardware.
+- **Free Web Push and UnifiedPush:** Browser and desktop PWA notifications are built into the server with no relay required. The Android app also supports encrypted UnifiedPush (such as ntfy or Sunup).
+- **2-month free trial:** Every new server deployment includes a 2-month Spokes Pass free trial with no credit card required.
+- **Optional [Spokes Pass](https://spokes.sh/pricing/):** One flat pass covers your entire server and pays for the external relay infrastructure (native mobile push notifications, Zero-Config Social Sign-In, `join.spokes.sh` mobile join links, Google Cast, and connecting new Google Drive backups):
   - **1-Year Pass:** $45 per server
   - **2-Year Pass:** $70 per server
   - **Lifetime Pass:** $385 per server
